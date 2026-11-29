@@ -96,13 +96,13 @@ UEFI ローダー（`BOOTX64.EFI`）は **Sprint 製の署名ツール**（`os/b
 - **I/O ポートの権限**: プログラム名ごとの表（`sched.sp` の `PORTS`）で、そのプロセスにだけ I/O ポート範囲を許す。TSS の I/O 許可ビットマップを、スケジュールするたびに CPU ごとに合わせる（`hw.iopb_set`）。ドライバプロセスは Ring 3 で `in`/`out` を実行する（`uio` モジュール）。それ以外のプロセスが触ると #GP で終了する。
 - フレームバッファと入力は `p.gui` を持つプロセス（`guid`）だけ。
 
-**ファイルシステムサーバ `fsd`**（`os/user/fsd.sp`）: ATA の PIO ドライバ（`uata.sp`、Sprint）と SprintFS をカーネルの外で動かす。起動時に 2 本の IDE チャネルを調べ、SprintFS として開ける最初のディスクを取り付け、`"fs"` として登録する。要求は 1 メッセージ 1 操作（タブ区切り、`stat/exists/list/read/write/truncate/mkdir/unlink/rmdir/rename/sync/statfs`、応答は `ok…` か `err<TAB>種別<TAB>メッセージ`）。ファイルの中身はクライアントが `attach` で渡した共有メモリ（64 KiB）を通す。クライアント側のライブラリは `fsclient.sp`（`connect()` / `read_file` / `write_file` / `listdir` / …）。カーネルは以前ディスクを自分で取り付けていたが、それは取り除いた。
+**ファイルシステムサーバ `fsd`**（`os/user/server/fsd.sp`）: ATA の PIO ドライバ（`uata.sp`、Sprint）と SprintFS をカーネルの外で動かす。起動時に 2 本の IDE チャネルを調べ、SprintFS として開ける最初のディスクを取り付け、`"fs"` として登録する。要求は 1 メッセージ 1 操作（タブ区切り、`stat/exists/list/read/write/truncate/mkdir/unlink/rmdir/rename/sync/statfs`、応答は `ok…` か `err<TAB>種別<TAB>メッセージ`）。ファイルの中身はクライアントが `attach` で渡した共有メモリ（64 KiB）を通す。クライアント側のライブラリは `fsclient.sp`（`connect()` / `read_file` / `write_file` / `listdir` / …）。カーネルは以前ディスクを自分で取り付けていたが、それは取り除いた。
 
-**GUI サーバ `guid`**（`os/user/guid.sp`、旧 `desktop`）: フレームバッファと入力を持ち、`wm` のウィンドウシステムと内蔵アプリを動かし、`"gui"` として登録して他のプロセスのウィンドウを受け付ける。クライアントは `guiclient.sp` で、自分の canvas に描いて共有バッファへ書き（`canvas_to_shm`）、`present` を送る。`guid` はそのバッファを自分の canvas へ写して枠（タイトルバー・移動・最前面・閉じる）を付け、ウィンドウ内のポインタ・キー・テキストのイベントをメッセージでクライアントへ返す（`ptr` / `key` / `text` / `close`）。デモのクライアントは `gdemo.sp`（デスクトップの「Demo」アイコンで起動）。ターミナルの `dls` / `dcat` / `dput` は `fsclient` で `fsd` に問い合わせる。
+**GUI サーバ `guid`**（`os/user/server/guid.sp`、旧 `desktop`）: フレームバッファと入力を持ち、`wm` のウィンドウシステムと内蔵アプリを動かし、`"gui"` として登録して他のプロセスのウィンドウを受け付ける。クライアントは `guiclient.sp` で、自分の canvas に描いて共有バッファへ書き（`canvas_to_shm`）、`present` を送る。`guid` はそのバッファを自分の canvas へ写して枠（タイトルバー・移動・最前面・閉じる）を付け、ウィンドウ内のポインタ・キー・テキストのイベントをメッセージでクライアントへ返す（`ptr` / `key` / `text` / `close`）。デモのクライアントは `gdemo.sp`（デスクトップの「Demo」アイコンで起動）。ターミナルの `dls` / `dcat` / `dput` は `fsclient` で `fsd` に問い合わせる。
 
 検証: `make os-disk-test`（2 台目の ATA ディスクに SprintFS を作り、`fsd` をカーネルなしで動かして読み書き・300 KB 超のファイル・エラー種別を確かめ、書いた結果をホストが `fsck` で検査する）、`make os-img-test`（デスクトップ上で Demo を起動してクライアントのウィンドウが出る・ポインタとキーが届く・クライアントの画素が画面にある・ターミナルが `fsd` 経由でディスクのファイルを読む）。
 
-**GPU サーバ `gpud`**（`os/user/gpud.sp`、C-OS の `virtio_gpu.c` の 2D 経路が土台）: VirtIO-GPU（QEMU の `virtio-vga` / `virtio-gpu-pci`）を Ring 3 から動かす。PCI 設定空間はポート 0xCF8/0xCFC（`PORTS` で許可）、レジスタは BAR の MMIO、キューとピクセルメモリは物理的に連続な DMA メモリで、カーネルが `gpud` だけに次の 2 つの機構を許す:
+**GPU サーバ `gpud`**（`os/user/server/gpud.sp`、C-OS の `virtio_gpu.c` の 2D 経路が土台）: VirtIO-GPU（QEMU の `virtio-vga` / `virtio-gpu-pci`）を Ring 3 から動かす。PCI 設定空間はポート 0xCF8/0xCFC（`PORTS` で許可）、レジスタは BAR の MMIO、キューとピクセルメモリは物理的に連続な DMA メモリで、カーネルが `gpud` だけに次の 2 つの機構を許す:
 
 - syscall 1020 `mmio_map(phys, bytes)`: デバイスのレジスタをキャッシュ無効（PCD|PWT）で自分のアドレス空間へ写す。
 - syscall 1021 `dma_alloc(bytes)`: 物理連続のページを確保して共有セグメントとして写し、物理アドレスを返す（`kmem.alloc_contig`）。
@@ -117,9 +117,9 @@ UEFI ローダー（`BOOTX64.EFI`）は **Sprint 製の署名ツール**（`os/b
 
 - syscall 1030 `irq_register(irq, pci)`（プログラム名ごとの `IRQS` 表で許可。ISA の irq は MADT のオーバーライドで GSI に直す）、1031 `irq_ack(gsi)`。
 - `msg_recv` に**タイムアウト**（r8、マイクロ秒）を追加。`ipc.recv_from(block, timeout_ms)`。
-- `inputd`（`os/user/inputd.sp`、旧カーネル内 `ps2.sp`）は 8042 の割り込み（IRQ1/IRQ12）を有効にし、`"input"` として登録、`sub` で購読した GUI サーバへイベントを `in<TAB>…` で送る。`guid` は `ipc.recv_from()` で眠り、入力・クライアントの要求・20 ms のフレームタイマ（カーネルのタイマ割り込み）のどれかで起きる。カーネルから PS/2 のコードと `input` syscall は無くなった。
+- `inputd`（`os/user/server/inputd.sp`、旧カーネル内 `ps2.sp`）は 8042 の割り込み（IRQ1/IRQ12）を有効にし、`"input"` として登録、`sub` で購読した GUI サーバへイベントを `in<TAB>…` で送る。`guid` は `ipc.recv_from()` で眠り、入力・クライアントの要求・20 ms のフレームタイマ（カーネルのタイマ割り込み）のどれかで起きる。カーネルから PS/2 のコードと `input` syscall は無くなった。
 
-**ネットワークカードのドライバ `netd`**（`os/user/netd.sp`、割り込み駆動）: Intel E1000 / E1000E（82540EM・82574L など）を Ring 3 から動かす。PCI を走査して BAR0 を `mmio_map`、受信 32・送信 8 のディスクリプタリングを DMA メモリに置き、`IMS` で受信・リンク変化・送信完了の割り込みを有効にする。割り込みは `irq<TAB>n` のメッセージで届き、そこで `ICR`（読むとクリア）を読み、リングからフレームを取り出し、`irq_ack` して眠る。ポーリングはしない。PCI の割り込みピンがどの I/O APIC 入力につながるかはチップセットしだいなので（i440fx は BIOS の interrupt line = 10/11、Q35 は 16〜19）、それらすべてを待ち受け、カードにテスト割り込み（`ICS`）を出させて、実際に届いた入力を採用する。自己テストとして、最初の割り込みのあとゲートウェイ 10.0.2.2 への ARP 要求を送り、受信割り込みで返事を受ける。スタック用のフレームの受け渡し口を持つ（購読者は 1 つ、フレームは 1 つずつ）: スタックが共有セグメント（4096 バイト。前半 2048 が受信フレーム、後半 2048 が送信フレーム）を作って `sub<TAB>セグメントID` を送ると、netd は写像して `ok<TAB>MAC` を返す。受信したフレームは netd がセグメントへ置き `rx<TAB>長さ` で知らせ、スタックが読み終えて `ack` を返すまで次を渡さない（その間は 64 フレームまで netd が溜め、超えた分は捨てる。2 秒 ack が無ければ先へ進む）。送信は、スタックが後半へ書いて `tx<TAB>長さ` を送り、netd がリングへ写して `ok` を返す。`unsub` で解除。スタック側の口は `os/user/netlink.sp`（`Link`）。検証: `make os-net-test`（`e1000` と `e1000e` の両方）。
+**ネットワークカードのドライバ `netd`**（`os/user/server/netd.sp`、割り込み駆動）: Intel E1000 / E1000E（82540EM・82574L など）を Ring 3 から動かす。PCI を走査して BAR0 を `mmio_map`、受信 32・送信 8 のディスクリプタリングを DMA メモリに置き、`IMS` で受信・リンク変化・送信完了の割り込みを有効にする。割り込みは `irq<TAB>n` のメッセージで届き、そこで `ICR`（読むとクリア）を読み、リングからフレームを取り出し、`irq_ack` して眠る。ポーリングはしない。PCI の割り込みピンがどの I/O APIC 入力につながるかはチップセットしだいなので（i440fx は BIOS の interrupt line = 10/11、Q35 は 16〜19）、それらすべてを待ち受け、カードにテスト割り込み（`ICS`）を出させて、実際に届いた入力を採用する。自己テストとして、最初の割り込みのあとゲートウェイ 10.0.2.2 への ARP 要求を送り、受信割り込みで返事を受ける。スタック用のフレームの受け渡し口を持つ（購読者は 1 つ、フレームは 1 つずつ）: スタックが共有セグメント（4096 バイト。前半 2048 が受信フレーム、後半 2048 が送信フレーム）を作って `sub<TAB>セグメントID` を送ると、netd は写像して `ok<TAB>MAC` を返す。受信したフレームは netd がセグメントへ置き `rx<TAB>長さ` で知らせ、スタックが読み終えて `ack` を返すまで次を渡さない（その間は 64 フレームまで netd が溜め、超えた分は捨てる。2 秒 ack が無ければ先へ進む）。送信は、スタックが後半へ書いて `tx<TAB>長さ` を送り、netd がリングへ写して `ok` を返す。`unsub` で解除。スタック側の口は `os/user/lib/netlink.sp`（`Link`）。検証: `make os-net-test`（`e1000` と `e1000e` の両方）。
 
 **ネットワークスタック `netstack`**（`stdlib/netstack.sp`、全部 Sprint）: Ethernet、ARP（キャッシュ、ゲートウェイ経由の判定）、IPv4（チェックサム検査、DF 付きで送信。断片化は未対応で、断片は捨てる）、ICMP（echo 応答と `ping`）、UDP（ソケット、ポート割り当て）、DHCP クライアント（DISCOVER→OFFER→REQUEST→ACK。アドレス・マスク・ゲートウェイ・DNS・リース時間）、DNS クライアント（A レコード、名前圧縮、TTL つきキャッシュ）、TCP（能動・受動オープン、MSS オプション、再送タイマ（2 倍に伸ばし、最大 8 回）、go-back-N の再送、順序どおりの受信（順序外は捨てて ACK で位置を知らせる）、ウィンドウ広告、FIN・RST、TIME_WAIT は 1 秒）。固定ウィンドウで輻輳制御はしない。スタックは自走しない: 待つ呼び出し（`tcp_connect`、`tcp_recv`、`dhcp`、`resolve` …）がリンクを `poll` し、`poll(ms)` でも回せる。リンクは `send(frame)` と `recv(ms)`（フレームはバイトの array）を持つ任意のオブジェクトで、OS 上では `netlink.Link`。ホスト上の試験は `tests/cases/lang/netstack.sp`（2 つのスタックを仮想ケーブルで結び、片方で DHCP・DNS・UDP・TCP エコーのサーバーを動かす。フレームを 9 個に 1 個捨てても 20000 バイトが通る）。QEMU 上の試験は `os-net-test`: DHCP（10.0.2.15）、ゲートウェイへの ping、ホスト側の DNS サーバーへの問い合わせ、UDP エコー、ホストの TCP サーバーへ 40000 バイトを送って戻りを照合、QEMU の `hostfwd` でホストから入ってくる TCP 接続を受ける（ゲートウェイ 10.0.2.2 はホストのループバックに当たる）。
 
@@ -162,7 +162,7 @@ x86-64 の JIT（領域 JIT・TraceJIT・純関数 JIT）は、カーネル自�
 
 ## ファイルマネージャー（Explorer）
 
-Windows のエクスプローラーに似た GUI。ロジックと描画は `stdlib/explorer.sp`（`Explorer` クラス: OS に依存せず、gfx のキャンバスとバックエンド（ファイルシステム）を受け取り、guid のイベントを `event()` で受ける）、GUI クライアントは `os/user/filemgr.sp`（guiclient の窓 + fsclient）で、デスクトップの「Explorer」アイコンから起動する。
+Windows のエクスプローラーに似た GUI。ロジックと描画は `stdlib/explorer.sp`（`Explorer` クラス: OS に依存せず、gfx のキャンバスとバックエンド（ファイルシステム）を受け取り、guid のイベントを `event()` で受ける）、GUI クライアントは `os/user/app/filemgr.sp`（guiclient の窓 + fsclient）で、デスクトップの「Explorer」アイコンから起動する。
 
 - **画面**: ツールバー（戻る・進む・上へ・新しいフォルダー・切り取り・コピー・貼り付け・削除・名前の変更・更新）、編集できるアドレスバー（クリックか Ctrl+L）、左のフォルダーツリー（展開・折りたたみ）、詳細リスト（名前・更新日時・種類・サイズ。見出しのクリックで並べ替え）、ステータスバー（項目数、選択数とサイズ、空き容量）。
 - **操作**: クリック・ラバーバンド選択、矢印・Shift+矢印・Home/End・PageUp/Down・Ctrl+A、文字を打つと頭文字へジャンプ、Enter・ダブルクリックで開く、F2 でその場で名前の変更、Ctrl+Shift+N で新しいフォルダー、Delete は確認の窓、Ctrl+C/X/V（フォルダーは再帰。同名は「- Copy」「(2)」を付ける）、フォルダーへのドラッグ＆ドロップ（移動）、右クリックのメニュー、Backspace / Alt+←→↑。
@@ -173,14 +173,14 @@ Windows のエクスプローラーに似た GUI。ロジックと描画は `std
 
 ## Linux 互換層
 
-x86-64 の Linux プログラム（musl / glibc、静的 PIE と動的リンク、スレッド、fork / exec）が SprintOS 上で動く。カーネルに Linux の知識は入れず、**人格サーバー `linuxd`**（`os/user/linuxd.sp`、全部 Sprint）が Linux の意味づけを持つ。C-OS の `cos_linux.c`（カーネル内の C）を参考に、サーバーとして作り直した。
+x86-64 の Linux プログラム（musl / glibc、静的 PIE と動的リンク、スレッド、fork / exec）が SprintOS 上で動く。カーネルに Linux の知識は入れず、**人格サーバー `linuxd`**（`os/user/server/linuxd.sp`、全部 Sprint）が Linux の意味づけを持つ。C-OS の `cos_linux.c`（カーネル内の C）を参考に、サーバーとして作り直した。
 
 **カーネルの仕組み（`lx_` システムコール 1040〜1054、`linuxd` だけが使える。`os/sprint/sched.sp` の `lx_syscall`、`os/sprint/kproc.sp`）**
 - Linux プログラムは `handler`（= `linuxd` の pid）を持つ普通のプロセス。それが `syscall` 命令を実行すると、カーネルは処理せず `"番号<TAB>引数 6 個"` のメッセージを `linuxd` へ送り、プログラムは `lxwait` で止まる。`lx_reply` で結果を返すと再開する。**返信しなければ止まったまま**なので、`futex` や `wait4`・パイプの読み・`nanosleep` のようなブロックする呼び出しは、サーバーが返信を後回しにするだけで実現できる（サーバーは止まらない）。
 - `lx_create`（空のアドレス空間）、`lx_map` / `lx_unmap` / `lx_protect`（遅延割り当ての領域）、`lx_write` / `lx_read`（他のプロセスのメモリとの間のコピー）、`lx_start`（rip / rsp を決めて走らせる）、`lx_fork`（メモリとレジスタの複製）、`lx_reset`（execve 用にメモリを捨てる）、`lx_clone`（メモリを共有するスレッド。共有するメモリは最後のスレッドが抜けるまで残る）、`lx_resume`、`lx_setfs`（スレッドポインタ）、`lx_setsp`、`lx_kill`。プログラムが落ちたり終わったりすると `"X<TAB>状態"` が `linuxd` に届く。プログラムは `linuxd` と同じ CPU に置かれる（プロセスの CPU 間移動がないため。他のプロセスのメモリを直接コピーするのに都合がよい）。
 - `ipc` の隣に Sprint のモジュール `lx`（`os/user/udev.c`）。
 
-**`linuxd` がやること**: ELF ローダー（PIE と `PT_INTERP`。固定アドレスの実行ファイルは 512 GiB 未満にカーネルの恒等写像があるため `-static-pie` / `-pie` が要る）、初期スタック（argv・envp・auxv）、ファイルディスクリプタ表（ファイル・ディレクトリ・コンソール・パイプ・`/dev/null` `zero` `urandom`。参照カウントで `dup` と fork を扱う）、パスと cwd、ファイルシステムは `fsd` 経由（`open` `read` `write` `pread` `lseek` `stat` `fstat` `newfstatat` `getdents64` `mkdir` `unlink` `rmdir` `rename` `ftruncate` `access` `readlink` `getcwd` `chdir`）、メモリ（`brk` `mmap` 匿名・ファイル `munmap` `mprotect` `mremap`）、プロセス（`fork` `vfork` `clone`（スレッドと posix_spawn 型）`execve`（`#!` つき）`wait4` `exit` `exit_group` `kill` `tgkill` `getppid`）、`pipe` `pipe2` `dup` `dup2` `fcntl`、`futex`（WAIT / WAKE / REQUEUE / CMP_REQUEUE / WAKE_OP / BITSET、タイムアウト）、`set_tid_address`（スレッド終了時に値を 0 にして起こす）、時刻・乱数・`uname`・`prlimit64` など。クライアントは `"run<TAB>パス<TAB>引数<US>…<TAB>環境<US>…"` を `"linux"` へ送る（`os/user/lxtest.sp` が例）。
+**`linuxd` がやること**: ELF ローダー（PIE と `PT_INTERP`。固定アドレスの実行ファイルは 512 GiB 未満にカーネルの恒等写像があるため `-static-pie` / `-pie` が要る）、初期スタック（argv・envp・auxv）、ファイルディスクリプタ表（ファイル・ディレクトリ・コンソール・パイプ・`/dev/null` `zero` `urandom`。参照カウントで `dup` と fork を扱う）、パスと cwd、ファイルシステムは `fsd` 経由（`open` `read` `write` `pread` `lseek` `stat` `fstat` `newfstatat` `getdents64` `mkdir` `unlink` `rmdir` `rename` `ftruncate` `access` `readlink` `getcwd` `chdir`）、メモリ（`brk` `mmap` 匿名・ファイル `munmap` `mprotect` `mremap`）、プロセス（`fork` `vfork` `clone`（スレッドと posix_spawn 型）`execve`（`#!` つき）`wait4` `exit` `exit_group` `kill` `tgkill` `getppid`）、`pipe` `pipe2` `dup` `dup2` `fcntl`、`futex`（WAIT / WAKE / REQUEUE / CMP_REQUEUE / WAKE_OP / BITSET、タイムアウト）、`set_tid_address`（スレッド終了時に値を 0 にして起こす）、時刻・乱数・`uname`・`prlimit64` など。クライアントは `"run<TAB>パス<TAB>引数<US>…<TAB>環境<US>…"` を `"linux"` へ送る（`os/user/test/lxtest.sp` が例）。
 
 **試験**: `make os-linux-test`（`os/tests/linux_test.py`）。musl-gcc で作った静的 PIE（hello、ファイル操作、fork / exec / パイプ / wait / sleep、pthread）と動的 PIE（musl の ld.so）、gcc で作った glibc の動的 PIE（`ld-linux-x86-64.so.2` + `libc.so.6` をディスクへ入れる）とその pthread 版が動き、ホストがディスクの結果を読み戻して fsck する。
 
@@ -208,7 +208,7 @@ C-OS は実装しながら学んだ失敗が積み重なって大きくなった
 
 ## USB（USB 1.0〜3.2 Gen2、すべて Sprint 製）
 
-**サーバ `usbd`**（`os/user/usbd.sp`、デバイス層は `os/user/usb_*.sp` と速度部分の C）。USB のコントローラを 4 種類持つが、**上の層はコントローラの違いを知らない**。
+**サーバ `usbd`**（`os/user/server/usbd.sp`、デバイス層は `os/user/driver/usb_*.sp` と速度部分の C）。USB のコントローラを 4 種類持つが、**上の層はコントローラの違いを知らない**。
 
 | 層 | 中身 |
 |---|---|

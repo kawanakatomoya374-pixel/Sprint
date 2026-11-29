@@ -16,7 +16,11 @@ OSUSRC   := $(CORE_SRC) os/user/umain.c os/user/udev.c
 OSKOBJ   := $(patsubst %.c,$(OSB)/k/%.o,$(OSKSRC)) $(OSB)/k/bundled.o $(OSB)/boot.o $(OSB)/cpu_s.o $(OSB)/isr_stubs.o $(OSB)/ap_tramp.o $(OSB)/initrd.o
 OSUOBJ   := $(patsubst %.c,$(OSB)/u/%.o,$(OSUSRC)) $(OSB)/u/bundled.o
 OSKSP    := $(sort $(wildcard os/sprint/*.sp))
-OSUSP    := $(sort $(wildcard os/user/*.sp))
+# os/user is sorted into folders (driver, server, lib, app, system, test); modules are still found by file name alone, so a name may be used once
+OSUSP    := $(sort $(wildcard os/user/*/*.sp))
+ifneq ($(words $(sort $(notdir $(OSUSP)))),$(words $(OSUSP)))
+$(error two files in os/user have the same name: $(filter-out $(sort $(notdir $(OSUSP))),$(notdir $(OSUSP))))
+endif
 
 # ---- Sprint sources embedded in each binary ----
 $(OSB)/k/bundled.c: tools/embedsrc.c $(STDSRC) $(GEN)/gui.sp $(OSKSP) Makefile os/os.mk

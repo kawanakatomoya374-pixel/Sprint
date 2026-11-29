@@ -1,4 +1,4 @@
-# netlink: the network stack's side of the frame interface to netd (see os/user/netd.sp). A Link gives netstack.Stack its send() and recv():
+# netlink: the network stack's side of the frame interface to netd (see os/user/server/netd.sp). A Link gives netstack.Stack its send() and recv():
 # frames travel through a shared segment, one at a time, announced with messages.
 import ipc
 import uio
