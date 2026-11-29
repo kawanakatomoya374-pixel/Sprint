@@ -145,7 +145,11 @@ def second(c, log, shot):
     at, w, h = shot("after")
     # the taskbar is the panel colour: white in the light theme
     check(at(w // 2, h - 4) == (255, 255, 255), "the second boot loads the settings: the taskbar is light (%s)" % (at(w // 2, h - 4),))
+# the settings file written on the host: light theme, UTC+9 and a 12-hour clock
+open(os.path.join(tmp, "cfg.json"), "w").write('{"theme":"light","wallpaper":2,"scale":0,"tz":9,"h24":false}\n')
+tool("rm", "/etc/sprintos.json"); tool("put", os.path.join(tmp, "cfg.json"), "/etc/sprintos.json")
 L2 = boot("2", second)
-check('settingsloaded:{"theme":"light"' in L2.replace(" ", ""), "the log of the second boot says the settings were loaded")
+check(re.search(r"clock face: \d{1,2}:\d\d (AM|PM) \(UTC\+9, 12-hour\)", L2) is not None, "the clock follows the settings (UTC offset and 12-hour face): %s" % (re.search(r"clock face: [^\n]*", L2) or [""])[0])
+check('"tz":9' in L2.replace(" ", "") and '"h24":false' in L2.replace(" ", "") and '"wallpaper":2' in L2.replace(" ", ""), "the second boot loaded theme, wallpaper, UTC offset and clock face from the file")
 check("clean" in tool("fsck").stdout, "fsck on the host: the volume is clean")
 sys.exit(1 if fails else 0)

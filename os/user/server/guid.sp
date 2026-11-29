@@ -15,6 +15,8 @@ import vfs
 import wm
 import psys
 import urtc as rtc
+import clockfmt
+import sys as lang
 import uinput
 
 func log(s):
@@ -69,7 +71,7 @@ func hw_uname(sys, args):
     sys.print("SprintOS 0.2 x86_64 (Sprint " .. sys_version() .. ")")
 
 func sys_version():
-    return "2.8"
+    return lang.version
 
 func hw_free(sys, args):
     let m = gdev.mem_info()
@@ -144,7 +146,7 @@ shell.install("dput", hw_dput)
 # The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
 const SETTINGS_PATH = "/etc/sprintos.json"
 const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
-let settings = {theme: "dark", wallpaper: 0, scale: 0}          # scale 0 = automatic
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -156,6 +158,10 @@ func load_settings():
                 settings.wallpaper = v.wallpaper
             if "scale" in v and type(v.scale) == "int" and v.scale >= 0 and v.scale <= 4:
                 settings.scale = v.scale
+            if "tz" in v and type(v.tz) == "int" and v.tz >= -12 and v.tz <= 14:
+                settings.tz = v.tz
+            if "h24" in v and type(v.h24) == "bool":
+                settings.h24 = v.h24
             log("settings loaded: " .. json.stringify(settings))
     catch e:
         log("settings: defaults (" .. e.message .. ")")
@@ -458,6 +464,9 @@ func save_settings():
     catch e:
         log("settings not saved: " .. e.message)
 
+func show_clock():
+    desk.set_clock(clockfmt.clock(rtc.now(), settings.tz, settings.h24))
+
 func open_settings(ic = nil):
     let p = place()
     func on_theme(w):
@@ -468,20 +477,33 @@ func open_settings(ic = nil):
         settings.wallpaper = w.selected
         apply_settings()
         save_settings()
-    let names = []
-    for w in WALLPAPERS:
-        names.append(w[0])
     func on_scale(w):
         settings.scale = w.selected                  # 0 auto, 1..3 = 1x..3x
         save_settings()
         log("UI scale " .. to_string(settings.scale) .. " takes effect at the next start")
-    let scale = gui.radio(["Automatic", "1x", "2x", "3x"], settings.scale if settings.scale <= 3 else 0, on_scale)
-    let theme = gui.radio(["Dark", "Light"], 0 if settings.theme == "dark" else 1, on_theme)
-    let wall = gui.dropdown(names, settings.wallpaper, on_wall)
+    func on_h24(w):
+        settings.h24 = w.checked
+        show_clock()
+        save_settings()
+    func on_tz(w):
+        settings.tz = w.value
+        show_clock()
+        save_settings()
+    let names = []
+    for w in WALLPAPERS:
+        names.append(w[0])
     let mem = gdev.mem_info()
-    let info = gui.label("Screen " .. to_string(W) .. "x" .. to_string(H) .. "    Memory " .. to_string(mem[0] // 1048576) .. " MiB    Display: " .. ("VirtIO-GPU" if gpu != nil else "framebuffer"), 1, 0)
-    let box = gui.column([gui.label("Theme"), theme, gui.label("Desktop background"), wall, gui.label("Size of everything (next start)"), scale, gui.separator(), info], 4, 8)
-    desk.open_window("Settings", p[0], p[1], 360, 300, box)
+    let look = gui.column([gui.label("Theme"), gui.radio(["Dark", "Light"], 0 if settings.theme == "dark" else 1, on_theme),
+                           gui.label("Desktop background"), gui.dropdown(names, settings.wallpaper, on_wall)], 4, 8)
+    let display = gui.column([gui.label("Size of everything (next start)"), gui.radio(["Automatic", "1x", "2x", "3x"], settings.scale if settings.scale <= 3 else 0, on_scale),
+                              gui.separator(),
+                              gui.label("Screen " .. to_string(W) .. "x" .. to_string(H) .. ", drawn at " .. to_string(W // S) .. "x" .. to_string(H // S) .. " (x" .. to_string(S) .. ")", 1, 0),
+                              gui.label("Display: " .. ("VirtIO-GPU" if gpu != nil else "framebuffer"), 1, 0)], 4, 8)
+    let time = gui.column([gui.checkbox("24-hour clock", settings.h24, on_h24), gui.label("Hours from UTC (the clock chip keeps UTC)"),
+                           gui.spinner(settings.tz, -12, 14, 1, on_tz), gui.separator(), gui.label("Now: " .. rtc.date_text() .. " UTC", 1, 0)], 4, 8)
+    let about = gui.column([gui.label("Sprint OS", 2), gui.label("Sprint " .. lang.version, 1, 0), gui.label("Memory " .. to_string(mem[0] // 1048576) .. " MiB, free " .. to_string(mem[1] // 1048576) .. " MiB", 1, 0),
+                            gui.label("Up " .. to_string(psys.ms() // 1000) .. " s", 1, 0), gui.label("The kernel, the drivers and this desktop are written in Sprint.", 1, 0)], 4, 8)
+    desk.open_window("Settings", p[0], p[1], 400, 260, gui.tabs(["Appearance", "Display", "Time", "System"], [look, display, time, about]))
     log("open Settings")
 
 func power_off(app):
@@ -573,9 +595,10 @@ for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_
 apply_settings()
 
 ipc.register("gui")
-desk.set_clock(rtc.clock_text())
+show_clock()
+log("clock face: " .. clockfmt.clock(rtc.now(), settings.tz, settings.h24) .. " (UTC" .. ("+" if settings.tz >= 0 else "") .. to_string(settings.tz) .. (", 24-hour" if settings.h24 else ", 12-hour") .. ")")
 func update_clock(a):
-    desk.set_clock(rtc.clock_text())
+    show_clock()
 desk.every(5000, update_clock)
 
 # ---- the pointer ---------------------------------------------------------------------------------
