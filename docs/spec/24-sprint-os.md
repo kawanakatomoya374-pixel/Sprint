@@ -346,3 +346,34 @@ GPU（VirGL・Mesa、2D の完全化、WebP）は、この表と並行して進�
 8. **CPU への配置**: スレッドは CPU ごとの実行キューに置き、仕事の移動（プロセス移動）と親和性を決める。ゲスト（Linux 互換層）が 1 CPU に載る問題は、この配置の仕組みで解く。
 
 検証: 各分割に、分割前後の**遅延と処理量の測定**（マイクロベンチ）を付ける。例: 重い処理中でもポインタの遅れが一定以下、音の欠落が 0、同時に 8 つの仕事が 8 CPU に広がる。測定が悪化する分割は戻す。
+
+## 部品の独立（他の OS にそのまま持ち出せる形）
+
+目的: ドライバと Linux 互換層の中身を、**SprintOS から切り離して単体でコピーできる部品**にする。他の OS（Sprint の実行系が動く環境）に、そのまま入れて使えるようにする。`sprintssl/`（独立したフォルダ、SprintOS はその利用者）と同じ形を、次の 2 つに広げる。
+
+**1. `drivers/`（デバイスドライバ。窓口は `uio` だけ）**
+- 各ドライバは `uio`（HAL: `inb/outb/inw/outw/inl/outl`、`peek8…64/poke8…64`、`mem_get/mem_put`、`mmio_map`、`dma_alloc`、将来は `irq`）と標準ライブラリ（`typed` `str`）**以外を import しない**。SprintOS の `ipc`・`psys`・`fsclient` に触れない。
+- 実行系との窓口 `uio` の約束は `drivers/README.md` に 1 か所で書く（どの関数が何を保証するか）。他の OS は `uio` を自分の機構で実装すれば、ドライバは無改造で動く。
+- 共通部品を 1 か所にまとめる: PCI 走査と設定空間（`pci`）、virtio の転送層（`virtio`: modern と legacy、キュー）。今は `gpud` と `uvblk` が別々に持っている重複をなくす。
+- 対象（今あるもの）: `ahci` `uata` `uvblk`（ブロック）、`gpud` の VirtIO-GPU 部分（サーバの殻と分ける）、`netd` の E1000 部分、`inputd` の PS/2 部分、`urtc`。サーバ（`fsd` `gpud` `netd` `inputd`）は「ドライバ＋ SprintOS のメッセージ受付」の薄い殻にする。
+
+**2. `lxcompat/`（Linux 互換層。窓口は `Host` ポートだけ）**
+- `linuxd.sp`（約 4700 行）のうち、SprintOS に依存するのは次の 3 組だけ: カーネルの `lx.*`（ゲストのメモリ・実行状態の操作、約 20 種類）、`ipc`（メッセージ）、`fsclient`／`netstack`／`psys.ms`（ファイル・ネットワーク・時刻）。残りは純粋な論理で、独立させられる。
+- **`Host` ポート**（`lxcompat/host.sp` に約束を書く）: ゲストのメモリ読み書き／マップ／保護、実行状態の保存・復帰・開始（スレッド、`fork`）、時刻、ファイル操作（`open/read/write/stat/...`）、ソケット、ブロックと起床、乱数。`linuxd.sp` は SprintOS 用のこの実装（アダプタ）になる。
+- 論理の部品（いずれも `Host` だけに依存）: `abi`（システムコール番号・errno・構造体の並び: `stat`、`sigaction`、`epoll_event` など。純粋なデータ）、`elf`（ELF64 の解析と読み込み計画: 入力はバイト列、出力はセグメントの表）、`fdtable`（ディスクリプタ表、参照カウント、`dup`、`fcntl`）、`pipe`、`futex`（待ち行列と `REQUEUE`／`BITSET`）、`signal`（マスク、待機、配送の規則）、`poll`（`poll`／`select`／`epoll`／`eventfd` の準備完了判定）、`timerfd`、`procfs`（`/proc` の文章の生成）、`sysv`（共有メモリ）。
+- **ほかの依存をなくす**: `linuxd.sp` は `sslcore.concat`（バイト列の連結。暗号ではなく文字列の組み立て）を 89 回使っている。暗号ライブラリに依存させないため、標準ライブラリの連結に置き換える。
+
+**独立の条件（機械で検査する）**
+1. 検査: 各部品フォルダの `import` を走査し、許可リスト（`uio` `typed` `str` と同じフォルダの部品）以外が出たらビルドを止める（`make check-deps`）。
+2. 単体試験: `drivers/` はホスト上の模擬 `uio`（レジスタとメモリをシミュレートする Sprint のテスト用モジュール）で、`lxcompat/` は模擬 `Host`（メモリと時刻を持つ）で、**SprintOS も QEMU も無しに**動く試験を持つ。
+3. 動作は変えない: 切り出しの各段階で、`make os-linux-test`（89 ok）、`os-disk-test`、`os-gpu-test`、`os-img-test` が同じ結果で通る。
+4. 切り出しは小さく順に: 先にドライバ（依存が少ない）、次に `lxcompat` の純粋な部品（`abi` → `elf` → `fdtable`／`pipe` → `futex` → `signal` → `poll` → `procfs`）、最後に `Host` アダプタ。1 段ごとにコミットする。
+
+## ビルドの厳しさ（限界まで、ただし「絶対」は約束しない）
+
+「絶対にエラーが出ない」ことは、コンパイラと試験だけでは証明できない。そこで、**起こりうる誤りを、作る時点・解析・実行の 3 段で、できるだけ早く見つけて止める**。
+- **コンパイル**: ホストの `Makefile` と OS のビルド（カーネル・ユーザ）は**同じ警告の集合**（`WARN`）を使い、全部をエラーにする（`-Werror`、`-pedantic-errors`、`-Wconversion`、`-Wcast-align=strict`、`-Wstrict-flex-arrays`、`-Wnull-dereference` など）。OS 側だけ緩くしない。
+- **静的解析**: `make analyze`（GCC の `-fanalyzer`）をエラー扱いで通す。
+- **実行時**: `make test-san`（ASan + UBSan）で全試験を通す。ホスト上で動く部品（SprintSSL、`drivers/`、`lxcompat/` の単体試験）は必ずサニタイザ付きでも流す。
+- **入力の検査**: 外から来るバイト列（ELF、証明書、パケット、ディスク上のデータ、USB のデスクリプタ）は、ファジングで落ちないことを確かめる。
+- 残る限界は隠さない: 未検証の機能（実機だけで確かめられるもの）と、試験が覆っていない範囲は、設計図に「未検証」と書く。
