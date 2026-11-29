@@ -4,8 +4,7 @@
 # each client sets up with "attach" (the kernel tells fsd who sent a message, so a request cannot pretend to be another process).
 import io
 import ipc
-import uata
-import uvblk
+import blk
 import sprintfs
 import str
 
@@ -13,8 +12,8 @@ func log(s):
     print("[fsd] " .. s)
 
 let volume = nil
-let disks = uvblk.probe()
-for d in (disks if len(disks) > 0 else uata.probe()):
+let disks = blk.probe()
+for d in disks:
     if volume == nil:
         try:
             volume = sprintfs.mount(d)
