@@ -315,3 +315,19 @@ GPU（VirGL・Mesa、2D の完全化、WebP）は、この表と並行して進�
 ## 優先順位（確定）
 
 1. 拡張の仕組みと `"blk"` の統一 → 2. AHCI、FAT32／ext2 → 3. xHCI＋HID＋大容量記憶 → 4. IPv6、HTTP/1.1、HTTP/2 → 5. HDA／USB Audio → 6. ext4、NVMe → 7. EHCI／UHCI／OHCI、Wi-Fi の管理層 → 8. ACPI の電源（S5）と SSH クライアント → 9. ACPI の AML、簡易ブラウザ（最後）。GPU（2D の完全化、WebP、VirGL）は並行。
+
+## セキュリティの方針: SprintOS の暗号と TLS は SprintSSL だけに任せる
+
+**SprintOS の中で動く暗号・TLS・証明書・署名の処理は、SprintSSL だけを使う。BearSSL と OpenSSL は SprintOS に入れない**（実行時にも、同梱の部品としても）。SprintSSL を実用品にする責任は SprintOS 自身が持ち、次の約束で進める。
+
+1. **利用者は SprintSSL に一本化する**: HTTPS（`cosapps`、ブラウザ、`ssh.sp`、`wifid` の WPA3-SAE、拡張の署名検証、Secure Boot の署名）は、すべて `sprintssl/` の同じ部品を呼ぶ。暗号の複製（アプリごとの自前実装）は作らない。
+2. **ホストの OpenSSL・BearSSL・Python `cryptography` は「答え合わせの基準」としてだけ使う**: 試験（`sprintssl/tests/`、`os-secureboot-test` の `sbverify`、`sprintssl/tests/accel_test.sh`）がホストで基準の値を作り、SprintSSL の結果と照合する。OS のイメージには入らない。
+3. **「実用的」と言える条件を先に決める**（満たすまでは「実用」と書かない。今の限界は上の「SprintSSL（TLS）」の「限界」に正直に残す）:
+   - **正しさ**: RFC／NIST／Wycheproof のテストベクトルを全件通す。壊れた証明書・不正なレコード・異常なハンドシェイクを大量に投入しても落ちず、必ず拒否する（ファジング）。
+   - **互換性**: OpenSSL・BearSSL・Mbed TLS・wolfSSL・rustls との双方向接続を自動試験にする。TLS 1.3 の HelloRetryRequest、再開（NewSessionTicket）、クライアント証明書、ALPN の厳密な検証、IPv6 SAN。TLS 1.2 は、実在のサーバに必要な範囲だけを後で決める。
+   - **側路の安全性**: 秘密のスカラーを使う処理（ECDH、ECDSA 署名、RSA 秘密演算）を定数時間にする。分岐とメモリ参照が秘密に依存しないことを、命令列の検査と時間測定の試験で示す。
+   - **乱数**: 起動時のエントロピー源（RDRAND／RDSEED、タイマーのゆらぎ、デバイスの雑音）を混ぜた CSPRNG を OS が持ち、種を呼び出し側に任せない。
+   - **信頼の根**: ルート証明書の一式と失効の扱い（期限切れ・撤回）を、署名つきの更新手段とともに OS に同梱する。
+   - **規模と速度**: TLS のバッファ縮小、X.509 の逐次解析、SHA-512／Poly1305／AES-GCM の高速化は、`sprintssl/README.md` の表に数値を出して進める。
+   - **安定版**: バージョン固定、API 安定化、第三者によるセキュリティ監査、脆弱性の報告窓口、リリース手順。
+4. **例外を作らない**: 外部の暗号ライブラリが必要に見えたら、SprintSSL に足りない機能として設計図に追加する。外部ライブラリで穴埋めしない。
