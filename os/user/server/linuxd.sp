@@ -54,6 +54,7 @@ const ENETUNREACH = 101
 
 let fs = nil
 let guests = {}           # pid of the first thread -> Guest (a process)
+let ptys = {}             # pseudo terminal number -> pty (see "pseudo terminals")
 let tmap = {}             # thread id -> the Guest it belongs to
 let clear_tids = {}       # thread id -> address to clear (and wake) when the thread ends
 let cur_tid = 0           # the thread whose system call is being served
@@ -209,6 +210,9 @@ func fclose(f):
         return nil
     if f.kind == "sock":
         sock_close(f)
+        return nil
+    if f.kind == "ptm" or f.kind == "pts":
+        pty_closed(f)
         return nil
     if f.kind == "pipe":
         let p = f.pipe
@@ -688,6 +692,10 @@ func do_write(g, f, b):
         return len(b)
     if f.kind == "sock":
         return sock_send(g, f, b, 0, nil)
+    if f.kind == "ptm":
+        return ptm_write(g, f, b)
+    if f.kind == "pts":
+        return pts_write(g, f, b)
     if f.kind == "eventfd":
         return eventfd_write(g, f, b)
     if f.kind == "pipe" and f.end == "w":
@@ -771,6 +779,8 @@ func sys_read(g, a):
         return eventfd_read(g, f, a[1])
     if f.kind == "timerfd":
         return timerfd_read(g, f, a[1])
+    if f.kind == "ptm" or f.kind == "pts":
+        return pty_read(g, f, a)
     if f.kind == "pipe":
         if f.end != "r":
             return -EBADF
@@ -858,6 +868,11 @@ func do_open(g, path, flags, mode):
         return g.alloc_fd({kind: "random"})
     if p == "/dev/tty" or p == "/dev/console":
         return g.alloc_fd({kind: "console", fd: 1})
+    if p == "/dev/ptmx":
+        return pty_open_master(g, flags)
+    if p.starts_with("/dev/pts/"):
+        let pn = to_int(p.slice(9))
+        return pty_open_slave(g, pn, flags) if pn != nil else -ENOENT
     if p.starts_with("/proc") or p == "/dev" or p.starts_with("/dev/fd") or p == "/dev/stdin" or p == "/dev/stdout" or p == "/dev/stderr":
         let vfd = open_virtual(g, p)
         if vfd != nil:
@@ -952,6 +967,13 @@ func fill_stat(kind, size, mtime, ino):
 
 func stat_path(g, p, buf, follow = true):
     let ap = abspath(g, p) if follow else abspath_nf(g, p)
+    if ap == "/dev/ptmx" or (ap.starts_with("/dev/pts/") and ptys[to_int(ap.slice(9)) ?? -1] != nil):
+        let bn = fill_stat("file", 0, 0, 99 if ap == "/dev/ptmx" else 100 + to_int(ap.slice(9)))
+        let mn = 0o20666 if ap == "/dev/ptmx" else 0o20620
+        bn[24] = mn & 255
+        bn[25] = (mn >> 8) & 255
+        put64(bn, 40, (5 << 8 | 2) if ap == "/dev/ptmx" else (136 << 8 | to_int(ap.slice(9))))
+        return wr(g, buf, bn)
     if ap == "/dev/null" or ap == "/dev/zero" or ap == "/dev/urandom" or ap == "/dev/tty":
         let b = fill_stat("file", 0, 0, 3)
         b[24] = 0o20666 & 255
@@ -997,6 +1019,13 @@ func sys_fstat(g, a):
         b[24] = 0o20666 & 255
         b[25] = (0o20666 >> 8) & 255
         return wr(g, a[1], b)
+    if f.kind == "ptm" or f.kind == "pts":
+        let bt = fill_stat("file", 0, 0, 99 if f.kind == "ptm" else 100 + f.pty.n)
+        let mt = 0o20666 if f.kind == "ptm" else 0o20620
+        bt[24] = mt & 255
+        bt[25] = (mt >> 8) & 255
+        put64(bt, 40, (5 << 8 | 2) if f.kind == "ptm" else (136 << 8 | f.pty.n))
+        return wr(g, a[1], bt)
     if f.kind == "mem":
         return wr(g, a[1], fill_stat("file", len(f.data), 0, path_ino(f.path)))
     if f.kind == "dir" and f.virtual == true:
@@ -1195,6 +1224,8 @@ func sys_ioctl(g, a):
     let f = g.fds[a[0]]
     if f == nil:
         return -EBADF
+    if f.kind == "ptm" or f.kind == "pts":
+        return pty_ioctl(g, f, a)
     return -ENOTTY
 
 # memory
@@ -1528,6 +1559,381 @@ func sys_pipe(g, a):
     put32(b, 0, r)
     put32(b, 4, w)
     return wr(g, a[0], sslcore.concat([b]))
+
+# ---- pseudo terminals ----
+# /dev/ptmx makes a pair: the master (a terminal emulator holds it) and the slave /dev/pts/N (the program's stdin / stdout / stderr). What the master writes goes through the line
+# discipline (ICRNL, ISIG: ^C -> SIGINT, ECHO, ICANON line editing with ^H / ^U / ^D) into the slave's input; what the slave writes goes out through ONLCR to the master's input.
+const PTY_MAX = 16
+const TIOCGPTN_ = 0x80045430
+
+const IFL_ICRNL = 0x100
+const IFL_INLCR = 0x40
+const IFL_IGNCR = 0x80
+const OFL_OPOST = 1
+const OFL_ONLCR = 4
+const LFL_ISIG = 1
+const LFL_ICANON = 2
+const LFL_ECHO = 8
+const LFL_ECHOE = 0x10
+const LFL_ECHOK = 0x20
+const LFL_ECHOCTL = 0x200
+const CC_VINTR = 0
+const CC_VQUIT = 1
+const CC_VERASE = 2
+const CC_VKILL = 3
+const CC_VEOF = 4
+const CC_VTIME = 5
+const CC_VMIN = 6
+
+func pty_new():
+    for n in range(PTY_MAX):
+        if ptys[n] == nil:
+            let cc = []
+            for i in range(19):
+                cc.append(0)
+            cc[CC_VINTR] = 3
+            cc[CC_VQUIT] = 28
+            cc[CC_VERASE] = 127
+            cc[CC_VKILL] = 21
+            cc[CC_VEOF] = 4
+            cc[CC_VMIN] = 1
+            cc[8] = 17
+            cc[9] = 19
+            cc[10] = 26
+            cc[12] = 18
+            cc[13] = 15
+            cc[14] = 23
+            cc[15] = 22
+            let tin = new_pipe()
+            tin.data = []
+            let tout = new_pipe()
+            tout.data = []
+            tout.writers = 0
+            let pty = {n: n, iflag: 0x500, oflag: 5, cflag: 0xbf, lflag: 0x8a3b, cc: cc, rows: 24, cols: 80, locked: true, line: [], to_slave: tin, to_master: tout,
+                       slaves: 0, slave_ever: false, master: true, eof_pending: false, pgrp: 0, ctty: {}}
+            ptys[n] = pty
+            return pty
+    return nil
+
+# bytes onto a pipe (the master's input or the slave's) and serve the readers that wait
+func pty_put(pty, which, bytes):
+    if len(bytes) == 0:
+        return nil
+    let p = pty.to_master if which == "m" else pty.to_slave
+    p.data.append(sslcore.concat([bytes]))
+    p.size += len(bytes)
+    if which == "m":
+        pipe_wake(p)
+    else:
+        pts_wake(pty)
+
+# the processes that hold the slave: ^C and window changes go to them all (no job control: there is no foreground group)
+func pty_signal(pty, sig):
+    for pid in keys(guests):
+        let g = guests[pid]
+        if g == nil:
+            continue
+        let holds = false
+        for fd in g.fds:
+            let f = g.fds[fd]
+            if f != nil and f.kind == "pts" and f.pty == pty:
+                holds = true
+        if holds:
+            post_signal(g, 0, sig, nil)
+
+# the master went away: SIGHUP to the programs that made this their controlling terminal (TIOCSCTTY), not to everyone that happens to hold the slave
+func pty_hup(pty):
+    for pid in keys(pty.ctty):
+        let g = guests[pid]
+        if g != nil:
+            post_signal(g, 0, 1, nil)
+
+# what the slave reads: in canonical mode up to and including the first newline (the line discipline only puts whole lines there)
+func pts_take(pty, n):
+    let p = pty.to_slave
+    let all = sslcore.concat(p.data)
+    let m = imin(n, len(all))
+    if (pty.lflag & LFL_ICANON) != 0:
+        for i in range(m):
+            if all[i] == 10:
+                m = i + 1
+                break
+    let out = all.slice(0, m)
+    let rest = all.slice(m)
+    p.data = [rest] if len(rest) > 0 else []
+    p.size = len(rest)
+    return out
+
+func pts_has_data(pty):
+    return pty.to_slave.size > 0 or pty.eof_pending or not pty.master
+
+func pts_wake(pty):
+    let p = pty.to_slave
+    while len(p.rwait) > 0 and pts_has_data(pty):
+        let w = p.rwait[0]
+        p.rwait.remove_at(0)
+        let chunk = sslcore.concat([[]])
+        if p.size > 0:
+            chunk = pts_take(pty, w[2])
+        elif pty.eof_pending:
+            pty.eof_pending = false
+        let r = wr(w[0], w[1], chunk) if len(chunk) > 0 else 0
+        reply(w[3], r if r < 0 else len(chunk))
+
+# echo of an input byte to the master (output processing applies: NL becomes CR NL)
+func pty_echo(pty, bytes):
+    if (pty.lflag & LFL_ECHO) == 0:
+        return nil
+    let out = []
+    for b in bytes:
+        if b == 10:
+            out.append(13)
+            out.append(10)
+        elif b < 32 and b != 9 and (pty.lflag & LFL_ECHOCTL) != 0:
+            out.append(94)
+            out.append(b + 64)
+        else:
+            out.append(b)
+    pty_put(pty, "m", out)
+
+# one byte written to the master: the input side of the line discipline
+func pty_input_byte(pty, b):
+    if b == 13:
+        if (pty.iflag & IFL_IGNCR) != 0:
+            return nil
+        if (pty.iflag & IFL_ICRNL) != 0:
+            b = 10
+    elif b == 10 and (pty.iflag & IFL_INLCR) != 0:
+        b = 13
+    if (pty.lflag & LFL_ISIG) != 0:
+        if b == pty.cc[CC_VINTR]:
+            pty_echo(pty, [b])
+            pty.line = []
+            pty_signal(pty, 2)
+            return nil
+        if b == pty.cc[CC_VQUIT]:
+            pty_echo(pty, [b])
+            pty.line = []
+            pty_signal(pty, 3)
+            return nil
+    if (pty.lflag & LFL_ICANON) == 0:
+        pty_echo(pty, [b])
+        pty_put(pty, "s", [b])
+        return nil
+    if b == pty.cc[CC_VERASE] or b == 8:
+        if len(pty.line) > 0:
+            pty.line.pop()
+            if (pty.lflag & LFL_ECHOE) != 0 and (pty.lflag & LFL_ECHO) != 0:
+                pty_put(pty, "m", [8, 32, 8])
+        return nil
+    if b == pty.cc[CC_VKILL]:
+        if (pty.lflag & LFL_ECHOK) != 0 and (pty.lflag & LFL_ECHO) != 0:
+            for i in range(len(pty.line)):
+                pty_put(pty, "m", [8, 32, 8])
+        pty.line = []
+        return nil
+    if b == pty.cc[CC_VEOF]:
+        if len(pty.line) == 0:
+            pty.eof_pending = true
+            pts_wake(pty)
+        else:
+            let l = pty.line
+            pty.line = []
+            pty_put(pty, "s", l)
+        return nil
+    pty_echo(pty, [b])
+    pty.line.append(b)
+    if b == 10:
+        let l = pty.line
+        pty.line = []
+        pty_put(pty, "s", l)
+    elif len(pty.line) > 4095:
+        pty.line.pop()
+
+func ptm_write(g, f, b):
+    let pty = f.pty
+    if pty.slaves == 0 and pty.slave_ever:
+        return -5
+    for i in range(len(b)):
+        pty_input_byte(pty, b[i])
+    return len(b)
+
+func pts_write(g, f, b):
+    let pty = f.pty
+    if not pty.master:
+        return -5
+    if (pty.oflag & OFL_OPOST) != 0 and (pty.oflag & OFL_ONLCR) != 0:
+        let out = []
+        for i in range(len(b)):
+            if b[i] == 10:
+                out.append(13)
+            out.append(b[i])
+        pty_put(pty, "m", out)
+    else:
+        pty_put(pty, "m", b)
+    return len(b)
+
+# read(): the master reads what the slave wrote (and the echo), the slave reads what the master sent through the line discipline
+func pty_read(g, f, a):
+    let pty = f.pty
+    let n = a[2]
+    if f.kind == "ptm":
+        let p = pty.to_master
+        if p.size == 0:
+            if pty.slaves == 0 and pty.slave_ever:
+                return -5
+            if f.nonblock:
+                return -11
+            p.rwait.append([g, a[1], n, cur_tid])
+            let tid = cur_tid
+            blocked[tid] = () => cancel_pipe_wait(p, tid)
+            return nil
+        let chunk = pipe_take(p, imin(n, p.size))
+        let e = wr(g, a[1], chunk)
+        return e if e < 0 else len(chunk)
+    let p = pty.to_slave
+    if p.size == 0:
+        if pty.eof_pending:
+            pty.eof_pending = false
+            return 0
+        if not pty.master:
+            return 0
+        if (pty.lflag & LFL_ICANON) == 0 and pty.cc[CC_VMIN] == 0:
+            return 0
+        if f.nonblock:
+            return -11
+        p.rwait.append([g, a[1], n, cur_tid])
+        let tid2 = cur_tid
+        blocked[tid2] = () => cancel_pipe_wait(p, tid2)
+        return nil
+    let chunk2 = pts_take(pty, n)
+    let e2 = wr(g, a[1], chunk2)
+    return e2 if e2 < 0 else len(chunk2)
+
+func pty_open_master(g, flags):
+    let pty = pty_new()
+    if pty == nil:
+        return -ENOMEM
+    return g.alloc_fd({kind: "ptm", pty: pty, nonblock: (flags & 0o4000) != 0})
+
+func pty_open_slave(g, n, flags):
+    let pty = ptys[n]
+    if pty == nil or pty.locked or not pty.master:
+        return -ENOENT
+    pty.slaves += 1
+    pty.slave_ever = true
+    pty.to_master.writers = 1
+    return g.alloc_fd({kind: "pts", pty: pty, nonblock: (flags & 0o4000) != 0})
+
+# the last reference to an end is gone
+func pty_closed(f):
+    let pty = f.pty
+    if f.kind == "ptm":
+        pty.master = false
+        pts_wake(pty)                         # the slave's readers see the hang-up
+        pty_hup(pty)
+    else:
+        pty.slaves -= 1
+        if pty.slaves == 0:
+            pty.to_master.writers = 0
+            pipe_wake(pty.to_master)
+    if not pty.master and pty.slaves == 0:
+        ptys[pty.n] = nil
+
+func termios_bytes(pty):
+    let b = []
+    for i in range(36):
+        b.append(0)
+    put32(b, 0, pty.iflag)
+    put32(b, 4, pty.oflag)
+    put32(b, 8, pty.cflag)
+    put32(b, 12, pty.lflag)
+    for i in range(19):
+        b[17 + i] = pty.cc[i]
+    return sslcore.concat([b])
+
+func pty_ioctl(g, f, a):
+    let pty = f.pty
+    let cmd = a[1]
+    let arg = a[2]
+    if cmd == 0x5401:                                   # TCGETS
+        return wr(g, arg, termios_bytes(pty))
+    if cmd == 0x5402 or cmd == 0x5403 or cmd == 0x5404:  # TCSETS, TCSETSW, TCSETSF
+        let t = rd(g, arg, 36)
+        if t == nil:
+            return -EFAULT
+        let was_canon = (pty.lflag & LFL_ICANON) != 0
+        pty.iflag = u32(t, 0)
+        pty.oflag = u32(t, 4)
+        pty.cflag = u32(t, 8)
+        pty.lflag = u32(t, 12)
+        for i in range(19):
+            pty.cc[i] = t[17 + i]
+        if was_canon and (pty.lflag & LFL_ICANON) == 0 and len(pty.line) > 0:
+            let l = pty.line
+            pty.line = []
+            pty_put(pty, "s", l)                          # leaving line mode: what was typed so far is there to read
+        if cmd == 0x5404:
+            pty.to_slave.data = []
+            pty.to_slave.size = 0
+        pts_wake(pty)
+        return 0
+    if cmd == 0x5413:                                   # TIOCGWINSZ
+        let b = []
+        for i in range(8):
+            b.append(0)
+        put16(b, 0, pty.rows)
+        put16(b, 2, pty.cols)
+        return wr(g, arg, sslcore.concat([b]))
+    if cmd == 0x5414:                                   # TIOCSWINSZ
+        let w = rd(g, arg, 8)
+        if w == nil:
+            return -EFAULT
+        let changed = u16(w, 0) != pty.rows or u16(w, 2) != pty.cols
+        pty.rows = u16(w, 0)
+        pty.cols = u16(w, 2)
+        if changed:
+            pty_signal(pty, 28)                           # SIGWINCH
+        return 0
+    if cmd == TIOCGPTN_ and f.kind == "ptm":
+        let b = []
+        for i in range(4):
+            b.append(0)
+        put32(b, 0, pty.n)
+        return wr(g, arg, sslcore.concat([b]))
+    if cmd == 0x40045431 and f.kind == "ptm":           # TIOCSPTLCK
+        let v = rd(g, arg, 4)
+        if v == nil:
+            return -EFAULT
+        pty.locked = u32(v, 0) != 0
+        return 0
+    if cmd == 0x540F or cmd == 0x5429:                  # TIOCGPGRP, TIOCGSID
+        let b = []
+        for i in range(4):
+            b.append(0)
+        put32(b, 0, g.pid)
+        return wr(g, arg, sslcore.concat([b]))
+    if cmd == 0x540E:                                   # TIOCSCTTY: this terminal is the program's controlling terminal (it gets SIGHUP when the master goes)
+        pty.ctty[g.pid] = true
+        return 0
+    if cmd == 0x5422:                                   # TIOCNOTTY
+        pty.ctty[g.pid] = nil
+        return 0
+    if cmd == 0x5410 or cmd == 0x540C or cmd == 0x540D:   # TIOCSPGRP, TIOCEXCL, TIOCNXCL
+        return 0
+    if cmd == 0x541B:                                   # FIONREAD
+        let b = []
+        for i in range(4):
+            b.append(0)
+        put32(b, 0, pty.to_master.size if f.kind == "ptm" else pty.to_slave.size)
+        return wr(g, arg, sslcore.concat([b]))
+    if cmd == 0x540B:                                   # TCFLSH
+        if arg == 0 or arg == 2:
+            let p = pty.to_master if f.kind == "ptm" else pty.to_slave
+            p.data = []
+            p.size = 0
+        return 0
+    return -ENOTTY
 
 # ---- processes ----
 func sys_getppid(g, a):
@@ -2659,7 +3065,7 @@ func readlink_path(g, p, buf, size):
         let ff = g.fds[to_int(p.slice(14))]
         if ff == nil:
             return -ENOENT
-        let tgt = ff.path if (ff.kind == "file" or ff.kind == "dir" or ff.kind == "mem") else ("pipe:[" .. to_string(len(ff.kind)) .. "]" if ff.kind == "pipe" else ("socket:[1]" if ff.kind == "sock" else "/dev/null"))
+        let tgt = ff.path if (ff.kind == "file" or ff.kind == "dir" or ff.kind == "mem") else ("pipe:[" .. to_string(len(ff.kind)) .. "]" if ff.kind == "pipe" else ("socket:[1]" if ff.kind == "sock" else ("/dev/ptmx" if ff.kind == "ptm" else ("/dev/pts/" .. to_string(ff.pty.n) if ff.kind == "pts" else "/dev/null"))))
         let tb = sslcore.from_str(tgt)
         let n2 = imin(len(tb), size)
         let r2 = wr(g, buf, tb.slice(0, n2))
@@ -2915,6 +3321,22 @@ func fd_ready(f):
                 r = r | POLLHUP | POLLIN
             return r
         return POLLERR if p.readers == 0 else POLLOUT
+    if k == "ptm":
+        let pm = f.pty
+        let rm = POLLOUT
+        if pm.to_master.size > 0:
+            rm = rm | POLLIN
+        if pm.slaves == 0 and pm.slave_ever:
+            rm = rm | POLLHUP
+        return rm
+    if k == "pts":
+        let ps = f.pty
+        let rs = POLLOUT if ps.master else (POLLOUT | POLLHUP)
+        if ps.to_slave.size > 0 or ps.eof_pending:
+            rs = rs | POLLIN
+        if not ps.master:
+            rs = rs | POLLIN
+        return rs
     if k == "eventfd":
         return (POLLIN if f.count > 0 else 0) | POLLOUT
     if k == "timerfd":
