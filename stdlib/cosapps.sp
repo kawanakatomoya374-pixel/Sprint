@@ -349,7 +349,8 @@ export func install(src, dir, sink, progress = nil):
     let total = 0
     for i in range(len(pack.chunks)):
         let c = pack.chunks[i]
-        let data = src.get(dir .. "/" .. c.file)
+        # a chunk may live in another pack's folder (dir=...): the Java 8 pack shares its first chunk with the Java 17 pack
+        let data = src.get((c.dir ?? dir) .. "/" .. c.file)
         if data == nil:
             fail("chunk " .. c.file .. " could not be downloaded")
         if len(data) != c.size:
