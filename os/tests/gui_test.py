@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""The desktop's menus and settings. Boot the SprintOS desktop on a virtio GPU with a SprintFS disk, drive it through QEMU's monitor:
+a right click on the bare desktop opens the desktop menu (and its first entry opens a Terminal), a click on the taskbar's Start button opens the Start menu
+(and Settings opens the settings window), a change of the theme there is saved as JSON on the disk; a second boot on the same disk loads it and the desktop is light."""
+import os, re, socket, subprocess, sys, tempfile, time
+IMG = sys.argv[1]
+SP = os.environ.get("SPRINT", "build/sprint")
+OUT = os.path.join(os.path.dirname(IMG), "shots")
+os.makedirs(OUT, exist_ok=True)
+tmp = tempfile.mkdtemp()
+fsimg = os.path.join(tmp, "fs.img")
+fails = []
+def check(c, what):
+    print(("ok   " if c else "FAIL ") + what)
+    if not c: fails.append(what)
+def tool(*a):
+    return subprocess.run([SP, "run", "--allow-read=" + tmp, "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
+tool("mkfs", "8")
+
+def boot(tag, actions):
+    """boot once; actions(c, log, shot) drives the monitor; returns (serial log text)"""
+    ser, mon = os.path.join(OUT, "gui%s.log" % tag), os.path.join(OUT, "gui%smon.sock" % tag)
+    for f in (ser, mon):
+        if os.path.exists(f): os.remove(f)
+    q = subprocess.Popen(["qemu-system-x86_64", "-m", "512", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=ide,index=1",
+                          "-vga", "none", "-device", "virtio-vga", "-display", "none", "-no-reboot", "-serial", "file:" + ser, "-monitor", "unix:" + mon + ",server,nowait"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            if os.path.exists(mon): break
+            time.sleep(0.1)
+        s = socket.socket(socket.AF_UNIX); s.connect(mon); time.sleep(0.5)
+        log = lambda: open(ser, errors="replace").read()
+        def c(x, t=0.3):
+            s.send((x + "\n").encode()); time.sleep(t)
+        def shot(name):
+            p = os.path.join(OUT, "gui%s_%s.ppm" % (tag, name))
+            if os.path.exists(p): os.remove(p)
+            c("screendump " + p, 1.5)
+            d = open(p, "rb").read(); parts = d.split(b"\n", 3)
+            w, h = map(int, parts[1].split()); px = parts[3]
+            return lambda x, y: tuple(px[3 * (y * w + x): 3 * (y * w + x) + 3]), w, h
+        for _ in range(500):
+            if "[guid] ready" in log(): break
+            time.sleep(0.2)
+        time.sleep(1)
+        actions(c, log, shot)
+        return log()
+    finally:
+        q.kill(); q.wait()
+
+def move(c, dx, dy):
+    while dx != 0 or dy != 0:
+        sx = max(-100, min(100, dx)); sy = max(-100, min(100, dy))
+        c("mouse_move %d %d" % (sx, sy), 0.06); dx -= sx; dy -= sy
+def click(c, b=1):
+    c("mouse_button %d" % b, 0.1); c("mouse_button 0", 0.3)
+DARK_FIELD, LIGHT_FIELD = (24, 26, 32), (248, 249, 252)
+
+def first(c, log, shot):
+    # the pointer starts at the middle of the screen: a right click on the bare desktop
+    click(c, 2)
+    at, w, h = shot("rclick")
+    check(at(643, 420) == DARK_FIELD, "a right click on the desktop opens a menu (the menu's own colour %s at the pointer)" % (at(643, 420),))
+    c("sendkey down"); c("sendkey ret", 1.0)
+    check("[guid] open Terminal" in log(), "the desktop menu's first entry opens a Terminal")
+    # the Start button at the left end of the taskbar
+    move(c, -700, 440)                       # (to the bottom left; the pointer stops at the edge)
+    move(c, 20, -10)
+    click(c, 1)
+    at, w, h = shot("start")
+    check(at(3, h - 20 - 60) == DARK_FIELD, "the Start button opens the Start menu above the taskbar (%s)" % (at(3, h - 80),))
+    for _ in range(8): c("sendkey down", 0.15)   # Terminal, Files, Notes, Paint, Calendar, System, Explorer, (separator) Settings
+    c("sendkey ret", 1.5)
+    check("[guid] open Settings" in log(), "Settings opens from the Start menu")
+    # the theme is a radio group: its selected item has a green dot (THEME.ok); the item below it is "Light": click there
+    time.sleep(1)
+    px = shot("settings")
+    at, w, h = px
+    dots = [(x, y) for y in range(60, 340) for x in range(80, 520) if at(x, y) == (76, 195, 138)]
+    check(len(dots) > 5, "the Settings window shows the theme radio group (%d dot pixels)" % len(dots))
+    if dots:
+        cx = sum(x for x, y in dots) // len(dots); cy = sum(y for x, y in dots) // len(dots)
+        # the pointer is at the Start button now: move it to the "Light" item
+        px0, py0 = 20, h - 11
+        move(c, cx + 12 - px0, cy + 14 - py0)
+        click(c, 1)
+    time.sleep(1)
+    time.sleep(1)
+    check('settingssaved:{"theme":"light"' in log().replace(" ", ""), "choosing Light saves the settings as JSON on the disk")
+
+L1 = boot("1", first)
+cat = tool("cat", "/etc/sprintos.json").stdout
+check('"theme"' in cat and "light" in cat, "the host reads /etc/sprintos.json from the disk: %s" % cat.strip())
+
+def second(c, log, shot):
+    at, w, h = shot("after")
+    # the taskbar is the panel colour: white in the light theme
+    check(at(w // 2, h - 4) == (255, 255, 255), "the second boot loads the settings: the taskbar is light (%s)" % (at(w // 2, h - 4),))
+L2 = boot("2", second)
+check('settingsloaded:{"theme":"light"' in L2.replace(" ", ""), "the log of the second boot says the settings were loaded")
+check("clean" in tool("fsck").stdout, "fsck on the host: the volume is clean")
+sys.exit(1 if fails else 0)

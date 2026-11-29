@@ -164,6 +164,8 @@ export class Frame extends gui.Widget:
         c.clear_clip()
 
 # the strip along the bottom: one button per window, a clock on the right
+const START_W = 56          # the Start button at the left end of the taskbar
+
 export class Taskbar extends gui.Widget:
     let desktop = nil
     let clock = ""
@@ -172,10 +174,14 @@ export class Taskbar extends gui.Widget:
         self.desktop = desktop
     func slot_w(self):
         let n = len(self.desktop.wins)
-        return 0 if n == 0 else imin(110, (self.w - 70) // n)
+        return 0 if n == 0 else imin(110, (self.w - 70 - START_W) // n)
     override func on_mouse_down(self, px, py, button):
+        let lx = px - self.abs_x()
+        if lx < START_W:
+            self.desktop.open_start()
+            return nil
         let sw = self.slot_w()
-        let i = (px - self.abs_x() - 4) // imax(1, sw + 2)
+        let i = (lx - START_W - 4) // imax(1, sw + 2)
         if sw > 0 and i >= 0 and i < len(self.desktop.wins):
             let f = self.desktop.wins[i]
             if f.state == "min" or not f.active:
@@ -188,7 +194,9 @@ export class Taskbar extends gui.Widget:
         c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
         c.fill_rect(ax, ay, self.w, 1, THEME.border)
         let sw = self.slot_w()
-        let x = ax + 4
+        c.fill_round_rect(ax + 3, ay + 2, START_W - 6, self.h - 4, 3, THEME.accent_dark if self.desktop.start_open() else THEME.accent)
+        c.text(ax + 3 + (START_W - 6 - gfx.text_advance("Start")) // 2, ay + 6, "Start", 0xffffff)
+        let x = ax + START_W + 4
         for f in self.desktop.wins:
             let col = THEME.accent if f.active and f.state != "min" else THEME.border
             c.fill_round_rect(x, ay + 3, sw, self.h - 6, 3, col)
@@ -225,8 +233,10 @@ export class DesktopIcon extends gui.Widget:
 
 # a flat gradient behind everything
 export class Wallpaper extends gui.Widget:
+    let top = 0x1d2b53
+    let bottom = 0x2a7f9e
     override func draw_self(self, c, ax, ay):
-        c.gradient_rect(ax, ay, self.w, self.h, 0x1d2b53, 0x2a7f9e, 1)
+        c.gradient_rect(ax, ay, self.w, self.h, self.top, self.bottom, 1)
 
 # a text console: scrollback, an input line and history; runs `shell.run(line)` on Enter
 export class Terminal extends gui.Widget:
@@ -302,6 +312,7 @@ export class Desktop extends gui.App:
     let wall = nil
     let bar = nil
     let task_h = 20
+    let start_entries = []
     override func init(self, width, height, title = ""):
         super(width, height, title)
         self.wins = []
@@ -313,6 +324,28 @@ export class Desktop extends gui.App:
         self.root.add(self.bar)
     func set_clock(self, s):
         self.bar.clock = s
+        self.redraw()
+    # the Start menu: entries as for MenuBar ([label, action(app)] or "-"); it opens above the Start button
+    func set_start_menu(self, entries):
+        self.start_entries = entries
+    func start_open(self):
+        return self.ctx != nil and self.ctx.entries == self.start_entries
+    func open_start(self):
+        if len(self.start_entries) == 0:
+            return nil
+        if self.start_open():
+            self.ctx.close()
+            return nil
+        let h = 4
+        for e in self.start_entries:
+            h += 5 if e == "-" else 12
+        self.context_menu(0, self.bar.y - h, self.start_entries)
+    # the menu a right click on the bare desktop opens
+    func set_desktop_menu(self, entries):
+        self.wall.context = entries
+    func set_wallpaper(self, top, bottom):
+        self.wall.top = top
+        self.wall.bottom = bottom
         self.redraw()
     # [x, y, w, h] free for windows
     func work_area(self):

@@ -6,6 +6,7 @@ import gdev
 import ipc
 import fsclient
 import io
+import json
 import gui
 import gfx
 import guiplus as gp
@@ -376,6 +377,83 @@ func open_explorer(ic = nil):
     log("open Explorer")
     psys.spawn("filemgr")
 desk.add_icon("Explorer", 20, 480, open_explorer)
+# ---- settings, the Start menu and the desktop menu ----------------------------------------------------------------------------
+# The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
+const SETTINGS_PATH = "/etc/sprintos.json"
+const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
+let settings = {theme: "dark", wallpaper: 0}
+
+func apply_settings():
+    gui.set_theme(settings.theme)
+    let w = WALLPAPERS[settings.wallpaper]
+    desk.set_wallpaper(w[1], w[2])
+
+func load_settings():
+    try:
+        let v = json.parse(disk_conn().read_file(SETTINGS_PATH))
+        if type(v) == "table":
+            if "theme" in v and (v.theme == "dark" or v.theme == "light"):
+                settings.theme = v.theme
+            if "wallpaper" in v and type(v.wallpaper) == "int" and v.wallpaper >= 0 and v.wallpaper < len(WALLPAPERS):
+                settings.wallpaper = v.wallpaper
+            log("settings loaded: " .. json.stringify(settings))
+    catch e:
+        log("settings: defaults (" .. e.message .. ")")
+
+func save_settings():
+    try:
+        try:
+            disk_conn().mkdir("/etc")                  # (a new disk has no /etc yet; an existing one answers EEXIST)
+        catch e:
+            pass
+        disk_conn().write_file(SETTINGS_PATH, json.stringify(settings) .. "\n")
+        disk_conn().sync()
+        log("settings saved: " .. json.stringify(settings))
+    catch e:
+        log("settings not saved: " .. e.message)
+
+func open_settings(ic = nil):
+    let p = place()
+    func on_theme(w):
+        settings.theme = "dark" if w.selected == 0 else "light"
+        apply_settings()
+        save_settings()
+    func on_wall(w):
+        settings.wallpaper = w.selected
+        apply_settings()
+        save_settings()
+    let names = []
+    for w in WALLPAPERS:
+        names.append(w[0])
+    let theme = gui.radio(["Dark", "Light"], 0 if settings.theme == "dark" else 1, on_theme)
+    let wall = gui.dropdown(names, settings.wallpaper, on_wall)
+    let mem = gdev.mem_info()
+    let info = gui.label("Screen " .. to_string(W) .. "x" .. to_string(H) .. "    Memory " .. to_string(mem[0] // 1048576) .. " MiB    Display: " .. ("VirtIO-GPU" if gpu != nil else "framebuffer"), 1, 0)
+    let box = gui.column([gui.label("Theme"), theme, gui.label("Desktop background"), wall, gui.separator(), info], 4, 8)
+    desk.open_window("Settings", p[0], p[1], 360, 230, box)
+    log("open Settings")
+
+func power_off(app):
+    log("poweroff")
+    gdev.poweroff()
+
+func restart(app):
+    log("reboot")
+    gdev.reboot()
+
+# a menu entry opens an application
+func entry(label, opener):
+    return [label, a => opener(nil)]
+
+let start_menu = [entry("Terminal", open_terminal), entry("Files", open_files), entry("Notes", open_notes), entry("Paint", open_paint), entry("Calendar", open_calendar),
+                  entry("System", open_monitor), entry("Explorer", open_explorer), "-", entry("Settings", open_settings), entry("About", open_about), "-",
+                  ["Restart", restart], ["Power off", power_off]]
+desk.set_start_menu(start_menu)
+desk.set_desktop_menu([entry("Terminal", open_terminal), entry("Files", open_files), entry("Notes", open_notes), "-", entry("Settings", open_settings), entry("About", open_about)])
+desk.add_icon("Settings", 20, 538, open_settings)
+load_settings()
+apply_settings()
+
 ipc.register("gui")
 desk.set_clock(rtc.clock_text())
 func update_clock(a):
