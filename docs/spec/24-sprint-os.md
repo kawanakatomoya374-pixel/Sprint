@@ -208,7 +208,7 @@ C-OS は実装しながら学んだ失敗が積み重なって大きくなった
 
 ## USB（USB 1.0〜3.2 Gen2、すべて Sprint 製）
 
-**サーバ `usbd`**（`os/user/server/usbd.sp`、デバイス層は `os/user/driver/usb_*.sp` と速度部分の C）。USB のコントローラを 4 種類持つが、**上の層はコントローラの違いを知らない**。
+**サーバ `usbd`**（`os/user/server/usbd.sp`、デバイス層は `drivers/usb_*.sp` と速度部分の C）。USB のコントローラを 4 種類持つが、**上の層はコントローラの違いを知らない**。
 
 | 層 | 中身 |
 |---|---|
@@ -369,9 +369,9 @@ GPU（VirGL・Mesa、2D の完全化、WebP）は、この表と並行して進�
 3. 動作は変えない: 切り出しの各段階で、`make os-linux-test`（89 ok）、`os-disk-test`、`os-gpu-test`、`os-img-test` が同じ結果で通る。
 4. 切り出しは小さく順に: 先にドライバ（依存が少ない）、次に `lxcompat` の純粋な部品（`abi` → `elf` → `fdtable`／`pipe` → `futex` → `signal` → `poll` → `procfs`）、最後に `Host` アダプタ。1 段ごとにコミットする。
 
-## ビルドの厳しさ（限界まで、ただし「絶対」は約束しない）
+## ビルドの厳しさ（限界まで厳しくして、なるべくエラーを出さない）
 
-「絶対にエラーが出ない」ことは、コンパイラと試験だけでは証明できない。そこで、**起こりうる誤りを、作る時点・解析・実行の 3 段で、できるだけ早く見つけて止める**。
+目標は「絶対にエラーが出ない」ではなく**「なるべくエラーを出さない」**。そのために、**起こりうる誤りを、作る時点・解析・実行の 3 段で、できるだけ早く見つけて止める**。
 - **コンパイル**: ホストの `Makefile` と OS のビルド（カーネル・ユーザ）は**同じ警告の集合**（`WARN`）を使い、全部をエラーにする（`-Werror`、`-pedantic-errors`、`-Wconversion`、`-Wcast-align=strict`、`-Wstrict-flex-arrays`、`-Wnull-dereference` など）。OS 側だけ緩くしない。
 - **静的解析**: `make analyze`（GCC の `-fanalyzer`）をエラー扱いで通す。
 - **実行時**: `make test-san`（ASan + UBSan）で全試験を通す。ホスト上で動く部品（SprintSSL、`drivers/`、`lxcompat/` の単体試験）は必ずサニタイザ付きでも流す。

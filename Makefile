@@ -4,6 +4,7 @@
 #   make debug      strict build with ASan + UBSan, no optimisation
 #   make analyze    GCC static analyzer (-fanalyzer), also -Werror
 #   make test       run regression tests against the release binary
+#   make check-deps stand-alone parts (drivers/) import nothing but uio, typed, str
 #   make test-san   run regression tests against the sanitizer binary
 #   make clean
 #
@@ -197,7 +198,10 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 	@mkdir -p $(BUILD)
 	c++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
 
-test: $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
+check-deps:
+	python3 tools/check_deps.py drivers uio typed str
+
+test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
 
 test-san: $(BUILD)/sprint-san $(FFI_LIBS) test-trace-snapshot-san test-gc-stress-san test-gc-stack-growth-san test-gc-stats-san
