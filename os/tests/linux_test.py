@@ -32,7 +32,7 @@ if glibc_ok:
     for host, guest in (("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2"), ("/lib/x86_64-linux-gnu/libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6")):
         shutil.copy(os.path.realpath(host), os.path.join(tmp, "glibc_lib")); tool("put", os.path.join(tmp, "glibc_lib"), guest)
     tool("put", os.path.join(tmp, "glibc"), "/bin/glibc"); tool("put", os.path.join(tmp, "signals_glibc"), "/bin/signals_glibc"); tool("put", os.path.join(tmp, "dl"), "/bin/dl"); tool("put", os.path.join(tmp, "threads_glibc"), "/bin/threads_glibc")
-REAL = ["dash", "cat", "sort", "sed", "ls", "echo", "wc", "tr", "head", "curl"]
+REAL = ["dash", "cat", "sort", "sed", "ls", "echo", "wc", "tr", "head", "curl", "stty"]
 made = set()
 def put_real(binpath):
     """a program of the host's distribution with the shared libraries it needs, at the same paths"""
@@ -185,6 +185,8 @@ check("master fd>=0: 1" in L and "slave name: /dev/pts/0" in L and "isatty(slave
 check("slave read: 6 [hello\\n]" in L and "echo: 7 [hello\\r\\n]" in L and "edited: 4 [abc\\n]" in L and "echo of editing: 9 [abx\\b \\bc\\r\\n]" in L and "killed: 3 [ok\\n]" in L, "pty line discipline: CR to NL, echo, line editing with ^H and ^U, whole lines to the slave")
 check("slave wrote: 4 [a\\r\\nb]" in L and "eof: 0 []" in L and "winsize now: 30x100 sigwinch=1" in L and "sigint=1" in L and "echo of ^C: 2 [^C]" in L, "pty: output NL to CR NL, ^D is end of file, the window size change sends SIGWINCH, ^C sends SIGINT")
 check("raw read: 1 [Q]" in L and "raw echo: -2" in L and "hangup: poll=1 hup=1 read=0" in L and "pty ok" in L, "pty: raw mode (one byte at once, no echo), the master closing hangs up the slave")
+check("pty-session: prompt true" in L and "pty-session: stty size 24 80 true" in L and "pty-session: arithmetic true" in L, "a terminal window's way: dash -i on a pty answers typed commands (the prompt, stty size 24 80, arithmetic)")
+check("pty-session: resized 40 100 true" in L and "pty-session: exited true hangup true" in L, "ptysize changes the program's window (stty size 40 100) and exit ends the session with a hang-up message")
 check("boundaries: 5 14" in L and "fd>=0:1" in L and "through the passed descriptor" in L and "child: from the child" in L and "eof: 0 child status 0" in L and "seqpacket ok" in L, "SOCK_SEQPACKET keeps message boundaries; SCM_RIGHTS passes descriptors (in a process and to a forked child)")
 check("cmdline: 31 bytes" in L or "cmdline:" in L and "first=/bin/procfs" in L, "/proc/self/cmdline")
 check("status: Name=procfs" in L and "cpuinfo: ok" in L and "meminfo: ok" in L and "uptime: ok" in L, "/proc/self/status, cpuinfo, meminfo, uptime")

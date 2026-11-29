@@ -624,7 +624,7 @@ func setup_image(pid, img, path, argv, envp, g):
     return [entry, sp]
 
 # start the program at `path`; returns [pid] or an error string
-func start_program(client, path, argv, envp):
+func start_program(client, path, argv, envp, pty = nil):
     let img = nil
     try:
         img = read_file(path)
@@ -642,6 +642,18 @@ func start_program(client, path, argv, envp):
     tmap[pid] = g
     let slash = last_slash(path)
     g.cwd = path.slice(0, slash) if slash > 0 else "/"
+    if pty != nil:
+        # a terminal window runs it: the slave is its stdin, stdout and stderr, and its controlling terminal
+        g.fds = {}
+        let sl = {kind: "pts", pty: pty, nonblock: false}
+        pty.slaves += 1
+        pty.slave_ever = true
+        pty.locked = false
+        pty.to_master.writers = 1
+        pty.ctty[pid] = true
+        g.alloc_fd(sl)
+        g.alloc_fd(sl)
+        g.alloc_fd(sl)
     lx.start(pid, r[0], r[1])
     return [pid]
 
@@ -1610,7 +1622,7 @@ func pty_new():
             tout.data = []
             tout.writers = 0
             let pty = {n: n, iflag: 0x500, oflag: 5, cflag: 0xbf, lflag: 0x8a3b, cc: cc, rows: 24, cols: 80, locked: true, line: [], to_slave: tin, to_master: tout,
-                       slaves: 0, slave_ever: false, master: true, eof_pending: false, pgrp: 0, ctty: {}}
+                       slaves: 0, slave_ever: false, master: true, eof_pending: false, pgrp: 0, ctty: {}, sub: 0, mfd: nil}
             ptys[n] = pty
             return pty
     return nil
@@ -1618,6 +1630,9 @@ func pty_new():
 # bytes onto a pipe (the master's input or the slave's) and serve the readers that wait
 func pty_put(pty, which, bytes):
     if len(bytes) == 0:
+        return nil
+    if which == "m" and pty.sub != 0:
+        ipc.send(pty.sub, "pty_out\t" .. to_string(pty.n) .. "\t" .. sslcore.hex(sslcore.concat([bytes])))
         return nil
     let p = pty.to_master if which == "m" else pty.to_slave
     p.data.append(sslcore.concat([bytes]))
@@ -1837,6 +1852,8 @@ func pty_closed(f):
         if pty.slaves == 0:
             pty.to_master.writers = 0
             pipe_wake(pty.to_master)
+            if pty.sub != 0:
+                ipc.send(pty.sub, "pty_hup\t" .. to_string(pty.n))
     if not pty.master and pty.slaves == 0:
         ptys[pty.n] = nil
 
@@ -5062,6 +5079,47 @@ func serve_request(src, text):
             ipc.send(src, "err\t" .. r)
         else:
             ipc.send(src, "ok\t" .. to_string(r[0]))
+    elif q[0] == "ptyrun":
+        # ptyrun <rows> <cols> <cwd> <path> <argv> <env>: runs a program on a new pseudo terminal; output comes back as "pty_out <n> <hex>", the end as "pty_hup <n>" and "exit"
+        let pty = pty_new()
+        if pty == nil:
+            ipc.send(src, "err\tno free pseudo terminal")
+        else:
+            pty.rows = to_int(q[1])
+            pty.cols = to_int(q[2])
+            pty.sub = src
+            pty.mfd = {kind: "ptm", pty: pty, refs: 1}
+            let argv2 = q[5].split("\x1f") if len(q) > 5 and q[5] != "" else [q[4]]
+            let envp2 = q[6].split("\x1f") if len(q) > 6 and q[6] != "" else []
+            let r2 = start_program(src, q[4], argv2, envp2, pty)
+            if type(r2) == "string":
+                ptys[pty.n] = nil
+                ipc.send(src, "err\t" .. r2)
+            else:
+                if q[3] != "":
+                    guests[r2[0]].cwd = q[3]
+                ipc.send(src, "ok\t" .. to_string(pty.n) .. "\t" .. to_string(r2[0]))
+    elif q[0] == "ptyin":
+        let pty3 = ptys[to_int(q[1])]
+        if pty3 != nil and pty3.master:
+            let raw = sslcore.unhex(q[2])
+            for i in range(len(raw)):
+                pty_input_byte(pty3, raw[i])
+    elif q[0] == "ptysize":
+        let pty4 = ptys[to_int(q[1])]
+        if pty4 != nil:
+            let changed = pty4.rows != to_int(q[2]) or pty4.cols != to_int(q[3])
+            pty4.rows = to_int(q[2])
+            pty4.cols = to_int(q[3])
+            if changed:
+                pty_signal(pty4, 28)
+    elif q[0] == "ptyclose":
+        let pty5 = ptys[to_int(q[1])]
+        if pty5 != nil and pty5.mfd != nil:
+            let mf = pty5.mfd
+            pty5.mfd = nil
+            pty5.sub = 0
+            fclose(mf)
     elif q[0] == "verbose":
         verbose = q[1] if len(q) > 1 else true
         ipc.send(src, "ok")
