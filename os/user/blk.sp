@@ -7,13 +7,16 @@
 # and raises an error("OSError", ...) instead of returning garbage when a request fails or lies outside the disk.
 # New drivers (AHCI, NVMe, USB storage, ATAPI ...) are added to DRIVERS and nothing else changes. They stay in the process that uses them
 # (no message round trip per block); a separate "blk" server is for the day a second client needs the same disks.
+import ahci
 import uata
 import uvblk
 
-# fastest first: virtio (DMA, one request for a whole run) before the legacy ATA ports (PIO)
+# fastest first: virtio and AHCI (DMA, one request for a whole run) before the legacy ATA ports (PIO)
 export func probe():
     let found = []
     for d in uvblk.probe():
+        found.append(d)
+    for d in ahci.probe():
         found.append(d)
     for d in uata.probe():
         found.append(d)

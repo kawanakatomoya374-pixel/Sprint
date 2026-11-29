@@ -12,8 +12,11 @@ def tool(*a):
     return subprocess.run([SP, "run", "--allow-read=" + tmp, "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
 tool("mkfs", "8"); tool("put", os.path.join(tmp, "hello.txt"), "/hello.txt")
 try:
-    subprocess.run(["qemu-system-x86_64", "-m", "256", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0",
-                    "-drive", "format=raw,file=" + fsimg + ",if=ide,index=1", "-display", "none", "-no-reboot", "-serial", "file:" + ser,
+    # DISK_BUS=ahci: the volume sits behind an AHCI (SATA) controller instead of the legacy IDE ports
+    second = (["-device", "ich9-ahci,id=ahci", "-drive", "format=raw,file=" + fsimg + ",if=none,id=sata0", "-device", "ide-hd,drive=sata0,bus=ahci.0"]
+              if os.environ.get("DISK_BUS") == "ahci" else ["-drive", "format=raw,file=" + fsimg + ",if=ide,index=1"])
+    subprocess.run(["qemu-system-x86_64", "-m", "256", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0"] + second + [
+                    "-display", "none", "-no-reboot", "-serial", "file:" + ser,
                     "-device", "isa-debug-exit,iobase=0xf4,iosize=4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
 except subprocess.TimeoutExpired:
     pass
@@ -22,8 +25,9 @@ fails = []
 def check(c, what):
     print(("ok   " if c else "FAIL ") + what)
     if not c: fails.append(what)
-check("[fsd] mounted SprintFS from" in log, "fsd (a user process) found the disk through its I/O ports and mounted the volume")
-check("not SprintFS" in log, "the boot disk is probed too and skipped")
+check("[fsd] mounted SprintFS from" in log and (os.environ.get("DISK_BUS") != "ahci" or "[fsd] ahci port" in log), "fsd (a user process) found the disk through its I/O ports and mounted the volume")
+if os.environ.get("DISK_BUS") != "ahci":      # behind AHCI the volume is found first, so the boot disk is never looked at
+    check("not SprintFS" in log, "the boot disk is probed too and skipped")
 check("fstest: /hello.txt: hello from SprintFS inside SprintOS" in log, "a file written on the host reads back through the server")
 check("fstest: read back: written through the file system server" in log, "write + read through the server")
 import re
