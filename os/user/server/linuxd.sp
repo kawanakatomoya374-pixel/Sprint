@@ -1259,6 +1259,9 @@ func sys_mmap(g, a):
         vm_remove(g, addr, addr + n)
         vm_add(g, addr, addr + n, prot & 7, f.path)
         return addr
+    # KNOWN BUG (why this is 1 MiB and not 64 KiB; with 64 KiB WebKitGTK's cosweb stops for good): a page of a lazy mapping that this server writes before the program
+    # has touched it (read() into a library's .data / .bss, a result written by clock_gettime ...) is backed by the kernel with a ZERO page (sched.sp copy_between: ensure), so the
+    # rest of the file's page is lost. The fix: wr() fills the lazy pages it is about to write first (the program may not do it: the fault is served by this very process).
     if f != nil and f.kind == "file" and n >= (1 << 20) and (flags & 0x03) != 0:
         # a big file (the JVM's 130 MB class library): pages are read when the program touches them
         if lx.map(g.pid, addr, n, (3 if (prot & 2) != 0 else 1) | 4) != 0:
