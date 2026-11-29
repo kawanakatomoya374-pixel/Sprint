@@ -77,13 +77,16 @@ def first(c, log, shot):
     time.sleep(1)
     px = shot("settings")
     at, w, h = px
-    dots = [(x, y) for y in range(60, 340) for x in range(80, 520) if at(x, y) == (76, 195, 138)]
+    S = 2 if w >= 1200 else 1                # the desktop's automatic scale
+    dots = [(x, y) for y in range(100, h - 40) for x in range(100, w - 100) if at(x, y) == (76, 195, 138)]
+    top = min(y for x, y in dots) if dots else 0
+    dots = [(x, y) for x, y in dots if y < top + 12 * S]      # the first radio group (the theme); the size group is below it
     check(len(dots) > 5, "the Settings window shows the theme radio group (%d dot pixels)" % len(dots))
     if dots:
         cx = sum(x for x, y in dots) // len(dots); cy = sum(y for x, y in dots) // len(dots)
         # the pointer is at the Start button now: move it to the "Light" item
         px0, py0 = 20, h - 11
-        move(c, cx + 12 - px0, cy + 14 - py0)
+        move(c, cx + 12 - px0, cy + 14 * S - py0)
         click(c, 1)
     time.sleep(1)
     time.sleep(1)

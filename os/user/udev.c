@@ -140,6 +140,46 @@ static SpStatus d_present(SpVM *vm, int argc, const SpValue *argv, SpValue *ret)
     *ret = sp_int(n);
     return SP_OK;
 }
+/* present_scaled(canvas, rx, ry, rw, rh, scale): the rectangle of the canvas, every pixel scale x scale times, at (rx * scale, ry * scale) of the screen
+   (the desktop is drawn at a lower logical resolution and shown larger: text, menus and icons all grow by the same whole number) */
+static SpStatus d_present_scaled(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int w, h;
+    const uint32_t *px = gfx_canvas_pixels(argv[0], &w, &h);
+    if (!px) return sp_throw(vm, "TypeError", "gdev.present_scaled: expected a canvas, got %s", sp_type_name(argv[0]));
+    if (!g_fb.addr) return sp_throw(vm, "OSError", "gdev.present_scaled: the framebuffer is not mapped (call fb_map)");
+    int64_t v[5];
+    for (int i = 0; i < 5; i++)
+        if (need_i(vm, argv[i + 1], &v[i]) != SP_OK) return SP_E_RUNTIME;
+    int64_t rx = v[0], ry = v[1], rw = v[2], rh = v[3];
+    const int64_t sc = v[4];
+    if (sc < 1 || sc > 8) return sp_throw(vm, "ValueError", "gdev.present_scaled: the scale is 1..8");
+    if (rx < 0) { rw += rx; rx = 0; }
+    if (ry < 0) { rh += ry; ry = 0; }
+    if (rx + rw > w) rw = w - rx;
+    if (ry + rh > h) rh = h - ry;
+    int64_t n = 0;
+    g_cur.saved_ok = 0;
+    for (int64_t y = ry; y < ry + rh; y++) {
+        for (int64_t k = 0; k < sc; k++) {
+            const int64_t dy = y * sc + k;
+            if (dy >= (int64_t)g_fb.h) break;
+            const int64_t dx0 = rx * sc;
+            const int64_t room = (int64_t)g_fb.w - dx0;          /* pixels of this row that fit on the screen */
+            if (room <= 0) break;
+            uint32_t *dst = fb_px((int)dx0, (int)dy);
+            int64_t cnt = 0;
+            for (int64_t x = rx; x < rx + rw && cnt < room; x++) {
+                const uint32_t p = px[y * w + x];
+                for (int64_t j = 0; j < sc && cnt < room; j++) dst[cnt++] = p;
+            }
+            n += cnt;
+        }
+    }
+    cur_draw();
+    *ret = sp_int(n);
+    return SP_OK;
+}
 static SpStatus d_cursor_image(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     (void)argc;
     int w, h;
@@ -220,7 +260,7 @@ static SpStatus d_reboot(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) 
 }
 
 static const SpNativeDesc gdev_fns[] = {
-    {"fb_map", 0, 0, 0, SP_NATIVE_ALLOCATES, d_fb_map}, {"fb_use", 4, 4, 0, 0, d_fb_use}, {"present", 1, 7, 0, 0, d_present},
+    {"fb_map", 0, 0, 0, SP_NATIVE_ALLOCATES, d_fb_map}, {"fb_use", 4, 4, 0, 0, d_fb_use}, {"present", 1, 7, 0, 0, d_present}, {"present_scaled", 6, 6, 0, 0, d_present_scaled},
     {"cursor_image", 3, 3, 0, 0, d_cursor_image}, {"cursor_move", 2, 2, 0, 0, d_cursor_move},
     {"input", 0, 0, 0, SP_NATIVE_ALLOCATES, d_input}, {"mem_info", 0, 0, 0, SP_NATIVE_ALLOCATES, d_mem_info},
     {"rtc", 0, 0, 0, SP_NATIVE_ALLOCATES, d_rtc}, {"poweroff", 0, 0, 0, 0, d_poweroff}, {"reboot", 0, 0, 0, 0, d_reboot},

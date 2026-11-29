@@ -313,6 +313,7 @@ export class Desktop extends gui.App:
     let bar = nil
     let task_h = 20
     let start_entries = []
+    let icon_n = 0
     override func init(self, width, height, title = ""):
         super(width, height, title)
         self.wins = []
@@ -350,8 +351,12 @@ export class Desktop extends gui.App:
     # [x, y, w, h] free for windows
     func work_area(self):
         return [0, 0, self.width, self.height - self.task_h]
+    # icons fill the desktop top to bottom from (20, 16), then start a new column: a small screen would hide the rest (x and y are not used any more)
     func add_icon(self, label, x, y, on_open = nil):
-        let ic = DesktopIcon(label, x, y, on_open)
+        let rows = imax(1, (self.height - self.task_h - 16) // 58)
+        let n = self.icon_n
+        self.icon_n += 1
+        let ic = DesktopIcon(label, 20 + (n // rows) * 64, 16 + (n % rows) * 58, on_open)
         self.root.add(ic)
         self.stack()
         return ic
@@ -367,6 +372,11 @@ export class Desktop extends gui.App:
         self.root.children = order
         self.redraw()
     func open_window(self, title, x, y, w, h, content = nil):
+        let a = self.work_area()
+        w = imin(w, a[2])
+        h = imin(h, a[3])
+        x = imax(0, imin(x, a[2] - w))
+        y = imax(0, imin(y, a[3] - h))
         let f = Frame(title, x, y, w, h, content)
         f.desktop = self
         self.root.add(f)

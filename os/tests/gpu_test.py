@@ -64,7 +64,7 @@ if DESK:
         check("[guid] display: VirtIO-GPU through gpud" in log2() and "[guid] ready" in log2(), "the desktop (guid) draws through the GPU server instead of the kernel framebuffer")
         time.sleep(1)
         for _ in range(12): c("mouse_move -60 -45", 0.05)
-        c("mouse_move 45 30", 0.3)
+        c("mouse_move 92 78", 0.3)       # the first icon (the desktop is drawn at half size and shown twice as large on this 1280x800 screen)
         for _ in range(2):
             c("mouse_button 1", 0.08); c("mouse_button 0", 0.08)
         time.sleep(2)

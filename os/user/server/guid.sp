@@ -140,7 +140,33 @@ shell.install("dls", hw_dls)
 shell.install("dcat", hw_dcat)
 shell.install("dput", hw_dput)
 
-let desk = wm.Desktop(W, H)
+# ---- settings read before the desktop exists: the UI scale decides its size ------------------------------------------------------
+# The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
+const SETTINGS_PATH = "/etc/sprintos.json"
+const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
+let settings = {theme: "dark", wallpaper: 0, scale: 0}          # scale 0 = automatic
+
+func load_settings():
+    try:
+        let v = json.parse(disk_conn().read_file(SETTINGS_PATH))
+        if type(v) == "table":
+            if "theme" in v and (v.theme == "dark" or v.theme == "light"):
+                settings.theme = v.theme
+            if "wallpaper" in v and type(v.wallpaper) == "int" and v.wallpaper >= 0 and v.wallpaper < len(WALLPAPERS):
+                settings.wallpaper = v.wallpaper
+            if "scale" in v and type(v.scale) == "int" and v.scale >= 0 and v.scale <= 4:
+                settings.scale = v.scale
+            log("settings loaded: " .. json.stringify(settings))
+    catch e:
+        log("settings: defaults (" .. e.message .. ")")
+load_settings()
+
+# The desktop is drawn at W/S x H/S and shown S times larger (every pixel S x S): text, menus, icons and windows all grow by the same whole number.
+# Automatic: 2 on a screen 1200 or more pixels wide, 1 below.
+let S = settings.scale if settings.scale >= 1 else (2 if W >= 1200 else 1)
+log("UI scale " .. to_string(S) .. " (logical screen " .. to_string(W // S) .. "x" .. to_string(H // S) .. ")")
+
+let desk = wm.Desktop(W // S, H // S)
 desk.show_cursor = false          # the pointer is drawn by hw, straight onto the framebuffer
 
 # ---- applications ------------------------------------------------------------------------------
@@ -378,27 +404,10 @@ func open_explorer(ic = nil):
     psys.spawn("filemgr")
 desk.add_icon("Explorer", 20, 480, open_explorer)
 # ---- settings, the Start menu and the desktop menu ----------------------------------------------------------------------------
-# The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
-const SETTINGS_PATH = "/etc/sprintos.json"
-const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
-let settings = {theme: "dark", wallpaper: 0}
-
 func apply_settings():
     gui.set_theme(settings.theme)
     let w = WALLPAPERS[settings.wallpaper]
     desk.set_wallpaper(w[1], w[2])
-
-func load_settings():
-    try:
-        let v = json.parse(disk_conn().read_file(SETTINGS_PATH))
-        if type(v) == "table":
-            if "theme" in v and (v.theme == "dark" or v.theme == "light"):
-                settings.theme = v.theme
-            if "wallpaper" in v and type(v.wallpaper) == "int" and v.wallpaper >= 0 and v.wallpaper < len(WALLPAPERS):
-                settings.wallpaper = v.wallpaper
-            log("settings loaded: " .. json.stringify(settings))
-    catch e:
-        log("settings: defaults (" .. e.message .. ")")
 
 func save_settings():
     try:
@@ -425,12 +434,17 @@ func open_settings(ic = nil):
     let names = []
     for w in WALLPAPERS:
         names.append(w[0])
+    func on_scale(w):
+        settings.scale = w.selected                  # 0 auto, 1..3 = 1x..3x
+        save_settings()
+        log("UI scale " .. to_string(settings.scale) .. " takes effect at the next start")
+    let scale = gui.radio(["Automatic", "1x", "2x", "3x"], settings.scale if settings.scale <= 3 else 0, on_scale)
     let theme = gui.radio(["Dark", "Light"], 0 if settings.theme == "dark" else 1, on_theme)
     let wall = gui.dropdown(names, settings.wallpaper, on_wall)
     let mem = gdev.mem_info()
     let info = gui.label("Screen " .. to_string(W) .. "x" .. to_string(H) .. "    Memory " .. to_string(mem[0] // 1048576) .. " MiB    Display: " .. ("VirtIO-GPU" if gpu != nil else "framebuffer"), 1, 0)
-    let box = gui.column([gui.label("Theme"), theme, gui.label("Desktop background"), wall, gui.separator(), info], 4, 8)
-    desk.open_window("Settings", p[0], p[1], 360, 230, box)
+    let box = gui.column([gui.label("Theme"), theme, gui.label("Desktop background"), wall, gui.label("Size of everything (next start)"), scale, gui.separator(), info], 4, 8)
+    desk.open_window("Settings", p[0], p[1], 360, 300, box)
     log("open Settings")
 
 func power_off(app):
@@ -451,7 +465,6 @@ let start_menu = [entry("Terminal", open_terminal), entry("Files", open_files), 
 desk.set_start_menu(start_menu)
 desk.set_desktop_menu([entry("Terminal", open_terminal), entry("Files", open_files), entry("Notes", open_notes), "-", entry("Settings", open_settings), entry("About", open_about)])
 desk.add_icon("Settings", 20, 538, open_settings)
-load_settings()
 apply_settings()
 
 ipc.register("gui")
@@ -486,10 +499,11 @@ func cursor_to(x, y):
     else:
         gdev.cursor_move(x, y)
 
+# a rectangle of the logical desktop: its pixels are repeated S times each way on the screen
 func show(rx, ry, rw, rh):
-    gdev.present(desk.canvas, 0, 0, rx, ry, rw, rh)
+    gdev.present_scaled(desk.canvas, rx, ry, rw, rh, S)
     if gpu != nil:
-        ipc.send(gpu, "flush\t" .. to_string(rx) .. "\t" .. to_string(ry) .. "\t" .. to_string(rw) .. "\t" .. to_string(rh))
+        ipc.send(gpu, "flush\t" .. to_string(rx * S) .. "\t" .. to_string(ry * S) .. "\t" .. to_string(rw * S) .. "\t" .. to_string(rh * S))
 
 # ---- the input driver: events arrive as messages (inputd is interrupt driven), the pointer position is kept here ----
 let input = uinput.Input(W, H)
@@ -516,7 +530,7 @@ else:
 # The process sleeps in ipc.recv_from() until something happens: an input event from inputd, a request from a client, or the 20 ms frame tick (a timer
 # interrupt of the kernel). No device is polled.
 desk.draw()
-show(0, 0, W, H)
+show(0, 0, W // S, H // S)
 set_pointer("arrow")
 cursor_to(input.mx, input.my)
 log("ready after " .. to_string(psys.ms()) .. " ms")
@@ -533,6 +547,9 @@ while desk.running:
     while m != nil:
         if m[0] == input_pid and m[1].starts_with("in\t"):
             for e in input.feed(m[1].slice(3, len(m[1]))):
+                if S > 1 and "x" in e:
+                    e.x = e.x // S                  # the pointer is kept in screen pixels, the desktop works in logical ones
+                    e.y = e.y // S
                 evs.append(e)
         else:
             serve(m[0], m[1])
