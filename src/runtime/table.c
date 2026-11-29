@@ -83,6 +83,29 @@ static int64_t t_find(const STable *t, SpValue k, uint64_t h, int64_t *slot_out)
 /* String-key lookup avoids the generic key_eq path. In particular, long strings
  * can have an uncached hash: compute it once for the probe and compare stored
  * strings by cached hash/length/bytes instead of hashing them again per probe. */
+/* equality of two byte strings of the same length n: a short key is compared with two overlapping loads instead of a memcmp call */
+static inline int key_bytes_eq(const char *a, const char *b, size_t n) {
+    if (n >= 4 && n <= 8) {
+        uint32_t a0, a1, b0, b1;
+        memcpy(&a0, a, 4);
+        memcpy(&b0, b, 4);
+        memcpy(&a1, a + n - 4, 4);
+        memcpy(&b1, b + n - 4, 4);
+        return a0 == b0 && a1 == b1;
+    }
+    if (n >= 2 && n < 4) {
+        uint16_t a0, a1, b0, b1;
+        memcpy(&a0, a, 2);
+        memcpy(&b0, b, 2);
+        memcpy(&a1, a + n - 2, 2);
+        memcpy(&b1, b + n - 2, 2);
+        return a0 == b0 && a1 == b1;
+    }
+    if (n == 1) return a[0] == b[0];
+    if (n == 0) return 1;
+    return memcmp(a, b, n) == 0;
+}
+
 static int64_t t_find_sstr(const STable *t, const SString *key, uint32_t h32,
                            int64_t *slot_out, uint64_t *hash_out) {
     uint64_t h = mix64(h32);
@@ -92,7 +115,7 @@ static int64_t t_find_sstr(const STable *t, const SString *key, uint32_t h32,
             const TEntry *te = &t->ents[e];
             if (te->key.type != T_STRING) continue;
             const SString *ks = AS_STR(te->key);
-            if (ks == key || ((ks->hash == h32 || !ks->hash) && ks->len == key->len && memcmp(ks->dp, key->dp, key->len) == 0)) return e;
+            if (ks == key || ((ks->hash == h32 || !ks->hash) && ks->len == key->len && key_bytes_eq(ks->dp, key->dp, key->len))) return e;
         }
         return -1;
     }
@@ -107,7 +130,7 @@ static int64_t t_find_sstr(const STable *t, const SString *key, uint32_t h32,
                 const SString *ks = AS_STR(te->key);
                 if (ks == key || ((ks->hash == h32 || !ks->hash) &&
                                   ks->len == key->len &&
-                                  memcmp(ks->dp, key->dp, key->len) == 0)) {
+                                  key_bytes_eq(ks->dp, key->dp, key->len))) {
                     if (slot_out) *slot_out = (int64_t)i;
                     return e;
                 }
