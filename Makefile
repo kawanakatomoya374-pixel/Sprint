@@ -199,7 +199,7 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 	c++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
 
 check-deps:
-	python3 tools/check_deps.py drivers uio typed str
+	python3 tools/check_deps.py drivers uio typed str math
 
 test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh

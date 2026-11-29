@@ -1,15 +1,23 @@
 # drivers: device drivers that can be copied into another system
 
-Each file here is a driver (or the list of them) written in Sprint that needs **nothing but the hardware window `uio` and the standard library
-(`typed`, `str`)**. It does not know about SprintOS: no `ipc`, no `psys`, no file system client. A system that can run Sprint and offers `uio`
+Each file here is a driver (or a part shared by drivers) written in Sprint that needs **nothing but the hardware window `uio`, the standard library
+(`typed`, `str`, `math`) and the other files here**. It does not know about SprintOS: no `ipc`, no `psys`, no file system client. A system that can run Sprint and offers `uio`
 can use these files unchanged. `make check-deps` fails the build if a file here imports anything else.
 
-| file | what |
-|---|---|
-| `blk.sp` | the list of disk drivers (`probe()`) and the Disk contract (see its header) |
-| `ahci.sp` | SATA disks behind an AHCI controller (PCI class 01:06:01) |
-| `uvblk.sp` | virtio-blk (PCI, legacy / transitional interface) |
-| `uata.sp` | ATA disks on the legacy IDE ports (PIO) |
+| file | what | the server around it |
+|---|---|---|
+| `pci.sp` | PCI configuration space and the bus scan (the one copy) | |
+| `virtio.sp` | the modern virtio-over-PCI transport: capabilities, status handshake, virtqueues | |
+| `blk.sp` | the list of disk drivers (`probe()`) and the Disk contract | `fsd` |
+| `ahci.sp` | SATA disks behind an AHCI controller (PCI class 01:06:01) | `fsd` (through `blk`) |
+| `uvblk.sp` | virtio-blk (PCI, legacy / transitional interface) | `fsd` (through `blk`) |
+| `uata.sp` | ATA disks on the legacy IDE ports (PIO) | `fsd` (through `blk`) |
+| `vgpu.sp` | VirtIO-GPU, 2D path and hardware cursor | `gpud` |
+| `e1000.sp` | Intel E1000 / E1000E network cards | `netd` |
+| `ps2.sp` | the 8042 keyboard and mouse controller | `inputd` |
+
+The servers (`os/user/server/`) are the SprintOS side: the message protocol, interrupt registration (`ipc.irq_register`), shared segments. A driver
+never imports `ipc` or `psys`; what it needs from outside (a clock, for instance) is passed in.
 
 ## The `uio` contract (what the host system provides)
 
