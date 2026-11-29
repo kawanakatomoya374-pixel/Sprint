@@ -1,0 +1,205 @@
+# vgpu: a VirtIO-GPU driver (QEMU's virtio-vga / virtio-gpu-pci), 2D path: a resource backed by guest memory, SET_SCANOUT, TRANSFER_TO_HOST_2D +
+# RESOURCE_FLUSH to show a rectangle, and the cursor queue for a hardware pointer. It follows the 2D path of C-OS's virtio_gpu.c.
+# Needs only uio, pci and virtio (it knows nothing about SprintOS: the server around it, gpud, does the messages).
+#
+#   let gpu = Gpu()
+#   gpu.open()            -> nil, or a text saying why there is no GPU
+#   gpu.w, gpu.h          the screen's size;  gpu.blk[0] the shared-memory segment id of its pixel memory (0xXXRRGGBB words), gpu.blk[1] its address
+#   gpu.flush(x, y, w, h)               copy the rectangle to the host and show it
+#   gpu.set_cursor_image(addr, hx, hy)  a 24x24 canvas of 0xRRGGBB words (0xFF00FF = transparent) becomes the pointer;  gpu.cursor_move(x, y)
+import uio
+import pci
+import virtio
+
+const VIRTIO_VENDOR = 0x1AF4
+const GPU_DEVICE = 0x1050          # 0x1040 + virtio device id 16
+
+const CMD_GET_DISPLAY_INFO = 0x100
+const CMD_RESOURCE_CREATE_2D = 0x101
+const CMD_SET_SCANOUT = 0x103
+const CMD_RESOURCE_FLUSH = 0x104
+const CMD_TRANSFER_TO_HOST_2D = 0x105
+const CMD_ATTACH_BACKING = 0x106
+const CMD_UPDATE_CURSOR = 0x300
+const CMD_MOVE_CURSOR = 0x301
+const RESP_OK = 0x1100
+const RESP_OK_DISPLAY_INFO = 0x1101
+const FMT_B8G8R8A8 = 1
+const FMT_B8G8R8X8 = 2
+const RES_SCREEN = 1
+const RES_CURSOR = 2
+
+export class Gpu:
+    let vio = nil
+    let ctrl = nil
+    let curq = nil
+    let w = 0
+    let h = 0
+    let blk = nil
+    let cursor_blk = nil
+    let cursor_ready = false
+    let cursor_x = 0
+    let cursor_y = 0
+    let cursor_hot = nil
+    func init(self):
+        self.cursor_hot = [0, 0]
+    func start_cmd(self, q, type):
+        let r = q.req_va()
+        for i in range(0, 24, 4):
+            uio.poke32(r + i, 0)
+        uio.poke32(r, type)
+        return r
+    # sends a command on the control queue and checks for a plain OK
+    func command(self, req_len):
+        if not self.ctrl.submit(req_len, 24):
+            return false
+        return uio.peek32(self.ctrl.resp_va()) == RESP_OK
+    func open(self):
+        let bdf = pci.find(VIRTIO_VENDOR, GPU_DEVICE)
+        if bdf == nil:
+            return "no VirtIO-GPU on the PCI bus"
+        self.vio = virtio.Virtio(bdf)
+        if not self.vio.begin():
+            return "feature negotiation failed"
+        self.ctrl = virtio.Queue(self.vio, 0, 64)
+        try:
+            self.curq = virtio.Queue(self.vio, 1, 16)
+        catch e:
+            self.curq = nil
+        self.vio.ready()
+        # the display's size
+        let w = 1024
+        let h = 768
+        let r = self.start_cmd(self.ctrl, CMD_GET_DISPLAY_INFO)
+        if self.ctrl.submit(24, 24 + 16 * 24) and uio.peek32(self.ctrl.resp_va()) == RESP_OK_DISPLAY_INFO:
+            let pm = self.ctrl.resp_va() + 24
+            if uio.peek32(pm + 16) != 0 and uio.peek32(pm + 8) != 0 and uio.peek32(pm + 12) != 0:
+                w = uio.peek32(pm + 8)
+                h = uio.peek32(pm + 12)
+        let blk = uio.dma_alloc(w * h * 4)
+        # RESOURCE_CREATE_2D
+        r = self.start_cmd(self.ctrl, CMD_RESOURCE_CREATE_2D)
+        uio.poke32(r + 24, RES_SCREEN)
+        uio.poke32(r + 28, FMT_B8G8R8X8)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        if not self.command(40):
+            return "RESOURCE_CREATE_2D failed"
+        # RESOURCE_ATTACH_BACKING: one contiguous entry
+        r = self.start_cmd(self.ctrl, CMD_ATTACH_BACKING)
+        uio.poke32(r + 24, RES_SCREEN)
+        uio.poke32(r + 28, 1)
+        uio.poke64(r + 32, blk[2])
+        uio.poke32(r + 40, w * h * 4)
+        uio.poke32(r + 44, 0)
+        if not self.command(48):
+            return "RESOURCE_ATTACH_BACKING failed"
+        # SET_SCANOUT
+        r = self.start_cmd(self.ctrl, CMD_SET_SCANOUT)
+        uio.poke32(r + 24, 0)
+        uio.poke32(r + 28, 0)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke32(r + 40, 0)
+        uio.poke32(r + 44, RES_SCREEN)
+        if not self.command(48):
+            return "SET_SCANOUT failed"
+        self.w = w
+        self.h = h
+        self.blk = blk
+        return nil
+    func flush(self, x, y, w, h):
+        if x < 0:
+            w += x
+            x = 0
+        if y < 0:
+            h += y
+            y = 0
+        if x >= self.w or y >= self.h:
+            return nil
+        if x + w > self.w:
+            w = self.w - x
+        if y + h > self.h:
+            h = self.h - y
+        if w <= 0 or h <= 0:
+            return nil
+        let r = self.start_cmd(self.ctrl, CMD_TRANSFER_TO_HOST_2D)
+        uio.poke32(r + 24, x)
+        uio.poke32(r + 28, y)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke64(r + 40, y * self.w * 4 + x * 4)
+        uio.poke32(r + 48, RES_SCREEN)
+        uio.poke32(r + 52, 0)
+        if not self.command(56):
+            return nil
+        r = self.start_cmd(self.ctrl, CMD_RESOURCE_FLUSH)
+        uio.poke32(r + 24, x)
+        uio.poke32(r + 28, y)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke32(r + 40, RES_SCREEN)
+        uio.poke32(r + 44, 0)
+        self.command(48)
+    # ---- the hardware cursor ----
+    func cursor_cmd(self, type, res):
+        if self.curq == nil:
+            return nil
+        let r = self.start_cmd(self.curq, type)
+        uio.poke32(r + 24, 0)                     # scanout 0
+        uio.poke32(r + 28, self.cursor_x)
+        uio.poke32(r + 32, self.cursor_y)
+        uio.poke32(r + 36, 0)
+        uio.poke32(r + 40, res)
+        uio.poke32(r + 44, self.cursor_hot[0])
+        uio.poke32(r + 48, self.cursor_hot[1])
+        uio.poke32(r + 52, 0)
+        self.curq.submit(56, 0)
+    # the pointer image: a 24x24 canvas of 0xRRGGBB words, 0xFF00FF transparent, placed into a 64x64 ARGB resource
+    func set_cursor_image(self, src_va, hot_x, hot_y):
+        if self.curq == nil:
+            return false
+        if self.cursor_blk == nil:
+            self.cursor_blk = uio.dma_alloc(64 * 64 * 4)
+            let r = self.start_cmd(self.ctrl, CMD_RESOURCE_CREATE_2D)
+            uio.poke32(r + 24, RES_CURSOR)
+            uio.poke32(r + 28, FMT_B8G8R8A8)
+            uio.poke32(r + 32, 64)
+            uio.poke32(r + 36, 64)
+            if not self.command(40):
+                return false
+            r = self.start_cmd(self.ctrl, CMD_ATTACH_BACKING)
+            uio.poke32(r + 24, RES_CURSOR)
+            uio.poke32(r + 28, 1)
+            uio.poke64(r + 32, self.cursor_blk[2])
+            uio.poke32(r + 40, 64 * 64 * 4)
+            uio.poke32(r + 44, 0)
+            if not self.command(48):
+                return false
+        let base = self.cursor_blk[1]
+        for i in range(64 * 64):
+            uio.poke32(base + 4 * i, 0)
+        for y in range(24):
+            for x in range(24):
+                let px = uio.peek32(src_va + 4 * (y * 24 + x)) & 0xFFFFFF
+                if px != 0xFF00FF:
+                    uio.poke32(base + 4 * (y * 64 + x), 0xFF000000 | px)
+        let r2 = self.start_cmd(self.ctrl, CMD_TRANSFER_TO_HOST_2D)
+        uio.poke32(r2 + 24, 0)
+        uio.poke32(r2 + 28, 0)
+        uio.poke32(r2 + 32, 64)
+        uio.poke32(r2 + 36, 64)
+        uio.poke64(r2 + 40, 0)
+        uio.poke32(r2 + 48, RES_CURSOR)
+        uio.poke32(r2 + 52, 0)
+        if not self.command(56):
+            return false
+        self.cursor_hot = [hot_x, hot_y]
+        self.cursor_ready = true
+        self.cursor_cmd(CMD_UPDATE_CURSOR, RES_CURSOR)
+        return true
+    func cursor_move(self, x, y):
+        self.cursor_x = x
+        self.cursor_y = y
+        if self.cursor_ready:
+            self.cursor_cmd(CMD_MOVE_CURSOR, RES_CURSOR)
