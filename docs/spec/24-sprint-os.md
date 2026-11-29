@@ -294,3 +294,24 @@ C-OS は実装しながら学んだ失敗が積み重なって大きくなった
 1. 拡張の仕組み（宣言・読み込み・署名）と `"blk"` の統一 → 2. AHCI、FAT32／ext2 → 3. xHCI＋HID＋大容量記憶 → 4. IPv6、HTTP/1.1、HTTP/2 → 5. HDA／USB Audio → 6. ext4、NVMe → 7. EHCI／UHCI／OHCI、Wi-Fi の管理層。
 
 GPU（VirGL・Mesa、2D の完全化、WebP）は、この表と並行して進めるが、同時に複数のドライバを書き散らさない。
+
+## ACPI（Sprint 製、段階的に）
+
+今は `os/sprint/acpi.sp` が MADT（CPU・I/O APIC・割り込みの割り当て）だけを読み、停止は QEMU 専用のポート（`outw(0x604, 0x2000)`）に頼っている。次の順に広げる。**AML 解釈系は大きいので最後にし、予算（Sprint 約 2000 行）を先に決める**。
+
+1. **テーブル**: RSDP → XSDT／RSDT → FADT（PM1 制御ポート、SCI の割り込み、`SLP_TYPa/b` の値）、HPET、MCFG（PCIe の ECAM 設定空間）、DSDT／SSDT の位置。チェックサム検査。
+2. **電源**: FADT による正規のシャットダウン（S5）と再起動（リセットレジスタ）。QEMU 専用ポートへの依存を外す。電源ボタン（SCI → PM1 イベント）。
+3. **AML 解釈系（最小）**: 名前空間、`Method`、`OperationRegion`、`_STA` `_CRS` `_PRT`（PCI 割り込みの経路）、`_S5`。バッテリー（`_BST`）・温度・蓋の検知はその後。未対応の命令は黙って無視せず、そのメソッドを無効にして報告する。
+4. **S3 スリープ**（CPU・デバイスの状態保存を要するため、ドライバ側に `suspend`／`resume` の窓口を先に決める）。
+
+検証: QEMU の `-machine q35`（ACPI あり）で FADT／MCFG の値を読み、S5 が止まること・電源ボタン（`system_powerdown`）が届くことを確かめる。AML は、ホストの `iasl` でコンパイルした小さな DSDT を渡して解釈結果を照合する。
+
+## SSH クライアントと簡易ブラウザ（Sprint 製）
+
+**SSH クライアント**（`ssh.sp`、SSH-2）: 鍵交換（curve25519-sha256）、ホスト鍵（ssh-ed25519、rsa-sha2-256）、暗号（chacha20-poly1305@openssh.com、aes128-gcm@openssh.com）、ユーザ認証（公開鍵、パスワード）、チャネル（シェル、`exec`、後で `sftp`）、`known_hosts` の検査（初回は指紋を表示して確認、変更されたら拒否）。暗号の部品は SprintSSL を共有し、ここで複製しない。端末は `ioctl`／pty が要るので、先に Linux 互換層ではなく Sprint の端末ウィンドウに直結する。検証は、ホストの `sshd`（ローカルで起動）との相互接続と、不正な鍵・ホスト鍵の変更の拒否。
+
+**簡易ブラウザ**（`browse.sp`）: HTTP/1.1・HTTP/2・TLS（上記）の上に、**HTML・CSS・JS をすべて Sprint で書く**。**今は作らない**（設計だけを置く）。方針: 段階を分け、各段をテキスト表示 → 画像（PNG／JPEG／WebP）→ レイアウト（ブロックとインライン、フレックス）→ JS（Sprint 製の ECMAScript 部分集合）の順にする。巨大化を避けるため、**対応する仕様の範囲を先に文書で固定**し、範囲外はエラー表示で済ませる。C-OS Browser（WebKitGTK）は Linux 互換層で別に動かす。
+
+## 優先順位（確定）
+
+1. 拡張の仕組みと `"blk"` の統一 → 2. AHCI、FAT32／ext2 → 3. xHCI＋HID＋大容量記憶 → 4. IPv6、HTTP/1.1、HTTP/2 → 5. HDA／USB Audio → 6. ext4、NVMe → 7. EHCI／UHCI／OHCI、Wi-Fi の管理層 → 8. ACPI の電源（S5）と SSH クライアント → 9. ACPI の AML、簡易ブラウザ（最後）。GPU（2D の完全化、WebP、VirGL）は並行。
