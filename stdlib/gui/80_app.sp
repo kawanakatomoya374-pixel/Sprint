@@ -73,6 +73,8 @@ export class App:
     let modal_cancel = nil
     let popup = nil
     let ctx = nil
+    let ctx_x = 0          # where the right click that opened (or is about to open) a context menu happened: a widget's context function may look at it
+    let ctx_y = 0
     let mods = ""
     let clicks = 1
     let clipboard = ""
@@ -365,6 +367,8 @@ export class App:
         return self.ctx
 
     func open_context(self, w, x, y):
+        self.ctx_x = x
+        self.ctx_y = y
         let src = w
         while src != nil and src.context == nil:
             src = src.parent

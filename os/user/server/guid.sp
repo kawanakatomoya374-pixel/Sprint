@@ -227,6 +227,52 @@ func open_files(ic = nil):
             open_notes(nil, vfs.join(cwd, name))
         refresh()
     list.on_select = activate
+    # right click on a file or folder: open, copy its path, delete; anywhere: new file / new folder
+    func row_name(l):
+        let i = l.top + (l.app.ctx_y - l.abs_y() - 2) // 10
+        if i < 0 or i >= len(l.items) or l.items[i] == "..":
+            return nil
+        let n = l.items[i]
+        return n.slice(0, len(n) - 1) if n.ends_with("/") else n
+    func unique(base):
+        let n = base
+        let k = 1
+        while fs.exists(vfs.join(cwd, n)):
+            k += 1
+            n = base .. " (" .. to_string(k) .. ")"
+        return n
+    func open_path(path):
+        if fs.is_dir(path):
+            cwd = path
+            refresh()
+        else:
+            open_notes(nil, path)
+    func set_clip(a, text):
+        a.clipboard = text
+    func delete_path(path):
+        fs.rm(path, true)
+        log("deleted " .. path)
+        refresh()
+    func new_entry(name, folder):
+        if folder:
+            fs.mkdir(vfs.join(cwd, name))
+        else:
+            fs.write(vfs.join(cwd, name), "")
+        log("created " .. vfs.join(cwd, name))
+        refresh()
+    func file_menu(l):
+        let name = row_name(l)
+        let es = []
+        if name != nil:
+            let path = vfs.join(cwd, name)
+            es.append(["Open", a => open_path(path)])
+            es.append(["Copy path", a => set_clip(a, path)])
+            es.append(["Delete", a => delete_path(path)])
+            es.append("-")
+        es.append(["New file", a => new_entry(unique("untitled.txt"), false)])
+        es.append(["New folder", a => new_entry(unique("New folder"), true)])
+        return es
+    list.context = file_menu
     refresh()
     desk.open_window("Files", p[0], p[1], 300, 280, gui.column([path_label, list], 4, 4))
     log("open Files")
@@ -301,13 +347,13 @@ func open_about(ic = nil):
     desk.open_window("About", p[0], p[1], 260, 140, gui.column([txt], 4, 8))
     log("open About")
 
-desk.add_icon("Terminal", 20, 16, open_terminal)
-desk.add_icon("Notes", 20, 74, open_notes)
-desk.add_icon("Files", 20, 132, open_files)
-desk.add_icon("System", 20, 190, open_monitor)
-desk.add_icon("Paint", 20, 248, open_paint)
-desk.add_icon("Calendar", 20, 306, open_calendar)
-desk.add_icon("About", 20, 364, open_about)
+desk.add_icon_auto("Terminal", open_terminal)
+desk.add_icon_auto("Notes", open_notes)
+desk.add_icon_auto("Files", open_files)
+desk.add_icon_auto("System", open_monitor)
+desk.add_icon_auto("Paint", open_paint)
+desk.add_icon_auto("Calendar", open_calendar)
+desk.add_icon_auto("About", open_about)
 
 # ---- windows of other processes (the GUI protocol) ---------------------------------------------------------
 # A client process draws into a shared buffer; this widget shows a copy of it and turns its own events into messages for the client.
@@ -397,12 +443,12 @@ func pump_clients():
 func open_demo(ic = nil):
     log("open Demo")
     psys.spawn("gdemo")
-desk.add_icon("Demo", 20, 422, open_demo)
+desk.add_icon_auto("Demo", open_demo)
 
 func open_explorer(ic = nil):
     log("open Explorer")
     psys.spawn("filemgr")
-desk.add_icon("Explorer", 20, 480, open_explorer)
+desk.add_icon_auto("Explorer", open_explorer)
 # ---- settings, the Start menu and the desktop menu ----------------------------------------------------------------------------
 func apply_settings():
     gui.set_theme(settings.theme)
@@ -464,7 +510,7 @@ let start_menu = [entry("Terminal", open_terminal), entry("Files", open_files), 
                   ["Restart", restart], ["Power off", power_off]]
 desk.set_start_menu(start_menu)
 desk.set_desktop_menu([entry("Terminal", open_terminal), entry("Files", open_files), entry("Notes", open_notes), "-", entry("Settings", open_settings), entry("About", open_about)])
-desk.add_icon("Settings", 20, 538, open_settings)
+desk.add_icon_auto("Settings", open_settings)
 apply_settings()
 
 ipc.register("gui")

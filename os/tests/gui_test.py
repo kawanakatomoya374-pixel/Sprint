@@ -64,8 +64,36 @@ def first(c, log, shot):
     check(at(643, 420) == DARK_FIELD, "a right click on the desktop opens a menu (the menu's own colour %s at the pointer)" % (at(643, 420),))
     c("sendkey down"); c("sendkey ret", 1.0)
     check("[guid] open Terminal" in log(), "the desktop menu's first entry opens a Terminal")
+    S = 2 if shot("probe")[1] >= 1200 else 1          # the desktop's automatic scale
+    # a right click on the second desktop icon (Notes): its menu's first entry opens it
+    move(c, -548, -206)
+    click(c, 2)
+    at, w, h = shot("iconmenu")
+    check(at(95, 204) == DARK_FIELD, "a right click on a desktop icon opens its menu (%s)" % (at(95, 204),))
+    c("sendkey down"); c("sendkey ret", 1.0)
+    check("[guid] open Notes" in log(), "the icon menu's Open opens the program")
+    # a right click on the Terminal's title bar: the window menu; Maximize covers the screen
+    move(c, 400 - 92, 120 - 194)
+    click(c, 2)
+    at, w, h = shot("winmenu")
+    check(at(403, 130) == DARK_FIELD, "a right click on a window's title bar opens the window menu (%s)" % (at(403, 130),))
+    c("sendkey down"); c("sendkey ret", 1.0)
+    at, w, h = shot("maximized")
+    check(at(w - 40, h - 80) == (11, 15, 20), "Maximize makes the window cover the desktop (%s at the lower right)" % (at(w - 40, h - 80),))
+    # Files from the Start menu; a right click on the empty part of its list: New folder
+    move(c, -1500, 900)
+    move(c, 20, -10)
+    click(c, 1)
+    for _ in range(2): c("sendkey down", 0.15)
+    c("sendkey ret", 1.5)
+    check("[guid] open Files" in log(), "Files opens from the Start menu")
+    move(c, 368 - 20, 444 - (h - 11))
+    click(c, 2)
+    for _ in range(2): c("sendkey down", 0.15)          # New file, New folder
+    c("sendkey ret", 1.5)
+    check("[guid] created /home/user/New folder" in log(), "the Files list's menu creates a folder")
     # the Start button at the left end of the taskbar
-    move(c, -700, 440)                       # (to the bottom left; the pointer stops at the edge)
+    move(c, -1500, 900)                       # (to the bottom left; the pointer stops at the edge)
     move(c, 20, -10)
     click(c, 1)
     at, w, h = shot("start")

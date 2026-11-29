@@ -43,8 +43,17 @@ export class Frame extends gui.Widget:
         super(x, y, w, h)
         self.title = title
         self.shape_round(6)
+        self.context = f => f.window_menu()
         if content != nil:
             self.set_content(content)
+    # a right click on the title bar: the window menu (nil elsewhere, so the window's content keeps its own menus)
+    func window_menu(self):
+        let app = self.app
+        if app == nil or self.desktop == nil or self.part_at(app.ctx_x - self.abs_x(), app.ctx_y - self.abs_y()) != "title":
+            return nil
+        let d = self.desktop
+        let f = self
+        return [["Restore" if f.state == "max" else "Maximize", a => d.toggle_max(f)], ["Minimize", a => d.minimize(f)], "-", ["Close", a => d.close_frame(f)]]
     func set_content(self, wd):
         if self.content != nil:
             self.children = []
@@ -214,6 +223,7 @@ export class DesktopIcon extends gui.Widget:
         super(x, y, 52, 46)
         self.label = label
         self.on_open = on_open
+        self.context = ic => [["Open", a => ic.on_open(ic)], "-", ["Hide icon", a => a.hide_icon(ic)]]
     override func cursor_kind(self):
         return "hand"
     override func on_mouse_down(self, px, py, button):
@@ -254,6 +264,15 @@ export class Terminal extends gui.Widget:
         self.lines = []
         self.history = []
         self.lines.append("Sprint terminal - type help")
+        self.context = t => [["Paste", a => t.on_text(a.clipboard)], ["Copy last line", a => t.copy_last(a)], "-", ["Clear", a => t.clear()]]
+    func copy_last(self, app):
+        let i = len(self.lines) - 1
+        while i > 0 and self.lines[i] == "":
+            i -= 1
+        app.clipboard = self.lines[i] if i >= 0 else ""
+    func clear(self):
+        self.lines = []
+        self.dirty()
     override func cursor_kind(self):
         return "ibeam"
     func rows(self):
@@ -344,6 +363,10 @@ export class Desktop extends gui.App:
     # the menu a right click on the bare desktop opens
     func set_desktop_menu(self, entries):
         self.wall.context = entries
+    # an icon taken off the desktop for this session (the Start menu still opens the program)
+    func hide_icon(self, ic):
+        self.root.children = self.root.children.filter(g => g != ic)
+        self.redraw()
     func set_wallpaper(self, top, bottom):
         self.wall.top = top
         self.wall.bottom = bottom
@@ -351,15 +374,18 @@ export class Desktop extends gui.App:
     # [x, y, w, h] free for windows
     func work_area(self):
         return [0, 0, self.width, self.height - self.task_h]
-    # icons fill the desktop top to bottom from (20, 16), then start a new column: a small screen would hide the rest (x and y are not used any more)
+    # an icon at a given place
     func add_icon(self, label, x, y, on_open = nil):
-        let rows = imax(1, (self.height - self.task_h - 16) // 58)
-        let n = self.icon_n
-        self.icon_n += 1
-        let ic = DesktopIcon(label, 20 + (n // rows) * 64, 16 + (n % rows) * 58, on_open)
+        let ic = DesktopIcon(label, x, y, on_open)
         self.root.add(ic)
         self.stack()
         return ic
+    # icons fill the desktop top to bottom from (20, 16), then start a new column (a small screen would hide the rest)
+    func add_icon_auto(self, label, on_open = nil):
+        let rows = imax(1, (self.height - self.task_h - 16) // 58)
+        let n = self.icon_n
+        self.icon_n += 1
+        return self.add_icon(label, 20 + (n // rows) * 64, 16 + (n % rows) * 58, on_open)
     # keep the z-order: wallpaper, icons, frames (back to front), taskbar
     func stack(self):
         let order = [self.wall]

@@ -55,7 +55,7 @@ print(fn.state, fn.x, fn.y, fn.w, fn.h)
 win.feed(gui.mouse_down(fn.x + fn.w - 27, fn.y + 6)).feed(gui.mouse_up(fn.x + fn.w - 27, fn.y + 6))
 window.run(d, win)
 print(fn.visible, fn.state, d.top().title)
-win.feed(gui.mouse_down(130, 190)).feed(gui.mouse_up(130, 190))
+win.feed(gui.mouse_down(200, 190)).feed(gui.mouse_up(200, 190))       # (the second taskbar slot; the Start button takes the first 56 pixels)
 window.run(d, win)
 print(fn.visible, d.top().title)
 # double click an icon
