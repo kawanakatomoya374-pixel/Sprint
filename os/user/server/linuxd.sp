@@ -1259,8 +1259,9 @@ func sys_mmap(g, a):
         vm_remove(g, addr, addr + n)
         vm_add(g, addr, addr + n, prot & 7, f.path)
         return addr
-    if f != nil and f.kind == "file" and n >= (1 << 20) and (flags & 0x03) != 0:
-        # a big file (the JVM's 130 MB class library): pages are read when the program touches them
+    if f != nil and f.kind == "file" and n >= (64 << 10) and (flags & 0x03) != 0:
+        # a file mapping of 64 KiB or more (a library's segments, the JVM's 130 MB class library): pages are read when the program touches them;
+        # below 1 MiB they used to be copied in whole at once, about 300 ms for each megabyte while WebKitGTK loaded its libraries
         if lx.map(g.pid, addr, n, (3 if (prot & 2) != 0 else 1) | 4) != 0:
             return -ENOMEM
         lazy_remove(g, addr, addr + n)          # (what this mapping replaces is no longer filled from an older one)
