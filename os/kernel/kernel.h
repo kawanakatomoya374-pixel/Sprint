@@ -42,7 +42,7 @@ void reboot(void) __attribute__((noreturn));
 
 struct VM;
 int hw_register(struct VM *vm);
-void exception_report(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2);
+__attribute__((noreturn)) void exception_report(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2);
 extern const char *g_cmdline;
 size_t log_read(char *out, size_t max, size_t *cursor);
 #endif

@@ -76,7 +76,7 @@ static void put_hex(uint64_t v) {
     serial_puts(b);
 }
 
-void exception_report(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
+__attribute__((noreturn)) void exception_report(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
     g_quiet = 0;
     serial_puts("\n*** CPU exception ");
     put_hex(vec);
@@ -359,7 +359,11 @@ long ksyscall(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
 /* ------------------------------------------------------------------ */
 /* boot information (Multiboot2)                                       */
 /* ------------------------------------------------------------------ */
-typedef struct __attribute__((packed)) MbTag { uint32_t type, size; } MbTag;
+typedef struct MbTag { uint32_t type, size; } MbTag;
+_Static_assert(sizeof(MbTag) == 8, "MbTag is the Multiboot2 tag header");
+/* the tags are only 4-byte aligned in places: read them through memcpy, never through a wider pointer */
+static uint32_t mb_u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, sizeof v); return v; }
+static uint64_t mb_u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, sizeof v); return v; }
 
 uint64_t g_rsdp;
 /* usable memory minus the ranges that must stay untouched (the kernel image, the boot information): everything else above 1 MiB is free,
@@ -401,18 +405,18 @@ static void parse_boot_info(uint64_t mbi) {
         }
         if (t->type == 14 || t->type == 15) g_rsdp = (uint64_t)(uintptr_t)(p + 8);
         if (t->type == 8) {
-            g_fb.addr = *(const uint64_t *)(p + 8);
-            g_fb.pitch = *(const uint32_t *)(p + 16);
-            g_fb.width = *(const uint32_t *)(p + 20);
-            g_fb.height = *(const uint32_t *)(p + 24);
+            g_fb.addr = mb_u64(p + 8);
+            g_fb.pitch = mb_u32(p + 16);
+            g_fb.width = mb_u32(p + 20);
+            g_fb.height = mb_u32(p + 24);
             g_fb.bpp = p[28];
             g_fb.present = p[29] == 1 && g_fb.bpp == 32;
         }
         if (t->type == 6) {
-            uint32_t esz = *(const uint32_t *)(p + 8);
+            uint32_t esz = mb_u32(p + 8);
             for (const uint8_t *e = p + 16; e < p + t->size; e += esz) {
-                uint64_t base = *(const uint64_t *)e, len = *(const uint64_t *)(e + 8);
-                uint32_t ty = *(const uint32_t *)(e + 16);
+                uint64_t base = mb_u64(e), len = mb_u64(e + 8);
+                uint32_t ty = mb_u32(e + 16);
                 if (ty != 1) continue;
                 uint64_t lo = base < (1ull << 20) ? (1ull << 20) : base, hi = base + len;   /* nothing below 1 MiB: BIOS data, the AP trampoline */
                 if (hi > (4ull << 30)) hi = 4ull << 30; /* only the first 4 GiB is mapped */
@@ -421,7 +425,7 @@ static void parse_boot_info(uint64_t mbi) {
                 add_free(lo, hi, ex, 2);
             }
         }
-        t = (const MbTag *)((const uint8_t *)t + ((t->size + 7u) & ~7u));
+        t = (const MbTag *)(const void *)((const uint8_t *)t + ((t->size + 7u) & ~7u)); /* tags start on 8-byte boundaries (Multiboot2) */
     }
 }
 
@@ -512,8 +516,8 @@ static int os_main(int argc, char **argv, char **envp) {
     smp_run_bsp();
 }
 
-void kmain(uint64_t mbi);
-void kmain(uint64_t mbi) {
+__attribute__((noreturn)) void kmain(uint64_t mbi);
+__attribute__((noreturn)) void kmain(uint64_t mbi) {
     serial_init();
     cpu_init(0);
     clock_init();
@@ -529,19 +533,19 @@ void kmain(uint64_t mbi) {
     }
     /* the process image musl expects: argc, argv, envp, auxv */
     static char name[] = "sprintos";
-    static uint64_t stk[16];
+    static union { uint64_t w[16]; char *p[16]; } stk; /* one block read both as words and as the argv pointers musl wants */
     int i = 0;
-    stk[i++] = 1;
-    stk[i++] = (uint64_t)(uintptr_t)name;
-    stk[i++] = 0; /* argv end */
-    stk[i++] = 0; /* envp end */
-    stk[i++] = 6; /* AT_PAGESZ */
-    stk[i++] = PAGE;
-    stk[i++] = 25; /* AT_RANDOM */
+    stk.w[i++] = 1;
+    stk.w[i++] = (uint64_t)(uintptr_t)name;
+    stk.w[i++] = 0; /* argv end */
+    stk.w[i++] = 0; /* envp end */
+    stk.w[i++] = 6; /* AT_PAGESZ */
+    stk.w[i++] = PAGE;
+    stk.w[i++] = 25; /* AT_RANDOM */
     static uint64_t rnd[2] = {0x9e3779b97f4a7c15ull, 0xdeadbeefcafef00dull};
-    stk[i++] = (uint64_t)(uintptr_t)rnd;
-    stk[i++] = 0;
-    stk[i++] = 0;
-    __libc_start_main(os_main, 1, (char **)&stk[1], 0, 0, 0);
+    stk.w[i++] = (uint64_t)(uintptr_t)rnd;
+    stk.w[i++] = 0;
+    stk.w[i++] = 0;
+    __libc_start_main(os_main, 1, &stk.p[1], 0, 0, 0);
     kpanic("libc returned");
 }

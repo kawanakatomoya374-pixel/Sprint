@@ -637,4 +637,7 @@ static const SpNativeDesc hw_fns[] = {
     {"poweroff", 0, 0, 0, 0, h_poweroff}, {"reboot", 0, 0, 0, 0, h_reboot},
 };
 
-int hw_register(SpVM *vm) { return (int)sp_register_module(vm, "hw", hw_fns, sizeof hw_fns / sizeof hw_fns[0]); }
+int hw_register(SpVM *vm) {
+    SpStatus st = sp_register_module(vm, "hw", hw_fns, sizeof hw_fns / sizeof hw_fns[0]);
+    return (int)st;
+}

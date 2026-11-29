@@ -380,6 +380,7 @@ static SpStatus k_shm_adopt(SpVM *vm, int argc, const SpValue *argv, SpValue *re
     (void)argc;
     ARG(0, first);
     ARG(1, n);
+    if (n <= 0) { *ret = sp_int(-22); return SP_OK; }
     uint64_t *pages = (uint64_t *)malloc((size_t)n * 8);
     if (!pages) { *ret = sp_int(-12); return SP_OK; }
     for (int64_t i = 0; i < n; i++) pages[i] = (uint64_t)first + (uint64_t)i * PG;
@@ -584,4 +585,7 @@ static const SpNativeDesc k_fns[] = {
     {"stat_set", 3, 3, 0, 0, k_stat_set}, {"stat_get", 2, 2, 0, 0, k_stat_get},
 };
 
-int shared_register(SpVM *vm) { return (int)sp_register_module(vm, "k", k_fns, sizeof k_fns / sizeof k_fns[0]); }
+int shared_register(SpVM *vm) {
+    SpStatus st = sp_register_module(vm, "k", k_fns, sizeof k_fns / sizeof k_fns[0]);
+    return (int)st;
+}

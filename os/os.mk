@@ -3,10 +3,9 @@
 # Needs: musl-gcc (musl-tools), grub-mkrescue + grub-pc-bin + xorriso + mtools, and qemu for `os-test`.
 OSB      := $(BUILD)/os
 OSCC     := musl-gcc
-OSWARN   := -std=c11 -pedantic-errors -Werror -Wall -Wextra -Wconversion -Wsign-conversion -Wshadow -Wundef -Wpointer-arith \
-            -Wwrite-strings -Wvla -Wstrict-prototypes -Wold-style-definition -Wmissing-prototypes -Wmissing-declarations \
-            -Wformat=2 -Wcast-qual -Wredundant-decls -Wnested-externs -Wswitch-default -Wswitch-enum
-OSCOMMON := $(OSWARN) -O2 -g -Isrc -Ios/kernel -fno-stack-protector -fno-delete-null-pointer-checks -fwrapv \
+# the OS binaries get the same warnings as the host build (Makefile: WARN, every one an error) plus the ones only a freestanding build can use
+OSWARN   := $(STD) $(WARN) -Wswitch-default -Wswitch-enum
+OSCOMMON := $(OSWARN) $(call cc-opt,-fstrict-flex-arrays=3) -Wlarger-than=33554432 -O2 -g -Isrc -Ios/kernel -fno-stack-protector -fno-delete-null-pointer-checks -fwrapv \
             -ftrivial-auto-var-init=zero -DNDEBUG_SP
 OSKFLAGS := $(OSCOMMON) -static -fno-pie -fno-pic -mno-red-zone -DSP_OS
 OSUFLAGS := $(OSCOMMON) -fPIE -DSP_OS_USER

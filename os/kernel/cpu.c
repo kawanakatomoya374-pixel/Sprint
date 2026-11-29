@@ -15,12 +15,13 @@ typedef struct __attribute__((packed)) Tss {
     uint8_t iopb[8192 + 1];
 } Tss;
 
-typedef struct __attribute__((packed)) IdtEntry {
+typedef struct IdtEntry {
     uint16_t lo, sel;
     uint8_t ist, attr;
     uint16_t mid;
     uint32_t hi, zero;
 } IdtEntry;
+_Static_assert(sizeof(IdtEntry) == 16, "an x86-64 IDT gate is 16 bytes");
 
 enum { TRAP_STACK = 16384 };
 

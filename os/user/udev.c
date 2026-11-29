@@ -850,5 +850,6 @@ int udev_register(SpVM *vm) {
     (void)sp_register_module(vm, "uio", uio_fns, sizeof uio_fns / sizeof uio_fns[0]);
     (void)sp_register_module(vm, "ipc", ipc_fns, sizeof ipc_fns / sizeof ipc_fns[0]);
     (void)sp_register_module(vm, "lx", lx_fns, sizeof lx_fns / sizeof lx_fns[0]);
-    return (int)sp_register_module(vm, "gdev", gdev_fns, sizeof gdev_fns / sizeof gdev_fns[0]);
+    SpStatus st = sp_register_module(vm, "gdev", gdev_fns, sizeof gdev_fns / sizeof gdev_fns[0]);
+    return (int)st;
 }

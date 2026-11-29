@@ -78,8 +78,8 @@ void smp_run_bsp(void) {
 
 void smp_kick(void) { LAPIC[0x300 / 4] = 0xC0000u | 0x21u; } /* all excluding self */
 
-void ap_main(uint64_t idx);
-void ap_main(uint64_t idx) {
+__attribute__((noreturn)) void ap_main(uint64_t idx);
+__attribute__((noreturn)) void ap_main(uint64_t idx) {
     cpu_init((int)idx);
     LAPIC[0xF0 / 4] = 0x1FF;
     LAPIC[0x3E0 / 4] = 3;
