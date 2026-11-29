@@ -1,0 +1,26 @@
+[20, 5] [0, 0, 1]
+hello|worXY|||
+[5, 1, 1]
+top||    mid||
+||||
+["red", 0, 3, 13434880, -1, 0]
+["bold on blue", 4, 12, -1, 238, 1]
+["tru", 17, 3, 660510, -1, 0]
+abcde|fgh| [3, 1, 1]
+abcde|fgh|12345 [4, 2, 1]
+three|four|five 2
+[["three ", 0, 6, -1, -1, 0]] one   
+head|b|c|d|foot
+abXYcdef|||
+abdef|||
+abdef||line2|line3
+abdef|line2|line3|
+alt|| 1
+main|| 0
+a日b| 4
+[["a日b      ", 0, 10, -1, -1, 0]]
+[27, 91, 51, 59, 52, 82]
+[27, 91, 48, 110]
+[1, 1, 0, 0, 0] 0 my title
+┌─┐ x|
+[30, 8]
