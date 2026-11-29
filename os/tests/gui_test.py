@@ -84,23 +84,40 @@ def first(c, log, shot):
     move(c, -1500, 900)
     move(c, 20, -10)
     click(c, 1)
-    for _ in range(2): c("sendkey down", 0.15)
-    c("sendkey ret", 1.5)
-    check("[guid] open Files" in log(), "Files opens from the Start menu")
+    c("sendkey down", 0.15); c("sendkey right", 0.3)               # Accessories > (Terminal)
+    c("sendkey down", 0.15); c("sendkey ret", 1.5)                 # Files
+    check("[guid] open Files" in log(), "Files opens from the Start menu's Accessories submenu")
     move(c, 368 - 20, 444 - (h - 11))
     click(c, 2)
     for _ in range(2): c("sendkey down", 0.15)          # New file, New folder
     c("sendkey ret", 1.5)
     check("[guid] created /home/user/New folder" in log(), "the Files list's menu creates a folder")
+    def start_button():
+        move(c, -1500, 900)
+        move(c, 20, -10)
+        click(c, 1)
+    # the Recent submenu: the program just started is on top of it
+    start_button()
+    for _ in range(3): c("sendkey down", 0.15)                     # Accessories, System, Recent
+    c("sendkey right", 0.3); c("sendkey ret", 1.5)
+    check(log().count("[guid] open Files") == 2, "the Start menu's Recent submenu lists the last program and starts it again")
+    # Search: type a name, Enter starts the first match
+    start_button()
+    for _ in range(4): c("sendkey down", 0.15)                     # ... Search...
+    c("sendkey ret", 1.5)
+    check("[guid] open Search" in log(), "Search opens from the Start menu")
+    for ch in "paint": c("sendkey " + ch, 0.15)
+    c("sendkey ret", 1.5)
+    check("[guid] open Paint" in log(), "typing a name in Search and pressing Enter starts that program")
     # the Start button at the left end of the taskbar
     move(c, -1500, 900)                       # (to the bottom left; the pointer stops at the edge)
     move(c, 20, -10)
     click(c, 1)
     at, w, h = shot("start")
     check(at(3, h - 20 - 60) == DARK_FIELD, "the Start button opens the Start menu above the taskbar (%s)" % (at(3, h - 80),))
-    for _ in range(8): c("sendkey down", 0.15)   # Terminal, Files, Notes, Paint, Calendar, System, Explorer, (separator) Settings
-    c("sendkey ret", 1.5)
-    check("[guid] open Settings" in log(), "Settings opens from the Start menu")
+    c("sendkey down", 0.15); c("sendkey down", 0.15); c("sendkey right", 0.3)    # System >
+    c("sendkey down", 0.15); c("sendkey ret", 1.5)                               # (System), Settings
+    check("[guid] open Settings" in log(), "Settings opens from the Start menu's System submenu")
     # the theme is a radio group: its selected item has a green dot (THEME.ok); the item below it is "Light": click there
     time.sleep(1)
     px = shot("settings")

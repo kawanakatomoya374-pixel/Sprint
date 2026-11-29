@@ -142,6 +142,10 @@ func menu_y(es, idx):
 func menu_h(es):
     return menu_y(es, len(es)) + 2
 
+# an entry [label, entries] (the action is an array) opens a submenu
+func is_sub(e):
+    return e != "-" and len(e) > 1 and type(e[1]) == "array"
+
 func draw_menu(c, es, lx, ly, sel):
     let w = menu_w(es)
     let h = menu_h(es)
@@ -158,6 +162,8 @@ func draw_menu(c, es, lx, ly, sel):
             if i == sel:
                 c.fill_rect(lx + 1, y, w - 2, 12, THEME.accent_dark)
             c.text(lx + 8, y + 3, es[i][0], THEME.text)
+            if is_sub(es[i]):
+                c.text(lx + w - 10, y + 3, ">", THEME.dim)
 
 # A floating menu opened at a point: app.context_menu(x, y, entries), or set widget.context to an
 # entries array (or a function(widget) returning one) and right-click (button 3) the widget.
@@ -167,6 +173,9 @@ export class PopupMenu:
     let y = 0
     let sel = -1
     let app = nil
+    let child = nil          # the open submenu
+    let parent = nil
+    let from_start = false   # the desktop's Start menu (its Start button toggles it)
     func init(self, app, entries, x, y):
         self.app = app
         self.entries = entries
@@ -180,18 +189,35 @@ export class PopupMenu:
             if self.entries[i] != "-" and py >= top and py < top + 12:
                 return i
         return -1
+    func contains(self, px, py):
+        return px >= self.x and px < self.x + menu_w(self.entries) and py >= self.y and py < self.y + menu_h(self.entries)
+    # closes the whole chain (a submenu and the menus it hangs from)
     func close(self):
         self.app.ctx = nil
         self.app.redraw()
+    func open_child(self, i):
+        let w = menu_w(self.entries)
+        self.child = PopupMenu(self.app, self.entries[i][1], self.x + w - 2, self.y + menu_y(self.entries, i) - 2)
+        self.child.parent = self
+        self.child.step(1)
+        self.sel = i
+        self.app.redraw()
     func activate(self, i):
         let e = self.entries[i]
+        if is_sub(e):
+            self.open_child(i)
+            return nil
         let app = self.app
         self.close()
         if len(e) > 1 and e[1] != nil:
             e[1](app)
     func click(self, px, py):
+        if self.child != nil and self.child.contains(px, py):
+            self.child.click(px, py)
+            return nil
         let i = self.entry_at(px, py)
         if i >= 0:
+            self.child = nil
             self.activate(i)
         else:
             self.close()
@@ -205,14 +231,26 @@ export class PopupMenu:
         self.sel = i
         self.app.redraw()
     func on_key(self, k):
+        if self.child != nil:
+            self.child.on_key(k)
+            return nil
         if k == "Down":
             self.step(1)
         elif k == "Up":
             self.step(-1)
-        elif k == "Enter" or k == "Space":
-            if self.sel >= 0:
+        elif k == "Enter" or k == "Space" or k == "Right":
+            if self.sel >= 0 and (k != "Right" or is_sub(self.entries[self.sel])):
                 self.activate(self.sel)
+        elif k == "Left" and self.parent != nil:
+            self.parent.child = nil                      # back to the menu this one hangs from
+            self.app.redraw()
         elif k == "Escape":
-            self.close()
+            if self.parent != nil:
+                self.parent.child = nil
+                self.app.redraw()
+            else:
+                self.close()
     func draw(self, c):
         draw_menu(c, self.entries, self.x, self.y, self.sel)
+        if self.child != nil:
+            self.child.draw(c)

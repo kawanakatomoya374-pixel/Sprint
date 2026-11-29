@@ -349,17 +349,22 @@ export class Desktop extends gui.App:
     func set_start_menu(self, entries):
         self.start_entries = entries
     func start_open(self):
-        return self.ctx != nil and self.ctx.entries == self.start_entries
+        return self.ctx != nil and self.ctx.from_start
+    # (the entries may be an array, or a function returning one: the "Recent" list is made each time the menu opens)
     func open_start(self):
-        if len(self.start_entries) == 0:
-            return nil
         if self.start_open():
             self.ctx.close()
             return nil
+        let es = self.start_entries
+        if type(es) == "function":
+            es = es(self)
+        if es == nil or len(es) == 0:
+            return nil
         let h = 4
-        for e in self.start_entries:
+        for e in es:
             h += 5 if e == "-" else 12
-        self.context_menu(0, self.bar.y - h, self.start_entries)
+        self.context_menu(0, self.bar.y - h, es)
+        self.ctx.from_start = true
     # the menu a right click on the bare desktop opens
     func set_desktop_menu(self, entries):
         self.wall.context = entries

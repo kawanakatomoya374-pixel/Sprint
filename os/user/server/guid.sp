@@ -347,13 +347,6 @@ func open_about(ic = nil):
     desk.open_window("About", p[0], p[1], 260, 140, gui.column([txt], 4, 8))
     log("open About")
 
-desk.add_icon_auto("Terminal", open_terminal)
-desk.add_icon_auto("Notes", open_notes)
-desk.add_icon_auto("Files", open_files)
-desk.add_icon_auto("System", open_monitor)
-desk.add_icon_auto("Paint", open_paint)
-desk.add_icon_auto("Calendar", open_calendar)
-desk.add_icon_auto("About", open_about)
 
 # ---- windows of other processes (the GUI protocol) ---------------------------------------------------------
 # A client process draws into a shared buffer; this widget shows a copy of it and turns its own events into messages for the client.
@@ -443,12 +436,10 @@ func pump_clients():
 func open_demo(ic = nil):
     log("open Demo")
     psys.spawn("gdemo")
-desk.add_icon_auto("Demo", open_demo)
 
 func open_explorer(ic = nil):
     log("open Explorer")
     psys.spawn("filemgr")
-desk.add_icon_auto("Explorer", open_explorer)
 # ---- settings, the Start menu and the desktop menu ----------------------------------------------------------------------------
 func apply_settings():
     gui.set_theme(settings.theme)
@@ -501,16 +492,84 @@ func restart(app):
     log("reboot")
     gdev.reboot()
 
-# a menu entry opens an application
-func entry(label, opener):
-    return [label, a => opener(nil)]
+# Every program the menus and the icons start goes through launch(), which keeps the "Recent" list.
+let recent = []
+let programs = {}
+func launch(label):
+    let keep = [label]
+    for r in recent:
+        if r != label and len(keep) < 5:
+            keep.append(r)
+    recent = keep
+    programs[label](nil)
 
-let start_menu = [entry("Terminal", open_terminal), entry("Files", open_files), entry("Notes", open_notes), entry("Paint", open_paint), entry("Calendar", open_calendar),
-                  entry("System", open_monitor), entry("Explorer", open_explorer), "-", entry("Settings", open_settings), entry("About", open_about), "-",
-                  ["Restart", restart], ["Power off", power_off]]
-desk.set_start_menu(start_menu)
-desk.set_desktop_menu([entry("Terminal", open_terminal), entry("Files", open_files), entry("Notes", open_notes), "-", entry("Settings", open_settings), entry("About", open_about)])
-desk.add_icon_auto("Settings", open_settings)
+# registers a program and gives back what an icon calls
+func program(label, opener):
+    programs[label] = opener
+    return ic => launch(label)
+
+func entry(label):
+    return [label, a => launch(label)]
+
+func recent_entry(label):
+    return [label, a => launch(label)]
+
+# the Search window: type to filter the programs, Enter (or a click) starts the first (or the clicked) one
+func open_search(ic = nil):
+    let p = place()
+    let names = []
+    for k in programs:
+        names.append(k)
+    names.sort()
+    let q = gui.input("", "Search programs")
+    let list = gui.listbox(names.copy(), nil, 8)
+    list.set_flex(1)
+    let frame = nil
+    func refresh(w):
+        let t = q.text.lower()
+        let items = []
+        for n in names:
+            if t == "" or n.lower().contains(t):
+                items.append(n)
+        list.items = items
+        list.selected = -1
+        list.dirty()
+    func start(label):
+        desk.close_frame(frame)
+        launch(label)
+    func picked(l):
+        if l.selected >= 0 and l.selected < len(l.items):
+            start(l.items[l.selected])
+    func submit(w):
+        if len(list.items) > 0:
+            start(list.items[0])
+    q.on_change = refresh
+    q.on_submit = submit
+    list.on_select = picked
+    frame = desk.open_window("Search", p[0], p[1], 260, 220, gui.column([q, list], 4, 6))
+    desk.set_focus(q)
+    log("open Search")
+
+# the Start menu is built each time it opens (the Recent list changes)
+func make_start(d):
+    let rec = []
+    for r in recent:
+        rec.append(recent_entry(r))
+    if len(rec) == 0:
+        rec = [["(none yet)", nil]]
+    return [["Accessories", [entry("Terminal"), entry("Files"), entry("Notes"), entry("Paint"), entry("Calendar"), entry("Explorer"), entry("Demo")]],
+            ["System", [entry("System"), entry("Settings"), entry("About")]],
+            ["Recent", rec],
+            "-",
+            ["Search...", a => open_search()],
+            "-",
+            ["Restart", restart], ["Power off", power_off]]
+
+desk.set_start_menu(make_start)
+desk.set_desktop_menu([entry("Terminal"), entry("Files"), entry("Notes"), "-", entry("Settings"), entry("About")])
+for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar],
+             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Settings", open_settings]]:
+    desk.add_icon_auto(item[0], program(item[0], item[1]))
 apply_settings()
 
 ipc.register("gui")
