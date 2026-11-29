@@ -4,7 +4,7 @@ import hw
 import k
 import vmm
 
-const MAX_PAGES = 1024
+const MAX_PAGES = 16384                # 64 MiB: an X server's 1920x1080 screen in a shared file is 8 MB, a 4K one 33 MB
 
 # create a segment of `size` bytes and map it into p: [id, va, bytes] or [-errno, 0, 0]
 export func create(p, size):

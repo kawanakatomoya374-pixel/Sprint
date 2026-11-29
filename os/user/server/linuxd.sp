@@ -466,11 +466,47 @@ func load_elf(pid, img, bias):
 # a small cache of whole files (libraries and programs are read again and again): path -> [size, mtime, bytes]
 let fcache = {}
 let fcache_bytes = 0
+# the windows of files read in small pieces (a dynamic loader reads 832 bytes of a library and maps the rest): path -> [size, mtime, {window -> bytes}, bytes held];
+# a window is 64 KiB, the unit a lazy file mapping asks for, so reading 832 bytes costs one 64 KiB read instead of the whole library
+const WINDOW = 65536
+let wcache = {}
+let wcache_bytes = 0
 func cache_drop(path):
     let e = fcache[path]
     if e != nil:
         fcache_bytes -= len(e[2])
         fcache[path] = nil
+    let w = wcache[path]
+    if w != nil:
+        wcache_bytes -= w[3]
+        wcache[path] = nil
+
+# bytes [at, at + want) of a file of this size and mtime (want > 0, at + want <= size)
+func read_range(path, size, mtime, at, want):
+    if want > WINDOW:
+        return fs.read_bytes(path, at, want)          # a big read: straight from the file system, nothing worth keeping
+    let e = wcache[path]
+    if e == nil or e[0] != size or e[1] != mtime:
+        cache_drop(path)
+        e = [size, mtime, {}, 0]
+        wcache[path] = e
+    let parts = []
+    for w in range(at // WINDOW, (at + want - 1) // WINDOW + 1):
+        let d = e[2][w]
+        if d == nil:
+            d = fs.read_bytes(path, w * WINDOW, imin(WINDOW, size - w * WINDOW))
+            if wcache_bytes + len(d) > (64 << 20):
+                wcache = {}
+                wcache_bytes = 0
+                e = [size, mtime, {}, 0]
+                wcache[path] = e
+            e[2][w] = d
+            e[3] += len(d)
+            wcache_bytes += len(d)
+        let lo = imax(at, w * WINDOW) - w * WINDOW
+        let hi = imin(at + want, (w + 1) * WINDOW) - w * WINDOW
+        parts.append(d if (lo == 0 and hi == len(d)) else d.slice(lo, hi))
+    return parts[0] if len(parts) == 1 else sslcore.concat(parts)
 
 func cached_file(path):
     let st = fs.stat(path)
@@ -712,17 +748,14 @@ func do_read(g, f, n, off):
         if f.cgen != fs.gen or f.csize == nil:
             let st = fs.stat(f.path)
             f.csize = st.size
-            f.cwhole = cached_file(f.path)
+            f.cmtime = st.mtime
             f.cgen = fs.gen
         let size = f.csize
         let at = f.pos if off < 0 else off
         let want = imin(n, size - at)
         if want <= 0:
             return sslcore.concat([[]])
-        let whole = f.cwhole
-        if whole != nil:
-            return whole.slice(at, at + want)
-        return fs.read_bytes(f.path, at, want)
+        return read_range(f.path, size, f.cmtime, at, want)
     catch e:
         return -errno_of(e.kind)
 
