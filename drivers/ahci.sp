@@ -4,6 +4,7 @@
 import uio
 import typed
 import str
+import pci
 
 const BLOCK = 4096
 const MAXRUN = 128                 # blocks per request (512 KiB: one PRDT entry, 1024 sectors)
@@ -44,15 +45,6 @@ const ATA_FLUSH_EXT = 0xEA
 
 func fail(msg):
     throw error("IOError", "ahci: " .. msg)
-
-func cfg_addr(bdf, off):
-    return 0x80000000 | (bdf[0] << 16) | (bdf[1] << 11) | (bdf[2] << 8) | (off & 0xFC)
-func cfg_r32(bdf, off):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    return uio.inl(0xCFC)
-func cfg_w32(bdf, off, v):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    uio.outl(0xCFC, v)
 
 # wait until (reg & mask) == want; false on timeout
 func wait_reg(addr, mask, want):
@@ -201,27 +193,17 @@ func open_port(abar, i):
 # every SATA disk behind every AHCI controller on bus 0
 export func probe():
     let found = []
-    for dev in range(32):
-        for fn in range(8):
-            let bdf = [0, dev, fn]
-            let id = cfg_r32(bdf, 0)
-            if id == 0xFFFFFFFF:
-                if fn == 0:
-                    break
-                continue
-            if (cfg_r32(bdf, 8) >> 8) == 0x010601:
-                let bar = cfg_r32(bdf, 0x24)
-                if (bar & 1) == 0:
-                    cfg_w32(bdf, 4, (cfg_r32(bdf, 4) & 0xFFFF) | 6)       # memory space + bus master
-                    let abar = uio.mmio_map(bar & 0xFFFFF000, 0x1100)
-                    uio.poke32(abar + H_GHC, uio.peek32(abar + H_GHC) | (1 << 31))      # AHCI enable
-                    let pi = uio.peek32(abar + H_PI)
-                    for i in range(32):
-                        if (pi & (1 << i)) != 0:
-                            let d = open_port(abar, i)
-                            if d != nil:
-                                print("[fsd] ahci port " .. to_string(i) .. ": " .. d.model .. " (" .. to_string(d.blocks() * 4096 // 1048576) .. " MiB)")
-                                found.append(d)
-            if fn == 0 and ((cfg_r32(bdf, 0x0C) >> 16) & 0x80) == 0:
-                break
+    for bdf in pci.find_class(0x010601):
+        let bar = pci.bar_mem(bdf, 5)
+        if bar != nil:
+            pci.enable(bdf, 6)                                                  # memory space + bus master
+            let abar = uio.mmio_map(bar & 0xFFFFF000, 0x1100)
+            uio.poke32(abar + H_GHC, uio.peek32(abar + H_GHC) | (1 << 31))      # AHCI enable
+            let pi = uio.peek32(abar + H_PI)
+            for i in range(32):
+                if (pi & (1 << i)) != 0:
+                    let d = open_port(abar, i)
+                    if d != nil:
+                        print("[fsd] ahci port " .. to_string(i) .. ": " .. d.model .. " (" .. to_string(d.blocks() * 4096 // 1048576) .. " MiB)")
+                        found.append(d)
     return found

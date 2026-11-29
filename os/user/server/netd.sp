@@ -16,6 +16,7 @@
 import io
 import ipc
 import uio
+import pci
 import psys
 
 func log(s):
@@ -23,32 +24,12 @@ func log(s):
     io.flush()
 
 # ---- PCI -------------------------------------------------------------------------------------------------------------------
-func cfg_addr(bdf, off):
-    return 0x80000000 | (bdf[0] << 16) | (bdf[1] << 11) | (bdf[2] << 8) | (off & 0xFC)
-
-func cfg_r32(bdf, off):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    return uio.inl(0xCFC)
-
-func cfg_w32(bdf, off, v):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    uio.outl(0xCFC, v)
-
 const DEVICES = [0x1000, 0x1001, 0x1004, 0x1008, 0x100E, 0x100F, 0x1010, 0x1011, 0x1026, 0x1027, 0x1028, 0x10D3, 0x10F5, 0x153A, 0x1502]
 
 func pci_find():
-    for dev in range(32):
-        for fn in range(8):
-            let bdf = [0, dev, fn]
-            let id = cfg_r32(bdf, 0)
-            if id == 0xFFFFFFFF:
-                if fn == 0:
-                    break
-                continue
-            if (id & 0xFFFF) == 0x8086 and DEVICES.contains(id >> 16):
-                return [bdf, id >> 16]
-            if fn == 0 and ((cfg_r32(bdf, 0x0C) >> 16) & 0x80) == 0:
-                break
+    for d in pci.scan():
+        if d.vendor == 0x8086 and DEVICES.contains(d.device):
+            return [d.bdf, d.device]
     return nil
 
 # ---- registers -------------------------------------------------------------------------------------------------------------
@@ -120,11 +101,11 @@ func card_open():
         return "no E1000 / E1000E on the PCI bus"
     let bdf = f[0]
     pcibdf = bdf
-    cfg_w32(bdf, 4, (cfg_r32(bdf, 4) & 0xFFFF) | 7)          # I/O + memory space + bus master
-    let bar = cfg_r32(bdf, 0x10)
+    pci.cfg_w32(bdf, 4, (pci.cfg_r32(bdf, 4) & 0xFFFF) | 7)          # I/O + memory space + bus master
+    let bar = pci.cfg_r32(bdf, 0x10)
     let phys = bar & 0xFFFFFFF0
     if ((bar >> 1) & 3) == 2:
-        phys = phys | (cfg_r32(bdf, 0x14) << 32)
+        phys = phys | (pci.cfg_r32(bdf, 0x14) << 32)
     regs = uio.mmio_map(phys, 0x20000)
     log("found device 8086:" .. hex2(f[1] >> 8) .. hex2(f[1] & 255) .. " at PCI " .. to_string(bdf[1]) .. ":" .. to_string(bdf[2]))
     wr(IMC, 0xFFFFFFFF)
@@ -259,7 +240,7 @@ if problem != nil:
     log("no network: " .. problem)
 else:
     log("MAC " .. mac.map(b => hex2(b)).join(":") .. ", link " .. ("up" if (rd(STATUS) & 2) != 0 else "down"))
-    let line = cfg_r32(pcibdf, 0x3C) & 255           # the firmware's interrupt line: the I/O APIC input on an i440fx machine (PIIX3 routes PCI pins to irq 10 / 11)
+    let line = pci.cfg_r32(pcibdf, 0x3C) & 255           # the firmware's interrupt line: the I/O APIC input on an i440fx machine (PIIX3 routes PCI pins to irq 10 / 11)
     for g in [line, 16, 17, 18, 19]:
         try:
             ipc.irq_register(g, true)
@@ -280,7 +261,7 @@ while running:
             deliver()
         # (only before the first interrupt shows up: report it rather than wait for ever)
         if irq_gsi < 0 and not arp_sent:
-            log("no interrupt arrived from the card (ICR " .. to_string(rd(ICR)) .. ", IMS " .. to_string(rd(IMS)) .. ", PCI command " .. to_string(cfg_r32(pcibdf, 4) & 0xFFFF) .. ", interrupt line/pin " .. to_string(cfg_r32(pcibdf, 0x3C) & 0xFFFF) .. ")")
+            log("no interrupt arrived from the card (ICR " .. to_string(rd(ICR)) .. ", IMS " .. to_string(rd(IMS)) .. ", PCI command " .. to_string(pci.cfg_r32(pcibdf, 4) & 0xFFFF) .. ", interrupt line/pin " .. to_string(pci.cfg_r32(pcibdf, 0x3C) & 0xFFFF) .. ")")
         arp_sent = true
         continue
     let src = m[0]

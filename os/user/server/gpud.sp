@@ -12,6 +12,7 @@ import io
 import ipc
 import uio
 import psys
+import pci
 
 const VIRTIO_VENDOR = 0x1AF4
 const GPU_DEVICE = 0x1050          # 0x1040 + virtio device id 16
@@ -22,36 +23,6 @@ func log(s):
 
 func align_up(v, a):
     return (v + a - 1) // a * a
-
-# ---- PCI configuration space (mechanism 1) ---------------------------------------------------------------------
-func cfg_addr(bdf, off):
-    return 0x80000000 | (bdf[0] << 16) | (bdf[1] << 11) | (bdf[2] << 8) | (off & 0xFC)
-
-func cfg_r32(bdf, off):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    return uio.inl(0xCFC)
-
-func cfg_w32(bdf, off, v):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    uio.outl(0xCFC, v)
-
-func cfg_r8(bdf, off):
-    return (cfg_r32(bdf, off) >> ((off & 3) * 8)) & 255
-
-func pci_find(vendor, device):
-    for dev in range(32):
-        for fn in range(8):
-            let bdf = [0, dev, fn]
-            let id = cfg_r32(bdf, 0)
-            if id == 0xFFFFFFFF:
-                if fn == 0:
-                    break
-                continue
-            if (id & 0xFFFF) == vendor and (id >> 16) == device:
-                return bdf
-            if fn == 0 and (cfg_r8(bdf, 0x0E) & 0x80) == 0:
-                break
-    return nil
 
 # ---- virtio over PCI (the modern, memory-mapped interface) -----------------------------------------------------------
 const ST_ACK = 1
@@ -67,17 +38,17 @@ class Virtio:
     func init(self, bdf):
         self.bdf = bdf
         let caps = {}
-        let ptr = cfg_r8(bdf, 0x34) & 0xFC
+        let ptr = pci.cfg_r8(bdf, 0x34) & 0xFC
         let guard = 0
         while ptr != 0 and guard < 48:
             guard += 1
-            if cfg_r8(bdf, ptr) == 9:
-                let t = cfg_r8(bdf, ptr + 3)
-                caps[to_string(t)] = {bar: cfg_r8(bdf, ptr + 4), off: cfg_r32(bdf, ptr + 8), len: cfg_r32(bdf, ptr + 12), mult: cfg_r32(bdf, ptr + 16) if t == 2 else 0}
-            ptr = cfg_r8(bdf, ptr + 1) & 0xFC
+            if pci.cfg_r8(bdf, ptr) == 9:
+                let t = pci.cfg_r8(bdf, ptr + 3)
+                caps[to_string(t)] = {bar: pci.cfg_r8(bdf, ptr + 4), off: pci.cfg_r32(bdf, ptr + 8), len: pci.cfg_r32(bdf, ptr + 12), mult: pci.cfg_r32(bdf, ptr + 16) if t == 2 else 0}
+            ptr = pci.cfg_r8(bdf, ptr + 1) & 0xFC
         if not ("1" in caps) or not ("2" in caps):
             throw error("OSError", "virtio: capabilities missing")
-        cfg_w32(bdf, 4, (cfg_r32(bdf, 4) & 0xFFFF) | 6)       # memory space + bus master
+        pci.cfg_w32(bdf, 4, (pci.cfg_r32(bdf, 4) & 0xFFFF) | 6)       # memory space + bus master
         let bars = {}
         func bar_va(c):
             let k = to_string(c.bar)
@@ -85,10 +56,10 @@ class Virtio:
             if k in bars:
                 if bars[k][1] >= need:
                     return bars[k][0]
-            let lo = cfg_r32(bdf, 0x10 + 4 * c.bar)
+            let lo = pci.cfg_r32(bdf, 0x10 + 4 * c.bar)
             let phys = lo & 0xFFFFFFF0
             if ((lo >> 1) & 3) == 2:
-                phys = phys | (cfg_r32(bdf, 0x14 + 4 * c.bar) << 32)
+                phys = phys | (pci.cfg_r32(bdf, 0x14 + 4 * c.bar) << 32)
             let size = align_up(need, 4096)
             bars[k] = [uio.mmio_map(phys, size), size]
             return bars[k][0]
@@ -216,7 +187,7 @@ func command(req_len):
     return uio.peek32(ctrl.resp_va()) == RESP_OK
 
 func gpu_open():
-    let bdf = pci_find(VIRTIO_VENDOR, GPU_DEVICE)
+    let bdf = pci.find(VIRTIO_VENDOR, GPU_DEVICE)
     if bdf == nil:
         return "no VirtIO-GPU on the PCI bus"
     vio = Virtio(bdf)

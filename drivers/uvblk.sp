@@ -4,6 +4,7 @@
 # (read, read_run, write, flush, blocks, block_size with 4096-byte blocks), so SprintFS runs on either.
 import uio
 import typed
+import pci
 
 const BLOCK = 4096
 const MAXRUN = 128                 # blocks per request (512 KiB)
@@ -22,15 +23,6 @@ const F_BLK_SIZE = 1 << 6
 
 func fail(msg):
     throw error("IOError", "virtio-blk: " .. msg)
-
-func cfg_addr(bdf, off):
-    return 0x80000000 | (bdf[0] << 16) | (bdf[1] << 11) | (bdf[2] << 8) | (off & 0xFC)
-func cfg_r32(bdf, off):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    return uio.inl(0xCFC)
-func cfg_w32(bdf, off, v):
-    uio.outl(0xCF8, cfg_addr(bdf, off))
-    uio.outl(0xCFC, v)
 
 export class Disk:
     let io = 0
@@ -136,25 +128,15 @@ export class Disk:
 # every virtio-blk device on bus 0
 export func probe():
     let found = []
-    for dev in range(32):
-        for fn in range(8):
-            let bdf = [0, dev, fn]
-            let id = cfg_r32(bdf, 0)
-            if id == 0xFFFFFFFF:
-                if fn == 0:
-                    break
-                continue
-            if (id & 0xFFFF) == 0x1AF4 and (id >> 16) == 0x1001:
-                let d = open(bdf)
-                if d != nil:
-                    found.append(d)
-            if fn == 0 and ((cfg_r32(bdf, 0x0C) >> 16) & 0x80) == 0:
-                break
+    for bdf in pci.find_all(0x1AF4, 0x1001):
+        let d = open(bdf)
+        if d != nil:
+            found.append(d)
     return found
 
 func open(bdf):
-    cfg_w32(bdf, 4, (cfg_r32(bdf, 4) & 0xFFFF) | 5)           # I/O space + bus master
-    let bar = cfg_r32(bdf, 0x10)
+    pci.enable(bdf, 5)                                         # I/O space + bus master
+    let bar = pci.cfg_r32(bdf, 0x10)
     if (bar & 1) == 0:
         return nil
     let io = bar & 0xFFFC
