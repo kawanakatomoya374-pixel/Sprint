@@ -21,9 +21,11 @@ def tool(*args, allow=()):
 if not a.reuse:
     r = tool("mkfs", str(a.disk_mb)); assert r.returncode == 0, r.stderr
     for name in [x for x in a.packs.split(",") if x]:
+        dest = "/"
+        if "@" in name: name, dest = name.split("@", 1)      # pack@/opt/dir: installed under that directory (its libraries stay apart from the others)
         pd = name if os.path.isabs(name) else os.path.join(COSAPPS, name if "/" in name else ("apps/" + name))
         t0 = time.time()
-        r = subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-read=" + COSAPPS, "--allow-write=" + tmp, "tools/packinstall.sp", disk, pd, "/"], capture_output=True, text=True)
+        r = subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-read=" + COSAPPS, "--allow-write=" + tmp, "tools/packinstall.sp", disk, pd, dest], capture_output=True, text=True)
         print("install %s: %s (%.0f s)" % (name, (r.stdout.strip().splitlines() or [r.stderr.strip()[:200]])[-1], time.time() - t0)); sys.stdout.flush()
         if r.returncode != 0: print(r.stderr[:500]); sys.exit(1)
 def must(r):
