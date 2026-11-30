@@ -1299,6 +1299,15 @@ func sys_fcntl(g, a):
     if a[1] == 4:                       # F_SETFL
         f.nonblock = (a[2] & 0o4000) != 0
         return 0
+    if a[1] == 1033:                    # F_ADD_SEALS (memfd): remembered, not enforced; Firefox asks for them with F_GET_SEALS before it maps a shared memory handle
+        if f.kind != "file":
+            return -EINVAL
+        f.seals = (f.seals ?? 0) | a[2]
+        return 0
+    if a[1] == 1034:                    # F_GET_SEALS
+        if f.kind != "file":
+            return -EINVAL
+        return f.seals ?? 0
     return 0
 
 func sys_ioctl(g, a):
