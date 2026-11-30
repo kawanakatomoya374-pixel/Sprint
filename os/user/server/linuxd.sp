@@ -5529,6 +5529,7 @@ while running:
             for t in keys(tmap):
                 let gg = tmap[t]
                 line = line .. " " .. to_string(t) .. ":" .. to_string(last_nr[t]) .. "/" .. to_string(gg.calls if gg != nil else 0) .. ("*" if blocked[t] != nil else "")
+            log("sizes: sleepers " .. to_string(len(sleepers)) .. " waiters " .. to_string(len(waiters)) .. " ptimers " .. to_string(len(keys(ptimers))) .. " alarms " .. to_string(len(keys(alarms))) .. " timerfds " .. to_string(len(timerfds)) .. " tmap " .. to_string(len(keys(tmap))) .. " blocked " .. to_string(len(keys(blocked))) .. " futex_q " .. to_string(len(keys(futex_q))))
             log("beat at " .. to_string(psys.ms()) .. " ms (tid:last syscall/calls, * blocked):" .. line)
             beat_n += 1
             if beat_n % 3 == 0:
