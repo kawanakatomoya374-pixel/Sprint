@@ -4667,6 +4667,13 @@ func sys_recvfrom(g, a):
     return block(check, 0 if nb else -1, -EAGAIN)
 
 # msghdr: name(8) namelen(4)+pad iov(8) iovlen(8) control(8) controllen(8) flags(4)
+# a debugging aid (verbose runs): the first messages passed over sockets, with the number of descriptors they carry
+let msg_logged = 0
+func msg_log(what, g, fd, data, fds):
+    if verbose and msg_logged < 600 and len(data) > 0:
+        msg_logged += 1
+        log(what .. " pid " .. to_string(g.pid) .. " fd " .. to_string(fd) .. " len " .. to_string(len(data)) .. " fds " .. to_string(len(fds) if fds != nil else 0) .. " " .. sslcore.hex(data.slice(0, imin(32, len(data)))))
+
 func sys_sendmsg(g, a):
     let f = sock_of(g, a[0])
     if f == nil:
@@ -4709,7 +4716,9 @@ func sys_sendmsg(g, a):
                     objs.append(o)
                 send_fds = objs
             at += (clen + 7) & ~7
-    let r = sock_send(g, f, sslcore.concat(parts), a[2], dest)
+    let payload = sslcore.concat(parts)
+    msg_log("sendmsg", g, a[0], payload, send_fds)
+    let r = sock_send(g, f, payload, a[2], dest)
     if send_fds != nil:                                           # not queued (an error, or a socket kind without descriptor passing)
         for held in send_fds:
             fclose(held)
@@ -4739,6 +4748,7 @@ func sys_recvmsg(g, a):
             return nil
         if type(r) == "int":
             return r
+        msg_log("recvmsg", g, a[0], r, recv_fds)
         let off = 0
         for s in sizes:
             if off >= len(r):
