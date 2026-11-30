@@ -642,15 +642,97 @@ let xdisp = nil
 func be32(b, o):
     return (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]
 
+# gui key names -> X keysyms
+const XKEYS = {Enter: 0xff0d, Backspace: 0xff08, Tab: 0xff09, Escape: 0xff1b, Left: 0xff51, Up: 0xff52, Right: 0xff53, Down: 0xff54, Home: 0xff50, End: 0xff57,
+               PageUp: 0xff55, PageDown: 0xff56, Delete: 0xffff, Insert: 0xff63, Space: 0x20,
+               F1: 0xffbe, F2: 0xffbf, F3: 0xffc0, F4: 0xffc1, F5: 0xffc2, F6: 0xffc3, F7: 0xffc4, F8: 0xffc5, F9: 0xffc6, F10: 0xffc7, F11: 0xffc8, F12: 0xffc9}
+
+# sp-xinput (a Linux program on a pseudo terminal) takes one command per line; the output of its terminal is dropped
+class XSink:
+    let finished = false
+    let id = nil
+    func feed(self, b):
+        if settings.debug:
+            log("sp-xinput: " .. to_string(len(b)) .. " bytes: " .. sslcore.hex(b))
+
 class XView extends gui.Widget:
     let canvas = nil
-    override func init(self, w, h):
+    let send = nil                     # function(line)
+    let lx = -1
+    let ly = -1
+    let sw = 0
+    let sh = 0
+    override func init(self, w, h, send):
         super(0, 0, w, h)
         self.focusable = true
+        self.send = send
     override func draw_self(self, c, ax, ay):
         c.fill_rect(ax, ay, self.w, self.h, 0x000000)
         if self.canvas != nil:
             c.blit(self.canvas, ax, ay)
+    func inside(self, x, y):
+        return self.canvas != nil and x >= 0 and y >= 0 and x < self.sw and y < self.sh
+    func move_to(self, x, y):
+        if (x != self.lx or y != self.ly) and self.inside(x, y):
+            self.lx = x
+            self.ly = y
+            if settings.debug:
+                log("X pointer " .. to_string(x) .. "," .. to_string(y))
+            self.send("m " .. to_string(x) .. " " .. to_string(y))
+    # the pointer moves without a button: the widget has no hook for it, so each frame looks where the pointer is
+    override func on_tick(self, ms):
+        if self.app != nil:
+            self.move_to(self.app.mx - self.abs_x(), self.app.my - self.abs_y())
+    override func on_mouse_down(self, px, py, button):
+        self.pressed = true
+        self.move_to(px - self.abs_x(), py - self.abs_y())
+        self.send("b " .. to_string(button) .. " 1")
+    override func on_drag(self, px, py):
+        self.move_to(px - self.abs_x(), py - self.abs_y())
+    override func on_mouse_up(self, px, py, button, inside):
+        if self.pressed:
+            self.pressed = false
+            self.move_to(px - self.abs_x(), py - self.abs_y())
+            self.send("b " .. to_string(button) .. " 0")
+    override func on_wheel(self, dy):
+        let b = 4 if dy < 0 else 5
+        self.send("b " .. to_string(b) .. " 1")
+        self.send("b " .. to_string(b) .. " 0")
+        return true
+    func tap(self, sym, mods):
+        for m in mods:
+            self.send("k " .. to_string(m) .. " 1")
+        self.send("k " .. to_string(sym) .. " 1")
+        self.send("k " .. to_string(sym) .. " 0")
+        for m in mods:
+            self.send("k " .. to_string(m) .. " 0")
+    override func on_text(self, s):
+        for cp in s.codepoints():
+            if cp >= 32 and cp < 127:
+                self.tap(cp, [])
+    override func on_key(self, k):
+        let mods = []
+        let base = k
+        let more = true
+        while more:
+            more = false
+            if base.starts_with("Ctrl+") and len(base) > 5:
+                mods.append(0xffe3)
+                base = base.slice(5, len(base))
+                more = true
+            elif base.starts_with("Alt+") and len(base) > 4:
+                mods.append(0xffe9)
+                base = base.slice(4, len(base))
+                more = true
+            elif base.starts_with("Shift+") and len(base) > 6:
+                mods.append(0xffe1)
+                base = base.slice(6, len(base))
+                more = true
+        if base in XKEYS:
+            self.tap(XKEYS[base], mods)
+        elif len(mods) > 0 and base.char_count() == 1:
+            for cp in base.codepoints():
+                self.tap(cp, mods)
 
 func open_xdisplay(ic = nil):
     if xdisp != nil:
@@ -660,16 +742,30 @@ func open_xdisplay(ic = nil):
         log("open Linux display: the Linux layer did not start")
         return nil
     let p = place()
-    let view = XView(640, 480)
-    xdisp = {view: view, seg: nil, off: 0, asked: 0, frame: nil, n: 0, w: 0, h: 0}
+    let helper = {n: -1, queue: [], term: XSink(), frame: nil, last: "", sink: true}
+    func xsend(line):
+        let hx = hex_of(line .. "\n")
+        if helper.n < 0:
+            helper.queue.append(hx)
+        else:
+            ipc.send(svc, "ptyin\t" .. to_string(helper.n) .. "\t" .. hx)
+    let view = XView(640, 480, xsend)
+    xdisp = {view: view, seg: nil, off: 0, asked: 0, frame: nil, n: 0, w: 0, h: 0, helper: helper}
     xdisp.frame = desk.open_window("Linux display", p[0], p[1], 652, 514, view)
     func closing(f):
+        if helper.n >= 0:
+            ipc.send(svc, "ptyclose\t" .. to_string(helper.n))
+            ptys[helper.n] = nil
+        else:
+            pty_waiting = pty_waiting.filter(x => x != helper)
         if xdisp.seg != nil:
             ipc.shm_close(xdisp.seg[0])
         xdisp = nil
         return true
     xdisp.frame.on_close = closing
     ipc.send(svc, "run\t/usr/bin/dash\t/usr/bin/dash\x1f/etc/xstart.sh\tHOME=/root\x1fPATH=/usr/bin:/bin:/usr/sbin:/sbin")
+    pty_waiting.append(helper)
+    ipc.send(svc, "ptyrun\t24\t80\t/\t/usr/bin/sp-xinput\t/usr/bin/sp-xinput\tDISPLAY=:1\x1fPATH=/usr/bin:/bin")
     log("open Linux display")
 
 # a frame tick: find the screen segment, then copy the screen into the window
@@ -709,6 +805,8 @@ func xdisplay_message(q):
     d.w = w
     d.h = h
     d.view.canvas = gfx.canvas(w, h, 0x000000)
+    d.view.sw = w
+    d.view.sh = h
     d.frame.w = w + 12
     d.frame.h = h + 34
     d.frame.relayout()
@@ -722,6 +820,8 @@ func debug_screens(a):
         nums.append(n)
     for n in nums:
         let s = ptys[n]
+        if "sink" in s:
+            continue
         let d = vt.dump(s.term.id)
         if d != s.last:
             s.last = d

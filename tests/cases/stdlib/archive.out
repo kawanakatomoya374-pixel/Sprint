@@ -1,0 +1,25 @@
+907060870 103547413 true
+deflate 0 true true
+deflate 1 true true
+deflate 6 true true
+deflate 9 true true
+empty 0
+xz crc64 true
+xz crc32 true
+gunzip true
+gzip true a.txt 1000 gzip
+zlib true
+tar 0 tar
+  dir 0 493 0  2
+  file 1000 420 1700000000  7
+  symlink 0 420 0 a.txt 3
+  file 4 420 0  122
+tar data true
+zip zip
+  dir 0 0 315532800 2
+  file 1000 8 1700000000 7
+  symlink 5 0 315532800 3
+  file 4 0 315532800 122
+zip data true
+tar.gz 4 d/a.txt true
+error EARCHIVE

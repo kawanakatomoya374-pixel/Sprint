@@ -389,3 +389,9 @@ the snapshot after the run shows the finished clock face. So the first half of t
 Open: a linuxd request that hands guid the shm segment of that file, a guid window that copies it (XWD header offset), and input (an XTEST helper). The blank WebKit page is therefore an engine-side problem (CPU time under TCG, netd spinning), not the display path.
 
 Done: the "Linux display" window in guid (Start menu; `"autostart": "Linux display"` in /etc/sprintos.json opens it at boot). It runs `/etc/xstart.sh` (example: docs/xstart.sh.example) through linuxd, asks linuxd (`shmfile`) for the kernel segment behind `/dev/shm/Xvfb_screen0`, reads the XWD header and copies the pixels every 3rd frame (`ipc.shm_to_canvas(va, canvas, offset)`). Measured: xclock's moving hands show on the desktop. Still open: mouse and keyboard into X (XTEST helper).
+
+## Archives (gzip, zlib, tar, zip, xz)
+
+C module `compress` (src/lib/lib_zip.c): crc32 / adler32 / crc64, inflate, deflate (hash chains, lazy matching, dynamic Huffman blocks, stored fallback; level 0..9, sizes close to zlib), an LZMA2 / .xz decoder (CRC32 / CRC64 / no check; BCJ and other filters refused).
+Measured on 10 MB: deflate -6 0.3 s, inflate 0.06 s, xz decode 0.6 s. Sprint module `archive` (stdlib/archive.sp): gzip (multi-member), zlib, tar (ustar, GNU long names, pax), zip (stored / deflate, no ZIP64), `unpack()` for a general read; tools/archive.sp is the host command line.
+Checked against Python's zlib / gzip / tarfile / zipfile / lzma and the host unzip, gzip, tar (both directions). Open: xz *encoder*, bzip2, zstd, ZIP64, BCJ filters, extraction in the Files window.

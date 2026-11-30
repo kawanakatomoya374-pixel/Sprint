@@ -1,0 +1,153 @@
+/* sp-xinput: puts input into an X server through the XTEST extension (raw X11 protocol, no Xlib). It reads one command per line from its standard input:
+ *   m X Y        move the pointer to X, Y (screen pixels)
+ *   b N 1|0      press (1) / release (0) pointer button N (1 left, 2 middle, 3 right, 4/5 wheel up/down)
+ *   k KEYSYM 1|0 press / release a key given by its X keysym (a shifted one gets Shift around it)
+ * It retries the connection to the display ($DISPLAY, default :1) for a few minutes, so it can start before the X server is up. */
+#define _DEFAULT_SOURCE
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <termios.h>
+#include <unistd.h>
+
+static int fd = -1;
+static uint8_t xtest_major;
+static uint32_t root;
+static int minkc, maxkc, per;
+static uint32_t *syms;
+
+static int rd(void *buf, size_t n) {
+    uint8_t *p = buf;
+    while (n > 0) {
+        ssize_t r = read(fd, p, n);
+        if (r <= 0) return -1;
+        p += r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+static int wr(const void *buf, size_t n) {
+    const uint8_t *p = buf;
+    while (n > 0) {
+        ssize_t r = write(fd, p, n);
+        if (r <= 0) return -1;
+        p += (size_t)r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static int connect_x(const char *disp) {
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "/tmp/.X11-unix/X%d", atoi(disp[0] == ':' ? disp + 1 : disp));
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { close(fd); fd = -1; return -1; }
+    uint8_t h[12] = {'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (wr(h, 12) != 0) return -1;
+    uint8_t r[8];
+    if (rd(r, 8) != 0 || r[0] != 1) return -1;
+    size_t n = (size_t)(r[6] | r[7] << 8) * 4;
+    uint8_t *d = malloc(n);
+    if (!d || rd(d, n) != 0) return -1;
+    unsigned vlen = (unsigned)(d[16] | d[17] << 8), nfmt = d[21];
+    minkc = d[26];
+    maxkc = d[27];
+    size_t off = 32 + ((vlen + 3) & ~3u) + nfmt * 8;
+    if (off + 4 > n) return -1;
+    root = get32(d + off);
+    free(d);
+    return 0;
+}
+/* a reply: skips the 32-byte events and errors in between; returns the extra data's length */
+static int reply(uint8_t *head, uint8_t **extra) {
+    for (;;) {
+        if (rd(head, 32) != 0) return -1;
+        if (head[0] == 1) break;
+    }
+    size_t n = (size_t)get32(head + 4) * 4;
+    *extra = NULL;
+    if (n > 0) {
+        *extra = malloc(n);
+        if (!*extra || rd(*extra, n) != 0) return -1;
+    }
+    return 0;
+}
+static int setup(void) {
+    uint8_t q[16] = {98, 0, 0, 0};
+    put16(q + 2, 2 + 2);
+    put16(q + 4, 5);
+    memcpy(q + 8, "XTEST", 5);
+    if (wr(q, 16) != 0) return -1;
+    uint8_t h[32], *e;
+    if (reply(h, &e) != 0 || !h[8]) return -1;
+    xtest_major = h[9];
+    free(e);
+    uint8_t g[8] = {101, 0, 2, 0, (uint8_t)minkc, (uint8_t)(maxkc - minkc + 1), 0, 0};
+    if (wr(g, 8) != 0) return -1;
+    if (reply(h, &e) != 0) return -1;
+    per = h[1];
+    size_t cnt = (size_t)(maxkc - minkc + 1) * (size_t)per;
+    syms = malloc(cnt * 4 + 4);
+    for (size_t i = 0; i < cnt && e; i++) syms[i] = get32(e + i * 4);
+    free(e);
+    return 0;
+}
+static void fake(int type, int detail, int x, int y) {
+    uint8_t m[36];
+    memset(m, 0, sizeof m);
+    m[0] = xtest_major;
+    m[1] = 2;
+    put16(m + 2, 9);
+    m[4] = (uint8_t)type;
+    m[5] = (uint8_t)detail;
+    m[12] = (uint8_t)root; m[13] = (uint8_t)(root >> 8); m[14] = (uint8_t)(root >> 16); m[15] = (uint8_t)(root >> 24);
+    put16(m + 24, (unsigned)x);
+    put16(m + 26, (unsigned)y);
+    (void)wr(m, sizeof m);
+}
+static int keycode_of(uint32_t sym, int *shift) {
+    *shift = 0;
+    for (int col = 0; col < 2 && col < per; col++)
+        for (int k = 0; k <= maxkc - minkc; k++)
+            if (syms[k * per + col] == sym) { *shift = col; return k + minkc; }
+    return 0;
+}
+int main(void) {
+    struct termios t;
+    if (tcgetattr(0, &t) == 0) { cfmakeraw(&t); (void)tcsetattr(0, TCSANOW, &t); }
+    const char *disp = getenv("DISPLAY");
+    int ok = 0;
+    for (int i = 0; i < 400 && !ok; i++) {
+        if (connect_x(disp ? disp : ":1") == 0 && setup() == 0) ok = 1;
+        else { if (fd >= 0) close(fd); fd = -1; sleep(1); }
+    }
+    if (!ok) return 1;
+    printf("sp-xinput: ready\r\n");
+    fflush(stdout);
+    char line[128];
+    int shiftkc = 0, dummy;
+    shiftkc = keycode_of(0xffe1, &dummy);
+    while (fgets(line, sizeof line, stdin)) {
+        int a, b, c;
+        unsigned s;
+        if (sscanf(line, "m %d %d", &a, &b) == 2) fake(6, 0, a, b);
+        else if (sscanf(line, "b %d %d", &a, &b) == 2) fake(b ? 4 : 5, a, 0, 0);
+        else if (sscanf(line, "k %u %d", &s, &c) == 2) {
+            int sh, kc = keycode_of(s, &sh);
+            if (kc == 0) continue;
+            if (sh && c && shiftkc) fake(2, shiftkc, 0, 0);
+            fake(c ? 2 : 3, kc, 0, 0);
+            if (sh && !c && shiftkc) fake(3, shiftkc, 0, 0);
+        }
+    }
+    return 0;
+}
