@@ -1,7 +1,9 @@
 /* sp-xinput: puts input into an X server through the XTEST extension (raw X11 protocol, no Xlib). It reads one command per line from its standard input:
  *   m X Y        move the pointer to X, Y (screen pixels)
  *   b N 1|0      press (1) / release (0) pointer button N (1 left, 2 middle, 3 right, 4/5 wheel up/down)
+ *   q            print the pointer position ('pointer X Y')
  *   k KEYSYM 1|0 press / release a key given by its X keysym (a shifted one gets Shift around it)
+ * `sp-xinput -w` prints the pointer motion events the root window receives (a test aid). The program must be linked -static-pie (linuxd cannot load fixed-address executables).
  * It retries the connection to the display ($DISPLAY, default :1) for a few minutes, so it can start before the X server is up. */
 #define _DEFAULT_SOURCE
 #include <errno.h>
@@ -121,7 +123,7 @@ static int keycode_of(uint32_t sym, int *shift) {
             if (syms[k * per + col] == sym) { *shift = col; return k + minkc; }
     return 0;
 }
-int main(void) {
+int main(int argc, char **argv) {
     struct termios t;
     if (tcgetattr(0, &t) == 0) { cfmakeraw(&t); (void)tcsetattr(0, TCSANOW, &t); }
     const char *disp = getenv("DISPLAY");
@@ -131,6 +133,18 @@ int main(void) {
         else { if (fd >= 0) close(fd); fd = -1; sleep(1); }
     }
     if (!ok) return 1;
+    if (argc > 1 && strcmp(argv[1], "-w") == 0) { /* -w: a test aid, prints the pointer motion events the root window gets */
+        uint8_t cw[16] = {2, 0, 4, 0, (uint8_t)root, (uint8_t)(root >> 8), (uint8_t)(root >> 16), (uint8_t)(root >> 24), 0, 8, 0, 0, 0x40, 0, 0, 0};
+        if (wr(cw, 16) != 0) return 1;
+        uint8_t ev[32];
+        printf("sp-xinput: waiting for motion\r\n");
+        fflush(stdout);
+        for (int i = 0; i < 20 && rd(ev, 32) == 0; i++) {
+            printf("event %d at %d %d\r\n", ev[0], (int16_t)(ev[20] | ev[21] << 8), (int16_t)(ev[22] | ev[23] << 8));
+            fflush(stdout);
+        }
+        return 0;
+    }
     printf("sp-xinput: ready\r\n");
     fflush(stdout);
     char line[128];
@@ -139,7 +153,12 @@ int main(void) {
     while (fgets(line, sizeof line, stdin)) {
         int a, b, c;
         unsigned s;
-        if (sscanf(line, "m %d %d", &a, &b) == 2) fake(6, 0, a, b);
+        if (line[0] == 'q') { /* q: print where the X server thinks the pointer is */
+            uint8_t qp[8] = {38, 0, 2, 0, (uint8_t)root, (uint8_t)(root >> 8), (uint8_t)(root >> 16), (uint8_t)(root >> 24)}, h[32], *e;
+            if (wr(qp, 8) == 0 && reply(h, &e) == 0) printf("pointer %d %d\r\n", (int16_t)(h[16] | h[17] << 8), (int16_t)(h[18] | h[19] << 8));
+            free(e);
+            fflush(stdout);
+        } else if (sscanf(line, "m %d %d", &a, &b) == 2) fake(6, 0, a, b);
         else if (sscanf(line, "b %d %d", &a, &b) == 2) fake(b ? 4 : 5, a, 0, 0);
         else if (sscanf(line, "k %u %d", &s, &c) == 2) {
             int sh, kc = keycode_of(s, &sh);

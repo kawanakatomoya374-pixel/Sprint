@@ -395,3 +395,7 @@ Done: the "Linux display" window in guid (Start menu; `"autostart": "Linux displ
 C module `compress` (src/lib/lib_zip.c): crc32 / adler32 / crc64, inflate, deflate (hash chains, lazy matching, dynamic Huffman blocks, stored fallback; level 0..9, sizes close to zlib), an LZMA2 / .xz decoder (CRC32 / CRC64 / no check; BCJ and other filters refused).
 Measured on 10 MB: deflate -6 0.3 s, inflate 0.06 s, xz decode 0.6 s. Sprint module `archive` (stdlib/archive.sp): gzip (multi-member), zlib, tar (ustar, GNU long names, pax), zip (stored / deflate, no ZIP64), `unpack()` for a general read; tools/archive.sp is the host command line.
 Checked against Python's zlib / gzip / tarfile / zipfile / lzma and the host unzip, gzip, tar (both directions). Open: xz *encoder*, bzip2, zstd, ZIP64, BCJ filters, extraction in the Files window.
+
+### Input into the Linux display (measured)
+`tools/linux/sp-xinput.c` (build: `musl-gcc -static-pie -fPIE`; a plain `-static` binary is refused by linuxd) feeds XTEST: guid starts it on a pty and sends `m X Y`, `b N 1|0`, `k KEYSYM 1|0` lines.
+In the guest the X server's pointer follows (`q` reports it) and motion events reach another client (`-w` watcher). Not understood yet: xeyes did not redraw its pupils in the guest although it works on the host (it waits in poll() without a timeout and its redraw never shows in the screen file).
