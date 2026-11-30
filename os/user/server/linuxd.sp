@@ -1260,6 +1260,12 @@ func sys_brk(g, a):
     g.brk = want
     return g.brk
 
+# a failed call of a memory-related system call, in the log (verbose runs)
+func logged(name, g, a, r):
+    if verbose and type(r) == "int" and r < 0 and r > -4096:
+        log("pid " .. to_string(g.pid) .. " " .. name .. "(" .. to_string(a[0]) .. ", " .. to_string(a[1]) .. ", " .. to_string(a[2]) .. ", " .. to_string(a[3]) .. ", " .. to_string(a[4]) .. ") = " .. to_string(r))
+    return r
+
 func sys_mmap(g, a):
     let addr = a[0]
     let length = a[1]
@@ -5008,7 +5014,7 @@ func setup():
     table[5] = sys_fstat
     table[6] = sys_lstat
     table[8] = sys_lseek
-    table[9] = sys_mmap
+    table[9] = (g, a) => logged("mmap", g, a, sys_mmap(g, a))
     for nr in [116, 117, 119, 122, 123, 125, 126, 135, 140, 141, 142, 143, 144, 145, 149, 150, 151, 152, 251, 252, 272, 306, 308, 314, 325]:
         table[nr] = sys_zero      # setgroups, setres[ug]id, setfs[ug]id, capget/capset, personality, [gs]etpriority, sched_*, mlock*, ioprio_*, unshare, syncfs, setns, sched_setattr, mlock2
     table[146] = sys_sched_prio
@@ -5024,7 +5030,7 @@ func setup():
     table[294] = sys_inotify_init
     table[254] = sys_inotify_add_watch
     table[255] = sys_zero
-    table[319] = sys_memfd_create
+    table[319] = (g, a) => logged("memfd_create", g, a, sys_memfd_create(g, a))
     table[334] = sys_rseq
     table[161] = sys_eperm
     table[27] = sys_mincore
@@ -5084,8 +5090,8 @@ func setup():
     table[39] = sys_getpid
     table[60] = sys_exit_thread
     table[63] = sys_uname
-    table[72] = sys_fcntl
-    table[77] = sys_ftruncate
+    table[72] = (g, a) => logged("fcntl", g, a, sys_fcntl(g, a))
+    table[77] = (g, a) => logged("ftruncate", g, a, sys_ftruncate(g, a))
     table[79] = sys_getcwd
     table[80] = sys_chdir
     table[82] = sys_rename
