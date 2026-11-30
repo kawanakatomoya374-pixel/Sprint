@@ -4,6 +4,7 @@
 #   info                         geometry and free space
 #   ls [PATH]                    list a directory (type, mode, size, name)
 #   cat PATH                     print a file
+#   putdir LOCALDIR PATH         copy a directory tree into the image (creates PATH and what is above it first)
 #   put LOCAL PATH               copy a local file into the image     get PATH LOCAL   copy a file out
 #   mkdir PATH | rm PATH | rmdir PATH | mv OLD NEW | ln-s TARGET PATH
 #   stat PATH
@@ -73,6 +74,22 @@ else:
         print("inode " .. to_string(st.ino) .. " " .. st.kind .. " mode " .. mode_text(st) .. " links " .. to_string(st.nlink) .. " size " .. to_string(st.size) .. " blocks " .. to_string(st.blocks) .. " uid " .. to_string(st.uid) .. " gid " .. to_string(st.gid))
     elif cmd == "put":
         m.write_file(a[3], host.read_bytes(a[2]))
+        changed = true
+    elif cmd == "putdir":
+        # putdir LOCALDIR PATH: a whole directory tree in one run (the image is read and written once); symbolic links of the host become links
+        func copy_tree(local, guest):
+            try:
+                m.mkdir(guest)
+            catch e:
+                pass
+            for name in host.list_dir(local):
+                let lp = local .. "/" .. name
+                let gp = guest .. "/" .. name
+                if host.is_dir(lp):
+                    copy_tree(lp, gp)
+                else:
+                    m.write_file(gp, host.read_bytes(lp))
+        copy_tree(a[2], a[3])
         changed = true
     elif cmd == "get":
         host.write_bytes(a[3], m.read_bytes(a[2]))
