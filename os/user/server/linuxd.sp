@@ -1114,7 +1114,10 @@ func sys_fstat(g, a):
         b[24] = m & 255
         b[25] = (m >> 8) & 255
         return wr(g, a[1], b)
-    return stat_path(g, f.path, a[1])
+    let rs = stat_path(g, f.path, a[1])
+    if f.kind == "file" and f.doomed == true and rs == 0:      # unlinked while open: no name any more (st_nlink 0), which is how Firefox tells its anonymous shared memory from a file
+        wr(g, a[1] + 16, sslcore.concat([[0, 0, 0, 0, 0, 0, 0, 0]]))
+    return rs
 
 func sys_newfstatat(g, a):
     let path = cstr(g, a[1])
@@ -5009,7 +5012,10 @@ func sys_memfd_create(g, a):
         fs.mkdir("/tmp")
     catch e:
         pass
-    return do_open(g, path, 0o102 | 0o2, 0o600)
+    let mfd = do_open(g, path, 0o102 | 0o2, 0o600)
+    if type(mfd) == "int" and mfd >= 0:
+        unlink_path(path)                          # anonymous: the name goes at once, the data stays until the last close
+    return mfd
 
 # inotify: the descriptor exists and can be polled, but nothing ever changes under it (Firefox only wants it not to fail)
 let inotify_wd = 0
