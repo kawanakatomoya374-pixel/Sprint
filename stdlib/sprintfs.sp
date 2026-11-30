@@ -963,15 +963,31 @@ export class Fs:
                         blocks -= m
                         within = 0
                     continue
-                for b in range(blocks):
-                    let blk = self.rblock(phys + b) if has(self.dirty, phys + b) else self.dev.read(phys + b)
+                # some blocks are dirty in the cache: the stretches between them still go to the disk in one request each (not one request per block)
+                let b = 0
+                while b < blocks:
                     let skip = within if b == 0 else 0
-                    let got = bs - skip
-                    if got > take:
-                        got = take
-                    out.set_from(blk.slice(skip, skip + got), done)
-                    done += got
-                    take -= got
+                    if has(self.dirty, phys + b):
+                        let blk = self.rblock(phys + b)
+                        let got = bs - skip
+                        if got > take:
+                            got = take
+                        out.set_from(blk.slice(skip, skip + got), done)
+                        done += got
+                        take -= got
+                        b += 1
+                    else:
+                        let m = 1
+                        while b + m < blocks and m < 128 and not has(self.dirty, phys + b + m):
+                            m += 1
+                        let chunk = self.dev_run(phys + b, m)
+                        let got = m * bs - skip
+                        if got > take:
+                            got = take
+                        out.set_from(chunk.slice(skip, skip + got) if (skip != 0 or got != m * bs) else chunk, done)
+                        done += got
+                        take -= got
+                        b += m
                 continue
             done += take                                       # a hole reads as zeros
         return out
