@@ -5,8 +5,15 @@
 import io
 import ipc
 import blk
+import psys
 import sprintfs
 import str
+
+let rd_n = 0
+let rd_open = 0
+let rd_read = 0
+let rd_put = 0
+let rd_bytes = 0
 
 func log(s):
     print("[fsd] " .. s)
@@ -79,15 +86,26 @@ func handle(src, q):
         let b = buf_of(src)
         if b == nil:
             return fail("EINVAL", "attach a buffer first")
+        let t0 = psys.ms()
         let f = volume.open(q[1], "r")
         f.seek(to_int(q[2]))
         let want = to_int(q[3])
         if want > b[1]:
             want = b[1]
+        let t1 = psys.ms()
         let data = f.read(want)
         f.close()
+        let t2 = psys.ms()
         if len(data) > 0:
             ipc.shm_put(b[0], 0, data)
+        let t3 = psys.ms()
+        rd_n += 1
+        rd_open += t1 - t0
+        rd_read += t2 - t1
+        rd_put += t3 - t2
+        rd_bytes += len(data)
+        if rd_n % 200 == 0:
+            log("read stats: " .. to_string(rd_n) .. " reads, " .. to_string(rd_bytes // 1048576) .. " MiB; open " .. to_string(rd_open) .. " ms, read " .. to_string(rd_read) .. " ms, put " .. to_string(rd_put) .. " ms")
         return ok(to_string(len(data)))
     if op == "write":
         let b = buf_of(src)
