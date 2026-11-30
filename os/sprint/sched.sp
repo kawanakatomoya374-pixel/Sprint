@@ -702,11 +702,19 @@ export func pick(cpu):
     take_irqs()
     ready(now)
     let n = len(order)
+    # the Linux layer's server goes first: every Linux thread waits for its answers, so a ready server before 50 ready threads keeps all of them moving
+    let first = -1
     for i in range(n):
-        let j = (rr + i) % n
+        let sp = procs[order[i]]
+        if sp.lx and sp.state == "run":
+            first = i
+            break
+    for i in range(n):
+        let j = first if (first >= 0 and i == 0) else (rr + i) % n
         let p = procs[order[j]]
         if p.state == "run":
-            rr = (j + 1) % n
+            if not (first >= 0 and i == 0):
+                rr = (j + 1) % n
             p.state = "on"
             p.cpu = cpu
             if idle_since != 0:
