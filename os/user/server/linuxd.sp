@@ -1508,13 +1508,16 @@ func sys_msync(g, a):
     return 0
 
 # a first touch of a page of a big file mapping: read the next 64 KB window (pages not filled before) from the file, then let the instruction run again
+const LAZY_WINDOW = 262144       # a first touch of a page of a big file mapping reads this much (aligned)
+const LAZY_MASK = 262143
+
 func serve_lazy(g, tid, q):
     let addr = to_int(q[1])
     let pg = addr & ~4095
     for e in g.lazy:
         if pg >= e[0] and pg < e[1]:
-            let hi = imin(e[1], (pg & ~65535) + 65536)
-            let lo = imax(pg & ~65535, e[0])
+            let hi = imin(e[1], (pg & ~LAZY_MASK) + LAZY_WINDOW)
+            let lo = imax(pg & ~LAZY_MASK, e[0])
             while lo < hi and e[4][lo >> 12] != nil and lo != pg:
                 lo += 4096
             let data = do_read(g, e[5], hi - lo, e[3] + (lo - e[0]))
@@ -1526,12 +1529,18 @@ func serve_lazy(g, tid, q):
                 for i in range(hi - lo - len(b)):
                     z.append(0)
                 b = sslcore.concat([data, sslcore.concat([z])])
+            # the pages not filled before, as runs: one write for each run (not one for each page)
             let a2 = lo
             while a2 < hi:
-                if e[4][a2 >> 12] == nil:
-                    lx.write(g.pid, a2, b.slice(a2 - lo, a2 - lo + 4096))
-                    e[4][a2 >> 12] = true
-                a2 += 4096
+                if e[4][a2 >> 12] != nil:
+                    a2 += 4096
+                    continue
+                let run_end = a2
+                while run_end < hi and e[4][run_end >> 12] == nil:
+                    e[4][run_end >> 12] = true
+                    run_end += 4096
+                lx.write(g.pid, a2, b.slice(a2 - lo, run_end - lo))
+                a2 = run_end
             lx.resume(tid)
             return nil
     serve_fault(g, tid, ["F", "14", to_string(addr), "4"])
