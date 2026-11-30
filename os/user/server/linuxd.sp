@@ -5245,6 +5245,12 @@ func serve_request(src, text):
     elif q[0] == "verbose":
         verbose = q[1] if len(q) > 1 else true
         ipc.send(src, "ok")
+    elif q[0] == "shmfile":                    # the kernel segment behind a shared file mapping (the X screen): guid shows it as a window
+        let sf = sharedfiles[q[1]]
+        if sf == nil:
+            ipc.send(src, "shmseg\t0\t0")
+        else:
+            ipc.send(src, "shmseg\t" .. to_string(sf[0]) .. "\t" .. to_string(sf[2]))
     elif q[0] == "snap":                       # write a shared file mapping back into its file (to look at what a program drew)
         ipc.send(src, "ok\t" .. to_string(shared_writeback(q[1])))
     elif q[0] == "quit":

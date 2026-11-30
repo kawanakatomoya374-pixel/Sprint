@@ -404,13 +404,15 @@ static SpStatus i_recv(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     }
     return sp_new_string(vm, buf, (size_t)n, ret);
 }
-/* shm_to_canvas(va, canvas) / canvas_to_shm(canvas, va): copy a window's pixels (0xRRGGBB words, row after row) between a shared segment and a canvas */
+/* shm_to_canvas(va, canvas, offset = 0) / canvas_to_shm(canvas, va): copy a window's pixels (0xRRGGBB words, row after row) between a shared segment and a canvas */
 static SpStatus i_shm_to_canvas(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
-    (void)argc;
     int w, h;
     const uint32_t *px = gfx_canvas_pixels(argv[1], &w, &h);
     if (!px) return sp_throw(vm, "TypeError", "ipc.shm_to_canvas: expected a canvas");
-    const uint8_t *src = shm_span(vm, argv[0], sp_int(0), (int64_t)w * h * 4, "shm_to_canvas");
+    int64_t off = 0;
+    if (argc > 2 && argv[2].type == SP_T_INT) off = argv[2].as.i;
+    if (off < 0) return sp_throw(vm, "ValueError", "ipc.shm_to_canvas: negative offset");
+    const uint8_t *src = shm_span(vm, argv[0], sp_int(off), (int64_t)w * h * 4, "shm_to_canvas");
     if (!src) return SP_E_RUNTIME;
     memcpy((uint32_t *)(uintptr_t)px, src, (size_t)w * (size_t)h * 4);
     *ret = sp_nil();
@@ -488,7 +490,7 @@ static SpStatus i_lookup(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) 
     return SP_OK;
 }
 static const SpNativeDesc ipc_fns[] = {
-    {"shm_to_canvas", 2, 2, 0, 0, i_shm_to_canvas}, {"canvas_to_shm", 2, 2, 0, 0, i_canvas_to_shm},
+    {"shm_to_canvas", 2, 3, 0, 0, i_shm_to_canvas}, {"canvas_to_shm", 2, 2, 0, 0, i_canvas_to_shm},
     {"recv_from", 0, 2, 0, SP_NATIVE_ALLOCATES, i_recv_from}, {"irq_register", 2, 2, 0, 0, i_irq_register}, {"irq_ack", 1, 1, 0, 0, i_irq_ack}, {"register", 1, 1, 0, 0, i_register}, {"lookup", 1, 1, 0, 0, i_lookup},
     {"shm_create", 1, 1, 0, SP_NATIVE_ALLOCATES, i_shm_create}, {"shm_open", 1, 1, 0, SP_NATIVE_ALLOCATES, i_shm_open},
     {"shm_close", 1, 1, 0, 0, i_shm_close}, {"shm_read", 3, 3, 0, SP_NATIVE_ALLOCATES, i_shm_read},

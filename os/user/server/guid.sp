@@ -149,7 +149,7 @@ shell.install("dput", hw_dput)
 # The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
 const SETTINGS_PATH = "/etc/sprintos.json"
 const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
-let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: ""}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -167,6 +167,8 @@ func load_settings():
                 settings.h24 = v.h24
             if "debug" in v and v.debug == true:
                 settings.debug = true                  # a test aid: the screens of the terminal windows are written to the log
+            if "autostart" in v and type(v.autostart) == "string":
+                settings.autostart = v.autostart       # a program (by its menu label) opened when the desktop is up
             log("settings loaded: " .. json.stringify(settings))
     catch e:
         log("settings: defaults (" .. e.message .. ")")
@@ -603,7 +605,9 @@ func open_shell(ic = nil):
 # messages from the Linux layer
 func linux_message(text):
     let q = text.split("\t")
-    if q[0] == "ok" and len(q) > 2:
+    if q[0] == "shmseg":
+        xdisplay_message(q)
+    elif q[0] == "ok" and len(q) > 2:
         if len(pty_waiting) > 0:
             let ses = pty_waiting[0]
             pty_waiting.remove_at(0)
@@ -628,6 +632,88 @@ func linux_message(text):
         if ses4 != nil:
             ses4.term.finished = true
             ses4.term.feed("\r\n[process finished]\r\n")
+
+
+# ---- the Linux display: an X server (Xvfb) in the Linux layer keeps its screen in a shared file; guid shows it in a window ----
+# /etc/xstart.sh starts the X server (-fbdir /dev/shm) and the programs; the window copies the screen (XWD header, then 32-bit pixels) every few frames.
+const XSCREEN = "/dev/shm/Xvfb_screen0"
+let xdisp = nil
+
+func be32(b, o):
+    return (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]
+
+class XView extends gui.Widget:
+    let canvas = nil
+    override func init(self, w, h):
+        super(0, 0, w, h)
+        self.focusable = true
+    override func draw_self(self, c, ax, ay):
+        c.fill_rect(ax, ay, self.w, self.h, 0x000000)
+        if self.canvas != nil:
+            c.blit(self.canvas, ax, ay)
+
+func open_xdisplay(ic = nil):
+    if xdisp != nil:
+        return nil
+    let svc = linux_service()
+    if svc == nil:
+        log("open Linux display: the Linux layer did not start")
+        return nil
+    let p = place()
+    let view = XView(640, 480)
+    xdisp = {view: view, seg: nil, off: 0, asked: 0, frame: nil, n: 0, w: 0, h: 0}
+    xdisp.frame = desk.open_window("Linux display", p[0], p[1], 652, 514, view)
+    func closing(f):
+        if xdisp.seg != nil:
+            ipc.shm_close(xdisp.seg[0])
+        xdisp = nil
+        return true
+    xdisp.frame.on_close = closing
+    ipc.send(svc, "run\t/usr/bin/dash\t/usr/bin/dash\x1f/etc/xstart.sh\tHOME=/root\x1fPATH=/usr/bin:/bin:/usr/sbin:/sbin")
+    log("open Linux display")
+
+# a frame tick: find the screen segment, then copy the screen into the window
+func xdisplay_tick(now):
+    let d = xdisp
+    if d == nil:
+        return nil
+    if d.seg == nil:
+        if now - d.asked >= 1000:
+            d.asked = now
+            ipc.send(linux_pid, "shmfile\t" .. XSCREEN)
+        return nil
+    d.n += 1
+    if d.n % 3 == 0:
+        ipc.shm_to_canvas(d.seg[0], d.view.canvas, d.off)
+        d.view.dirty()
+
+func xdisplay_message(q):
+    let d = xdisp
+    if d == nil or d.seg != nil:
+        return nil
+    if to_int(q[1]) == 0:
+        d.n += 1
+        if d.n % 30 == 1:
+            log("Linux display: no screen yet")
+        return nil
+    let seg = ipc.shm_open(to_int(q[1]))
+    let hdr = ipc.shm_bytes(seg[0], 0, 100)
+    let w = be32(hdr, 16)
+    let h = be32(hdr, 20)
+    let off = be32(hdr, 0) + be32(hdr, 76) * 12
+    if w < 8 or h < 8 or w > 2000 or h > 2000 or seg[1] < off + w * h * 4 or be32(hdr, 44) != 32:
+        ipc.shm_close(seg[0])                       # the file is not (yet) a screen
+        return nil
+    d.seg = seg
+    d.off = off
+    d.w = w
+    d.h = h
+    d.view.canvas = gfx.canvas(w, h, 0x000000)
+    d.frame.w = w + 12
+    d.frame.h = h + 34
+    d.frame.relayout()
+    desk.redraw()
+    log("Linux display " .. to_string(w) .. "x" .. to_string(h))
 
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
@@ -719,7 +805,7 @@ if settings.debug:
 desk.set_start_menu(make_start)
 desk.set_desktop_menu([entry("Terminal"), entry("Files"), entry("Notes"), "-", entry("Settings"), entry("About")])
 for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar],
-             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Settings", open_settings]]:
+             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Linux display", open_xdisplay], ["Settings", open_settings]]:
     desk.add_icon_auto(item[0], program(item[0], item[1]))
 apply_settings()
 
@@ -786,6 +872,8 @@ else:
 # ---- main loop ----------------------------------------------------------------------------------
 # The process sleeps in ipc.recv_from() until something happens: an input event from inputd, a request from a client, or the 20 ms frame tick (a timer
 # interrupt of the kernel). No device is polled.
+if settings.autostart != "" and settings.autostart in programs:
+    programs[settings.autostart](nil)
 desk.draw()
 show(0, 0, W // S, H // S)
 set_pointer("arrow")
@@ -822,6 +910,7 @@ while desk.running:
     desk.pump()
     let now = psys.ms()
     if now - last >= 20:
+        xdisplay_tick(now)
         desk.dispatch(gui.tick(now - last))
         desk.pump()
         last = now

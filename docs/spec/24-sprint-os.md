@@ -387,3 +387,5 @@ GPU（VirGL・Mesa、2D の完全化、WebP）は、この表と並行して進�
 Xvfb with `-fbdir /dev/shm` runs under linuxd (xkbcomp included) and a normal X client (xclock, libXft from the host) draws into the shared screen file `/dev/shm/Xvfb_screen0`:
 the snapshot after the run shows the finished clock face. So the first half of the bridge (X server in the guest, pixels in a shared mapping) works as is.
 Open: a linuxd request that hands guid the shm segment of that file, a guid window that copies it (XWD header offset), and input (an XTEST helper). The blank WebKit page is therefore an engine-side problem (CPU time under TCG, netd spinning), not the display path.
+
+Done: the "Linux display" window in guid (Start menu; `"autostart": "Linux display"` in /etc/sprintos.json opens it at boot). It runs `/etc/xstart.sh` (example: docs/xstart.sh.example) through linuxd, asks linuxd (`shmfile`) for the kernel segment behind `/dev/shm/Xvfb_screen0`, reads the XWD header and copies the pixels every 3rd frame (`ipc.shm_to_canvas(va, canvas, offset)`). Measured: xclock's moving hands show on the desktop. Still open: mouse and keyboard into X (XTEST helper).
