@@ -1490,25 +1490,41 @@ func ended(g, status):
     if verbose:
         log("pid " .. to_string(g.pid) .. " ended at " .. to_string(psys.ms()) .. " after " .. to_string(g.calls) .. " calls")
     guests[g.pid] = nil
+    if verbose:
+        log("ended step 1")
     shm_exit(g.pid)
+    if verbose:
+        log("ended step 2")
     for t in keys(g.tids):
         if t != g.pid:
             lx.kill(t, 0)
         tmap[t] = nil
         clear_tids[t] = nil
     lx.kill(g.pid, 0)
+    if verbose:
+        log("ended step 3")
     g.tids = {}
+    if verbose:
+        log("ended step 4")
     release_fds(g)
+    if verbose:
+        log("ended step 5")
     for c in g.children:
         let ch = guests[c]
         if ch != nil:
             ch.parent = 0
     alarms[g.pid] = nil
+    if verbose:
+        log("ended step 6")
     for tk in keys(ptimers):
         if ptimers[tk].pid == g.pid:
             ptimers[tk] = nil
     ptseq[g.pid] = nil
+    if verbose:
+        log("ended step 7")
     let par = guests[g.parent] if g.parent != 0 else nil
+    if verbose:
+        log("ended step 8")
     if par != nil:
         if par.waiting != nil and (par.waiting[0] == -1 or par.waiting[0] == g.pid):
             # (a parent blocked in wait4 gets the child, and a SIGCHLD handler runs when that call returns)
