@@ -3048,6 +3048,10 @@ func serve_fault(g, tid, q):
     let act = g.sigs[sig]
     let c = lx.getctx(tid)
     let masked = ((tmask[tid] ?? 0) & sigbit(sig)) != 0
+    if verbose:
+        let rip = u64(c, 0) if c != nil else 0
+        let reg = vm_find(g, rip)
+        log("fault pid " .. to_string(g.pid) .. " tid " .. to_string(tid) .. " vec " .. to_string(vec) .. " addr " .. to_string(addr) .. " err " .. to_string(err) .. " rip " .. to_string(rip) .. " in " .. (to_string(reg[3]) if reg != nil else "no mapping") .. (" +" .. to_string(rip - reg[0]) if reg != nil else "") .. " handler " .. ("none" if act == nil or act[0] <= 1 else "yes"))
     if act == nil or act[0] <= 1 or c == nil or masked:
         kill_process(g, sig)
         return nil
