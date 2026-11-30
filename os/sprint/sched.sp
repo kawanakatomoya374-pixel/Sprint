@@ -19,7 +19,11 @@ import k
 const KIND_MSG = 1      # a = destination pid, b = sender pid, text = the message
 const KIND_SPAWN = 2    # a = new pid, b = parent pid, text = the program
 const KIND_EXIT = 3     # a = parent pid, b = child pid, c = exit status
+const KIND_LX = 4       # a = the server's pid, b = 1 when it waits for the answer, text = "nr a0 a1 a2 a3 pml4": a lx_* call on a Linux program that lives on this CPU
+const KIND_LXRET = 5    # a = the server's pid, b = the result, c = the call number: the answer to a KIND_LX
+const KIND_LXNEW = 6    # a = new pid, b = the server's pid: create an empty Linux program here
 const MAX_CPUS = 8
+const SPREAD_GUESTS = true     # Linux programs go to the least loaded other CPU (their personality server, linuxd, then does not share its CPU with them)
 
 let me = -1             # this CPU
 let procs = {}
@@ -219,6 +223,89 @@ func deliver(p):
     if p.state == "msgwait":
         p.state = "run"
 
+# ---- Linux programs on other CPUs: the server's lx_* calls travel to the CPU that owns the program ----
+# a stand-in for the server on the owner's CPU: a register file (so lx_syscall runs unchanged) and a view of the server's page tables (for the copies)
+class Remote:
+    let pid = 0
+    let lx = true
+    let ctx = 0
+    let children = {}
+    let space = nil
+    func init(self):
+        self.ctx = kmem.alloc()
+        self.space = vmm.Space(1)
+        self.children = {}
+    func ensure(self, addr, n):
+        pass
+    func ensure_read(self, addr, n):
+        pass
+
+let remote_caller = nil
+
+const LX_SYNC = {1041: true, 1044: true, 1045: true, 1050: true, 1052: true, 1055: true, 1056: true, 1058: true, 1059: true}
+const LX_ASYNC = {1042: true, 1043: true, 1046: true, 1047: true, 1048: true, 1049: true, 1051: true, 1053: true, 1054: true, 1057: true, 1062: true}
+
+# the CPU for a new Linux program
+func place_guest():
+    if not SPREAD_GUESTS:
+        return me
+    let best = -1
+    let bl = 0
+    for c in range(MAX_CPUS):
+        if c != me and k.ready(c):
+            let l = k.load_get(c)
+            if best < 0 or l < bl:
+                best = c
+                bl = l
+    return best if best >= 0 else me
+
+# the mailbox has 64 places: wait a little when it is full
+func mbox_send_wait(c, kind, a, b, cc, text):
+    for i in range(20000):
+        if k.mbox_send(c, kind, a, b, cc, text):
+            return true
+    return false
+
+# a lx_* call for a program on another CPU: it is sent there; calls that return something make the server wait for the answer
+func lx_forward(p, nr, a0, a1, a2, a3, c):
+    if nr == 1044:
+        p.ensure_read(a2, a3)
+    elif nr == 1045:
+        p.ensure(a2, a3)
+    elif nr == 1055:
+        p.ensure(a1, 664)
+    elif nr == 1056:
+        p.ensure_read(a1, 664)
+    let sync = nr in LX_SYNC
+    let text = to_string(nr) .. "\t" .. to_string(a0) .. "\t" .. to_string(a1) .. "\t" .. to_string(a2) .. "\t" .. to_string(a3) .. "\t" .. to_string(p.space.pml4)
+    if not mbox_send_wait(c, KIND_LX, p.pid, 1 if sync else 0, 0, text):
+        set_ret(p, -11)
+        return true
+    if not sync:
+        set_ret(p, 0)
+        return true
+    p.state = "lxcall"
+    return false
+
+# on the owner's CPU: do what the server asked, and answer when it waits
+func lx_remote(m):
+    if remote_caller == nil:
+        remote_caller = Remote()
+    let f = m[4].split("\t")
+    let nr = to_int(f[0])
+    let rc = remote_caller
+    rc.pid = m[1]
+    rc.children = {}
+    rc.space.pml4 = to_int(f[5])
+    hw.poke64(rc.ctx + kproc.CTX_RDI, to_int(f[1]))
+    hw.poke64(rc.ctx + kproc.CTX_RSI, to_int(f[2]))
+    hw.poke64(rc.ctx + kproc.CTX_RDX, to_int(f[3]))
+    hw.poke64(rc.ctx + kproc.CTX_R10, to_int(f[4]))
+    lx_syscall(rc, nr)
+    if m[2] == 1:
+        let res = hw.peek64(rc.ctx + kproc.CTX_RAX)
+        mbox_send_wait(k.pid_cpu(m[1]), KIND_LXRET, m[1], res, nr, "")
+
 # what other CPUs sent this one
 func drain_mailbox():
     while true:
@@ -233,6 +320,24 @@ func drain_mailbox():
             spawn_here(m[1], m[4], m[2])
         elif kind == KIND_EXIT:
             child_exited(m[1], m[2], m[3])
+        elif kind == KIND_LX:
+            lx_remote(m)
+        elif kind == KIND_LXRET:
+            if m[1] in procs:
+                let sv = procs[m[1]]
+                set_ret(sv, m[2])
+                if (m[3] == 1050 or m[3] == 1052) and m[2] > 0:
+                    sv.children[m[2]] = true
+                if sv.state == "lxcall":
+                    sv.state = "run"
+        elif kind == KIND_LXNEW:
+            let q = kproc.Process(m[1], "linux")
+            q.parent = m[2]
+            q.handler = m[2]
+            q.cpu = me
+            q.state = "stopped"
+            kproc.setup_user(q, 0, 0)
+            procs[m[1]] = q
 
 # scheduler-level system calls; returns true when `p` can keep running (its result is already in rax)
 # the Linux programs of this CPU that `p` (a personality server) drives
@@ -275,6 +380,18 @@ func lx_syscall(p, nr):
         if not p.lx:
             set_ret(p, -1)
             return true
+        let gc = place_guest()
+        if gc != me:                       # the program is created on another CPU and lives there
+            let npid = k.pid_new(gc)
+            k.load_add(gc, 1)
+            if not mbox_send_wait(gc, KIND_LXNEW, npid, p.pid, 0, ""):
+                k.pid_gone(npid)
+                k.load_add(gc, -1)
+                set_ret(p, -11)
+                return true
+            p.children[npid] = true
+            set_ret(p, npid)
+            return true
         let pid = k.pid_new(me)
         k.load_add(me, 1)
         let q = kproc.Process(pid, "linux")
@@ -297,6 +414,10 @@ func lx_syscall(p, nr):
         k.shm_ref(a0, -1)
         set_ret(p, 0)
         return true
+    if p.lx and (nr in LX_SYNC or nr in LX_ASYNC) and not (a0 in procs):
+        let oc = k.pid_cpu(a0)
+        if oc >= 0 and oc != me:
+            return lx_forward(p, nr, a0, a1, a2, a3, oc)
     let q = lx_target(p, a0)
     if q == nil:
         set_ret(p, -3)

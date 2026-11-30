@@ -21,7 +21,13 @@ export class Space:
     let pml4 = 0
     let tables = []
     let pages = []
-    func init(self):
+    # Space() makes an address space; Space(root) is a view of someone else's page tables (another CPU's process: only to read and write its memory, never to free it)
+    func init(self, root = 0):
+        if root != 0:
+            self.pml4 = root
+            self.tables = []
+            self.pages = []
+            return
         self.pml4 = kmem.alloc()
         self.tables = [self.pml4]
         self.pages = []
