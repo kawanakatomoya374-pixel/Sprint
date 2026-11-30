@@ -1358,8 +1358,8 @@ func sys_mmap(g, a):
         f = g.fds[i32(fd)]
         if f == nil or f.kind != "file":
             return -EBADF
-    if f != nil and f.kind == "file" and (flags & 0x03) == 1 and (prot & 2) != 0 and (off & 4095) == 0:
-        # writable and shared: the pages are the file's segment, not a private copy
+    if f != nil and f.kind == "file" and (flags & 0x03) == 1 and ((prot & 2) != 0 or sharedfiles[f.path] != nil) and (off & 4095) == 0:
+        # shared and writable, or shared and read-only on a file another program writes through a shared mapping: the pages are the file's segment, not a private copy
         let size = 0
         try:
             size = fs.stat(f.path).size
@@ -1373,6 +1373,8 @@ func sys_mmap(g, a):
         lazy_remove(g, addr, addr + n)
         vm_remove(g, addr, addr + n)
         vm_add(g, addr, addr + n, prot & 7, f.path)
+        if (prot & 2) == 0:
+            lx.protect(g.pid, addr, n, 1)
         return addr
     # KNOWN BUG (why this is 1 MiB and not 64 KiB; with 64 KiB WebKitGTK's cosweb stops for good): a page of a lazy mapping that this server writes before the program
     # has touched it (read() into a library's .data / .bss, a result written by clock_gettime ...) is backed by the kernel with a ZERO page (sched.sp copy_between: ensure), so the
