@@ -15,7 +15,32 @@ def check(c, what):
     if not c: fails.append(what)
 def tool(*a):
     return subprocess.run([SP, "run", "--allow-read=" + tmp, "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
-tool("mkfs", "8")
+tool("mkfs", "64")
+# a Linux program on the disk for the Shell window: the host's dash with the libraries it needs, at the same paths
+made = set()
+def put_real(binpath):
+    real = os.path.realpath(binpath)
+    deps = [real]
+    for line in subprocess.run(["ldd", real], capture_output=True, text=True).stdout.splitlines():
+        parts = line.split()
+        if "=>" in line and len(parts) >= 3 and parts[2].startswith("/"): deps.append(parts[2])
+        elif parts and parts[0].startswith("/"): deps.append(parts[0])
+    for d in deps:
+        guest = "/usr/bin/" + os.path.basename(binpath) if d == real else d
+        if guest in made: continue
+        made.add(guest)
+        parent = ""
+        for comp in os.path.dirname(guest).strip("/").split("/"):
+            parent += "/" + comp
+            if parent not in made: made.add(parent); tool("mkdir", parent)
+        import shutil
+        shutil.copy(os.path.realpath(d), os.path.join(tmp, "dep")); tool("put", os.path.join(tmp, "dep"), guest)
+import shutil
+for b in ("dash", "stty"):
+    if shutil.which(b): put_real(shutil.which(b))
+tool("mkdir", "/etc")
+open(os.path.join(tmp, "dbg.json"), "w").write('{"debug":true}\n')
+tool("put", os.path.join(tmp, "dbg.json"), "/etc/sprintos.json")
 
 def boot(tag, actions):
     """boot once; actions(c, log, shot) drives the monitor; returns (serial log text)"""
@@ -109,6 +134,32 @@ def first(c, log, shot):
     for ch in "paint": c("sendkey " + ch, 0.15)
     c("sendkey ret", 1.5)
     check("[guid] open Paint" in log(), "typing a name in Search and pressing Enter starts that program")
+    # the Shell: a Linux program (dash) on a pseudo terminal in a window
+    def wait_log(text, seconds):
+        for _ in range(int(seconds * 5)):
+            if text in log(): return True
+            time.sleep(0.2)
+        return False
+    def screen():
+        ms = re.findall(r"terminal 0 (\d+)x(\d+): ([^\n]*)", log())
+        return ms[-1] if ms else None
+    def wait_screen(sub, seconds):
+        for _ in range(int(seconds * 5)):
+            sc = screen()
+            if sc and sub in sc[2]: return True
+            time.sleep(0.2)
+        return False
+    start_button()
+    c("sendkey down", 0.15); c("sendkey right", 0.3)
+    for _ in range(7): c("sendkey down", 0.15)                     # Terminal ... Demo, Shell
+    c("sendkey ret", 1.0)
+    check(wait_log("Shell is pty 0", 90), "the Shell starts the Linux layer and a program on a pseudo terminal")
+    check(wait_screen("sprint$", 60), "the Shell window shows dash's prompt (%s)" % ((screen() or ["", "", ""])[2][:60],))
+    for ch in ("e", "c", "h", "o", "spc", "h", "i", "ret"): c("sendkey " + ch, 0.2)
+    check(wait_screen("|hi|", 30), "typing a command in the Shell window runs it: the output is on the screen")
+    sc = screen()
+    for ch in ("s", "t", "t", "y", "spc", "s", "i", "z", "e", "ret"): c("sendkey " + ch, 0.2)
+    check(sc is not None and wait_screen("|%s %s|" % (sc[1], sc[0]), 30), "stty size in the Shell reports the window's size, %s rows %s columns" % (sc[1] if sc else "?", sc[0] if sc else "?"))
     # the Start button at the left end of the taskbar
     move(c, -1500, 900)                       # (to the bottom left; the pointer stops at the edge)
     move(c, 20, -10)

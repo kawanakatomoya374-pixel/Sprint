@@ -16,6 +16,9 @@ import wm
 import psys
 import urtc as rtc
 import clockfmt
+import vt
+import vtterm
+import sslcore
 import sys as lang
 import uinput
 
@@ -146,7 +149,7 @@ shell.install("dput", hw_dput)
 # The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
 const SETTINGS_PATH = "/etc/sprintos.json"
 const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
-let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -162,6 +165,8 @@ func load_settings():
                 settings.tz = v.tz
             if "h24" in v and type(v.h24) == "bool":
                 settings.h24 = v.h24
+            if "debug" in v and v.debug == true:
+                settings.debug = true                  # a test aid: the screens of the terminal windows are written to the log
             log("settings loaded: " .. json.stringify(settings))
     catch e:
         log("settings: defaults (" .. e.message .. ")")
@@ -514,6 +519,128 @@ func restart(app):
     log("reboot")
     gdev.reboot()
 
+# ---- the Shell: a Linux program (dash ...) on a pseudo terminal, in a window ---------------------------------------------------------------------
+# The Linux layer (netd + linuxd) starts the first time a Shell is opened. Each window is a session: linuxd runs the program with a pseudo terminal's slave as its stdin / stdout /
+# stderr ("ptyrun"), sends what it writes as "pty_out <n> <hex>" and the end as "pty_hup <n>"; the keys typed go back as "ptyin", a changed window as "ptysize".
+let linux_pid = nil
+let ptys = {}                   # pty number -> session
+let pty_waiting = []            # sessions waiting for the answer to their "ptyrun", oldest first
+const SHELLS = ["/usr/bin/dash", "/bin/dash", "/bin/sh", "/usr/bin/bash", "/bin/bash", "/usr/bin/sh"]
+
+func linux_service():
+    if linux_pid != nil:
+        return linux_pid
+    linux_pid = ipc.lookup("linux")
+    if linux_pid == nil:
+        log("starting the Linux layer")
+        if ipc.lookup("net") == nil:
+            psys.spawn("netd")
+            for i in range(200):
+                if ipc.lookup("net") != nil:
+                    break
+                psys.sleep_ms(20)
+        psys.spawn("linuxd")
+        for i in range(400):
+            linux_pid = ipc.lookup("linux")
+            if linux_pid != nil:
+                break
+            psys.sleep_ms(20)
+    return linux_pid
+
+func find_shell():
+    for p in SHELLS:
+        try:
+            if disk_conn().exists(p):
+                return p
+        catch e:
+            pass
+    return nil
+
+func hex_of(b):
+    return sslcore.hex(sslcore.from_str(b) if type(b) == "string" else b)
+
+func open_shell(ic = nil):
+    let p = place()
+    let sh = find_shell()
+    if sh == nil:
+        let msg = gui.label("No Linux shell on the disk.\nInstall a Linux pack (C-OS Apps) first.", 1, 0)
+        desk.open_window("Shell", p[0], p[1], 300, 100, gui.column([msg], 4, 8))
+        log("open Shell: no shell found")
+        return nil
+    let svc = linux_service()
+    if svc == nil:
+        log("open Shell: the Linux layer did not start")
+        return nil
+    let ses = {n: -1, queue: [], term: nil, frame: nil, last: ""}
+    func send(b):
+        let h = hex_of(b)
+        if ses.n < 0:
+            ses.queue.append(h)
+        else:
+            ipc.send(svc, "ptyin\t" .. to_string(ses.n) .. "\t" .. h)
+    func resized(c, r):
+        if ses.n >= 0:
+            ipc.send(svc, "ptysize\t" .. to_string(ses.n) .. "\t" .. to_string(r) .. "\t" .. to_string(c))
+    let term = vtterm.PtyTerminal(520, 300, send, resized)
+    ses.term = term
+    func closing(f):
+        if ses.n >= 0:
+            ipc.send(svc, "ptyclose\t" .. to_string(ses.n))
+            ptys[ses.n] = nil
+        else:
+            pty_waiting = pty_waiting.filter(x => x != ses)
+        term.close()
+        return true
+    ses.frame = desk.open_window("Shell", p[0], p[1], 540, 330, term)
+    ses.frame.on_close = closing
+    desk.set_focus(term)                       # typing goes to the program at once
+    let env = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root", "TERM=xterm-256color", "LANG=C.UTF-8", "SHELL=" .. sh, "PS1=sprint$ ",
+               "COLUMNS=" .. to_string(term.cols), "LINES=" .. to_string(term.rows)]
+    pty_waiting.append(ses)
+    ipc.send(svc, "ptyrun\t" .. to_string(term.rows) .. "\t" .. to_string(term.cols) .. "\t/\t" .. sh .. "\t" .. sh .. "\x1f-i\t" .. env.join("\x1f"))
+    log("open Shell: " .. sh)
+
+# messages from the Linux layer
+func linux_message(text):
+    let q = text.split("\t")
+    if q[0] == "ok" and len(q) > 2:
+        if len(pty_waiting) > 0:
+            let ses = pty_waiting[0]
+            pty_waiting.remove_at(0)
+            ses.n = to_int(q[1])
+            ptys[ses.n] = ses
+            for h in ses.queue:
+                ipc.send(linux_pid, "ptyin\t" .. q[1] .. "\t" .. h)
+            ses.queue = []
+            log("Shell is pty " .. q[1] .. ", pid " .. q[2])
+    elif q[0] == "err":
+        if len(pty_waiting) > 0:
+            let ses2 = pty_waiting[0]
+            pty_waiting.remove_at(0)
+            ses2.term.feed("\r\n[cannot start: " .. (q[1] if len(q) > 1 else "?") .. "]\r\n")
+            ses2.term.finished = true
+    elif q[0] == "pty_out" and len(q) > 2:
+        let ses3 = ptys[to_int(q[1])]
+        if ses3 != nil:
+            ses3.term.feed(sslcore.unhex(q[2]))
+    elif q[0] == "pty_hup":
+        let ses4 = ptys[to_int(q[1])]
+        if ses4 != nil:
+            ses4.term.finished = true
+            ses4.term.feed("\r\n[process finished]\r\n")
+
+# a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
+func debug_screens(a):
+    let nums = []
+    for n in ptys:
+        nums.append(n)
+    for n in nums:
+        let s = ptys[n]
+        let d = vt.dump(s.term.id)
+        if d != s.last:
+            s.last = d
+            log("terminal " .. to_string(n) .. " " .. to_string(s.term.cols) .. "x" .. to_string(s.term.rows) .. ": " .. d.replace("\n", "|"))
+
 # Every program the menus and the icons start goes through launch(), which keeps the "Recent" list.
 let recent = []
 let programs = {}
@@ -579,7 +706,7 @@ func make_start(d):
         rec.append(recent_entry(r))
     if len(rec) == 0:
         rec = [["(none yet)", nil]]
-    return [["Accessories", [entry("Terminal"), entry("Files"), entry("Notes"), entry("Paint"), entry("Calendar"), entry("Explorer"), entry("Demo")]],
+    return [["Accessories", [entry("Terminal"), entry("Files"), entry("Notes"), entry("Paint"), entry("Calendar"), entry("Explorer"), entry("Demo"), entry("Shell")]],
             ["System", [entry("System"), entry("Settings"), entry("About")]],
             ["Recent", rec],
             "-",
@@ -587,10 +714,12 @@ func make_start(d):
             "-",
             ["Restart", restart], ["Power off", power_off]]
 
+if settings.debug:
+    desk.every(1000, debug_screens)
 desk.set_start_menu(make_start)
 desk.set_desktop_menu([entry("Terminal"), entry("Files"), entry("Notes"), "-", entry("Settings"), entry("About")])
 for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar],
-             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Settings", open_settings]]:
+             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Settings", open_settings]]:
     desk.add_icon_auto(item[0], program(item[0], item[1]))
 apply_settings()
 
@@ -679,6 +808,8 @@ while desk.running:
                     e.x = e.x // S                  # the pointer is kept in screen pixels, the desktop works in logical ones
                     e.y = e.y // S
                 evs.append(e)
+        elif linux_pid != nil and m[0] == linux_pid:
+            linux_message(m[1])
         else:
             serve(m[0], m[1])
         m = ipc.recv_from(false)
