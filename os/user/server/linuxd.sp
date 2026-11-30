@@ -1520,7 +1520,9 @@ func serve_lazy(g, tid, q):
             let lo = imax(pg & ~LAZY_MASK, e[0])
             while lo < hi and e[4][lo >> 12] != nil and lo != pg:
                 lo += 4096
+            let t_rd = psys.ms()
             let data = do_read(g, e[5], hi - lo, e[3] + (lo - e[0]))
+            prof_add(9005, psys.ms() - t_rd)
             if type(data) == "int":
                 data = sslcore.concat([[]])
             let b = data
@@ -1530,6 +1532,7 @@ func serve_lazy(g, tid, q):
                     z.append(0)
                 b = sslcore.concat([data, sslcore.concat([z])])
             # the pages not filled before, as runs: one write for each run (not one for each page)
+            let t_wr = psys.ms()
             let a2 = lo
             while a2 < hi:
                 if e[4][a2 >> 12] != nil:
@@ -1541,6 +1544,7 @@ func serve_lazy(g, tid, q):
                     run_end += 4096
                 lx.write(g.pid, a2, b.slice(a2 - lo, run_end - lo))
                 a2 = run_end
+            prof_add(9006, psys.ms() - t_wr)
             lx.resume(tid)
             return nil
     serve_fault(g, tid, ["F", "14", to_string(addr), "4"])
