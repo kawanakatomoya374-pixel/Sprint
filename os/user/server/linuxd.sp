@@ -5506,8 +5506,10 @@ while running:
             m = fs.backlog.remove_at(0)           # a message that came in while we waited for fsd
         else:
             m = ipc.recv_from(true, tmo)
+        let tw = psys.ms()
         wake_sleepers()
         fire_alarms()
+        prof_add(9004, psys.ms() - tw)
         if verbose == "beat" and psys.ms() >= next_beat:
             next_beat = psys.ms() + 20000
             let line = ""
@@ -5576,7 +5578,9 @@ while running:
             pass          # a program we already finished
         else:
             running = serve_request(src, text)
+        let tr = psys.ms()
         recheck()
+        prof_add(9003, psys.ms() - tr)
     catch e:
         log("main loop error: " .. to_string(e))
 log("bye")
