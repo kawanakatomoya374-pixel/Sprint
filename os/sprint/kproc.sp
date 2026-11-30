@@ -23,6 +23,7 @@ export const CTX_VEC = 160
 export const CTX_ERR = 168
 export const CTX_CR2 = 176
 export const CTX_FSB = 184
+export const CTX_GSB = 200
 export const CTX_CR3 = 192
 export const CTX_FX = 256
 
@@ -230,6 +231,7 @@ export class Process:
         self.mmap_next = MMAP_BASE
         setup_user(self, 0, 0)
         hw.poke64(self.ctx + CTX_FSB, 0)
+        hw.poke64(self.ctx + CTX_GSB, 0)
     # change the protection of [a, a + len): regions are split at the edges and mapped pages get their new flags
     func mprotect(self, a, size, flags):
         let end = a + ((size + 4095) & ~4095)

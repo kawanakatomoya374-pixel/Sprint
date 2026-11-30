@@ -26,6 +26,10 @@ enter_user:
     movl CTX_FSB(%rdi), %eax
     movl CTX_FSB+4(%rdi), %edx
     wrmsr
+    movl $0xC0000102, %ecx              /* IA32_KERNEL_GS_BASE: the swapgs below makes it the program's GS base */
+    movl CTX_GSB(%rdi), %eax
+    movl CTX_GSB+4(%rdi), %edx
+    wrmsr
     fxrstor CTX_FX(%rdi)
     pushq CTX_SS(%rdi)
     pushq CTX_RSP(%rdi)
@@ -85,6 +89,12 @@ save_user:
     movq %cr2, %rdx
     movq %rdx, CTX_CR2(%rax)
     fxsave CTX_FX(%rax)
+    movq %rax, %rsi                     /* the program's GS base waits in KERNEL_GS_BASE after the swapgs: keep it with the context */
+    movl $0xC0000102, %ecx
+    rdmsr
+    movl %eax, CTX_GSB(%rsi)
+    movl %edx, CTX_GSB+4(%rsi)
+    movq %rsi, %rax
     movq %gs:PC_KCR3, %rdx              /* leave the process's page tables at once: the kernel may free them (process exit) or reuse their pages while this */
     movq %rdx, %cr3                     /* CPU is still in the kernel, or idle in hlt, and an interrupt must not find its own mapping gone */
     movl $0xC0000100, %ecx              /* back to the kernel's own FS base (libc's thread pointer) */

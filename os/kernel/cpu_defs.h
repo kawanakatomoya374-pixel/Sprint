@@ -38,6 +38,7 @@
 #define CTX_ERR 168
 #define CTX_CR2 176
 #define CTX_FSB 184
+#define CTX_GSB 200 /* the program's GS base (arch_prctl ARCH_SET_GS): kept in IA32_KERNEL_GS_BASE while it runs */
 #define CTX_CR3 192
 #define CTX_FX 256 /* 512-byte FXSAVE area, 16-byte aligned */
 #define CTX_SIZE 768

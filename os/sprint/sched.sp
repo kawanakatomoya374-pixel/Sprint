@@ -426,6 +426,10 @@ func lx_syscall(p, nr):
         finish(q)
         set_ret(p, 0)
         return true
+    if nr == 1062:   # lx_setgs(pid, base): the GS base (wasm2c's "segue" sandboxes use it)
+        hw.poke64(q.ctx + kproc.CTX_GSB, a1)
+        set_ret(p, 0)
+        return true
     if nr == 1049:   # lx_setfs(pid, base): the thread pointer
         hw.poke64(q.ctx + kproc.CTX_FSB, a1)
         set_ret(p, 0)
