@@ -653,7 +653,7 @@ class XSink:
     let id = nil
     func feed(self, b):
         if settings.debug:
-            log("sp-xinput: " .. to_string(len(b)) .. " bytes: " .. sslcore.hex(b))
+            log("sp-xinput: " .. sslcore.to_str(b).replace("\r", "").replace("\n", "|"))
 
 class XView extends gui.Widget:
     let canvas = nil
