@@ -1115,6 +1115,9 @@ func sys_fstat(g, a):
         b[25] = (m >> 8) & 255
         return wr(g, a[1], b)
     let rs = stat_path(g, f.path, a[1])
+    if verbose and f.kind == "file" and f.doomed == true and rs == 0:
+        let szb = rd(g, a[1] + 48, 8)
+        log("fstat pid " .. to_string(g.pid) .. " fd " .. to_string(a[0]) .. " unlinked file size " .. to_string(u64(szb, 0) if szb != nil else -1))
     if f.kind == "file" and f.doomed == true and rs == 0:      # unlinked while open: no name any more (st_nlink 0), which is how Firefox tells its anonymous shared memory from a file
         wr(g, a[1] + 16, sslcore.concat([[0, 0, 0, 0, 0, 0, 0, 0]]))
     return rs
@@ -1341,6 +1344,11 @@ func logged(name, g, a, r):
     if verbose and type(r) == "int" and r < 0 and r > -4096:
         log("pid " .. to_string(g.pid) .. " " .. name .. "(" .. to_string(a[0]) .. ", " .. to_string(a[1]) .. ", " .. to_string(a[2]) .. ", " .. to_string(a[3]) .. ", " .. to_string(a[4]) .. ") = " .. to_string(r))
     return r
+
+func seals_logged(g, a, r):
+    if verbose and a[1] >= 1033:
+        log("fcntl pid " .. to_string(g.pid) .. " fd " .. to_string(a[0]) .. " cmd " .. to_string(a[1]) .. " arg " .. to_string(a[2]) .. " = " .. to_string(r))
+    return logged("fcntl", g, a, r)
 
 func sys_mmap(g, a):
     let addr = a[0]
@@ -5176,7 +5184,7 @@ func setup():
     table[39] = sys_getpid
     table[60] = sys_exit_thread
     table[63] = sys_uname
-    table[72] = (g, a) => logged("fcntl", g, a, sys_fcntl(g, a))
+    table[72] = (g, a) => seals_logged(g, a, sys_fcntl(g, a))
     table[77] = (g, a) => logged("ftruncate", g, a, sys_ftruncate(g, a))
     table[79] = sys_getcwd
     table[80] = sys_chdir
