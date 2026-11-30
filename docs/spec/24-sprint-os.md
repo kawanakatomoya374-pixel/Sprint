@@ -409,7 +409,10 @@ Measured (QEMU `-device virtio-vga-gl -display gtk,gl=on` on Xvfb with llvmpipe;
 Next: shaders (TGSI), vertex buffers and textured quads to composite the desktop windows on the GPU; then a virtgpu DRM render node in linuxd (ioctls EXECBUFFER, RESOURCE_CREATE, MAP, TRANSFER, GETPARAM) so Mesa's virgl driver in Linux programs (Firefox, WebKitGTK) renders through the same 3D path.
 
 ## Firefox on SprintOS: state (measured)
-- The Firefox pack (Ubuntu 20.04 libraries) and the cosbrowser pack (24.04) must not share one root: installed together in the wrong order Firefox stops at `libatspi ... g_once_init_leave_pointer`. Installing cosbrowser first and Firefox second (Firefox's libraries win) gets Firefox through its start and its GL probe (`gfxtest`).
-- linuxd (JIT on) then crashes with a page fault when `gfxtest` exits: compiled code writes about 8 MB past a base register in the VM's stack area (rbx/rbp/rdi all inside 0x803f7a.. - 0x803f86.., rsi = 0x41000). With the JIT off in linuxd (SPRINT_JIT=0) the crash is gone, so it is a JIT bug (an unchecked stack / frame overflow). Open.
-- The mmap of 6 GB of guest memory does not matter: the kernel only uses about 3 GB below the PCI hole.
-- With the JIT off Firefox did not draw within 300 s (TCG, slow linuxd); a longer run is needed. The ends of runs are checked with `pack_run.py --snap`.
+The packs: cosbrowser first, Firefox second (Firefox's Ubuntu 20.04 libraries must win; the other order stops at `libatspi ... g_once_init_leave_pointer`). Xvfb comes from cosbrowser, its screen is the shared file `/dev/shm/Xvfb_screen0` that guid shows.
+What was wrong and is fixed (each found by decoding the MOZ_CRASH / abort site in libxul with objdump, see `fault pid ... rip file+offset` lines of linuxd's verbose log):
+1. kernel `mremap` bumped the mmap pointer without looking at the stack, so a growing realloc in linuxd ran into the stack region (page fault inside `__libc_realloc`) — it is not a JIT bug, an earlier note saying so was wrong (the JIT-off diagnostic had not been reverted in the runs that still crashed).
+2. a file unlinked while open (Firefox's shared-memory files) was unreadable: now renamed to `/tmp/.unlinked-N`, deleted at the last close.
+3. a read-only `MAP_SHARED` mapping of a file another program has mapped shared now uses the same segment (`mMapping`/`SharedStringMap` magic assertions).
+4. `arch_prctl(ARCH_SET_GS)`: the GS base is part of the kernel context (CTX_GSB, loaded through IA32_KERNEL_GS_BASE); wasm2c's "segue" sandboxes in libxul need it.
+Now: the Firefox parent process runs (it prints its warnings, no DBus) and starts child processes, but a child dies at `Invalid broadcast message from peer ... abort()ing` (libxul IPC): the IPC channel between parent and child (a unix socketpair with SCM_RIGHTS) delivers something it does not expect. Next: trace the child's `recvmsg` / `sendmsg` and the socketpair kind used.
