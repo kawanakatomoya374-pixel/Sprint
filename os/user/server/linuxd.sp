@@ -4575,6 +4575,12 @@ func sock_send(g, f, data, flags, dest):
         f.peer.pkts.append([data, send_fds])
         send_fds = nil
         return len(data)
+    if send_fds != nil:                               # SOCK_STREAM: the descriptors belong to the first byte of this message
+        if f.peer.fdq == nil:
+            f.peer.fdq = []
+        f.peer.fdq.append([f.peer.wpos ?? 0, send_fds])
+        send_fds = nil
+    f.peer.wpos = (f.peer.wpos ?? 0) + len(data)
     f.peer.data.append(data)
     f.peer.size += len(data)
     return len(data)
@@ -4589,6 +4595,7 @@ func sock_take(f, n):
 
 # bytes, an errno, or nil when the caller has to wait
 func sock_recv_check(f, n, peek):
+    recv_fds = nil
     if f.conn != nil:
         return net_tcp_recv(f, n, peek)
     if f.type == 2:
@@ -4617,9 +4624,25 @@ func sock_recv_check(f, n, peek):
             return -ENOTCONN
         return nil
     if f.size > 0:
+        let take = imin(n, f.size)
+        let q = f.fdq
+        let carry = nil
+        if q != nil and len(q) > 0:                   # a read ends before a later message that carries descriptors, and takes the descriptors of the one it starts with
+            let rp = f.rpos ?? 0
+            if q[0][0] > rp:
+                take = imin(take, q[0][0] - rp)
+            else:
+                if len(q) > 1:
+                    take = imin(take, q[1][0] - rp)
+                carry = q[0]
         if peek:
-            return sslcore.concat(f.data).slice(0, imin(n, f.size))
-        return sock_take(f, imin(n, f.size))
+            return sslcore.concat(f.data).slice(0, take)
+        let out = sock_take(f, take)
+        f.rpos = (f.rpos ?? 0) + take
+        if carry != nil:
+            q.remove_at(0)
+            recv_fds = carry[1]
+        return out
     if f.eof or f.shut_rd or f.state == "closed":
         return sslcore.concat([[]])
     if f.state != "connected":
