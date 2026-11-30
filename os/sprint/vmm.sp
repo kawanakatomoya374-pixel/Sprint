@@ -64,13 +64,14 @@ export class Space:
     # back [v, v + len) with fresh zeroed pages (already-mapped pages are kept)
     func map_range(self, v, len, flags):
         let a = v & ~(PAGE - 1)
-        let end = v + len
-        while a < end:
-            if self.translate(a) == nil:
-                let p = kmem.alloc()
-                self.pages.append(p)
-                self.map(a, p, flags)
-            a += PAGE
+        let got = hw.map_user(self.pml4, a, v + len - a, flags)     # the walk and the page allocation are C (a loaded system faults hundreds of thousands of pages)
+        for x in got:
+            if x == -1:
+                throw error("MemoryError", "kernel: out of physical pages")
+            if (x & 1) != 0:
+                self.tables.append(x & ~1)
+            else:
+                self.pages.append(x)
     func is_mapped(self, v):
         return self.translate(v) != nil
     # copy bytes in and out of user memory page by page (the kernel cannot trust user pointers)

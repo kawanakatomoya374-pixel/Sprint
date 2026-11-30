@@ -149,9 +149,17 @@ export class Process:
     func ensure(self, addr, n):
         let a = addr & ~4095
         while a < addr + n:
+            let r = self.find_region(a)
+            if r != nil and not self.space.is_mapped(a):
+                # back the rest of the region's range at once (the pages already there are skipped)
+                let stop = imin(r.end, (addr + n + 4095) & ~4095)
+                self.faults += 1
+                self.space.map_range(a, stop - a, r.flags)
+                a = stop
+                continue
             if not self.space.is_mapped(a):
                 self.fault(a)
-            else:
+            elif hw.any_cow(self.space.pml4, a, 4096):
                 self.cow_fault(a)                  # the kernel is about to write there: not into a page another process still shares
             a += 4096
     # the same for a page the kernel only reads

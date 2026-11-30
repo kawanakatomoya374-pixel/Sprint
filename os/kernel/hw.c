@@ -479,6 +479,63 @@ static SpStatus h_copy_user(SpVM *vm, int argc, const SpValue *argv, SpValue *re
     *ret = sp_int(done);
     return SP_OK;
 }
+/* map_user(pml4, va, n, flags) -> array: backs every page of [va, va + n) that has no page yet with a zeroed one (and makes the missing page tables), in one call;
+   `flags` are the leaf flags without P. The array lists what was taken, so Sprint can free it with the address space: a page table as phys | 1, a page as phys, and -1 at the
+   end when physical pages ran out. (Page faults of Linux programs were the slowest thing a loaded system did: the walk and the allocation were Sprint code, page by page.) */
+static SpStatus h_map_user(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    ARG_INT(0, root);
+    ARG_INT(1, va);
+    ARG_INT(2, n);
+    ARG_INT(3, flags);
+    SpStatus st = sp_new_array(vm, 8, ret);
+    if (st != SP_OK) return st;
+    int failed = 0;
+    for (uint64_t a = (uint64_t)va & ~4095ull; a < (uint64_t)va + (uint64_t)n && !failed; a += 4096) {
+        uint64_t t = (uint64_t)root;
+        for (int level = 3; level >= 1; level--) {
+            uint64_t *ep = &((uint64_t *)(uintptr_t)t)[(a >> (12 + 9 * level)) & 511u];
+            if ((*ep & 1u) == 0) {
+                uint64_t nt = upage_alloc();
+                if (!nt) { failed = 1; break; }
+                (void)sp_array_push(vm, *ret, sp_int((int64_t)(nt | 1u)));
+                *ep = nt | 7u;
+            }
+            t = *ep & 0x000FFFFFFFFFF000ull;
+        }
+        if (failed) break;
+        uint64_t *leaf = &((uint64_t *)(uintptr_t)t)[(a >> 12) & 511u];
+        if (*leaf & 1u) continue;
+        uint64_t pg = upage_alloc();
+        if (!pg) { failed = 1; break; }
+        (void)sp_array_push(vm, *ret, sp_int((int64_t)pg));
+        *leaf = pg | (uint64_t)flags | 1u;
+    }
+    if (failed) (void)sp_array_push(vm, *ret, sp_int(-1));
+    return SP_OK;
+}
+/* any_cow(pml4, va, n) -> true when a page of the range is a mapped copy-on-write page (software bit 10, not writable) */
+static SpStatus h_any_cow(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    ARG_INT(0, root);
+    ARG_INT(1, va);
+    ARG_INT(2, n);
+    int any = 0;
+    for (uint64_t a = (uint64_t)va & ~4095ull; a < (uint64_t)va + (uint64_t)n && !any; a += 4096) {
+        uint64_t t = (uint64_t)root;
+        int ok = 1;
+        for (int level = 3; level >= 1 && ok; level--) {
+            uint64_t e = ((const uint64_t *)(uintptr_t)t)[(a >> (12 + 9 * level)) & 511u];
+            if ((e & 1u) == 0) ok = 0;
+            else t = e & 0x000FFFFFFFFFF000ull;
+        }
+        if (!ok) continue;
+        uint64_t e = ((const uint64_t *)(uintptr_t)t)[(a >> 12) & 511u];
+        if ((e & 1u) && (e & (1ull << 10)) && !(e & 2u)) any = 1;
+    }
+    *ret = sp_bool(any);
+    return SP_OK;
+}
 /* sysmsg(ctx) -> "nr<TAB>a0<TAB>...<TAB>a5": the system call of the Linux program saved in that context, as the text its server reads (one native call instead of seven number
    conversions and concatenations in the interpreter) */
 static SpStatus h_sysmsg(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
@@ -632,7 +689,7 @@ static const SpNativeDesc hw_fns[] = {
     {"ctx_new", 0, 0, 0, 0, h_ctx_new}, {"ctx_free", 1, 1, 0, 0, h_ctx_free}, {"enter", 1, 1, 0, 0, h_enter},
     {"kernel_cr3", 0, 0, 0, 0, h_kernel_cr3}, {"iopb_set", 4, 4, 0, 0, h_iopb_set}, {"set_ioapic", 1, 1, 0, 0, h_set_ioapic}, {"ioapic_rd", 1, 1, 0, 0, h_ioapic_rd}, {"ioapic_wr", 2, 2, 0, 0, h_ioapic_wr}, {"irq_mask", 2, 2, 0, 0, h_irq_mask}, {"irq_take", 0, 0, 0, 0, h_irq_take}, {"cpu_id", 0, 0, 0, 0, h_cpu_id}, {"invlpg", 1, 1, 0, 0, h_invlpg},
     {"idle", 0, 0, 0, 0, h_idle}, {"irq_count", 1, 1, 0, 0, h_irq_count}, {"set_lapic", 1, 1, 0, 0, h_set_lapic},
-    {"copy_user", 5, 5, 0, 0, h_copy_user}, {"sysmsg", 1, 1, 0, SP_NATIVE_ALLOCATES, h_sysmsg}, {"memset", 3, 3, 0, 0, h_memset}, {"memcpy", 3, 3, 0, 0, h_memcpy}, {"str_at", 2, 2, 0, SP_NATIVE_ALLOCATES, h_str_at},
+    {"copy_user", 5, 5, 0, 0, h_copy_user}, {"map_user", 4, 4, 0, SP_NATIVE_ALLOCATES, h_map_user}, {"any_cow", 3, 3, 0, 0, h_any_cow}, {"sysmsg", 1, 1, 0, SP_NATIVE_ALLOCATES, h_sysmsg}, {"memset", 3, 3, 0, 0, h_memset}, {"memcpy", 3, 3, 0, 0, h_memcpy}, {"str_at", 2, 2, 0, SP_NATIVE_ALLOCATES, h_str_at},
     {"poke_str", 2, 2, 0, 0, h_poke_str}, {"user_mem", 0, 0, 0, SP_NATIVE_ALLOCATES, h_user_mem},
     {"poweroff", 0, 0, 0, 0, h_poweroff}, {"reboot", 0, 0, 0, 0, h_reboot},
 };
