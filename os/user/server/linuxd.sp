@@ -2193,6 +2193,43 @@ func sys_sched_getaffinity(g, a):
 func cancel_wait4(g):
     g.waiting = nil
 
+# waitid(idtype, id, infop, options): P_ALL / P_PID, WNOHANG and WNOWAIT (Firefox's process watcher asks "has it exited?" with WNOHANG | WNOWAIT)
+func sys_waitid(g, a):
+    let idtype = a[0]
+    let want = -1
+    if idtype == 1:
+        want = i32(a[1])
+    elif idtype != 0:
+        return -EINVAL
+    let opts = a[3]
+    for z in keys(g.zombies):
+        if want == -1 or want == z:
+            let st = g.zombies[z]
+            if (opts & 0x1000000) == 0:                       # WNOWAIT leaves it to be waited for again
+                g.zombies[z] = nil
+                g.children[z] = nil
+            if a[2] != 0:
+                let si = []
+                for i in range(128):
+                    si.append(0)
+                put32(si, 0, 17)                              # si_signo SIGCHLD
+                let killed = (st & 127) != 0 and (st & 255) < 128
+                put32(si, 8, 2 if killed else 1)              # si_code CLD_KILLED / CLD_EXITED
+                put32(si, 16, z)
+                put32(si, 24, (st & 127) if killed else ((st >> 8) & 255))
+                wr(g, a[2], sslcore.concat([si]))
+            return 0
+    if len(g.children) == 0 or (want != -1 and g.children[want] == nil):
+        return -ECHILD
+    if (opts & 1) != 0:                                       # WNOHANG: nobody has exited yet (si_pid stays 0)
+        if a[2] != 0:
+            let zero = []
+            for i in range(128):
+                zero.append(0)
+            wr(g, a[2], sslcore.concat([zero]))
+        return 0
+    return sys_wait4(g, [want, 0, 0])
+
 func sys_wait4(g, a):
     let want = i32(a[0])
     let sp = a[1]
@@ -5301,6 +5338,7 @@ func setup():
     table[281] = sys_epoll_wait
     table[284] = sys_eventfd
     table[285] = sys_fallocate
+    table[247] = sys_waitid
     table[290] = sys_eventfd
     table[291] = sys_epoll_create
     table[292] = sys_dup3
