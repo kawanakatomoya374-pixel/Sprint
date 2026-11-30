@@ -20,10 +20,18 @@ const CMD_SET_SCANOUT = 0x103
 const CMD_RESOURCE_FLUSH = 0x104
 const CMD_TRANSFER_TO_HOST_2D = 0x105
 const CMD_ATTACH_BACKING = 0x106
+const CMD_GET_CAPSET_INFO = 0x108
+const CMD_CTX_CREATE = 0x200
+const CMD_RESOURCE_CREATE_3D = 0x204
+const CMD_SUBMIT_3D = 0x207
+const CMD_CTX_ATTACH_RESOURCE = 0x202
+const CMD_TRANSFER_FROM_HOST_3D = 0x206
 const CMD_UPDATE_CURSOR = 0x300
 const CMD_MOVE_CURSOR = 0x301
 const RESP_OK = 0x1100
 const RESP_OK_DISPLAY_INFO = 0x1101
+const RESP_OK_CAPSET_INFO = 0x1102
+const F_VIRGL = 1
 const FMT_B8G8R8A8 = 1
 const FMT_B8G8R8X8 = 2
 const RES_SCREEN = 1
@@ -41,6 +49,8 @@ export class Gpu:
     let cursor_x = 0
     let cursor_y = 0
     let cursor_hot = nil
+    let virgl = false                # the device offers the 3D (VirGL) command set and we accepted it
+    let capsets = nil                # [[capset id, max version, max size], ...] (id 1 = VIRGL, 2 = VIRGL2)
     func init(self):
         self.cursor_hot = [0, 0]
     func start_cmd(self, q, type):
@@ -59,7 +69,7 @@ export class Gpu:
         if bdf == nil:
             return "no VirtIO-GPU on the PCI bus"
         self.vio = virtio.Virtio(bdf)
-        if not self.vio.begin():
+        if not self.vio.begin(F_VIRGL):
             return "feature negotiation failed"
         self.ctrl = virtio.Queue(self.vio, 0, 64)
         try:
@@ -67,6 +77,8 @@ export class Gpu:
         catch e:
             self.curq = nil
         self.vio.ready()
+        self.virgl = (self.vio.features & F_VIRGL) != 0
+        self.capsets = []
         # the display's size
         let w = 1024
         let h = 768
@@ -107,7 +119,115 @@ export class Gpu:
         self.w = w
         self.h = h
         self.blk = blk
+        if self.virgl:
+            self.read_capsets()
         return nil
+    # GET_CAPSET_INFO for index 0, 1, 2 ...: the 3D command sets the host renderer speaks
+    func read_capsets(self):
+        for i in range(8):
+            let r = self.start_cmd(self.ctrl, CMD_GET_CAPSET_INFO)
+            uio.poke32(r + 24, i)
+            uio.poke32(r + 28, 0)
+            if not self.ctrl.submit(32, 40):
+                return nil
+            let rp = self.ctrl.resp_va()
+            if uio.peek32(rp) != RESP_OK_CAPSET_INFO:
+                return nil
+            if uio.peek32(rp + 24) == 0:
+                return nil
+            self.capsets.append([uio.peek32(rp + 24), uio.peek32(rp + 28), uio.peek32(rp + 32)])
+    # ---- 3D (VirGL): a rendering context, 3D resources, and command buffers the host renderer executes ----
+    # a control command that belongs to a rendering context (the context id sits in the header)
+    func ctx_cmd(self, type, ctx):
+        let r = self.start_cmd(self.ctrl, type)
+        uio.poke32(r + 16, ctx)
+        return r
+    func ctx_create(self, ctx, name):
+        let r = self.ctx_cmd(CMD_CTX_CREATE, ctx)
+        uio.poke32(r + 24, len(name))
+        uio.poke32(r + 28, 0)
+        let i = 0
+        for cp in name.codepoints():
+            uio.poke8(r + 32 + i, cp)
+            i += 1
+        uio.poke8(r + 32 + i, 0)
+        return self.command(96)
+    # a 3D resource (target 2 = 2D texture): bind bits 2 render target, 8 sampler view, 1 << 18 scanout, ... as in virgl_protocol.h; format 2 = B8G8R8X8, 1 = B8G8R8A8
+    func res3d(self, id, target, fmt, bind, w, h):
+        let r = self.start_cmd(self.ctrl, CMD_RESOURCE_CREATE_3D)
+        uio.poke32(r + 24, id)
+        uio.poke32(r + 28, target)
+        uio.poke32(r + 32, fmt)
+        uio.poke32(r + 36, bind)
+        uio.poke32(r + 40, w)
+        uio.poke32(r + 44, h)
+        uio.poke32(r + 48, 1)
+        uio.poke32(r + 52, 1)
+        uio.poke32(r + 56, 0)
+        uio.poke32(r + 60, 0)
+        uio.poke32(r + 64, 0)
+        return self.command(72)
+    func ctx_attach(self, ctx, res):
+        let r = self.ctx_cmd(CMD_CTX_ATTACH_RESOURCE, ctx)
+        uio.poke32(r + 24, res)
+        uio.poke32(r + 28, 0)
+        return self.command(32)
+    # guest memory behind a resource (one contiguous block), so the host can copy pixels in and out; returns the block ([segment id, address, bus address])
+    func backing(self, res, bytes):
+        let blk = uio.dma_alloc(bytes)
+        let r = self.start_cmd(self.ctrl, CMD_ATTACH_BACKING)
+        uio.poke32(r + 24, res)
+        uio.poke32(r + 28, 1)
+        uio.poke64(r + 32, blk[2])
+        uio.poke32(r + 40, bytes)
+        uio.poke32(r + 44, 0)
+        if not self.command(48):
+            return nil
+        return blk
+    # the host's copy of a 3D resource (a w x h box) into its backing memory (rows of w pixels)
+    func read3d(self, ctx, res, w, h):
+        let r = self.ctx_cmd(CMD_TRANSFER_FROM_HOST_3D, ctx)
+        uio.poke32(r + 24, 0)
+        uio.poke32(r + 28, 0)
+        uio.poke32(r + 32, 0)
+        uio.poke32(r + 36, w)
+        uio.poke32(r + 40, h)
+        uio.poke32(r + 44, 1)
+        uio.poke64(r + 48, 0)
+        uio.poke32(r + 56, res)
+        uio.poke32(r + 60, 0)
+        uio.poke32(r + 64, w * 4)
+        uio.poke32(r + 68, 0)
+        return self.command(72)
+    func pixel(self, blk, x, y):
+        return uio.peek32(blk[1] + 4 * (y * self.w + x)) & 0xffffff
+    # a command buffer: `words` is an array of 32-bit words (virgl commands, made by drivers/vgl.sp)
+    func submit3d(self, ctx, words):
+        let r = self.ctx_cmd(CMD_SUBMIT_3D, ctx)
+        uio.poke32(r + 24, len(words) * 4)
+        uio.poke32(r + 28, 0)
+        for i in range(len(words)):
+            uio.poke32(r + 32 + 4 * i, words[i])
+        return self.command(32 + 4 * len(words))
+    # shows a 3D resource (instead of the 2D screen resource) on scanout 0
+    func scanout_res(self, res, w, h):
+        let r = self.start_cmd(self.ctrl, CMD_SET_SCANOUT)
+        uio.poke32(r + 24, 0)
+        uio.poke32(r + 28, 0)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke32(r + 40, 0)
+        uio.poke32(r + 44, res)
+        if not self.command(48):
+            return false
+        r = self.start_cmd(self.ctrl, CMD_RESOURCE_FLUSH)
+        uio.poke32(r + 24, 0)
+        uio.poke32(r + 28, 0)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke32(r + 40, res)
+        uio.poke32(r + 44, 0)
+        return self.command(48)
     func flush(self, x, y, w, h):
         if x < 0:
             w += x

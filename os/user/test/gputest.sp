@@ -49,6 +49,11 @@ for y in range(100, 140):
 ipc.send(pid, "flush\t500\t100\t200\t40")
 say("drawn")
 sys.sleep_ms(4000)
+ipc.send(pid, "clear3d\t255\t0\t255")
+let c3 = ipc.recv_from()
+say("3d: " .. c3[1].replace("\t", " "))
+if c3[1] == "ok":
+    sys.sleep_ms(12000)                  # time to look at the screen
 ipc.send(pid, "quit")
 sys.wait(gpud)
 say("done")

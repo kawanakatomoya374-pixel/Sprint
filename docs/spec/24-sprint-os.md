@@ -401,3 +401,9 @@ Checked against Python's zlib / gzip / tarfile / zipfile / lzma and the host unz
 In the guest the X server's pointer follows (`q` reports it) and motion events reach another client (`-w` watcher). Not understood yet: xeyes did not redraw its pupils in the guest although it works on the host (it waits in poll() without a timeout and its redraw never shows in the screen file).
 
 Verified end to end (docs/linux-display-input.png): in QEMU the desktop's Linux display window runs Xvfb and `sp-xdemo` (tools/linux/sp-xdemo.c); the QEMU mouse leaves a red trail, a click a blue square, three key presses three green squares. Pointer, buttons and keys reach X clients through guid -> pty -> sp-xinput -> XTEST.
+
+## VirtIO-GPU 3D (VirGL) — first step done
+
+`drivers/vgpu.sp` now negotiates VIRGL (feature bit 0), reads the capsets (QEMU: 1 = VIRGL v1, 2 = VIRGL2 v2), and has the 3D control commands: `ctx_create`, `res3d`, `ctx_attach` (0x202), `backing`, `submit3d` (0x207), `read3d` (TRANSFER_FROM_HOST_3D 0x206), `scanout_res`. `drivers/vgl.sp` encodes VirGL command words (surface, framebuffer state, clear).
+Measured (QEMU `-device virtio-vga-gl -display gtk,gl=on` on Xvfb with llvmpipe; `egl-headless` needs a DRM render node, which this container lacks): gpud's `clear3d` creates a context and a render-target resource, clears it to magenta through the host's OpenGL and shows it on the scanout; reading the resource back gives 0xFF00FF.
+Next: shaders (TGSI), vertex buffers and textured quads to composite the desktop windows on the GPU; then a virtgpu DRM render node in linuxd (ioctls EXECBUFFER, RESOURCE_CREATE, MAP, TRANSFER, GETPARAM) so Mesa's virgl driver in Linux programs (Firefox, WebKitGTK) renders through the same 3D path.

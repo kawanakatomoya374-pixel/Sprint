@@ -14,6 +14,7 @@ const ST_FEATURES_OK = 8
 
 export class Virtio:
     let common = 0
+    let features = 0
     let notify = 0
     let notify_mult = 0
     let bdf = nil
@@ -60,22 +61,25 @@ export class Virtio:
             if self.status() == 0:
                 break
     # reset, acknowledge, announce a driver, negotiate: true when the device accepts
-    func begin(self):
+    # `want`: the optional device feature bits (the low 32) the driver can use; self.features holds those the device offered and we accepted
+    func begin(self, want = 0):
         self.reset()
         self.add_status(ST_ACK)
         self.add_status(ST_DRIVER)
-        return self.negotiate()
+        return self.negotiate(want)
     # the queues are set up: the device may run
     func ready(self):
         self.add_status(ST_DRIVER_OK)
-    # VERSION_1 only: no optional features (no 3D)
-    func negotiate(self):
+    # VERSION_1 plus the wanted optional features (the low 32 bits) the device offers; self.features holds the ones taken
+    func negotiate(self, want = 0):
+        uio.poke32(self.common + 0, 0)
+        self.features = uio.peek32(self.common + 4) & want
         uio.poke32(self.common + 0, 1)
         let hi = uio.peek32(self.common + 4)
         if (hi & 1) == 0:
             return false
         uio.poke32(self.common + 8, 0)
-        uio.poke32(self.common + 12, 0)
+        uio.poke32(self.common + 12, self.features)
         uio.poke32(self.common + 8, 1)
         uio.poke32(self.common + 12, 1)
         self.add_status(ST_FEATURES_OK)
