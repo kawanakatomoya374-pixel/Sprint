@@ -1373,6 +1373,12 @@ func prof_add(nr, ms):
     pr[0] += 1
     pr[1] += ms
 
+# system calls that cannot make another thread's blocked call ready: the waiters are not looked at again after them
+let QUIET = {9: true, 10: true, 11: true, 25: true, 5: true, 4: true, 6: true, 262: true, 332: true, 8: true, 21: true, 12: true, 28: true, 228: true, 14: true, 13: true, 131: true,
+             157: true, 273: true, 218: true, 186: true, 158: true, 17: true, 217: true, 257: true, 89: true, 267: true, 318: true, 24: true, 79: true, 63: true, 302: true, 97: true, 99: true,
+             27: true, 39: true, 110: true, 102: true, 104: true, 107: true, 108: true, 35: true, 230: true, 273: true}
+let quiet_call = false          # set by a futex wait: nothing else changes
+
 func sys_mmap(g, a):
     let addr = a[0]
     let length = a[1]
@@ -2372,8 +2378,9 @@ func wake_sleepers():
 
 func next_wake():
     let best = 0
+    let now = psys.ms()
     for s in sleepers:
-        let d = imax(1, s[0] - psys.ms())
+        let d = imax(1, s[0] - now)
         if best == 0 or d < best:
             best = d
     return best
@@ -2442,6 +2449,7 @@ func sys_futex(g, a):
             if op == 9:
                 ms = imax(0, ms - psys.ms())
             sleepers.append([psys.ms() + ms, cur_tid, -110, key])
+        quiet_call = true
         return nil
     if op == 1 or op == 10:        # FUTEX_WAKE, FUTEX_WAKE_BITSET
         return futex_wake(key, a[2])
@@ -3143,16 +3151,17 @@ func fire_alarms():
 
 func alarm_deadline():
     let best = 0
+    let now = psys.ms()
     for k in ptimers:
         let pt = ptimers[k]
         if pt != nil and pt.deadline > 0:
-            let dp = imax(1, pt.deadline - psys.ms())
+            let dp = imax(1, pt.deadline - now)
             if best == 0 or dp < best:
                 best = dp
     for pid in alarms:
         let al = alarms[pid]
         if al != nil:
-            let d = imax(1, al[0] - psys.ms())
+            let d = imax(1, al[0] - now)
             if best == 0 or d < best:
                 best = d
     return best
@@ -3600,9 +3609,10 @@ func recheck():
 
 func waiter_deadline():
     let best = 0
+    let now = psys.ms()
     for w in waiters:
         if w[2] != 0:
-            let d = imax(1, w[2] - psys.ms())
+            let d = imax(1, w[2] - now)
             if best == 0 or d < best:
                 best = d
     return best
@@ -3879,9 +3889,12 @@ func timerfd_update(f):
 # milliseconds until the earliest armed timer fires (0: none)
 func timerfd_deadline():
     let best = 0
+    if len(timerfds) == 0:
+        return 0
+    let nowus = now_us()
     for f in timerfds:
         if f.expire != 0:
-            let d = imax(1, (f.expire - now_us() + 999) // 1000)
+            let d = imax(1, (f.expire - nowus + 999) // 1000)
             if best == 0 or d < best:
                 best = d
     return best
@@ -5546,6 +5559,7 @@ while running:
             continue
         let src = m[0]
         let text = m[1]
+        let quiet = false
         if verbose == "trace" and src >= 7:
             log("recv from " .. to_string(src) .. ": " .. text.slice(0, imin(30, len(text))))
         if net != nil and src == net.link.pid:
@@ -5573,14 +5587,17 @@ while running:
                 ended(g, 11 if code == 139 else code)
             else:
                 cur_tid = src
+                quiet_call = false
                 serve_call(g, text)
+                quiet = quiet_call or QUIET[last_nr[src]] == true
         elif text.starts_with("X\t"):
             pass          # a program we already finished
         else:
             running = serve_request(src, text)
-        let tr = psys.ms()
-        recheck()
-        prof_add(9003, psys.ms() - tr)
+        if not quiet:
+            let tr = psys.ms()
+            recheck()
+            prof_add(9003, psys.ms() - tr)
     catch e:
         log("main loop error: " .. to_string(e))
 log("bye")
