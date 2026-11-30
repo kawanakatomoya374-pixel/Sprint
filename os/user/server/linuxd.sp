@@ -3034,6 +3034,13 @@ func alarm_deadline():
     return best
 
 # the kernel reports an exception of a program: a handler for the matching signal runs, otherwise the program ends
+# "lib.so+0x1234" for an address inside a mapped file, else the number
+func where_is(g, a):
+    let r = vm_find(g, a)
+    if r == nil or r[3] == nil:
+        return to_string(a)
+    return to_string(r[3]) .. "+" .. to_string(a - r[0])
+
 func serve_fault(g, tid, q):
     let vec = to_int(q[1])
     let addr = to_int(q[2])
@@ -3048,10 +3055,16 @@ func serve_fault(g, tid, q):
     let act = g.sigs[sig]
     let c = lx.getctx(tid)
     let masked = ((tmask[tid] ?? 0) & sigbit(sig)) != 0
-    if verbose:
-        let rip = u64(c, 0) if c != nil else 0
-        let reg = vm_find(g, rip)
-        log("fault pid " .. to_string(g.pid) .. " tid " .. to_string(tid) .. " vec " .. to_string(vec) .. " addr " .. to_string(addr) .. " err " .. to_string(err) .. " rip " .. to_string(rip) .. " in " .. (to_string(reg[3]) if reg != nil else "no mapping") .. (" +" .. to_string(rip - reg[0]) if reg != nil else "") .. " handler " .. ("none" if act == nil or act[0] <= 1 else "yes"))
+    if verbose and c != nil:
+        let rip = u64(c, 120)
+        let rsp = u64(c, 128)
+        log("fault pid " .. to_string(g.pid) .. " tid " .. to_string(tid) .. " vec " .. to_string(vec) .. " addr " .. to_string(addr) .. " err " .. to_string(err) .. " rip " .. where_is(g, rip) .. " rsp " .. to_string(rsp) .. " handler " .. ("none" if act == nil or act[0] <= 1 else "yes"))
+        let stk = rd(g, rsp, 64)
+        if stk != nil:
+            let line = ""
+            for i in range(8):
+                line = line .. " " .. where_is(g, u64(stk, 8 * i))
+            log("fault stack:" .. line)
     if act == nil or act[0] <= 1 or c == nil or masked:
         kill_process(g, sig)
         return nil
