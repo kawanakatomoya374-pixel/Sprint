@@ -381,3 +381,9 @@ GPU（VirGL・Mesa、2D の完全化、WebP）は、この表と並行して進�
 ### Linux 互換層: 既知の問題（2026-11-29）
 - **遅延ファイルマップへの先書き**: ファイルのマップを「触ったときに読む（遅延）」にすると、プログラムが触る前に `linuxd` がそのページへ書く（`read()` の宛先、`clock_gettime` の結果など）と、カーネル（`sched.sp` の `copy_between`）がゼロのページを作ってしまい、そのページのファイルの内容が失われる。フォルトを処理するのが `linuxd` 自身なので、カーネルは `linuxd` に充填を頼めない。今は遅延にする境界を 1 MiB 以上にして避けているが、1 MiB 以上でも起こりうる。直し方: `wr()`／`rd()` が、書く（読む）範囲に重なる遅延ページを先に充填する（遅延マップの一覧を、開始アドレスで並べて二分探索する）。境界を 64 KiB にすると、WebKitGTK の `cosweb` がこの原因で止まる（2回再現、1 MiB に戻すと進む）。
 - **WebKitGTK の起動が遅い原因の測定（QEMU TCG、2 CPU）**: `read` は 64 KiB の窓キャッシュに直して 180 秒 → 7 秒。`Xvfb` の画面ファイル（1920x1080、8.3 MB）は共有セグメントの上限 4 MiB で `mmap` が `EIO` になり `Xvfb` が落ちていた（上限を 64 MiB に）。残りの時間の約 8 割はゲストのコードの実行で、ゲストが使える CPU は実質 1 つ（`linuxd` と同じ CPU）。
+
+## Linux display bridge: feasibility (measured)
+
+Xvfb with `-fbdir /dev/shm` runs under linuxd (xkbcomp included) and a normal X client (xclock, libXft from the host) draws into the shared screen file `/dev/shm/Xvfb_screen0`:
+the snapshot after the run shows the finished clock face. So the first half of the bridge (X server in the guest, pixels in a shared mapping) works as is.
+Open: a linuxd request that hands guid the shm segment of that file, a guid window that copies it (XWD header offset), and input (an XTEST helper). The blank WebKit page is therefore an engine-side problem (CPU time under TCG, netd spinning), not the display path.
