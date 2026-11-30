@@ -399,3 +399,5 @@ Checked against Python's zlib / gzip / tarfile / zipfile / lzma and the host unz
 ### Input into the Linux display (measured)
 `tools/linux/sp-xinput.c` (build: `musl-gcc -static-pie -fPIE`; a plain `-static` binary is refused by linuxd) feeds XTEST: guid starts it on a pty and sends `m X Y`, `b N 1|0`, `k KEYSYM 1|0` lines.
 In the guest the X server's pointer follows (`q` reports it) and motion events reach another client (`-w` watcher). Not understood yet: xeyes did not redraw its pupils in the guest although it works on the host (it waits in poll() without a timeout and its redraw never shows in the screen file).
+
+Verified end to end (docs/linux-display-input.png): in QEMU the desktop's Linux display window runs Xvfb and `sp-xdemo` (tools/linux/sp-xdemo.c); the QEMU mouse leaves a red trail, a click a blue square, three key presses three green squares. Pointer, buttons and keys reach X clients through guid -> pty -> sp-xinput -> XTEST.
