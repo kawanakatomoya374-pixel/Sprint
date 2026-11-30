@@ -1532,7 +1532,11 @@ func ended(g, status):
             if h17 != nil and h17[0] > 1:
                 par.pend = par.pend | sigbit(17)
         else:
+            if verbose:
+                log("ended step 9 (post_signal)")
             post_signal(par, 0, 17, nil)
+        if verbose:
+            log("ended step 10")
         if par.waiting != nil and (par.waiting[0] == -1 or par.waiting[0] == g.pid):
             let w = par.waiting
             par.waiting = nil
@@ -1541,10 +1545,18 @@ func ended(g, status):
                 let sb = []
                 for i in range(4):
                     sb.append((status >> (8 * i)) & 255)
+                if verbose:
+                    log("ended step 11")
                 wr(par, w[1], sslcore.concat([sb]))
+                if verbose:
+                    log("ended step 12")
             reply(w[3], g.pid)
+            if verbose:
+                log("ended step 13")
         else:
             par.zombies[g.pid] = status
+        if verbose:
+            log("ended step 14")
     if g.client != 0:
         ipc.send(g.client, "exit\t" .. to_string(g.pid) .. "\t" .. to_string(status >> 8 if status > 255 else status))
 
