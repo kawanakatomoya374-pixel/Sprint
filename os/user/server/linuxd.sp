@@ -205,11 +205,75 @@ class Guest:
         f.refs = 1 if f.refs == nil else f.refs + 1
         return n
 
+# ---- open files and unlink: a file that is unlinked while a program has it open stays readable (Firefox's shared memory files are made so) ----
+let sharedfiles = {}      # path -> [kernel segment id, linuxd's own address of it, bytes]
+let open_desc = {}        # path -> the open file descriptions that use it
+let unlinked_n = 0
+
+func new_file(g, p, acc, flags):
+    let d = {kind: "file", path: p, pos: 0, readable: acc != 1, writable: acc != 0, append: (flags & 0o2000) != 0}
+    let l = open_desc[p]
+    if l == nil:
+        l = []
+        open_desc[p] = l
+    l.append(d)
+    return g.alloc_fd(d)
+
+# a file of the volume goes away: when someone has it open it is renamed to a hidden name and deleted with the last close
+func unlink_path(p):
+    let l = open_desc[p]
+    if l == nil or len(l) == 0:
+        fs.unlink(p)
+        return 0
+    unlinked_n += 1
+    let hidden = "/tmp/.unlinked-" .. to_string(unlinked_n)
+    try:
+        fs.mkdir("/tmp")
+    catch e:
+        pass
+    fs.rename(p, hidden)
+    open_desc[p] = nil
+    open_desc[hidden] = l
+    for d in l:
+        d.path = hidden
+        d.doomed = true
+    let se = sharedfiles[p]
+    if se != nil:
+        sharedfiles[p] = nil
+        sharedfiles[hidden] = se
+    for pid in keys(guests):
+        let gg = guests[pid]
+        for e in gg.lazy:
+            if e[2] == p:
+                e[2] = hidden
+                e[5].path = hidden
+    return 0
+
+func file_released(f):
+    let l = open_desc[f.path]
+    if l == nil:
+        return nil
+    let keep = []
+    for d in l:
+        if d != f:
+            keep.append(d)
+    if len(keep) > 0:
+        open_desc[f.path] = keep
+        return nil
+    open_desc[f.path] = nil
+    if f.doomed == true:
+        try:
+            fs.unlink(f.path)
+        catch e:
+            pass
+
 # one reference to an open file description is gone
 func fclose(f):
     f.refs -= 1
     if f.refs > 0:
         return nil
+    if f.kind == "file":
+        file_released(f)
     if f.kind == "sock":
         sock_close(f)
         return nil
@@ -912,7 +976,7 @@ func do_open(g, path, flags, mode):
             fs.write_bytes(p, sslcore.concat([[]]), 0, true)
         catch e:
             return -errno_of(e.kind)
-        return g.alloc_fd({kind: "file", path: p, pos: 0, readable: acc != 1, writable: acc != 0, append: (flags & 0o2000) != 0})
+        return new_file(g, p, acc, flags)
     if st.kind == "dir":
         if acc != 0:
             return -EISDIR
@@ -926,7 +990,7 @@ func do_open(g, path, flags, mode):
             fs.write_bytes(p, sslcore.concat([[]]), 0, true)
         catch e:
             return -errno_of(e.kind)
-    return g.alloc_fd({kind: "file", path: p, pos: 0, readable: acc != 1, writable: acc != 0, append: (flags & 0o2000) != 0})
+    return new_file(g, p, acc, flags)
 
 func sys_open(g, a):
     let path = cstr(g, a[0])
@@ -1158,7 +1222,7 @@ func sys_unlink(g, a):
         return -EFAULT
     try:
         links_changed()
-        fs.unlink(abspath_nf(g, path))
+        unlink_path(abspath_nf(g, path))
     catch e:
         return -errno_of(e.kind)
     return 0
@@ -1358,7 +1422,6 @@ func lazy_remove(g, a, b):
     return 0
 
 # ---- MAP_SHARED, writable file mappings (the X server's screen in /dev/shm, MIT-SHM images): one kernel segment per file, so every program that maps the file sees the same memory ----
-let sharedfiles = {}      # path -> [kernel segment id, linuxd's own address of it, bytes]
 
 func shared_file(path, bytes):
     let e = sharedfiles[path]
@@ -1496,41 +1559,25 @@ func ended(g, status):
     if verbose:
         log("pid " .. to_string(g.pid) .. " ended at " .. to_string(psys.ms()) .. " after " .. to_string(g.calls) .. " calls")
     guests[g.pid] = nil
-    if verbose:
-        log("ended step 1")
     shm_exit(g.pid)
-    if verbose:
-        log("ended step 2")
     for t in keys(g.tids):
         if t != g.pid:
             lx.kill(t, 0)
         tmap[t] = nil
         clear_tids[t] = nil
     lx.kill(g.pid, 0)
-    if verbose:
-        log("ended step 3")
     g.tids = {}
-    if verbose:
-        log("ended step 4")
     release_fds(g)
-    if verbose:
-        log("ended step 5")
     for c in g.children:
         let ch = guests[c]
         if ch != nil:
             ch.parent = 0
     alarms[g.pid] = nil
-    if verbose:
-        log("ended step 6")
     for tk in keys(ptimers):
         if ptimers[tk].pid == g.pid:
             ptimers[tk] = nil
     ptseq[g.pid] = nil
-    if verbose:
-        log("ended step 7")
     let par = guests[g.parent] if g.parent != 0 else nil
-    if verbose:
-        log("ended step 8")
     if par != nil:
         if par.waiting != nil and (par.waiting[0] == -1 or par.waiting[0] == g.pid):
             # (a parent blocked in wait4 gets the child, and a SIGCHLD handler runs when that call returns)
@@ -1538,11 +1585,7 @@ func ended(g, status):
             if h17 != nil and h17[0] > 1:
                 par.pend = par.pend | sigbit(17)
         else:
-            if verbose:
-                log("ended step 9 (post_signal)")
             post_signal(par, 0, 17, nil)
-        if verbose:
-            log("ended step 10")
         if par.waiting != nil and (par.waiting[0] == -1 or par.waiting[0] == g.pid):
             let w = par.waiting
             par.waiting = nil
@@ -1551,22 +1594,12 @@ func ended(g, status):
                 let sb = []
                 for i in range(4):
                     sb.append((status >> (8 * i)) & 255)
-                if verbose:
-                    log("ended step 11")
                 wr(par, w[1], sslcore.concat([sb]))
-                if verbose:
-                    log("ended step 12")
             reply(w[3], g.pid)
-            if verbose:
-                log("ended step 13")
         else:
             par.zombies[g.pid] = status
-        if verbose:
-            log("ended step 14")
     if g.client != 0:
         ipc.send(g.client, "exit\t" .. to_string(g.pid) .. "\t" .. to_string(status >> 8 if status > 255 else status))
-    if verbose:
-        log("ended step 15")
 
 # ---- pipes ----
 func new_pipe():
@@ -3212,7 +3245,7 @@ func sys_unlinkat(g, a):
         if (a[2] & 0x200) != 0:
             fs.rmdir(p)
         else:
-            fs.unlink(p)
+            unlink_path(p)
     catch e:
         return -errno_of(e.kind)
     return 0
@@ -5413,17 +5446,11 @@ while running:
             else:
                 cur_tid = src
                 serve_call(g, text)
-                if verbose:
-                    log("served " .. text.slice(0, imin(12, len(text))))
         elif text.starts_with("X\t"):
             pass          # a program we already finished
         else:
             running = serve_request(src, text)
-        if verbose:
-            log("recheck")
         recheck()
-        if verbose:
-            log("recheck done")
     catch e:
         log("main loop error: " .. to_string(e))
 log("bye")
