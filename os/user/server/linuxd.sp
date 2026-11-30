@@ -1364,6 +1364,15 @@ func seals_logged(g, a, r):
         log("fcntl pid " .. to_string(g.pid) .. " fd " .. to_string(a[0]) .. " cmd " .. to_string(a[1]) .. " arg " .. to_string(a[2]) .. " = " .. to_string(r))
     return logged("fcntl", g, a, r)
 
+# time spent on things that are not system calls, in the profile of the verbose "beat" runs (9001 = a lazy file page fill, 9002 = a fault)
+func prof_add(nr, ms):
+    let pr = prof[nr]
+    if pr == nil:
+        pr = [0, 0]
+        prof[nr] = pr
+    pr[0] += 1
+    pr[1] += ms
+
 func sys_mmap(g, a):
     let addr = a[0]
     let length = a[1]
@@ -5548,10 +5557,14 @@ while running:
                 serve_signal_check(g, src)
             elif text.starts_with("P\t"):
                 cur_tid = src
+                let tp = psys.ms()
                 serve_lazy(g, src, text.split("\t"))
+                prof_add(9001, psys.ms() - tp)
             elif text.starts_with("F\t"):
                 cur_tid = src
+                let tf = psys.ms()
                 serve_fault(g, src, text.split("\t"))
+                prof_add(9002, psys.ms() - tf)
             elif text.starts_with("X\t"):
                 # the kernel ended it: the whole process goes
                 let code = to_int(text.slice(2))
