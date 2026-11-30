@@ -1266,6 +1266,20 @@ func sys_ftruncate(g, a):
         return -errno_of(e.kind)
     return 0
 
+# fallocate(fd, mode, offset, len): the file grows to offset + len (posix_fallocate; Firefox sizes its shared memory with it); KEEP_SIZE and the hole modes change nothing here
+func sys_fallocate(g, a):
+    let f = g.fds[a[0]]
+    if f == nil or f.kind != "file":
+        return -EBADF
+    if a[1] != 0:
+        return 0
+    try:
+        if fs.stat(f.path).size < a[2] + a[3]:
+            fs.truncate(f.path, a[2] + a[3])
+    catch e:
+        return -errno_of(e.kind)
+    return 0
+
 func sys_dup(g, a):
     let f = g.fds[a[0]]
     if f == nil:
@@ -5286,7 +5300,7 @@ func setup():
     table[280] = sys_noop_ok
     table[281] = sys_epoll_wait
     table[284] = sys_eventfd
-    table[285] = sys_noop_ok
+    table[285] = sys_fallocate
     table[290] = sys_eventfd
     table[291] = sys_epoll_create
     table[292] = sys_dup3
