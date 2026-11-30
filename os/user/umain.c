@@ -115,7 +115,6 @@ int main(int argc, char **argv) {
     cfg.write = write_out;
     cfg.loader = load_source;
     SpVM *vm;
-    if (argc > 1 && strcmp(argv[1], "linuxd") == 0) (void)setenv("SPRINT_JIT", "0", 1); /* diagnostic: is the crash on exit of a big program in compiled code? */
     if (sp_vm_new(&cfg, &vm) != SP_OK) return 100;
     (void)udev_register(vm);
     (void)sp_register_module(vm, "sysraw", sys_fns, sizeof sys_fns / sizeof sys_fns[0]);

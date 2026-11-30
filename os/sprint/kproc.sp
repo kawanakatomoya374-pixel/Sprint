@@ -160,15 +160,18 @@ export class Process:
             if not self.space.is_mapped(a):
                 self.fault(a)
             a += 4096
-    func mmap(self, len, flags):
-        let n = (len + 4095) & ~4095
+    # an address for n bytes (a guard page after it), or 0 when the mmap area is full
+    func take_range(self, n):
         let a = self.mmap_next
         if a + n + 4096 >= STACK_TOP - STACK_MAX - (1 << 20):
-            a = self.find_gap(n + 4096)      # the bump pointer reached the stack: first fit among the holes
-            if a == 0:
-                return 0
-        else:
-            self.mmap_next += n + 4096   # a guard page after every mapping
+            return self.find_gap(n + 4096)      # the bump pointer reached the stack: first fit among the holes
+        self.mmap_next += n + 4096   # a guard page after every mapping
+        return a
+    func mmap(self, len, flags):
+        let n = (len + 4095) & ~4095
+        let a = self.take_range(n)
+        if a == 0:
+            return 0
         self.add_region(a, a + n, flags)
         return a
     # the lowest address >= MMAP_BASE where `need` bytes are free (0: none)
@@ -286,8 +289,9 @@ export class Process:
         let r = self.find_region(old)
         if r == nil:
             return -14
-        let a = self.mmap_next
-        self.mmap_next += n + 4096
+        let a = self.take_range(n)       # (it used to bump mmap_next without a look at the stack: a growing realloc ran into it)
+        if a == 0:
+            return -12
         self.add_region(a, a + n, r.flags)
         let off = 0
         while off < o:
