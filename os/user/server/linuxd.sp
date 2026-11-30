@@ -1559,6 +1559,8 @@ func ended(g, status):
             log("ended step 14")
     if g.client != 0:
         ipc.send(g.client, "exit\t" .. to_string(g.pid) .. "\t" .. to_string(status >> 8 if status > 255 else status))
+    if verbose:
+        log("ended step 15")
 
 # ---- pipes ----
 func new_pipe():
@@ -5388,11 +5390,17 @@ while running:
             else:
                 cur_tid = src
                 serve_call(g, text)
+                if verbose:
+                    log("served " .. text.slice(0, imin(12, len(text))))
         elif text.starts_with("X\t"):
             pass          # a program we already finished
         else:
             running = serve_request(src, text)
+        if verbose:
+            log("recheck")
         recheck()
+        if verbose:
+            log("recheck done")
     catch e:
         log("main loop error: " .. to_string(e))
 log("bye")
