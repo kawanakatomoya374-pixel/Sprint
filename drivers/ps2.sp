@@ -173,7 +173,9 @@ export class Input:
         if b == 0xE0:
             self.ext = true
             return nil
-        if b == 0xE1 or b == 0xFA or b == 0xAA or b == 0xFE:
+        # 0xE1 starts the Pause key, 0xFA / 0xFE are the keyboard's answers to a command. (0xAA is NOT ignored: it is the left Shift being let go, as 0x2A | 0x80;
+        # the self-test answer 0xAA only comes after a reset, which this driver does not send.)
+        if b == 0xE1 or b == 0xFA or b == 0xFE:
             return nil
         let up = b & 0x80 != 0
         let code = b & 0x7F

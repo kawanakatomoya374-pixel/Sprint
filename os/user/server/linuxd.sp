@@ -81,6 +81,8 @@ let savedmask = {}      # tid -> the mask to restore when a sigsuspend handler r
 let blocked = {}        # tid -> function that takes the thread out of the wait it is in (so a signal can interrupt it)
 let last_nr = {}        # tid -> the system call being served (to restart it)
 let alarms = {}         # pid -> [deadline ms, interval ms]
+let ptimers = {}        # POSIX timers (timer_create): "pid:id" -> {pid, id, deadline ms (0 = off), interval ms, signo (0 = no signal), tid (0 = the process), overrun}
+let ptseq = {}          # pid -> the last timer id given
 
 func log(s):
     print("[linuxd] " .. s)
@@ -1502,6 +1504,10 @@ func ended(g, status):
         if ch != nil:
             ch.parent = 0
     alarms[g.pid] = nil
+    for tk in keys(ptimers):
+        if ptimers[tk].pid == g.pid:
+            ptimers[tk] = nil
+    ptseq[g.pid] = nil
     let par = guests[g.parent] if g.parent != 0 else nil
     if par != nil:
         if par.waiting != nil and (par.waiting[0] == -1 or par.waiting[0] == g.pid):
@@ -2861,7 +2867,112 @@ func sys_getitimer(g, a):
         put64(b, 24, (left % 1000) * 1000)
     return wr(g, a[1], sslcore.concat([b]))
 
+# POSIX timers: timer_create / timer_settime / timer_gettime / timer_getoverrun / timer_delete. Notification by a signal (SIGEV_SIGNAL, SIGEV_THREAD_ID) or none (SIGEV_NONE);
+# the signal is sent when the timer runs out and again every interval. A time given as absolute (TIMER_ABSTIME) is read on the same clock as psys.ms().
+func sys_timer_create(g, a):
+    let signo = 14
+    let tid = 0
+    if a[1] != 0:
+        let ev = rd(g, a[1], 64)
+        if ev == nil:
+            return -EFAULT
+        let notify = u32(ev, 12)
+        if notify == 1:
+            signo = 0                                  # SIGEV_NONE
+        elif notify == 0 or notify == 4:
+            signo = u32(ev, 8)
+            if notify == 4:
+                tid = u32(ev, 16)
+        else:
+            return -EINVAL                             # SIGEV_THREAD is made by the C library out of threads and SIGEV_THREAD_ID
+        if signo < 0 or signo > 64:
+            return -EINVAL
+    if a[0] > 11:
+        return -EINVAL
+    let id = (ptseq[g.pid] ?? 0) + 1
+    ptseq[g.pid] = id
+    ptimers[to_string(g.pid) .. ":" .. to_string(id)] = {pid: g.pid, id: id, deadline: 0, interval: 0, signo: signo, tid: tid, overrun: 0}
+    let b = []
+    for i in range(4):
+        b.append(0)
+    put32(b, 0, id)
+    return wr(g, a[2], sslcore.concat([b]))
+
+func ptimer_of(g, id):
+    return ptimers[to_string(g.pid) .. ":" .. to_string(id)]
+
+func ptimer_spec(t):
+    let b = []
+    for i in range(32):
+        b.append(0)
+    let left = imax(0, t.deadline - psys.ms()) if t.deadline > 0 else 0
+    put64(b, 0, t.interval // 1000)
+    put64(b, 8, (t.interval % 1000) * 1000000)
+    put64(b, 16, left // 1000)
+    put64(b, 24, (left % 1000) * 1000000)
+    return sslcore.concat([b])
+
+func sys_timer_settime(g, a):
+    let t = ptimer_of(g, i32(a[0]))
+    if t == nil:
+        return -EINVAL
+    let nv = rd(g, a[2], 32)
+    if nv == nil:
+        return -EFAULT
+    if a[3] != 0:
+        let e = wr(g, a[3], ptimer_spec(t))
+        if e < 0:
+            return e
+    let interval = u64(nv, 0) * 1000 + u64(nv, 8) // 1000000
+    let first = u64(nv, 16) * 1000 + u64(nv, 24) // 1000000
+    if (a[1] & 1) != 0 and (u64(nv, 16) != 0 or u64(nv, 24) != 0):
+        first = first - psys.ms()                      # TIMER_ABSTIME: the value is a point in time
+        if first < 1:
+            first = 1
+    if u64(nv, 16) == 0 and u64(nv, 24) == 0:
+        t.deadline = 0                                 # a zero value stops the timer
+        t.interval = 0
+    else:
+        t.deadline = psys.ms() + imax(1, first)
+        t.interval = interval
+    t.overrun = 0
+    return 0
+
+func sys_timer_gettime(g, a):
+    let t = ptimer_of(g, i32(a[0]))
+    if t == nil:
+        return -EINVAL
+    return wr(g, a[1], ptimer_spec(t))
+
+func sys_timer_getoverrun(g, a):
+    let t = ptimer_of(g, i32(a[0]))
+    if t == nil:
+        return -EINVAL
+    return t.overrun
+
+func sys_timer_delete(g, a):
+    let k = to_string(g.pid) .. ":" .. to_string(i32(a[0]))
+    if ptimers[k] == nil:
+        return -EINVAL
+    ptimers[k] = nil
+    return 0
+
+func fire_ptimers(now):
+    for k in keys(ptimers):
+        let t = ptimers[k]
+        if t == nil or t.deadline == 0 or t.deadline > now:
+            continue
+        if t.interval > 0:
+            t.deadline = now + imax(t.interval, 20)
+        else:
+            t.deadline = 0
+        let g = guests[t.pid]
+        if g != nil and t.signo != 0:
+            t.overrun = 0
+            post_signal(g, t.tid, t.signo, nil)
+
 func fire_alarms():
+    fire_ptimers(psys.ms())
     if len(alarms) == 0:
         return nil
     let now = psys.ms()
@@ -2878,6 +2989,12 @@ func fire_alarms():
 
 func alarm_deadline():
     let best = 0
+    for k in ptimers:
+        let pt = ptimers[k]
+        if pt != nil and pt.deadline > 0:
+            let dp = imax(1, pt.deadline - psys.ms())
+            if best == 0 or dp < best:
+                best = dp
     for pid in alarms:
         let al = alarms[pid]
         if al != nil:
@@ -4884,6 +5001,11 @@ func setup():
     table[36] = sys_getitimer
     table[37] = sys_alarm
     table[38] = sys_setitimer
+    table[222] = sys_timer_create
+    table[223] = sys_timer_settime
+    table[224] = sys_timer_gettime
+    table[225] = sys_timer_getoverrun
+    table[226] = sys_timer_delete
     table[127] = sys_sigpending
     table[128] = sys_sigtimedwait
     table[130] = sys_sigsuspend

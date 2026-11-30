@@ -147,6 +147,10 @@ os-gpu-test: $(OSB)/sprintos-gputest.img $(OSB)/sprintos.img $(BUILD)/sprint
 os-gui-test: $(OSB)/sprintos.img $(BUILD)/sprint
 	python3 os/tests/gui_test.py $(OSB)/sprintos.img
 
+# interactive Linux programs (less, nano, vi) in the Shell window: the terminal emulator on whole-screen programs
+os-tty-test: $(OSB)/sprintos.img $(BUILD)/sprint
+	python3 os/tests/tty_test.py $(OSB)/sprintos.img
+
 $(OSB)/sprintos-nettest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios_loader.sp os/boot/elf32.sp os/boot/boot_menu.sp stdlib/asm.sp $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/sprintboot.sp $(OSB)/kernel32.elf $@ "init=nettest"
 
