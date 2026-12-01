@@ -83,13 +83,34 @@ static SpStatus s_pid(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     *ret = sp_int(sc3(39, 0, 0, 0));
     return SP_OK;
 }
+/* ms(): the time since boot. A clock read is a system call into the Sprint kernel (about 100 us on a slow machine) and the servers read it several times per message, so the
+   time stamp counter carries it between two readings of the kernel's clock (taken at least 100 ms apart and then every 5 s); it never goes back. */
 static SpStatus s_ms(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    static uint64_t t0_tsc, t0_ms, tpm, last;
     (void)vm;
     (void)argc;
     (void)argv;
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    uint64_t tsc = ((uint64_t)hi << 32) | lo;
+    if (tpm != 0) {
+        uint64_t ms = t0_ms + (tsc - t0_tsc) / tpm;
+        if (ms - t0_ms < 5000) {
+            if (ms < last) ms = last;
+            last = ms;
+            *ret = sp_int((int64_t)ms);
+            return SP_OK;
+        }
+    }
     long ts[2] = {0, 0};
     (void)sc3(228, 1, (long)(uintptr_t)ts, 0);
-    *ret = sp_int((int64_t)ts[0] * 1000 + (int64_t)ts[1] / 1000000);
+    uint64_t now = (uint64_t)ts[0] * 1000 + (uint64_t)ts[1] / 1000000;
+    if (t0_tsc != 0 && now >= t0_ms + 100 && tsc > t0_tsc) tpm = (tsc - t0_tsc) / (now - t0_ms);
+    t0_tsc = tsc;
+    t0_ms = now;
+    if (now < last) now = last;
+    last = now;
+    *ret = sp_int((int64_t)now);
     return SP_OK;
 }
 static SpStatus s_exit(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
