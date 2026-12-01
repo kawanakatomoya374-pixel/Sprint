@@ -547,6 +547,8 @@ func linux_service():
             if linux_pid != nil:
                 break
             psys.sleep_ms(20)
+    if linux_pid != nil and settings.debug:
+        ipc.send(linux_pid, "verbose\ttrue")        # (a test aid: the Linux layer logs what it does; its "ok" answer is ignored)
     return linux_pid
 
 func find_shell():

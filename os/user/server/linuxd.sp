@@ -1367,6 +1367,21 @@ func logged(name, g, a, r):
         log("pid " .. to_string(g.pid) .. " " .. name .. "(" .. to_string(a[0]) .. ", " .. to_string(a[1]) .. ", " .. to_string(a[2]) .. ", " .. to_string(a[3]) .. ", " .. to_string(a[4]) .. ") = " .. to_string(r))
     return r
 
+# the first sockets and connections of the programs in the logs of verbose runs
+let net_logged = 0
+func connect_logged(g, a, r):
+    if verbose and net_logged < 200 and r != -115:
+        net_logged += 1
+        let d = read_sockaddr(g, a[1], a[2])
+        log("connect pid " .. to_string(g.pid) .. " fd " .. to_string(a[0]) .. " to " .. (to_string(d) if d != nil else "?") .. " = " .. to_string(r))
+    return r
+
+func socket_logged(g, a, r):
+    if verbose and net_logged < 200:
+        net_logged += 1
+        log("socket pid " .. to_string(g.pid) .. " domain " .. to_string(a[0]) .. " type " .. to_string(a[1]) .. " = " .. to_string(r))
+    return r
+
 func seals_logged(g, a, r):
     if verbose and a[1] >= 1033:
         log("fcntl pid " .. to_string(g.pid) .. " fd " .. to_string(a[0]) .. " cmd " .. to_string(a[1]) .. " arg " .. to_string(a[2]) .. " = " .. to_string(r))
@@ -5554,8 +5569,8 @@ func setup():
     table[273] = sys_zero
     table[302] = sys_prlimit64
     table[318] = sys_getrandom
-    table[41] = sys_socket
-    table[42] = sys_connect
+    table[41] = (g, a) => socket_logged(g, a, sys_socket(g, a))
+    table[42] = (g, a) => connect_logged(g, a, sys_connect(g, a))
     table[43] = sys_accept3
     table[44] = sys_sendto
     table[45] = sys_recvfrom
