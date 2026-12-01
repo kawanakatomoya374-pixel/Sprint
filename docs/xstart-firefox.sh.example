@@ -1,0 +1,11 @@
+#!/bin/dash
+export HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp
+export MOZ_SHM_NO_SEALS=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_ACCELERATED=0 MOZ_WEBRENDER=0 MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1
+mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffp /root/.config
+rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
+/usr/bin/Xvfb :1 -screen 0 620x360x24 -fbdir /dev/shm -nolisten tcp -fp built-ins -extension MIT-SHM >/tmp/Xvfb.log 2>&1 &
+sleep 20
+rm -rf /tmp/ffprof
+cp -a /root/guiprof /tmp/ffprof
+echo "ff: starting"
+exec /usr/lib/firefox/firefox --no-remote --profile /tmp/ffprof about:blank
