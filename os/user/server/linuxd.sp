@@ -73,6 +73,7 @@ let prof_rd = 0
 let shm_segs = {}         # System V segments, see sys_shmget
 let shm_next = 1
 let shm_attached = {}     # pid -> {address -> [shmid, pages]}
+let net = nil              # {link, st} once the stack is up
 let waiters = []     # [thread, check function, deadline (0 = none), result on timeout]
 let tmask = {}          # tid -> blocked signals (bit sig-1)
 let tpend = {}          # tid -> signals sent to that thread
@@ -4339,7 +4340,6 @@ const EINPROGRESS = 115
 const ETIMEDOUT = 110
 const ECONNRESET = 104
 
-let net = nil              # {link, st} once the stack is up
 let net_failed = false
 let extra_inbox = []       # messages that arrived while the stack waited for netd (DHCP): the main loop serves them first
 
