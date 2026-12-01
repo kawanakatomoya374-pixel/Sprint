@@ -3600,8 +3600,14 @@ const POLLHUP = 16
 let net_obj = {ev: 0}                  # the network stack: frames came in (TCP and UDP sockets watch it)
 const FORCE_MS = 50
 
+let touches = 0           # all touch() calls: when it has not moved since the last look, no watched waiter needs a new look (until its time comes)
+let rc_seen = -1
+let rc_next = 0           # the earliest time a watched waiter must be looked at anyway (0 = nothing waits)
+let rc_always = false     # there is a waiter without a watch list: it is looked at after every message
+
 func touch(o):
     o.ev = (o.ev ?? 0) + 1
+    touches += 1
 
 # the object whose counter covers the readiness of description f: an object, false (it never changes: files), or nil (unknown: the waiter is always looked at)
 func watch_of(f):
@@ -3652,6 +3658,14 @@ func block(check, timeout_ms, tres, watch = nil):
         return tres
     let now = psys.ms()
     waiters.append([cur_tid, check, 0 if timeout_ms < 0 else now + timeout_ms, tres, watch, objs, vers, now + FORCE_MS])
+    if objs == nil:
+        rc_always = true
+    else:
+        let due = now + FORCE_MS
+        if timeout_ms >= 0 and now + timeout_ms < due:
+            due = now + timeout_ms
+        if rc_next == 0 or due < rc_next:
+            rc_next = due
     let tid = cur_tid
     blocked[tid] = () => cancel_waiter(tid)
     return nil
@@ -3660,6 +3674,11 @@ func recheck():
     if len(waiters) == 0:
         return nil
     let now = psys.ms()
+    if not rc_always and touches == rc_seen and now < rc_next:
+        return nil                     # nothing changed and no waiter is due
+    rc_seen = touches
+    let always = false
+    let next_due = 0
     let keep = []
     let list = waiters
     waiters = []
@@ -3688,6 +3707,17 @@ func recheck():
     for w in waiters:
         keep.append(w)
     waiters = keep
+    for w in waiters:                  # when must the next look be: any waiter without a watch list needs one at every message
+        if len(w) <= 5 or w[5] == nil:
+            always = true
+        else:
+            let due = w[7]
+            if w[2] != 0 and w[2] < due:
+                due = w[2]
+            if next_due == 0 or due < next_due:
+                next_due = due
+    rc_always = always
+    rc_next = next_due
 
 func waiter_deadline():
     let best = 0
@@ -5704,13 +5734,15 @@ while running:
             if tmo == 0 or until_beat < tmo:
                 tmo = until_beat              # wake up for the heartbeat even when nothing happens (the timeout is relative, in ms)
         let m = nil
+        let t_wait = psys.ms()
         if fs != nil and len(fs.backlog) > 0:
             m = fs.backlog.remove_at(0)           # a message that came in while we waited for fsd
         else:
             m = ipc.recv_from(true, tmo)
         let tw = psys.ms()
-        wake_sleepers()
-        fire_alarms()
+        if tmo != 0 and tw - t_wait >= tmo - 1 or len(alarms) > 0 or len(ptimers) > 0:      # (a timer may be due: sleepers, alarms, timers)
+            wake_sleepers()
+            fire_alarms()
         prof_add(9004, psys.ms() - tw)
         if verbose == "beat" and psys.ms() >= next_beat:
             next_beat = psys.ms() + 20000
