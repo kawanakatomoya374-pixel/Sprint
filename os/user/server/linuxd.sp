@@ -1512,6 +1512,57 @@ func sys_msync(g, a):
     return 0
 
 # a first touch of a page of a big file mapping: read the next 64 KB window (pages not filled before) from the file, then let the instruction run again
+let zero_page_run = nil
+# the fast path of a lazy fill: the file server reads the window straight into the shared buffer (no typed arrays: fsd copies from the DMA buffer once) and the kernel copies it from there
+# into the program; false when it cannot (small / inline files, holes, a block-unaligned window): the usual way then
+func lazy_fill_fast(g, e, lo, hi):
+    let f = e[5]
+    if f.kind != "file" or fs == nil:
+        return false
+    let at = e[3] + (lo - e[0])
+    if (at % 4096) != 0:
+        return false
+    try:
+        if f.cgen != fs.gen or f.csize == nil:
+            let st = fs.stat(f.path)
+            f.csize = st.size
+            f.cmtime = st.mtime
+            f.cgen = fs.gen
+        let want = imin(hi - lo, f.csize - at)
+        let got = 0
+        if want > 0:
+            got = fs.read_into(f.path, at, want)
+            if got < 0:
+                return false
+        let va = fs.buffer_va()
+        let t_wr = psys.ms()
+        let a2 = lo
+        while a2 < hi:
+            if e[4][a2 >> 12] != nil:
+                a2 += 4096
+                continue
+            let run_end = a2
+            while run_end < hi and e[4][run_end >> 12] == nil:
+                run_end += 4096
+            let src = a2 - lo
+            let n = run_end - a2
+            let have = imax(0, imin(n, got - src))
+            if have > 0:
+                lx.write_va(g.pid, a2, va + src, have)
+            if have < n:                                  # past the end of the file: zeros
+                if zero_page_run == nil:
+                    zero_page_run = typed.u8(262144)
+                lx.write(g.pid, a2 + have, zero_page_run.slice(0, n - have))
+            let mk = a2
+            while mk < run_end:
+                e[4][mk >> 12] = true
+                mk += 4096
+            a2 = run_end
+        prof_add(9006, psys.ms() - t_wr)
+        return true
+    catch err:
+        return false
+
 const LAZY_WINDOW = 262144       # a first touch of a page of a big file mapping reads this much (aligned)
 const LAZY_MASK = 262143
 
@@ -1525,6 +1576,10 @@ func serve_lazy(g, tid, q):
             while lo < hi and e[4][lo >> 12] != nil and lo != pg:
                 lo += 4096
             let t_rd = psys.ms()
+            if lazy_fill_fast(g, e, lo, hi):
+                prof_add(9005, psys.ms() - t_rd)
+                lx.resume(tid)
+                return nil
             let data = do_read(g, e[5], hi - lo, e[3] + (lo - e[0]))
             prof_add(9005, psys.ms() - t_rd)
             if type(data) == "int":
@@ -5627,6 +5682,11 @@ func measure_fs():
     let tr3 = psys.ms()
     for i in range(10):
         fs.read_bytes("/usr/lib/firefox/libxul.so", i * 4096, 4096)
+    let tr4 = psys.ms()
+    let tot = 0
+    for i in range(10):
+        tot += fs.read_into("/usr/lib/firefox/libxul.so", (20 + i) * 262144, 262144)
+    log("fs.read_into 256 KiB: " .. to_string((psys.ms() - tr4) * 1000 // 10) .. " us, bytes " .. to_string(tot))
     log("fs.read_bytes 4 KiB: " .. to_string((psys.ms() - tr3) * 1000 // 10) .. " us")
 
 func serve_request(src, text):

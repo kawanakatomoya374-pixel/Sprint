@@ -991,6 +991,56 @@ export class Fs:
                 continue
             done += take                                       # a hole reads as zeros
         return out
+    # `n` bytes of the file from the block-aligned offset `off`, straight into memory at `va` (a device that has read_run_into / put_va; see drivers/uvblk.sp): the bytes
+    # that were read; -1 when this file or device cannot do it that way (the caller reads the usual way)
+    func read_data_into(self, i, off, n, va):
+        if i.inline != nil or (off % self.bs) != 0 or self.norun:
+            return -1
+        let bs = self.bs
+        let size = i.size
+        let want = n if off + n <= size else size - off
+        if want <= 0:
+            return 0
+        try:
+            let done = 0
+            while done < want:
+                let l = (off + done) // bs
+                let phys = -1
+                let run = -1
+                for e in i.ext:
+                    if l >= e[0] and l < e[0] + e[1]:
+                        phys = e[2] + (l - e[0])
+                        run = e[0] + e[1] - l
+                        break
+                    if e[0] > l:
+                        run = e[0] - l
+                        break
+                if phys < 0:
+                    return -1                                  # a hole: the usual way
+                let blocks = run
+                let need = (want - done + bs - 1) // bs
+                if blocks > need:
+                    blocks = need
+                let b = 0
+                while b < blocks:
+                    if has(self.dirty, phys + b):                # a block that is only in the cache
+                        let blk = self.rblock(phys + b)
+                        self.dev.put_va(va + done + b * bs, blk)
+                        b += 1
+                    else:
+                        let m = 1
+                        while b + m < blocks and m < 128 and not has(self.dirty, phys + b + m):
+                            m += 1
+                        self.dev.read_run_into(phys + b, m, va + done + b * bs)
+                        b += m
+                done += blocks * bs
+            return want
+        catch e:
+            if e.kind == "NameError":
+                self.norun = true
+                return -1
+            throw e
+
     # write `data` (a string, a typed.u8 or an array of bytes) at `off`; the data blocks go to the disk now (ordered mode), the metadata in the transaction
     func write_at(self, ino, off, data):
         let n = len(data)

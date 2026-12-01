@@ -661,7 +661,17 @@ static SpStatus l_reply(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
 static SpStatus l_kill(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1048, ret); }
 static SpStatus l_setfs(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1049, ret); }
 static SpStatus l_setgs(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1062, ret); }
+/* write_va(pid, addr, va, n): like write, from a raw address of this process (an attached shared segment) */
+static SpStatus l_write_va(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int64_t pid, a, va, n;
+    if (lx_int(vm, argv, 0, &pid) != SP_OK || lx_int(vm, argv, 1, &a) != SP_OK || lx_int(vm, argv, 2, &va) != SP_OK || lx_int(vm, argv, 3, &n) != SP_OK) return SP_E_RUNTIME;
+    if (n < 0) return sp_throw(vm, "ValueError", "lx.write_va: negative length");
+    *ret = sp_int(sc4(1044, (long)pid, (long)a, (long)va, (long)n));
+    return SP_OK;
+}
 static const SpNativeDesc lx_fns[] = {
+    {"write_va", 4, 4, 0, 0, l_write_va},
     {"create", 0, 0, 0, 0, l_create}, {"map", 4, 4, 0, 0, l_map}, {"unmap", 3, 3, 0, 0, l_unmap}, {"protect", 4, 4, 0, 0, l_protect},
     {"write", 3, 5, 0, 0, l_write}, {"read", 3, 3, 0, SP_NATIVE_ALLOCATES, l_read}, {"start", 3, 3, 0, 0, l_start},
     {"reply", 2, 2, 0, 0, l_reply}, {"fork", 1, 1, 0, 0, l_fork}, {"shm_attach", 3, 5, 0, 0, l_shm_attach}, {"parse7", 1, 1, 0, SP_NATIVE_ALLOCATES, l_parse7}, {"shm_new", 1, 1, 0, 0, l_shm_new}, {"shm_drop", 1, 1, 0, 0, l_shm_drop}, {"shm_detach", 2, 2, 0, 0, l_shm_detach}, {"getctx", 1, 1, 0, SP_NATIVE_ALLOCATES, l_getctx}, {"setctx", 2, 2, 0, 0, l_setctx}, {"sigpend", 2, 2, 0, 0, l_sigpend}, {"clone", 2, 2, 0, 0, l_clone}, {"resume", 1, 1, 0, 0, l_resume}, {"setsp", 2, 2, 0, 0, l_setsp}, {"reset", 1, 1, 0, 0, l_reset}, {"kill", 2, 2, 0, 0, l_kill}, {"setfs", 2, 2, 0, 0, l_setfs}, {"setgs", 2, 2, 0, 0, l_setgs},
@@ -879,7 +889,18 @@ static SpStatus u_mem_put(SpVM *vm, int argc, const SpValue *argv, SpValue *ret)
     *ret = sp_nil();
     return SP_OK;
 }
+/* memcpy(dst, src, n): raw addresses of this process (a DMA buffer, an attached shared segment): no typed array in between */
+static SpStatus u_memcpy(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int64_t d, a, n;
+    if (need_i(vm, argv[0], &d) != SP_OK || need_i(vm, argv[1], &a) != SP_OK || need_i(vm, argv[2], &n) != SP_OK) return SP_E_RUNTIME;
+    if (n < 0) return sp_throw(vm, "ValueError", "uio.memcpy: negative length");
+    memmove((void *)(uintptr_t)d, (const void *)(uintptr_t)a, (size_t)n);
+    *ret = sp_nil();
+    return SP_OK;
+}
 static const SpNativeDesc uio_fns[] = {
+    {"memcpy", 3, 3, 0, 0, u_memcpy},
     {"mem_get", 2, 2, 0, SP_NATIVE_ALLOCATES, u_mem_get}, {"mem_put", 2, 2, 0, 0, u_mem_put},
     {"ata_read", 5, 5, 0, SP_NATIVE_ALLOCATES, u_ata_read}, {"ata_write", 5, 5, 0, 0, u_ata_write}, {"inb", 1, 1, 0, 0, u_inb}, {"inw", 1, 1, 0, 0, u_inw}, {"outb", 2, 2, 0, 0, u_outb}, {"outw", 2, 2, 0, 0, u_outw},
     {"inl", 1, 1, 0, 0, u_inl}, {"outl", 2, 2, 0, 0, u_outl}, {"mmio_map", 2, 2, 0, 0, u_mmio_map},

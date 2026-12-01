@@ -43,8 +43,13 @@ func fail(kind, msg):
 func buf_of(src):
     return clients[to_string(src)] if to_string(src) in clients else nil
 
+let ino_cache = {}     # path -> inode of the files read lately: a path is looked up in the directories (about 4 ms) once; any operation that is not a read forgets them
+const READ_OPS = {attach: true, stat: true, lstat: true, read: true, readinto: true, list: true, benchblk: true, readlink: true, exists: true, statfs: true}
+
 func handle(src, q):
     let op = q[0]
+    if not (op in READ_OPS):
+        ino_cache = {}
     if op == "attach":
         let seg = ipc.shm_open(to_int(q[1]))
         clients[to_string(src)] = seg
@@ -113,6 +118,19 @@ func handle(src, q):
             return fail("ERANGE", "directory listing larger than the shared buffer")
         ipc.shm_write(b[0], 0, text)
         return ok(to_string(len(text)))
+    if op == "readinto":                       # path, offset (a multiple of 4096), n: the bytes land at the start of the client's shared buffer; the answer is how many (-1: ask with "read")
+        let bi = buf_of(src)
+        if bi == nil:
+            return fail("EINVAL", "attach a buffer first")
+        let want_i = to_int(q[3])
+        if want_i > bi[1]:
+            want_i = bi[1]
+        let ino = ino_cache[q[1]]
+        if ino == nil:
+            ino = volume.resolve(q[1], true)
+            ino_cache[q[1]] = ino
+        let got = volume.read_data_into(volume.iget(ino), to_int(q[2]), want_i, bi[0])
+        return ok(to_string(got))
     if op == "read":
         let b = buf_of(src)
         if b == nil:

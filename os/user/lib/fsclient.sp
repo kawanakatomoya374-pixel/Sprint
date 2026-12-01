@@ -116,6 +116,11 @@ export class Client:
             parts.append(ipc.shm_bytes(self.seg[1], 0, k))
             got += k
         return sslcore.concat(parts)
+    # the bytes of a file from a 4096-aligned offset into the shared buffer (see buffer_va); how many, or -1 when the server could not do it that way
+    func read_into(self, path, off, n):
+        return to_int(self.call("readinto\t" .. path .. "\t" .. to_string(off) .. "\t" .. to_string(n))[0])
+    func buffer_va(self):
+        return self.seg[1]
     # the same as write() for a typed.u8
     func write_bytes(self, path, data, off = 0, truncate = false):
         self.gen += 1

@@ -114,6 +114,20 @@ export class Disk:
                 out[at + i] = p[i]
             at += len(p)
         return out
+    # k blocks from block n straight into memory at dst_va (a DMA buffer's data goes to its place with one copy, no typed array in between)
+    func read_run_into(self, n, k, dst_va):
+        if n < 0 or n + k > self.blocks():
+            fail("read past the end: block " .. to_string(n))
+        let done = 0
+        while done < k:
+            let m = k - done
+            if m > MAXRUN:
+                m = MAXRUN
+            self.submit(0, (n + done) * 8, m * BLOCK)
+            uio.memcpy(dst_va + done * BLOCK, self.req[1] + 64, m * BLOCK)
+            done += m
+    func put_va(self, dst_va, data):
+        uio.mem_put(dst_va, data)
     func read(self, n):
         return self.read_run(n, 1)
     func write(self, n, data):
