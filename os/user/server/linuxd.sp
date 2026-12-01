@@ -782,6 +782,7 @@ func do_write(g, f, b):
             return -32
         p.data.append(b)
         p.size += len(b)
+        p.seq = (p.seq ?? 0) + 1
         pipe_wake(p)
         return len(b)
     return -EBADF
@@ -1776,6 +1777,7 @@ func pty_put(pty, which, bytes):
     let p = pty.to_master if which == "m" else pty.to_slave
     p.data.append(sslcore.concat([bytes]))
     p.size += len(bytes)
+    p.seq = (p.seq ?? 0) + 1
     if which == "m":
         pipe_wake(p)
     else:
@@ -3821,12 +3823,18 @@ func sys_epoll_ctl(g, a):
 # how much a descriptor holds that a reader could take: a growing number means new data arrived (edge-triggered watches report that again)
 func fd_sig(f):
     let k = f.kind
+    let seq = 0
     if k == "pipe":
-        return f.pipe.size
+        return f.pipe.size * 1000003 + (f.pipe.seq ?? 0)
     if k == "sock":
-        return (f.size ?? 0) + len(f.pkts ?? []) + len(f.msgs ?? []) + len(f.pending ?? [])
+        seq = (f.seq ?? 0)
+        if f.conn != nil:                       # TCP: what is buffered, and whether the peer closed
+            return seq + len(f.conn.rbuf) * 1000003 + (7919 if f.conn.fin_rcvd else 0)
+        if f.usock != nil:                      # UDP
+            return seq + len(f.usock.queue) * 1000003
+        return seq + ((f.size ?? 0) + len(f.pkts ?? []) + len(f.msgs ?? [])) * 1000003 + (7919 if f.eof else 0)
     if k == "eventfd":
-        return f.count
+        return f.count * 1000003 + (f.seq ?? 0)
     return 0
 
 func epoll_ready(ep, maxn):
@@ -3841,7 +3849,7 @@ func epoll_ready(ep, maxn):
             r = r | 0x2000
         if (w[0] & (1 << 31)) != 0:                 # EPOLLET: a bit that has just come up, or more data than at the last look; not the same state again
             let sg = fd_sig(w[2])
-            let fresh = (r & ~w[3]) != 0 or (r != 0 and sg > w[4])
+            let fresh = (r & ~w[3]) != 0 or (r != 0 and sg != w[4])
             w[3] = r
             w[4] = sg
             if not fresh:
@@ -3913,9 +3921,11 @@ func timerfd_update(f):
         if f.interval > 0:
             let n = 1 + (now - f.expire) // f.interval
             f.count += n
+            f.seq = (f.seq ?? 0) + 1
             f.expire += n * f.interval
         else:
             f.count += 1
+            f.seq = (f.seq ?? 0) + 1
             f.expire = 0
 
 # milliseconds until the earliest armed timer fires (0: none)
@@ -3990,6 +4000,7 @@ func eventfd_write(g, f, b):
     if len(b) < 8:
         return -EINVAL
     f.count += u64(b, 0)
+    f.seq = (f.seq ?? 0) + 1
     return 8
 
 
@@ -4691,6 +4702,7 @@ func sock_send(g, f, data, flags, dest):
         if target == nil or target.type != 2:
             return -ECONNREFUSED
         target.msgs.append([data, f.name])
+        target.seq = (target.seq ?? 0) + 1
         return len(data)
     if f.state != "connected":
         return -ENOTCONN
@@ -4698,6 +4710,7 @@ func sock_send(g, f, data, flags, dest):
         return -EPIPE
     if f.type == 5:                                   # SOCK_SEQPACKET: whole messages, which may carry descriptors (SCM_RIGHTS)
         f.peer.pkts.append([data, send_fds])
+        f.peer.seq = (f.peer.seq ?? 0) + 1
         send_fds = nil
         return len(data)
     if send_fds != nil:                               # SOCK_STREAM: the descriptors belong to the first byte of this message
@@ -4708,6 +4721,7 @@ func sock_send(g, f, data, flags, dest):
     f.peer.wpos = (f.peer.wpos ?? 0) + len(data)
     f.peer.data.append(data)
     f.peer.size += len(data)
+    f.peer.seq = (f.peer.seq ?? 0) + 1
     return len(data)
 
 func sock_take(f, n):
