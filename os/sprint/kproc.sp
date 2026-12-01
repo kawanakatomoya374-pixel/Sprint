@@ -24,7 +24,7 @@ export const CTX_ERR = 168
 export const CTX_CR2 = 176
 export const CTX_FSB = 184
 export const CTX_GSB = 200
-const FAULT_AROUND = false     # back the 64 KiB around a fault in a zero-page region (faster for big fresh buffers; measured slower for Firefox's start: see docs)
+const FAULT_AROUND = true     # back the 64 KiB around a fault in a zero-page region (a fresh 256 KiB buffer: 15 ms to 5 ms; cat of a 190 MB file 37 s to 26 s)
 export const CTX_CR3 = 192
 export const CTX_FX = 256
 
