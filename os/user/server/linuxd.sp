@@ -1498,6 +1498,7 @@ func shared_writeback(path):
     try:
         let size = fs.stat(path).size
         fs.write_bytes(path, ipc.shm_bytes(e[1], 0, imin(size, e[2])), 0, false)
+        cache_drop(path)                          # (the read caches must not show the file as it was)
         return 0
     catch err:
         return -errno_of(err.kind)
