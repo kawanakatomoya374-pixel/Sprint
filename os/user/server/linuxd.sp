@@ -287,6 +287,7 @@ func fclose(f):
         else:
             p.writers -= 1
             pipe_wake(p)
+        touch(p)
 
 func release_fds(g):
     for fd in keys(g.fds):
@@ -783,6 +784,7 @@ func do_write(g, f, b):
         p.data.append(b)
         p.size += len(b)
         p.seq = (p.seq ?? 0) + 1
+        touch(p)
         pipe_wake(p)
         return len(b)
     return -EBADF
@@ -1698,6 +1700,7 @@ func pipe_take(p, n):
     let rest = all.slice(n)
     p.data = [rest] if len(rest) > 0 else []
     p.size = len(rest)
+    touch(p)
     return out
 
 func sys_pipe(g, a):
@@ -1779,6 +1782,7 @@ func pty_put(pty, which, bytes):
     p.data.append(sslcore.concat([bytes]))
     p.size += len(bytes)
     p.seq = (p.seq ?? 0) + 1
+    touch(p)
     if which == "m":
         pipe_wake(p)
     else:
@@ -3591,13 +3595,63 @@ const POLLHUP = 16
 
 
 # block the calling thread until check() gives a result (not nil), or the timeout; timeout_ms < 0: for ever, 0: do not wait
-func block(check, timeout_ms, tres):
+# ---- what a blocked call waits for: change counters. An object that can change what a call sees carries `ev`, a counter that touch() raises; a waiter with a watch list is looked at again only when
+# one of those counters moved, its time is up, or (as a safety net against a change nobody touched) every 50 ms. A waiter without a watch list is looked at after every message, as before.
+let net_obj = {ev: 0}                  # the network stack: frames came in (TCP and UDP sockets watch it)
+const FORCE_MS = 50
+
+func touch(o):
+    o.ev = (o.ev ?? 0) + 1
+
+# the object whose counter covers the readiness of description f: an object, false (it never changes: files), or nil (unknown: the waiter is always looked at)
+func watch_of(f):
+    let k = f.kind
+    if k == "pipe":
+        return f.pipe
+    if k == "sock":
+        return net_obj if (f.conn != nil or f.usock != nil or f.tl != nil) else f
+    if k == "eventfd" or k == "epoll":
+        return f
+    if k == "file" or k == "null" or k == "zero" or k == "random" or k == "dir" or k == "mem" or k == "console" or k == "stdin":
+        return false
+    return nil
+
+# the watch list of some descriptions: [object, ...] or nil when one of them is of a kind that is not tracked
+func watch_list(fds):
+    let out = []
+    for f in fds:
+        let o = watch_of(f)
+        if o == nil:
+            return nil
+        if o != false:
+            out.append(o)
+            if f.kind == "sock" and o == net_obj:
+                out.append(f)
+    return out
+
+func snapshot(objs):
+    let v = []
+    for o in objs:
+        v.append(o.ev ?? 0)
+    return v
+
+func moved(objs, vers):
+    for i in range(len(objs)):
+        if (objs[i].ev ?? 0) != vers[i]:
+            return true
+    return false
+
+# `watch` is a function that gives the watch list (or nil) when called
+func block(check, timeout_ms, tres, watch = nil):
+    let objs = watch() if watch != nil else nil
+    let vers = snapshot(objs) if objs != nil else nil
     let r = check()
     if r != nil:
         return r
     if timeout_ms == 0:
         return tres
-    waiters.append([cur_tid, check, 0 if timeout_ms < 0 else psys.ms() + timeout_ms, tres])
+    let now = psys.ms()
+    waiters.append([cur_tid, check, 0 if timeout_ms < 0 else now + timeout_ms, tres, watch, objs, vers, now + FORCE_MS])
     let tid = cur_tid
     blocked[tid] = () => cancel_waiter(tid)
     return nil
@@ -3612,12 +3666,24 @@ func recheck():
     for w in list:
         if tmap[w[0]] == nil:
             continue
+        if len(w) > 5 and w[5] != nil and now < w[7] and (w[2] == 0 or now < w[2]) and not moved(w[5], w[6]):
+            keep.append(w)
+            continue
+        let objs = nil
+        let vers = nil
+        if len(w) > 5 and w[4] != nil:
+            objs = w[4]()
+            vers = snapshot(objs) if objs != nil else nil
         let r = w[1]()
         if r == nil and w[2] != 0 and now >= w[2]:
             r = w[3]
         if r != nil:
             reply(w[0], r)
         else:
+            if len(w) > 5:
+                w[5] = objs
+                w[6] = vers
+                w[7] = now + FORCE_MS
             keep.append(w)
     for w in waiters:
         keep.append(w)
@@ -3631,6 +3697,10 @@ func waiter_deadline():
             let d = imax(1, w[2] - now)
             if best == 0 or d < best:
                 best = d
+        if len(w) > 7 and w[5] != nil:
+            let df = imax(1, w[7] - now)
+            if best == 0 or df < best:
+                best = df
     return best
 
 # which of POLLIN / POLLOUT / POLLHUP / POLLERR a descriptor has now
@@ -3709,7 +3779,19 @@ func sys_poll_core(g, fds_addr, nfds, timeout_ms):
             return nil
         wr(g, fds_addr, raw)
         return count
-    return block(check, timeout_ms, 0)
+    let pfds = []
+    for i in range(nfds):
+        let fd0 = u32(raw0, i * 8)
+        if fd0 < 2147483648:
+            pfds.append(fd0)
+    func watch():
+        let fl = []
+        for fd in pfds:
+            let wf = g.fds[fd]
+            if wf != nil:
+                fl.append(wf)
+        return watch_list(fl)
+    return block(check, timeout_ms, 0, watch)
 
 func sys_poll(g, a):
     let t = a[2]
@@ -3770,7 +3852,15 @@ func sys_select_core(g, nfds, rp, wp, ep, timeout_ms):
         if ep != 0:
             wr(g, ep, sslcore.concat([zeros(nbytes)]))
         return count
-    return block(check, timeout_ms, 0)
+    func watch():
+        let fl = []
+        for fd in range(nfds):
+            if (rr != nil and fdset_get(rr, fd) == 1) or (wrr != nil and fdset_get(wrr, fd) == 1):
+                let wf = g.fds[fd]
+                if wf != nil:
+                    fl.append(wf)
+        return watch_list(fl)
+    return block(check, timeout_ms, 0, watch)
 
 func zeros(n):
     let z = []
@@ -3812,6 +3902,7 @@ func sys_epoll_ctl(g, a):
         return -EBADF
     if a[1] == 2:
         ep.watches[a[2]] = nil
+        touch(ep)
         return 0
     let ev = rd(g, a[3], 12)
     if ev == nil:
@@ -3820,6 +3911,7 @@ func sys_epoll_ctl(g, a):
         return -EEXIST
     if a[1] == 3 and ep.watches[a[2]] == nil:
         return -ENOENT
+    touch(ep)
     ep.watches[a[2]] = [u32(ev, 0), u64(ev, 4), f, 0, 0, false]       # events, user data, the description, (edge triggered:) the bits and the amount of data seen at the last look, (one-shot:) disarmed
     return 0
 
@@ -3887,7 +3979,18 @@ func sys_epoll_wait(g, a):
                 w[5] = true
         wr(g, a[1], sslcore.concat([b]))
         return len(ready)
-    return block(check, t, 0)
+    func watch():
+        let fl = []
+        for fd in ep.watches:
+            let w = ep.watches[fd]
+            if w != nil:
+                fl.append(w[2])
+        let l = watch_list(fl)
+        if l == nil:
+            return nil
+        l.append(ep)
+        return l
+    return block(check, t, 0, watch)
 
 func sys_eventfd(g, a):
     return g.alloc_fd({kind: "eventfd", count: a[0], sem: (a[1] & 1) != 0})
@@ -3904,7 +4007,7 @@ func eventfd_read(g, f, buf):
         put64(b, 0, v)
         wr(g, buf, sslcore.concat([b]))
         return 8
-    return block(check, -1, 0)
+    return block(check, -1, 0, () => [f])
 
 
 # ---- timerfd: a descriptor that becomes readable when its timer expires (GLib/WebKit use it for their timeouts) ----
@@ -3925,10 +4028,12 @@ func timerfd_update(f):
             let n = 1 + (now - f.expire) // f.interval
             f.count += n
             f.seq = (f.seq ?? 0) + 1
+            touch(f)
             f.expire += n * f.interval
         else:
             f.count += 1
             f.seq = (f.seq ?? 0) + 1
+            touch(f)
             f.expire = 0
 
 # milliseconds until the earliest armed timer fires (0: none)
@@ -4004,6 +4109,7 @@ func eventfd_write(g, f, b):
         return -EINVAL
     f.count += u64(b, 0)
     f.seq = (f.seq ?? 0) + 1
+    touch(f)
     return 8
 
 
@@ -4248,6 +4354,7 @@ func net_up():
 func net_message(text):
     net.link.on_msg(text)
     net_pump()
+    touch(net_obj)
 
 func net_pump():
     if net == nil:
@@ -4444,11 +4551,14 @@ func sock_close(f):
     if p != nil:
         p.eof = true
         p.peer = nil
+        touch(p)
     for c in f.backlog:           # connections that were never accepted
         if c.peer != nil:
             c.peer.eof = true
             c.peer.peer = nil
+            touch(c.peer)
     f.state = "closed"
+    touch(f)
 
 # a sockaddr from the program's memory: ["unix", path] or ["inet", ip (int), port]
 func read_sockaddr(g, addr, alen):
@@ -4629,6 +4739,8 @@ func connect_loopback(g, f, target):
         next_port += 1
         f.name = "inet"
     target.backlog.append(srv)
+    touch(target)
+    touch(f)
     return 0
 
 func sys_connect(g, a):
@@ -4676,12 +4788,13 @@ func sys_accept(g, a):
         if len(f.backlog) == 0:
             return nil
         let c = f.backlog.remove_at(0)
+        touch(f)
         c.nonblock = (a[3] & 0x800) != 0
         let fd = g.alloc_fd(c)
         if a[1] != 0:
             put_sockaddr(g, c, false, a[1], a[2])
         return fd
-    return block(check, 0 if nb else -1, -EAGAIN)
+    return block(check, 0 if nb else -1, -EAGAIN, () => watch_list([f]))
 
 func sys_accept3(g, a):
     return sys_accept(g, [a[0], a[1], a[2], 0])
@@ -4706,6 +4819,7 @@ func sock_send(g, f, data, flags, dest):
             return -ECONNREFUSED
         target.msgs.append([data, f.name])
         target.seq = (target.seq ?? 0) + 1
+        touch(target)
         return len(data)
     if f.state != "connected":
         return -ENOTCONN
@@ -4714,6 +4828,7 @@ func sock_send(g, f, data, flags, dest):
     if f.type == 5:                                   # SOCK_SEQPACKET: whole messages, which may carry descriptors (SCM_RIGHTS)
         f.peer.pkts.append([data, send_fds])
         f.peer.seq = (f.peer.seq ?? 0) + 1
+        touch(f.peer)
         send_fds = nil
         return len(data)
     if send_fds != nil:                               # SOCK_STREAM: the descriptors belong to the first byte of this message
@@ -4725,6 +4840,7 @@ func sock_send(g, f, data, flags, dest):
     f.peer.data.append(data)
     f.peer.size += len(data)
     f.peer.seq = (f.peer.seq ?? 0) + 1
+    touch(f.peer)
     return len(data)
 
 func sock_take(f, n):
@@ -4829,7 +4945,7 @@ func sys_recvfrom(g, a):
             else:
                 put_sockaddr(g, f, false, a[4], a[5])
         return len(r)
-    return block(check, 0 if nb else -1, -EAGAIN)
+    return block(check, 0 if nb else -1, -EAGAIN, () => watch_list([f]))
 
 # msghdr: name(8) namelen(4)+pad iov(8) iovlen(8) control(8) controllen(8) flags(4)
 # a debugging aid (verbose runs): the first messages passed over sockets, with the number of descriptors they carry
@@ -4966,7 +5082,7 @@ func sys_recvmsg(g, a):
         wr(g, a[1] + 40, sslcore.concat([cb]))                    # controllen
         wr(g, a[1] + 48, sslcore.concat([[mflags, 0, 0, 0]]))     # flags
         return len(r)
-    return block(check, 0 if nb else -1, -EAGAIN)
+    return block(check, 0 if nb else -1, -EAGAIN, () => watch_list([f]))
 
 func sys_shutdown(g, a):
     let f = sock_of(g, a[0])
@@ -4976,10 +5092,13 @@ func sys_shutdown(g, a):
         return -ENOTCONN
     if a[1] == 1 or a[1] == 2:
         f.shut_wr = true
+        touch(f)
         if f.peer != nil:
             f.peer.eof = true
+            touch(f.peer)
     if a[1] == 0 or a[1] == 2:
         f.shut_rd = true
+        touch(f)
     return 0
 
 func sys_getsockname(g, a):
