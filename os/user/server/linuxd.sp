@@ -4317,6 +4317,19 @@ func vdir_names(g, path):
         return ["null", "zero", "urandom", "random", "tty", "console", "stdin", "stdout", "stderr", "fd"]
     return nil
 
+# a /etc/resolv.conf of the volume that somebody wrote is the one programs get; the name server of the DHCP answer replaces a missing file, a broken link, and the file the C-OS packs carry
+let resolv_virtual = nil
+func resolv_is_virtual():
+    if resolv_virtual == nil:
+        resolv_virtual = true
+        try:
+            let t = sslcore.to_text(fs.read_bytes("/etc/resolv.conf"))
+            if not t.contains("C-OS replaces this") and t.contains("nameserver"):
+                resolv_virtual = false
+        catch e:
+            resolv_virtual = true
+    return resolv_virtual
+
 # open a generated file or directory: an fd, or nil when the path is not one of ours
 func open_virtual(g, p):
     let names = vdir_names(g, p)
@@ -4325,7 +4338,7 @@ func open_virtual(g, p):
         for n in names:
             ents.append({kind: "dir" if (n == "self" or n == "fd" or n == "sys" or n == "vm" or n == "kernel" or n == "random" or n == to_string(g.pid)) else "file", name: n})
         return g.alloc_fd({kind: "dir", path: p, pos: 0, names: ents, virtual: true})
-    if p == "/etc/resolv.conf" and net != nil:      # the name server this machine learnt by DHCP (the packs carry a file for other machines: 8.8.8.8, or a link to a service that is not here)
+    if p == "/etc/resolv.conf" and net != nil and resolv_is_virtual():      # the name server this machine learnt by DHCP (the packs carry a file for other machines: 8.8.8.8, or a link to a service that is not here)
         let rc = "nameserver " .. netstack.ip_str(net.st.dns) .. "\noptions timeout:2 attempts:2\n"
         return g.alloc_fd({kind: "mem", path: p, pos: 0, data: sslcore.from_str(rc), readable: true, writable: false, append: false})
     if p.starts_with("/proc/"):
@@ -4340,7 +4353,7 @@ func open_virtual(g, p):
 func virtual_stat_kind(g, p):
     if vdir_names(g, p) != nil:
         return "dir"
-    if p == "/etc/resolv.conf" and net != nil:
+    if p == "/etc/resolv.conf" and net != nil and resolv_is_virtual():
         return "file"
     if p.starts_with("/proc/") and proc_text(g, p) != nil:
         return "file"
