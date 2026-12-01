@@ -24,6 +24,7 @@ export const CTX_ERR = 168
 export const CTX_CR2 = 176
 export const CTX_FSB = 184
 export const CTX_GSB = 200
+const FAULT_AROUND = false     # back the 64 KiB around a fault in a zero-page region (faster for big fresh buffers; measured slower for Firefox's start: see docs)
 export const CTX_CR3 = 192
 export const CTX_FX = 256
 
@@ -120,7 +121,7 @@ export class Process:
         if r == nil:
             return false
         self.faults += 1
-        if r.lazy:
+        if r.lazy or not FAULT_AROUND:
             self.space.map_range(addr & ~4095, 4096, r.flags)      # (a file page: the server fills exactly this page)
         else:
             # fault-around: an untouched zero page costs a trap (about 60 us here), so the 64 KiB around it, inside the region, are backed together
