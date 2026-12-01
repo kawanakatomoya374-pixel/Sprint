@@ -955,7 +955,7 @@ func do_open(g, path, flags, mode):
     if p.starts_with("/dev/pts/"):
         let pn = to_int(p.slice(9))
         return pty_open_slave(g, pn, flags) if pn != nil else -ENOENT
-    if p.starts_with("/proc") or p == "/dev" or p.starts_with("/dev/fd") or p == "/dev/stdin" or p == "/dev/stdout" or p == "/dev/stderr":
+    if p.starts_with("/proc") or p == "/etc/resolv.conf" or p == "/dev" or p.starts_with("/dev/fd") or p == "/dev/stdin" or p == "/dev/stdout" or p == "/dev/stderr":
         let vfd = open_virtual(g, p)
         if vfd != nil:
             return vfd
