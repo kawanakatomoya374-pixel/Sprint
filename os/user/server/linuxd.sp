@@ -3815,18 +3815,37 @@ func sys_epoll_ctl(g, a):
         return -EEXIST
     if a[1] == 3 and ep.watches[a[2]] == nil:
         return -ENOENT
-    ep.watches[a[2]] = [u32(ev, 0), u64(ev, 4), f]
+    ep.watches[a[2]] = [u32(ev, 0), u64(ev, 4), f, 0, 0, false]       # events, user data, the description, (edge triggered:) the bits and the amount of data seen at the last look, (one-shot:) disarmed
+    return 0
+
+# how much a descriptor holds that a reader could take: a growing number means new data arrived (edge-triggered watches report that again)
+func fd_sig(f):
+    let k = f.kind
+    if k == "pipe":
+        return f.pipe.size
+    if k == "sock":
+        return (f.size ?? 0) + len(f.pkts ?? []) + len(f.msgs ?? []) + len(f.pending ?? [])
+    if k == "eventfd":
+        return f.count
     return 0
 
 func epoll_ready(ep, maxn):
     let out = []
     for fd in ep.watches:
         let w = ep.watches[fd]
-        if w == nil:
+        if w == nil or w[5] == true:
             continue
-        let r = fd_ready(w[2]) & (w[0] | POLLERR | POLLHUP)
-        if (w[0] & 0x2000) != 0 and (fd_ready(w[2]) & POLLHUP) != 0:
+        let cur = fd_ready(w[2])
+        let r = cur & (w[0] | POLLERR | POLLHUP)
+        if (w[0] & 0x2000) != 0 and (cur & POLLHUP) != 0:
             r = r | 0x2000
+        if (w[0] & (1 << 31)) != 0:                 # EPOLLET: a bit that has just come up, or more data than at the last look; not the same state again
+            let sg = fd_sig(w[2])
+            let fresh = (r & ~w[3]) != 0 or (r != 0 and sg > w[4])
+            w[3] = r
+            w[4] = sg
+            if not fresh:
+                continue
         if r != 0:
             out.append([r, w[1], fd])
             if len(out) >= maxn:
@@ -3853,8 +3872,8 @@ func sys_epoll_wait(g, a):
             put32(b, i * 12, ready[i][0])
             put64(b, i * 12 + 4, ready[i][1])
             let w = ep.watches[ready[i][2]]
-            if (w[0] & (1 << 30)) != 0:        # EPOLLONESHOT
-                ep.watches[ready[i][2]] = nil
+            if (w[0] & (1 << 30)) != 0:        # EPOLLONESHOT: disarmed until EPOLL_CTL_MOD
+                w[5] = true
         wr(g, a[1], sslcore.concat([b]))
         return len(ready)
     return block(check, t, 0)
