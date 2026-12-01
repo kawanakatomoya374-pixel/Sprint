@@ -4309,6 +4309,9 @@ func open_virtual(g, p):
         for n in names:
             ents.append({kind: "dir" if (n == "self" or n == "fd" or n == "sys" or n == "vm" or n == "kernel" or n == "random" or n == to_string(g.pid)) else "file", name: n})
         return g.alloc_fd({kind: "dir", path: p, pos: 0, names: ents, virtual: true})
+    if p == "/etc/resolv.conf" and net != nil:      # the name server this machine learnt by DHCP (the packs carry a file for other machines: 8.8.8.8, or a link to a service that is not here)
+        let rc = "nameserver " .. netstack.ip_str(net.st.dns) .. "\noptions timeout:2 attempts:2\n"
+        return g.alloc_fd({kind: "mem", path: p, pos: 0, data: sslcore.from_str(rc), readable: true, writable: false, append: false})
     if p.starts_with("/proc/"):
         let t = proc_text(g, p)
         if verbose == "trace":
@@ -4321,6 +4324,8 @@ func open_virtual(g, p):
 func virtual_stat_kind(g, p):
     if vdir_names(g, p) != nil:
         return "dir"
+    if p == "/etc/resolv.conf" and net != nil:
+        return "file"
     if p.starts_with("/proc/") and proc_text(g, p) != nil:
         return "file"
     if p == "/proc/self/exe" or p == "/proc/self/cwd":
