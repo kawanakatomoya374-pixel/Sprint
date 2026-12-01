@@ -120,7 +120,13 @@ export class Process:
         if r == nil:
             return false
         self.faults += 1
-        self.space.map_range(addr & ~4095, 4096, r.flags)
+        if r.lazy:
+            self.space.map_range(addr & ~4095, 4096, r.flags)      # (a file page: the server fills exactly this page)
+        else:
+            # fault-around: an untouched zero page costs a trap (about 60 us here), so the 64 KiB around it, inside the region, are backed together
+            let lo = imax(r.start, addr & ~65535)
+            let hi = imin(r.end, (addr & ~65535) + 65536)
+            self.space.map_range(lo, hi - lo, r.flags)
         return true
     # a not yet touched page of a lazy region: the server must fill it
     func lazy_miss(self, addr):

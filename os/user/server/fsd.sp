@@ -5,6 +5,7 @@
 import io
 import ipc
 import blk
+import typed
 import psys
 import sprintfs
 import str
@@ -50,6 +51,36 @@ func handle(src, q):
         return ok(to_string(seg[1]))
     if volume == nil:
         return fail("ENODEV", "no file system volume")
+    if op == "benchblk":                       # a measurement (verbose linuxd runs): the raw device, and the same bytes through the file system
+        let dv = disks[0]
+        let t0 = psys.ms()
+        for i in range(10):
+            dv.read_run(100000 + i * 64, 64)
+        let t1 = psys.ms()
+        for i in range(10):
+            dv.read(200000 + i)
+        let t2 = psys.ms()
+        let f2 = volume.open("/usr/lib/firefox/libxul.so", "r")
+        let t3 = psys.ms()
+        for i in range(10):
+            f2.seek(i * 262144)
+            f2.read(262144)
+        let t4 = psys.ms()
+        f2.close()
+        let t5 = psys.ms()
+        let bufs = []
+        for i in range(10):
+            bufs.append(typed.u8(262144))
+        let t6 = psys.ms()
+        for i in range(10):
+            bufs[i].set_from(bufs[(i + 1) % 10], 0)
+        let t7 = psys.ms()
+        for i in range(10):
+            let sl = bufs[i].slice(0, 262144)
+        let t8 = psys.ms()
+        log("benchblk: typed.u8(256 KiB) " .. to_string((t6 - t5) * 100) .. " us, set_from " .. to_string((t7 - t6) * 100) .. " us, slice " .. to_string((t8 - t7) * 100) .. " us")
+        log("benchblk: 64 blocks " .. to_string((t1 - t0) * 100) .. " us each, 1 block " .. to_string((t2 - t1) * 100) .. " us each, open " .. to_string((t3 - t2) * 100) .. " us (per call 1 x), file read 256 KiB " .. to_string((t4 - t3) * 100) .. " us each")
+        return ok()
     if op == "stat":
         let s = volume.stat(q[1])
         return ok(s.kind .. "\t" .. to_string(s.size) .. "\t" .. to_string(s.mode) .. "\t" .. to_string(s.nlink) .. "\t" .. to_string(s.mtime))

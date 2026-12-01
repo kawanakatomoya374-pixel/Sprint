@@ -5459,6 +5459,25 @@ func serve_call(g, text):
     if r != nil:
         reply(cur_tid, r)
 
+func measure_fs():
+    fs.call("benchblk")
+    let tr0 = psys.ms()
+    for i in range(40):
+        fs.stat("/")
+    log("fs.stat round trip: " .. to_string((psys.ms() - tr0) * 1000 // 40) .. " us")
+    let tr1 = psys.ms()
+    for i in range(10):
+        fs.read_bytes("/usr/lib/firefox/libxul.so", i * 262144, 262144)
+    log("fs.read_bytes 256 KiB: " .. to_string((psys.ms() - tr1) * 1000 // 10) .. " us")
+    let tr2 = psys.ms()
+    for i in range(10):
+        fs.read_bytes("/usr/lib/firefox/libxul.so", i * 262144, 262144)
+    log("fs.read_bytes 256 KiB again: " .. to_string((psys.ms() - tr2) * 1000 // 10) .. " us")
+    let tr3 = psys.ms()
+    for i in range(10):
+        fs.read_bytes("/usr/lib/firefox/libxul.so", i * 4096, 4096)
+    log("fs.read_bytes 4 KiB: " .. to_string((psys.ms() - tr3) * 1000 // 10) .. " us")
+
 func serve_request(src, text):
     let q = text.split("\t")
     if q[0] == "run":
@@ -5513,6 +5532,8 @@ func serve_request(src, text):
     elif q[0] == "verbose":
         verbose = q[1] if len(q) > 1 else true
         ipc.send(src, "ok")
+        if verbose == "beat":
+            measure_fs()
     elif q[0] == "shmfile":                    # the kernel segment behind a shared file mapping (the X screen): guid shows it as a window
         let sf = sharedfiles[q[1]]
         if sf == nil:
