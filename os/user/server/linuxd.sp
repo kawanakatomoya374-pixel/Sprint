@@ -3682,10 +3682,12 @@ func fd_ready(f):
 func sys_poll_core(g, fds_addr, nfds, timeout_ms):
     if nfds > 4096:
         return -EINVAL
+    # the descriptor list is read from the program once (a thread that waits in poll does not change it), not at every re-check: for a program on another CPU each read is a round trip
+    let raw0 = rd(g, fds_addr, nfds * 8) if nfds > 0 else sslcore.concat([[]])
+    if raw0 == nil:
+        return -EFAULT
     func check():
-        let raw = rd(g, fds_addr, nfds * 8)
-        if raw == nil:
-            return -EFAULT
+        let raw = raw0.slice(0, len(raw0))
         let count = 0
         let out = []
         for i in range(nfds):
@@ -3736,9 +3738,9 @@ func fdset_get(raw, i):
 
 func sys_select_core(g, nfds, rp, wp, ep, timeout_ms):
     let nbytes = (nfds + 7) // 8
+    let rr = rd(g, rp, nbytes) if rp != 0 else nil
+    let wrr = rd(g, wp, nbytes) if wp != 0 else nil
     func check():
-        let rr = rd(g, rp, nbytes) if rp != 0 else nil
-        let wrr = rd(g, wp, nbytes) if wp != 0 else nil
         let outr = []
         let outw = []
         for i in range(nbytes):
