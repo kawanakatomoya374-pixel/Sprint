@@ -3267,6 +3267,8 @@ func serve_fault(g, tid, q):
         let rip = u64(c, 120)
         let rsp = u64(c, 128)
         log("fault pid " .. to_string(g.pid) .. " tid " .. to_string(tid) .. " vec " .. to_string(vec) .. " addr " .. to_string(addr) .. " err " .. to_string(err) .. " rip " .. where_is(g, rip) .. " rsp " .. to_string(rsp) .. " handler " .. ("none" if act == nil or act[0] <= 1 else "yes"))
+        let vr = vm_find(g, addr)
+        log("fault address in the program's map: " .. ("none" if vr == nil else (to_string(vr[0]) .. ".." .. to_string(vr[1]) .. " prot " .. to_string(vr[2]))))
         let stk = rd(g, rsp, 64)
         if stk != nil:
             let line = ""
