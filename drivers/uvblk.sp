@@ -16,6 +16,7 @@ const R_QUEUE_SIZE = 12
 const R_QUEUE_SEL = 14
 const R_QUEUE_NOTIFY = 16
 const R_STATUS = 18
+const R_ISR = 19                   # read: which interrupt is pending (and it is cleared by the read)
 const R_CONFIG = 20
 
 const F_FLUSH = 1 << 9
@@ -76,6 +77,7 @@ export class Disk:
         uio.poke16(d + 16 * last + 12, 2)             # WRITE: the status byte
         uio.poke16(d + 16 * last + 14, 0)
         let av = d + 16 * self.qsize
+        uio.poke16(av, 1)                             # VRING_AVAIL_F_NO_INTERRUPT: this driver polls, and the device's interrupt line is shared with the network card (netd would be woken for nothing)
         uio.poke16(av + 4 + 2 * (self.avail_idx % self.qsize), 0)
         self.avail_idx = (self.avail_idx + 1) & 0xFFFF
         uio.poke16(av + 2, self.avail_idx)
@@ -86,6 +88,7 @@ export class Disk:
             spins += 1
             if spins > 3000000:
                 fail("the device did not answer")
+        uio.inb(self.io + R_ISR)                      # a device that raised its line anyway: read the status to drop it
         let st = uio.peek8(h + 16)
         if st != 0:
             fail("request failed (status " .. to_string(st) .. ")")

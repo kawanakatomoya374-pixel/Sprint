@@ -109,6 +109,7 @@ export class Queue:
         let base = self.blk[1]
         let phys = self.blk[2]
         self.avail = base + 16 * self.size
+        uio.poke16(self.avail, 1)           # VRING_AVAIL_F_NO_INTERRUPT: the drivers poll the used ring; an interrupt nobody serves would wake another driver on a shared line
         self.used = base + align_up(16 * self.size + 6 + 2 * self.size, 4)
         uio.poke64(c + 32, phys)
         uio.poke64(c + 40, phys + 16 * self.size)
