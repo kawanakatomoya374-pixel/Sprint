@@ -1319,6 +1319,10 @@ func sys_fcntl(g, a):
     if a[1] == 4:                       # F_SETFL
         f.nonblock = (a[2] & 0o4000) != 0
         return 0
+    if a[1] == 5 or a[1] == 36:         # F_GETLK / F_OFD_GETLK: nobody holds a conflicting lock (SQLite asks this and takes "not F_UNLCK" for "locked by another process")
+        if a[2] != 0:
+            wr(g, a[2], sslcore.concat([[2, 0]]))
+        return 0
     if a[1] == 1033:                    # F_ADD_SEALS (memfd): remembered, not enforced; Firefox asks for them with F_GET_SEALS before it maps a shared memory handle
         if f.kind != "file":
             return -EINVAL
