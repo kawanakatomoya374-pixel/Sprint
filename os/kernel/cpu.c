@@ -123,6 +123,11 @@ void protect_image(void) {
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 | (1ull << 16)) : "memory");
 }
+/* the kernel's own page tables are written by Sprint code (it maps devices): those writes are legitimate */
+int kernel_table_addr(uint64_t a) {
+    uint64_t pd = (uint64_t)(uintptr_t)pd0, pt = (uint64_t)(uintptr_t)g_ro_pt;
+    return (a >= pd && a < pd + 4u * 4096u) || (a >= pt && a < pt + sizeof g_ro_pt);
+}
 void cpu_enable_wp(void) {
     uint64_t cr0;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));

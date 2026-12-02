@@ -149,7 +149,9 @@ shell.install("dput", hw_dput)
 # The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
 const SETTINGS_PATH = "/etc/sprintos.json"
 const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
-let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: ""}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
+# keys that can click for the second pointer (Fn: a few keyboards report it, so AltGr answers to it too)
+const MC_KEYS = ["Alt", "AltGr", "LCtrl", "RCtrl", "Menu", "Fn", "None"]
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", mc: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -169,6 +171,14 @@ func load_settings():
                 settings.debug = v.debug
             elif "debug" in v and v.debug == true:
                 settings.debug = true                  # a test aid: the screens of the terminal windows are written to the log
+            if "mc" in v and type(v.mc) == "bool":
+                settings.mc = v.mc                       # the second pointer (arrow keys move it, a modifier key clicks)
+            if "mc_step" in v and type(v.mc_step) == "int" and v.mc_step >= 1 and v.mc_step <= 64:
+                settings.mc_step = v.mc_step
+            if "mc_left" in v and v.mc_left in MC_KEYS:
+                settings.mc_left = v.mc_left
+            if "mc_right" in v and v.mc_right in MC_KEYS:
+                settings.mc_right = v.mc_right
             if "autostart" in v and type(v.autostart) == "string":
                 settings.autostart = v.autostart       # a program (by its menu label) opened when the desktop is up
             log("settings loaded: " .. json.stringify(settings))
@@ -183,6 +193,106 @@ log("UI scale " .. to_string(S) .. " (logical screen " .. to_string(W // S) .. "
 
 let desk = wm.Desktop(W // S, H // S)
 desk.show_cursor = false          # the pointer is drawn by hw, straight onto the framebuffer
+
+# ---- the second pointer -----------------------------------------------------------------------------------------------------------
+# Arrow keys move a second pointer, drawn on the desktop; a click key (settings: Alt for the left button, Fn for the right) presses a mouse button AT the second
+# pointer while it is held, so holding it and moving drags. The real pointer, with its own buttons, goes on working. F9 turns the mode on and off.
+func imax(a, b):
+    return a if a > b else b
+func imin(a, b):
+    return a if a < b else b
+
+let mc = {x: 0, y: 0, shown: nil, held: {}, nheld: 0, dirty: false, last_ms: -10000, last_btn: 0, last_x: 0, last_y: 0, count: 0}
+func mc_reset():
+    mc.held = {}
+    mc.nheld = 0
+    if mc.shown != nil:
+        desk.add_damage(mc.shown[0], mc.shown[1], mc.shown[2], mc.shown[3])
+        mc.shown = nil
+    mc.dirty = true
+    if settings.mc and mc.x == 0 and mc.y == 0:
+        mc.x = desk.width // 2
+        mc.y = desk.height // 2
+
+func mc_matches(name, which):                      # does the modifier key `name` act as the click key `which` ("Alt", "Fn" ...)?
+    return name == which or (which == "Fn" and name == "AltGr")
+
+func mc_button_event(kind, button):
+    let ev = {type: kind, x: mc.x, y: mc.y, button: button, mods: ""}
+    if kind == "mouse_down":
+        let now = psys.ms()                            # two presses close together at one place are a double click
+        if button == mc.last_btn and now - mc.last_ms < 400 and mc.last_x == mc.x and mc.last_y == mc.y:
+            mc.count += 1
+        else:
+            mc.count = 1
+        mc.last_ms = now
+        mc.last_btn = button
+        mc.last_x = mc.x
+        mc.last_y = mc.y
+        ev.clicks = mc.count
+    return ev
+
+# an input event of the real devices: true when the second pointer used it up
+func mc_filter(e, out):
+    if e.type == "key" and e.key == "F9":
+        settings.mc = not settings.mc
+        mc_reset()
+        save_settings()
+        return true
+    if not settings.mc:
+        return false
+    if e.type == "modkey":
+        for pair in [[settings.mc_left, 1], [settings.mc_right, 3]]:
+            if pair[0] != "None" and mc_matches(e.name, pair[0]):
+                if e.down and not (pair[1] in mc.held):
+                    mc.held[pair[1]] = true
+                    mc.nheld += 1
+                    mc.dirty = true
+                    out.append({type: "mouse_move", x: mc.x, y: mc.y})
+                    out.append(mc_button_event("mouse_down", pair[1]))
+                elif not e.down and (pair[1] in mc.held):
+                    mc.held[pair[1]] = nil
+                    mc.nheld -= 1
+                    mc.dirty = true
+                    out.append(mc_button_event("mouse_up", pair[1]))
+                return true
+        return true if e.name == "Alt" or e.name == "AltGr" else false      # (not handed on as a key: it only changed the modifiers)
+    if e.type == "key":
+        let name = e.key
+        let big = false
+        for pre in ["Alt+", "Ctrl+", "Shift+"]:
+            while name.starts_with(pre):
+                if pre == "Shift+":
+                    big = true
+                name = name.slice(len(pre), len(name))
+        let step = settings.mc_step * (8 if big else 1)
+        let dx = 0
+        let dy = 0
+        if name == "Left":
+            dx = -step
+        elif name == "Right":
+            dx = step
+        elif name == "Up":
+            dy = -step
+        elif name == "Down":
+            dy = step
+        else:
+            return false
+        mc.x = imax(0, imin(desk.width - 1, mc.x + dx))
+        mc.y = imax(0, imin(desk.height - 1, mc.y + dy))
+        mc.dirty = true
+        out.append({type: "mouse_move", x: mc.x, y: mc.y})
+        return true
+    return false
+
+# draw the second pointer over what the desktop just drew (the area it left has been marked stale, so the desktop paints over it first)
+func mc_draw():
+    if not settings.mc:
+        return nil
+    let c = desk.canvas
+    gui.draw_cursor(c, "arrow", mc.x, mc.y)
+    c.fill_rect(mc.x + 11, mc.y + 13, 7, 7, 0xFF8800 if mc.nheld == 0 else 0xFFEE22)
+    mc.shown = [mc.x - 2, mc.y - 2, mc.x + 22, mc.y + 26]
 
 # ---- applications ------------------------------------------------------------------------------
 let win_n = 0
@@ -512,7 +622,25 @@ func open_settings(ic = nil):
                            gui.spinner(settings.tz, -12, 14, 1, on_tz), gui.separator(), gui.label("Now: " .. rtc.date_text() .. " UTC", 1, 0)], 4, 8)
     let about = gui.column([gui.label("Sprint OS", 2), gui.label("Sprint " .. lang.version, 1, 0), gui.label("Memory " .. to_string(mem[0] // 1048576) .. " MiB, free " .. to_string(mem[1] // 1048576) .. " MiB", 1, 0),
                             gui.label("Up " .. to_string(psys.ms() // 1000) .. " s", 1, 0), gui.label("The kernel, the drivers and this desktop are written in Sprint.", 1, 0)], 4, 8)
-    desk.open_window("Settings", p[0], p[1], 400, 260, gui.tabs(["Appearance", "Display", "Time", "System"], [look, display, time, about]))
+    func on_mc(w):
+        settings.mc = w.checked
+        mc_reset()
+        save_settings()
+    func on_mc_step(w):
+        settings.mc_step = w.value
+        save_settings()
+    func on_mc_left(w):
+        settings.mc_left = MC_KEYS[w.selected]
+        save_settings()
+    func on_mc_right(w):
+        settings.mc_right = MC_KEYS[w.selected]
+        save_settings()
+    let pointer = gui.column([gui.checkbox("Second pointer (F9 turns it on and off)", settings.mc, on_mc),
+                              gui.label("Arrow keys move it (Shift: eight times as far); holding a click key presses, letting go releases: hold and move to drag.", 1, 0),
+                              gui.label("Distance of one arrow key press (pixels)"), gui.spinner(settings.mc_step, 1, 64, 1, on_mc_step),
+                              gui.label("Left click key"), gui.dropdown(MC_KEYS, MC_KEYS.index_of(settings.mc_left), on_mc_left),
+                              gui.label("Right click key"), gui.dropdown(MC_KEYS, MC_KEYS.index_of(settings.mc_right), on_mc_right)], 4, 8)
+    desk.open_window("Settings", p[0], p[1], 440, 330, gui.tabs(["Appearance", "Display", "Pointer", "Time", "System"], [look, display, pointer, time, about]))
     log("open Settings")
 
 func power_off(app):
@@ -976,6 +1104,7 @@ else:
 # ---- main loop ----------------------------------------------------------------------------------
 # The process sleeps in ipc.recv_from() until something happens: an input event from inputd, a request from a client, or the 20 ms frame tick (a timer
 # interrupt of the kernel). No device is polled.
+mc_reset()
 if settings.autostart != "" and settings.autostart in programs:
     programs[settings.autostart](nil)
 desk.draw()
@@ -999,7 +1128,8 @@ while desk.running:
                 if S > 1 and "x" in e:
                     e.x = e.x // S                  # the pointer is kept in screen pixels, the desktop works in logical ones
                     e.y = e.y // S
-                evs.append(e)
+                if not mc_filter(e, evs):
+                    evs.append(e)
         elif linux_pid != nil and m[0] == linux_pid:
             linux_message(m[1])
         else:
@@ -1018,9 +1148,23 @@ while desk.running:
         desk.dispatch(gui.tick(now - last))
         desk.pump()
         last = now
+    if mc.dirty:                                        # the second pointer moved: what it covered is repainted, then it is drawn again
+        mc.dirty = false
+        if mc.shown != nil:
+            desk.add_damage(mc.shown[0], mc.shown[1], mc.shown[2], mc.shown[3])
+        desk.add_damage(mc.x - 2, mc.y - 2, mc.x + 22, mc.y + 26)
     if desk.needs_draw:
         desk.draw()
         let r = desk.last_rect
+        if settings.mc:
+            mc_draw()
+            let x0 = imin(r[0], mc.shown[0])
+            let y0 = imin(r[1], mc.shown[1])
+            let x1 = imax(r[0] + r[2], mc.shown[2])
+            let y1 = imax(r[1] + r[3], mc.shown[3])
+            x0 = imax(0, x0)
+            y0 = imax(0, y0)
+            r = [x0, y0, imin(desk.width, x1) - x0, imin(desk.height, y1) - y0]
         show(r[0], r[1], r[2], r[3])
         frames += 1
     if moved:

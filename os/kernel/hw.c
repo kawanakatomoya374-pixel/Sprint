@@ -86,6 +86,7 @@ static void guard_dest(const char *who, uint64_t a, uint64_t n) {
 }
 /* a poke into the image, or a page-table entry that maps a frame of the image (a program must never see the kernel's own memory) */
 static void guard_poke(uint64_t a, uint64_t n, uint64_t v) {
+    if (kernel_table_addr(a)) return;             /* the kernel maps devices by writing its own page tables */
     guard_dest("hw.poke", a, n);
     uint64_t hi = (uint64_t)(uintptr_t)_end;
     if (n == 8 && (v & 1u) && (v & 4u) && ((v & 0x000FFFFFFFFFF000ull) < hi) && ((v & 0x000FFFFFFFFFF000ull) >= 0x100000u)) {

@@ -20,6 +20,8 @@ func ev_down(x, y, button, mods, clicks):
     return {type: "mouse_down", x: x, y: y, button: button, mods: mods, clicks: clicks}
 func ev_up(x, y, button, mods):
     return {type: "mouse_up", x: x, y: y, button: button, mods: mods}
+func ev_mod(name, down):
+    return {type: "mod", name: name, down: down}
 func ev_wheel(x, y, dy):
     return {type: "wheel", x: x, y: y, dy: dy}
 
@@ -34,6 +36,8 @@ export func encode(ev):
         return "up\t" .. to_string(ev.x) .. "\t" .. to_string(ev.y) .. "\t" .. to_string(ev.button) .. "\t" .. ev.mods
     if t == "wheel":
         return "wheel\t" .. to_string(ev.x) .. "\t" .. to_string(ev.y) .. "\t" .. to_string(ev.dy)
+    if t == "mod":
+        return "mod\t" .. ev.name .. "\t" .. ("1" if ev.down else "0")
     if t == "key":
         return "key\t" .. ev.key
     return "text\t" .. ev.text
@@ -183,9 +187,17 @@ export class Input:
         self.ext = false
         if code == 0x1D:
             self.ctrl = not up
+            out.append(ev_mod("RCtrl" if ext else "LCtrl", not up))
             return nil
         if code == 0x38:
             self.alt = not up
+            out.append(ev_mod("AltGr" if ext else "Alt", not up))
+            return nil
+        if ext and code == 0x5D:
+            out.append(ev_mod("Menu", not up))
+            return nil
+        if ext and code == 0x63:
+            out.append(ev_mod("Fn", not up))          # (a few keyboards report Fn; most keep it to themselves)
             return nil
         if code == 0x2A or code == 0x36:
             self.shift = not up

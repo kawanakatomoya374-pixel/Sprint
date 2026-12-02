@@ -33,6 +33,8 @@ export class Input:
                 out.append(gui.mouse_up(to_int(f[1]), to_int(f[2]), to_int(f[3]), f[4]))
             elif t == "wheel":
                 out.append(gui.wheel(to_int(f[1]), to_int(f[2]), to_int(f[3])))
+            elif t == "mod":
+                out.append({type: "modkey", name: f[1], down: f[2] == "1"})
             elif t == "key":
                 out.append(gui.key(f[1]))
             else:
