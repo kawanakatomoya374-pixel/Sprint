@@ -38,7 +38,13 @@ let lay_next = 10
 let lay_sig = ""
 let lay_stale = true              # every layer must be drawn again (the desktop was drawn the old way for a while)
 let vid_views = []                # the video players' views that the GPU draws as layers of their own
-let lay_shadow = true             # the GPU draws a soft shadow under each window
+let lay_shadow = true             # the GPU draws the effects: a soft shadow under each window, inactive windows a little translucent, animations
+let lay_anim = {}                 # layer id of a window -> the animation it plays {t0, dur, from, to, a0, a1, kind}
+let lay_last = {}                 # layer id -> [visible, state, x, y, w, h] as of the last stack
+let lay_ghosts = []               # windows that were closed and fade out: {id, rect, t0}
+let lay_busy = false              # an animation is running (the frame tick stays at 20 ms)
+let lay_testwin = nil
+let lay_cycle = 0                 # the step of the animation test
 let lay_force = false             # a program's own picture changed: compose again
 let held = []                     # messages that came while the GPU server was asked something
 let info = nil
@@ -166,7 +172,7 @@ const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c
 const AUTOSTARTS = ["(nothing)", "Terminal", "Files", "Notes", "System", "Paint", "Calendar", "Calculator", "Images", "Audio", "Video", "Linux display", "Minecraft", "Settings"]
 # keys that can click for the second pointer (Fn: a few keyboards report it, so AltGr answers to it too)
 const MC_KEYS = ["Alt", "AltGr", "LCtrl", "RCtrl", "Menu", "Fn", "None"]
-let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", open: "", volume: 90, mute: false, speed: 2, dbl: 400, mc: false, dragtest: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", open: "", volume: 90, mute: false, speed: 2, dbl: 400, mc: false, dragtest: false, animtest: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -182,6 +188,8 @@ func load_settings():
                 settings.tz = v.tz
             if "h24" in v and type(v.h24) == "bool":
                 settings.h24 = v.h24
+            if "animtest" in v and v.animtest == true:
+                settings.animtest = true               # a test aid: the desktop minimises, restores and maximises its top window by itself
             if "dragtest" in v and v.dragtest == true:
                 settings.dragtest = true               # a test aid: the top window is moved by the desktop itself once a second
             if "debug" in v and (v.debug == "beat" or v.debug == "prof"):
@@ -1261,6 +1269,18 @@ func glwin_input(e):
 
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
+    if settings.animtest and lay_on and lay_was:
+        lay_cycle += 1
+        let step = lay_cycle % 4
+        let tw = desk.top()
+        if step == 1 and tw != nil:
+            lay_testwin = tw
+            desk.minimize(tw)
+        elif step == 2 and lay_testwin != nil:
+            desk.activate(lay_testwin)
+        elif tw != nil and (step == 3 or step == 0):
+            desk.toggle_max(tw)
+        log("animation test step " .. to_string(lay_cycle))
     if settings.dragtest and lay_on and lay_was:
         let tf = desk.top()
         if tf != nil and tf.state == "normal":
@@ -1450,6 +1470,34 @@ func rects_meet(d, x0, y0, x1, y1):
     return d[0] < x1 and d[2] > x0 and d[1] < y1 and d[3] > y0
 
 # draws what changed into the layers and tells the GPU the stack; false: the desktop has to be drawn the old way (a modal dialog dims everything, the second pointer is drawn into the picture)
+const INACTIVE_ALPHA = 226
+const ANIM_MS = 170
+
+func lay_ease(t):
+    let u = 1.0 - t
+    return 1.0 - u * u * u
+
+func lay_start(id, kind, from, to, a0, a1):
+    lay_anim[id] = {t0: psys.ms(), dur: ANIM_MS, from: from, to: to, a0: a0, a1: a1, kind: kind}
+
+# where a window shrinks to when it is minimised (the middle of the dock)
+func lay_dock_rect():
+    return [desk.width // 2 - 20, desk.height - 14, 40, 10]
+
+# the state of an animation now: [x, y, w, h, alpha 0..255] or nil when it is over
+func lay_at(a, now):
+    let t = (now - a.t0) / a.dur
+    if t >= 1.0:
+        return nil
+    let e = lay_ease(t)
+    let r = []
+    for i in range(4):
+        r.append(to_int(a.from[i] + (a.to[i] - a.from[i]) * e))
+    r.append(to_int(a.a0 + (a.a1 - a.a0) * e))
+    return r
+
+# the Frame a layer belongs to, nil when it is gone
+
 func lay_frame():
     if desk.modal != nil or settings.mc:
         lay_stale = true
@@ -1467,11 +1515,18 @@ func lay_frame():
     let w0 = desk.width
     let h0 = desk.height
     # a window that is gone gives its layer back
+    let now = psys.ms()
     for id in lay_ids.filter(i => true):
         if not desk.wins.contains(lay_frames[id]):
-            ipc.send(gpu_pid, "layer_free\t" .. to_string(id))
-            lay[id] = nil
+            let lst = lay_last[id]
+            if lay_shadow and lst != nil and lst[0]:
+                lay_ghosts.append({id: id, rect: [lst[2], lst[3], lst[4], lst[5]], t0: now})       # (the closed window fades out)
+            else:
+                ipc.send(gpu_pid, "layer_free\t" .. to_string(id))
+                lay[id] = nil
             lay_frames[id] = nil
+            lay_last[id] = nil
+            lay_anim[id] = nil
             lay_ids = lay_ids.filter(i => i != id)
     # the base: wallpaper and icons
     let base_dirty = full
@@ -1501,8 +1556,22 @@ func lay_frame():
     # the windows
     let wm_on = true
     for f in desk.wins:
+        if lay_shadow and f.lid != 0 and lay_last[f.lid] != nil:
+            # what changed since the last stack: minimised, restored, maximised
+            let lst = lay_last[f.lid]
+            let cur = [f.x, f.y, f.w, f.h]
+            if lst[0] and not f.visible:
+                lay_start(f.lid, "minimise", [lst[2], lst[3], lst[4], lst[5]], lay_dock_rect(), 255, 0)
+            elif not lst[0] and f.visible:
+                lay_start(f.lid, "restore", lay_dock_rect(), cur, 0, 255)
+            elif f.visible and lst[1] != f.state:
+                lay_start(f.lid, "resize", [lst[2], lst[3], lst[4], lst[5]], cur, 255, 255)
         if not f.visible:
+            if f.lid != 0:
+                let lst2 = lay_last[f.lid]
+                lay_last[f.lid] = [false, f.state, lst2[2] if lst2 != nil else f.x, lst2[3] if lst2 != nil else f.y, lst2[4] if lst2 != nil else f.w, lst2[5] if lst2 != nil else f.h]
             continue
+        let opening = f.lid == 0
         if f.lid == 0:
             f.lid = lay_next
             lay_next += 1
@@ -1512,6 +1581,9 @@ func lay_frame():
         if lay_frames[f.lid] == nil:
             lay_ids.append(f.lid)
         lay_frames[f.lid] = f
+        if opening and lay_shadow:
+            lay_start(f.lid, "open", [f.x + f.w // 20, f.y + f.h // 20, f.w - f.w // 10, f.h - f.h // 10], [f.x, f.y, f.w, f.h], 0, 255)
+        lay_last[f.lid] = [true, f.state, f.x, f.y, f.w, f.h]
         let dirty = full or F.fresh or f.ldirty
         if not dirty and d != nil:
             dirty = rects_meet(d, f.x - 2, f.y - 2, f.x + f.w + 2, f.y + f.h + 6)
@@ -1550,21 +1622,61 @@ func lay_frame():
             K.fresh = false
     # the stack, bottom first
     let es = ["L,1,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1"]
+    let busy = false
     for f in desk.wins:
-        if not f.visible or f.lid == 0:
+        if f.lid == 0:
             continue
-        if lay_shadow and f.state != "max":
+        let rect = [f.x, f.y, f.w, f.h]
+        let alpha = 255 if (f.active or not lay_shadow) else INACTIVE_ALPHA
+        let anim = false
+        let an = lay_anim[f.lid] if lay_shadow else nil
+        if an != nil:
+            let st = lay_at(an, now)
+            if st == nil:
+                lay_anim[f.lid] = nil
+            else:
+                anim = true
+                busy = true
+                rect = [st[0], st[1], st[2], st[3]]
+                alpha = st[4] * alpha // 255
+                if settings.debug:
+                    log("animation " .. an.kind .. ": " .. to_string(rect[0]) .. "," .. to_string(rect[1]) .. " " .. to_string(rect[2]) .. "x" .. to_string(rect[3]) .. " alpha " .. to_string(alpha))
+        if not f.visible and not anim:
+            continue
+        if lay_shadow and f.state != "max" and not anim:
             # a soft shadow: a few translucent black rectangles, each a little bigger than the one before (the sum fades towards the outside)
             for i in range(1, 7):
-                let d = i * 2
-                es.append("L,3," .. to_string((f.x - d + 1) * S) .. "," .. to_string((f.y - d + 4) * S) .. "," .. to_string((f.w + 2 * d) * S) .. "," .. to_string((f.h + 2 * d) * S) .. "," .. ("14" if f.active else "9") .. ",0")
-        for v in glwins:
-            if v.frame == f and v.res != 0 and v.sw > 0:
-                es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
-        for vv in vid_views:
-            if vv.ow > 0 and desk.frame_of(vv) == f:
-                es.append("L," .. to_string(vv.lid) .. "," .. to_string((vv.abs_x() + (vv.w - vv.ow) // 2) * S) .. "," .. to_string((vv.abs_y() + (vv.h - vv.oh) // 2) * S) .. "," .. to_string(vv.ow * S) .. "," .. to_string(vv.oh * S) .. ",255,1")
-        es.append("L," .. to_string(f.lid) .. "," .. to_string(f.x * S) .. "," .. to_string(f.y * S) .. "," .. to_string(f.w * S) .. "," .. to_string(f.h * S) .. ",255,1")
+                let dd = i * 2
+                es.append("L,3," .. to_string((f.x - dd + 1) * S) .. "," .. to_string((f.y - dd + 4) * S) .. "," .. to_string((f.w + 2 * dd) * S) .. "," .. to_string((f.h + 2 * dd) * S) .. "," .. ("14" if f.active else "9") .. ",0")
+        if not anim:
+            for v in glwins:
+                if v.frame == f and v.res != 0 and v.sw > 0:
+                    es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
+            for vv in vid_views:
+                if vv.ow > 0 and desk.frame_of(vv) == f:
+                    es.append("L," .. to_string(vv.lid) .. "," .. to_string((vv.abs_x() + (vv.w - vv.ow) // 2) * S) .. "," .. to_string((vv.abs_y() + (vv.h - vv.oh) // 2) * S) .. "," .. to_string(vv.ow * S) .. "," .. to_string(vv.oh * S) .. ",255,1")
+        es.append("L," .. to_string(f.lid) .. "," .. to_string(rect[0] * S) .. "," .. to_string(rect[1] * S) .. "," .. to_string(rect[2] * S) .. "," .. to_string(rect[3] * S) .. "," .. to_string(alpha) .. ",1")
+    # windows that were closed fade out
+    let keep = []
+    for g in lay_ghosts:
+        let t = (now - g.t0) / ANIM_MS
+        if t >= 1.0:
+            ipc.send(gpu_pid, "layer_free\t" .. to_string(g.id))
+            lay[g.id] = nil
+        else:
+            let e = lay_ease(t)
+            let r = g.rect
+            let dx = to_int(r[2] * 0.05 * e)
+            let dy = to_int(r[3] * 0.05 * e)
+            es.append("L," .. to_string(g.id) .. "," .. to_string((r[0] + dx) * S) .. "," .. to_string((r[1] + dy) * S) .. "," .. to_string((r[2] - 2 * dx) * S) .. "," .. to_string((r[3] - 2 * dy) * S) .. "," .. to_string(to_int(255 * (1.0 - e))) .. ",1")
+            keep.append(g)
+            busy = true
+            if settings.debug:
+                log("animation close: " .. to_string(r[0] + dx) .. "," .. to_string(r[1] + dy) .. " " .. to_string(r[2] - 2 * dx) .. "x" .. to_string(r[3] - 2 * dy) .. " alpha " .. to_string(to_int(255 * (1.0 - e))))
+    lay_ghosts = keep
+    lay_busy = busy
+    if busy:
+        lay_force = true                               # (the next picture of the animation)
     es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1")
     let sig = es.join(" ")
     if settings.debug and (touched or moved):
@@ -1663,7 +1775,7 @@ let wake_t0 = psys.ms()
 # how long the loop may sleep between two ticks: 20 ms (50 pictures a second) while anything moves or the user is at work, a quarter of a second on a quiet desktop
 # (timers and cursor blinking still see the time pass: the tick carries the milliseconds that went by)
 func tick_period(now):
-    if xdisp != nil or len(glwins) > 0 or now < active_until or len(desk.tweens) > 0 or len(desk.toasts) > 0 or settings.mc:
+    if xdisp != nil or lay_busy or len(glwins) > 0 or now < active_until or len(desk.tweens) > 0 or len(desk.toasts) > 0 or settings.mc:
         return 20
     let p = 250
     for tm in desk.timers:
