@@ -11,7 +11,11 @@ OSKFLAGS := $(OSCOMMON) -static -fno-pie -fno-pic -mno-red-zone -DSP_OS
 OSUFLAGS := $(OSCOMMON) -fPIE -DSP_OS_USER
 CORE_SRC := $(FRONT_SRC) $(RUNTIME_SRC) $(LIB_SRC)
 OSKSRC   := $(CORE_SRC) os/kernel/kmain.c os/kernel/hw.c os/kernel/cpu.c os/kernel/smp.c os/kernel/shared.c
-OSUSRC   := $(CORE_SRC) os/user/umain.c os/user/udev.c
+OSUSRC   := $(CORE_SRC) os/user/umain.c os/user/udev.c os/user/umedia.c
+# FFmpeg (tools/build_ffmpeg.sh builds it static against musl): with it the user processes get the `media` module (audio, video and still images of nearly every format)
+FFDIR    ?= $(abspath $(CURDIR)/../ff/ffmpeg-7.1)
+FFLIBS   := $(FFDIR)/libavformat/libavformat.a $(FFDIR)/libavcodec/libavcodec.a $(FFDIR)/libswscale/libswscale.a $(FFDIR)/libswresample/libswresample.a $(FFDIR)/libavutil/libavutil.a
+HAVE_FF  := $(wildcard $(FFDIR)/libavcodec/libavcodec.a)
 OSKOBJ   := $(patsubst %.c,$(OSB)/k/%.o,$(OSKSRC)) $(OSB)/k/bundled.o $(OSB)/boot.o $(OSB)/cpu_s.o $(OSB)/isr_stubs.o $(OSB)/ap_tramp.o $(OSB)/initrd.o
 OSUOBJ   := $(patsubst %.c,$(OSB)/u/%.o,$(OSUSRC)) $(OSB)/u/bundled.o
 OSKSP    := $(sort $(wildcard os/sprint/*.sp))
@@ -45,8 +49,14 @@ $(OSB)/u/bundled.o: $(OSB)/u/bundled.c src/sp.h
 	$(OSCC) $(OSUFLAGS) -c -o $@ $<
 
 # ---- user program (ring 3): static-PIE, loaded by the kernel's ELF loader written in Sprint ----
-$(OSB)/userland.elf: $(OSUOBJ) os/tools/link_userland.sh
-	sh os/tools/link_userland.sh $(OSCC) $@ $(OSUOBJ)
+ifneq ($(HAVE_FF),)
+$(OSB)/u/os/user/umedia.o: os/user/umedia.c src/sp.h src/sprint.h os/user/udev.h Makefile os/os.mk
+	@mkdir -p $(dir $@)
+	$(OSCC) -O2 -g -fPIE -DSP_OS_USER -DHAVE_FFMPEG -Isrc -I$(FFDIR) -c -o $@ $<
+OSULIBS := $(FFLIBS)
+endif
+$(OSB)/userland.elf: $(OSUOBJ) $(OSULIBS) os/tools/link_userland.sh
+	sh os/tools/link_userland.sh $(OSCC) $@ $(OSUOBJ) $(OSULIBS)
 
 # ---- kernel ----
 $(OSB)/boot.o: os/boot/boot.S
@@ -111,7 +121,7 @@ $(OSB)/sprintos-hybrid-test.img: $(OSB)/kernel.elf $(HYBRID_SP) $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/hybridboot.sp $(OSB)/kernel32.elf $@ "init=init" $(OSB)/kernel.elf
 
 # (os-explorer-test is at the end)
-.PHONY: os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
+.PHONY: os-media-test os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
 # `make os`: check the tools, then build the bootable ISO
 os: os-check os-iso
 	@echo "ISO ready: $(OSB)/sprintos.iso   (try: make os-run)"
@@ -141,6 +151,13 @@ $(OSB)/sprintos-gputest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bio
 
 $(OSB)/sprintos-audiotest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios_loader.sp os/boot/elf32.sp os/boot/boot_menu.sp stdlib/asm.sp $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/sprintboot.sp $(OSB)/kernel32.elf $@ "init=audiotest"
+
+$(OSB)/sprintos-mediatest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios_loader.sp os/boot/elf32.sp os/boot/boot_menu.sp stdlib/asm.sp $(BUILD)/sprint
+	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/sprintboot.sp $(OSB)/kernel32.elf $@ "init=mediatest"
+
+# the `media` module (FFmpeg inside the user processes) decodes a video + audio file from the disk; the host's ffmpeg is the reference
+os-media-test: $(OSB)/sprintos-mediatest.img $(BUILD)/sprint
+	python3 os/tests/media_test.py $(OSB)/sprintos-mediatest.img
 
 # an AC'97 sound card: the audiod server plays a 440 Hz and an 880 Hz tone from ring 3; QEMU's wav backend writes what the card played
 os-audio-test: $(OSB)/sprintos-audiotest.img $(BUILD)/sprint
