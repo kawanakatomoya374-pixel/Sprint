@@ -111,7 +111,7 @@ $(OSB)/sprintos-hybrid-test.img: $(OSB)/kernel.elf $(HYBRID_SP) $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/hybridboot.sp $(OSB)/kernel32.elf $@ "init=init" $(OSB)/kernel.elf
 
 # (os-explorer-test is at the end)
-.PHONY: os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
+.PHONY: os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
 # `make os`: check the tools, then build the bootable ISO
 os: os-check os-iso
 	@echo "ISO ready: $(OSB)/sprintos.iso   (try: make os-run)"
@@ -138,6 +138,13 @@ $(OSB)/sprintos-fstest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios
 
 $(OSB)/sprintos-gputest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios_loader.sp os/boot/elf32.sp os/boot/boot_menu.sp stdlib/asm.sp $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/sprintboot.sp $(OSB)/kernel32.elf $@ "init=gputest"
+
+$(OSB)/sprintos-audiotest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios_loader.sp os/boot/elf32.sp os/boot/boot_menu.sp stdlib/asm.sp $(BUILD)/sprint
+	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/sprintboot.sp $(OSB)/kernel32.elf $@ "init=audiotest"
+
+# an AC'97 sound card: the audiod server plays a 440 Hz and an 880 Hz tone from ring 3; QEMU's wav backend writes what the card played
+os-audio-test: $(OSB)/sprintos-audiotest.img $(BUILD)/sprint
+	python3 os/tests/audio_test.py $(OSB)/sprintos-audiotest.img
 
 # a VirtIO-GPU (virtio-vga): the gpud server drives it from ring 3; QEMU's screendump shows what it displayed
 os-gpu-test: $(OSB)/sprintos-gputest.img $(OSB)/sprintos.img $(BUILD)/sprint

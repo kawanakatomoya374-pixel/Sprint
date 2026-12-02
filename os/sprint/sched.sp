@@ -39,9 +39,9 @@ func log(s):
 
 # what a program may do beyond computing: the framebuffer and input (gui), and the I/O ports of a driver
 const GUI = ["guid"]
-const PORTS = {fsd: [0xCF8, 8, 0x1F0, 8, 0x3F6, 1, 0x170, 8, 0x376, 1, 0xC000, 0x100], gpud: [0xCF8, 8], inputd: [0x60, 1, 0x64, 1], netd: [0xCF8, 8]}
+const PORTS = {fsd: [0xCF8, 8, 0x1F0, 8, 0x3F6, 1, 0x170, 8, 0x376, 1, 0xC000, 0x100], gpud: [0xCF8, 8], inputd: [0x60, 1, 0x64, 1], netd: [0xCF8, 8], audiod: [0xCF8, 8, 0xC000, 0x1000]}
 const LX = ["linuxd"]                 # may create and drive Linux programs
-const DRIVERS = ["gpud", "netd", "fsd"]       # may map device registers and allocate DMA memory
+const DRIVERS = ["gpud", "netd", "fsd", "audiod"]       # may map device registers and allocate DMA memory
 let hb_ticks = 0
 let idle_picks = 0
 let io_open = {}      # cpu -> the port ranges currently open in its I/O permission bitmap
@@ -64,7 +64,7 @@ func io_apply(cpu, p):
     io_pid[cpu] = want
 
 # interrupts for drivers: the ISA irqs / interrupt inputs a program may take over (the owners are kept by the C side)
-const IRQS = {inputd: [1, 12], netd: [10, 11, 16, 17, 18, 19, 20, 21, 22, 23]}
+const IRQS = {inputd: [1, 12], netd: [10, 11, 16, 17, 18, 19, 20, 21, 22, 23], audiod: [5, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23]}
 
 func set_ret(p, v):
     hw.poke64(p.ctx + kproc.CTX_RAX, v)
