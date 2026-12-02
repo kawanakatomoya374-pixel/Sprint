@@ -537,3 +537,13 @@ draws stays the desktop's work. The rows of Mesa's window-surface buffers are bo
 scanout pixels back (a test aid), and `make os-mc-gui-test` checks the picture is upright. Speed: about 16 fps, the same as with the read-back, because the host's software renderer (llvmpipe) is the limit here: 30 ms of every
 60 ms frame; what is gone is the read-back (13 ms), the conversion and the desktop's copy. Command buffers of the DRM node are posted to the host without waiting (4 in flight; `WAIT` and transfers wait for them).
 The hardware cursor (virtio-gpu cursor queue, `cursor_image` / `cursor_move`) is in use for the first pointer; the virtio-gpu card has one cursor, so the second pointer stays software.
+
+## The layered desktop (GPU compositing of the whole screen)
+
+With VirGL (gpud's `info` reports 3D) guid no longer draws one picture: `lay_frame()` (guid.sp) draws into **layers**, textures of gpud with an alpha channel (B8G8R8A8; the colour key magenta is transparent):
+layer 1 the wallpaper and the icons (opaque), one layer per window (a `Frame` drawn at (0, 0) of its own canvas with `App.draw_widget_at`; the shadow is not drawn by the CPU: `wm.set_layered`), layer 2 the menu bar, the dock and everything that goes over
+the widgets (menus, tip, toasts, drag). Only the layers whose area the damage rectangle touches are drawn again and uploaded (`ipc.canvas_to_shm_rect` makes the alpha channel in C, `layer_up` sends the rectangle to the host), and gpud is told the stack
+(`compose kind,id,x,y,w,h,alpha,flip ...`, bottom first; kind R is a program's own buffer object such as the game's picture, placed under the window layer whose hole shows it). The desktop is drawn the old way (one picture) while a modal dialog
+dims everything or the second pointer is on, and the first layered frame afterwards draws everything again. Verification (`make os-gpu3d-test`): guid draws the desktop the old way into the screen memory without showing it, gpud reads the scanout surface back and
+compares: all sampled pixels equal (208 of 208). The layer stack itself is tested in gputest (blue, alpha 128 red, a layer with a transparent half: probed colours and the shape of each layer).
+Notes from getting it to work: the scanout surface is read back top row first; the vertex y of a quad is `-1 + 2 y / H` and a texture made from a canvas needs flip (v 1 at the top), Mesa's window-surface buffers do not.
