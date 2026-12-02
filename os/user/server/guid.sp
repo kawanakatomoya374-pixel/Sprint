@@ -43,6 +43,7 @@ let lay_anim = {}                 # layer id of a window -> the animation it pla
 let lay_last = {}                 # layer id -> [visible, state, x, y, w, h] as of the last stack
 let lay_ghosts = []               # windows that were closed and fade out: {id, rect, t0}
 let lay_busy = false              # an animation is running (the frame tick stays at 20 ms)
+let programs = {}                 # the openers of the programs by their menu label
 let lay_testwin = nil
 let lay_cycle = 0                 # the step of the animation test
 let lay_force = false             # a program's own picture changed: compose again
@@ -1322,7 +1323,6 @@ func debug_screens(a):
 
 # Every program the menus and the icons start goes through launch(), which keeps the "Recent" list.
 let recent = []
-let programs = {}
 func launch(label):
     let keep = [label]
     for r in recent:
