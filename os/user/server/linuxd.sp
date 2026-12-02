@@ -5,6 +5,7 @@
 #
 # A client starts a program with the message  "run<TAB>path<TAB>arg0<US>arg1...<TAB>env0<US>env1..."  (US = byte 0x1f) and receives "ok<TAB>pid" or
 # "err<TAB>why", and later "exit<TAB>pid<TAB>status" when the program ended. The server registers as "linux".
+import gc
 import io
 import ipc
 import uio
@@ -5909,6 +5910,7 @@ while running:
                 let tl = ""
                 for i in range(imin(8, len(top))):
                     tl = tl .. " " .. to_string(top[i][1]) .. ":" .. to_string(top[i][2]) .. "x/" .. to_string(top[i][0]) .. "ms"
+                log("gc: " .. to_string(gc.stats()["collections"]) .. " collections, heap " .. to_string(gc.stats()["heap_bytes"] // 1048576) .. " MiB")
                 log("prof: " .. to_string(prof_busy) .. " ms inside system calls (of " .. to_string(psys.ms()) .. " ms); top by time:" .. tl)
                 let byc = []
                 let total = 0

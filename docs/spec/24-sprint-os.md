@@ -454,3 +454,12 @@ Open: text with other keys than ASCII (the Japanese input), the clipboard, resiz
 - With the stock profile Firefox stopped before opening any TCP socket: the URL classifier (tracking protection / safe browsing) held the channel. `docs/xstart-firefox-net.sh.example` writes a `user.js` (classifier tables empty, HTTPS-first, HTTPS-RR, HTTP/2/3, captive portal, TRR, telemetry off; the socket process off). With it Firefox connects to 10.0.2.2:18090, the host server sees `GET /`, the guest receives `HTTP/1.1 200` and all 132 body bytes (`nsHttpTransaction::Close reason=0`).
 - Found on the way: after about 12 minutes the kernel VM of linuxd's CPU stopped with `SP_E_MEMORY` while its Sprint heap was only ~30 MiB: the C heap the VMs share was 96 MiB. It is now min(RAM/4, 320 MiB); the heartbeat shows the heap of each VM, and a failing scheduler hook prints its status.
 - Still open: the page body is not painted (blank after 1500 s although the data reached the parent process); next is the content-process side (document channel, layout, paint). HTTPS was not tried yet.
+
+## Firefox start-up speed: measured (guest time, QEMU TCG without KVM)
+
+- `"debug": "beat"` (or `"prof"`) in /etc/sprintos.json makes linuxd print a profile every minute: time inside system calls, top calls by time and by count, and `xing:` (calls / memory reads / memory writes per system call number). tests/linux/sysbench.c measures one round trip.
+- A system call that goes to linuxd costs about 0.4 ms (getpid, answered in the kernel: 0.04 ms). Firefox needs about 340,000 of them before its first window; linuxd spent 165 s of 363 s inside them.
+- Done: memory copies between linuxd and a guest are made in C (hw_copy_user from the scheduler loop, no Sprint code, no mailbox); reads of buffered sockets/pipes take only the chunks they need (recvmsg: 60 s -> about 40 s); FUTEX_WAKE with nobody waiting is answered in C (0.40 ms -> 0.008 ms per call; linuxd counts waiters per address slot, in before it reads the word, out when the thread leaves).
+- Result: the first Firefox window appears within 200 s of boot instead of about 385 s (checked on two runs; a run shows a picture every 93 s).
+- Tried and dropped: spinning an idle CPU before halting (a futex round trip got slower, 0.4 -> 1.1 ms: the emulated CPUs share the host's cores).
+- Left: mmap/munmap/mprotect (about 6 ms per mmap, a round trip to the CPU that owns the guest), clone (140 ms), X11 recvmsg/writev (1-2 ms each in linuxd's Sprint code).
