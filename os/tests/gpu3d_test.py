@@ -31,6 +31,7 @@ def run_gl(img, seconds, disk=None):
         q.kill(); xv.kill()
     return open(ser, errors="replace").read()
 L = run_gl(GPUTEST, 120)
+open(os.path.join(OUT, "gpu3d_gputest.log"), "w").write(L)
 m = re.search(r"quad3d readback ok: corner (\d+) centre-left (\d+) centre-right (\d+)", L)
 check(m is not None, "the checkerboard quad was drawn and read back")
 if m:
