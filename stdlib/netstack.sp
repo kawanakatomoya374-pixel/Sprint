@@ -1093,28 +1093,6 @@ export class Stack:
         c.rto_at = self.clock() + c.rto
 
     # ---- timers: retransmission and the end of TIME_WAIT ----
-    # when the next timer is due, on self.clock()'s scale (0: none): a retransmission, the end of TIME_WAIT, an unanswered ARP. A server that sleeps until then
-    # (instead of looking every few milliseconds) still sees every timer on time.
-    func next_timer(self):
-        let best = 0
-        for k in self.conns:
-            let c = self.conns[k]
-            let at = 0
-            if c.state == "TIME_WAIT":
-                at = c.tw_at
-            elif c.rto_at != 0 and c.state != "CLOSED":
-                at = c.rto_at
-            if at != 0 and (best == 0 or at < best):
-                best = at
-        if self.arp_wait != nil and len(self.arp_wait) > 0:
-            for hop in keys_of(self.arp_wait):
-                let st = self.arp_asked[hop]
-                if st != nil:
-                    let at = st[0] + 300
-                    if best == 0 or at < best:
-                        best = at
-        return best
-
     func timers(self):
         let now = self.clock()
         if self.async_mode and len(self.arp_wait) > 0:

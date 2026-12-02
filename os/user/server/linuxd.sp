@@ -4511,14 +4511,12 @@ func net_pump():
     net.st.timers()
     l.pump_tx()
 
-# milliseconds until the TCP/IP stack's next timer (a retransmission, TIME_WAIT, ARP), 0 when it has none: the loop sleeps exactly that long
 func net_deadline():
     if net == nil:
         return 0
-    let at = net.st.next_timer()
-    if at == 0:
-        return 0
-    return imax(1, at - net.st.clock())
+    if len(net.st.conns) > 0 or len(net.st.arp_wait) > 0:
+        return 40
+    return 0
 
 func to_typed(a):
     return sslcore.concat([a])
@@ -5884,9 +5882,6 @@ while running:
             let until_beat = imax(1, next_beat - psys.ms())
             if tmo == 0 or until_beat < tmo:
                 tmo = until_beat              # wake up for the heartbeat even when nothing happens (the timeout is relative, in ms)
-        let nd = net_deadline()
-        if nd != 0 and (tmo == 0 or nd < tmo):
-            tmo = nd                          # the stack's own timers: sleep until the next one, no polling
         let m = nil
         let t_wait = psys.ms()
         if fs != nil and len(fs.backlog) > 0:
