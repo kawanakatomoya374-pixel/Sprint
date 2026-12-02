@@ -67,7 +67,6 @@ export const SHADER_VERTEX = 0
 export const SHADER_FRAGMENT = 1
 export const FMT_R32G32_FLOAT = 29
 export const FMT_R32G32B32A32_FLOAT = 31
-export const FMT_B8G8R8A8 = 1
 export const FMT_R8_UNORM = 64
 export const TARGET_BUFFER = 0
 export const TARGET_2D = 2
