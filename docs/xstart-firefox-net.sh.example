@@ -1,0 +1,67 @@
+#!/bin/dash
+export HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp
+export MOZ_SHM_NO_SEALS=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_ACCELERATED=0 MOZ_WEBRENDER=0 MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1
+mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffp /root/.config
+rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
+/usr/bin/Xvfb :1 -screen 0 620x360x24 -fbdir /dev/shm -nolisten tcp -fp built-ins -extension MIT-SHM >/tmp/Xvfb.log 2>&1 &
+sleep 20
+rm -rf /tmp/ffprof
+cp -a /root/guiprof /tmp/ffprof
+cat >> /tmp/ffprof/user.js <<'EOF'
+user_pref("network.proxy.type", 0);
+user_pref("network.process.enabled", false);
+user_pref("network.captive-portal-service.enabled", false);
+user_pref("network.connectivity-service.enabled", false);
+user_pref("network.trr.mode", 5);
+user_pref("network.dns.disablePrefetch", true);
+user_pref("network.prefetch-next", false);
+user_pref("network.http.speculative-parallel-limit", 0);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("browser.safebrowsing.malware.enabled", false);
+user_pref("browser.safebrowsing.phishing.enabled", false);
+user_pref("extensions.update.enabled", false);
+user_pref("app.update.auto", false);
+user_pref("app.update.enabled", false);
+user_pref("dom.security.https_first", false);
+user_pref("dom.security.https_first_pbm", false);
+user_pref("dom.security.https_only_mode", false);
+user_pref("network.dns.native_https_query", false);
+user_pref("network.dns.upgrade_with_https_rr", false);
+user_pref("network.dns.use_https_rr_as_altsvc", false);
+user_pref("network.dns.disableIPv6", true);
+user_pref("network.http.http3.enable", false);
+user_pref("network.http.http2.enabled", false);
+user_pref("network.http.tailing.enabled", false);
+user_pref("network.http.rcwn.enabled", false);
+user_pref("network.http.altsvc.enabled", false);
+user_pref("browser.cache.disk.enable", false);
+user_pref("browser.cache.memory.enable", true);
+user_pref("privacy.trackingprotection.enabled", false);
+user_pref("privacy.trackingprotection.pbmode.enabled", false);
+user_pref("privacy.trackingprotection.fingerprinting.enabled", false);
+user_pref("privacy.trackingprotection.cryptomining.enabled", false);
+user_pref("privacy.trackingprotection.socialtracking.enabled", false);
+user_pref("privacy.annotate_channels.strict_list.enabled", false);
+user_pref("network.cookie.cookieBehavior", 0);
+user_pref("browser.contentblocking.category", "custom");
+user_pref("browser.safebrowsing.downloads.enabled", false);
+user_pref("browser.safebrowsing.blockedURIs.enabled", false);
+user_pref("urlclassifier.trackingTable", "");
+user_pref("urlclassifier.trackingAnnotationTable", "");
+user_pref("urlclassifier.features.fingerprinting.blacklistTables", "");
+user_pref("urlclassifier.features.fingerprinting.annotate.blacklistTables", "");
+user_pref("urlclassifier.features.cryptomining.blacklistTables", "");
+user_pref("urlclassifier.features.cryptomining.annotate.blacklistTables", "");
+user_pref("urlclassifier.features.socialtracking.blacklistTables", "");
+user_pref("urlclassifier.features.socialtracking.annotate.blacklistTables", "");
+user_pref("urlclassifier.features.emailtracking.blacklistTables", "");
+user_pref("urlclassifier.features.emailtracking.datacollection.blacklistTables", "");
+user_pref("urlclassifier.malwareTable", "");
+user_pref("urlclassifier.phishTable", "");
+user_pref("urlclassifier.blockedTable", "");
+user_pref("urlclassifier.downloadBlockTable", "");
+user_pref("urlclassifier.downloadAllowTable", "");
+EOF
+echo "ff: starting"
+exec /usr/lib/firefox/firefox --no-remote --profile /tmp/ffprof ${FF_URL:-http://10.0.2.2:18090/}
