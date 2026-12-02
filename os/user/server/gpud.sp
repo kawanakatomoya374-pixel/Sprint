@@ -165,9 +165,12 @@ while running:
     elif op == "layer_new":
         # layer_new id w h -> ok<TAB>segment: a texture with alpha for a window; the client fills the shared memory and announces it with layer_up
         let blk = gpu.layer_new(to_int(q[1]), to_int(q[2]), to_int(q[3]))
+        log("layer " .. q[1] .. " " .. q[2] .. "x" .. q[3] .. ": " .. ("ok" if blk != nil else "FAILED"))
         ipc.send(src, ("ok\t" .. to_string(blk[0])) if blk != nil else "err\tEIO\tlayer")
     elif op == "layer_up":
-        gpu.layer_up(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]))
+        let oku = gpu.layer_up(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]))
+        if not oku:
+            log("layer_up " .. q[1] .. " FAILED")
     elif op == "layer_free":
         gpu.layer_free(to_int(q[1]))
     elif op == "compose":
@@ -176,7 +179,8 @@ while running:
         for t in q.slice(1, len(q)):
             let f = t.split(",")
             es.append([f[0], to_int(f[1]), to_int(f[2]), to_int(f[3]), to_int(f[4]), to_int(f[5]), to_int(f[6]), f[7] == "1"])
-        gpu.compose(es)
+        let okc = gpu.compose(es)
+        log("compose of " .. to_string(len(es)) .. " entries: " .. ("ok" if okc else "FAILED"))
     elif op == "surface":
         # surface res x y w h flip: a program's buffer object (resource number) is shown in that rectangle of the screen, under the desktop's colour-key holes; (no reply)
         gpu.set_surface(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]), q[6] == "1")
