@@ -29,6 +29,9 @@ func log(s):
 
 # the display: the GPU server (gpud, a VirtIO-GPU) if the machine has one, else the kernel's framebuffer
 let gpu = nil
+let lay_on = false                # the GPU composes the desktop from layers (a picture of its own for each window): VirGL 3D
+let lay_force = false             # a program's own picture changed: compose again
+let held = []                     # messages that came while the GPU server was asked something
 let info = nil
 let gpu_pid = nil
 for i in range(20):
@@ -49,6 +52,7 @@ if gpu_pid != nil:
             gdev.fb_use(seg[0], to_int(r[1]), to_int(r[2]), to_int(r[3]))
             info = [to_int(r[1]), to_int(r[2])]
             gpu = gpu_pid
+            lay_on = len(r) > 5 and r[5] == "1"
             log("display: VirtIO-GPU through gpud")
         else:
             log("no GPU (" .. r[2] .. "): using the kernel framebuffer")
@@ -1121,7 +1125,7 @@ class GLView extends gui.Widget:
         if not force and self.placed != nil and self.placed[0] == r[0] and self.placed[1] == r[1] and self.placed[2] == r[2] and self.placed[3] == r[3] and self.placed[4] == r[4]:
             return nil
         self.placed = r
-        if gpu != nil:
+        if gpu != nil and not lay_on:
             ipc.send(gpu, "surface\t" .. to_string(self.res) .. "\t" .. to_string(r[0]) .. "\t" .. to_string(r[1]) .. "\t" .. to_string(r[2]) .. "\t" .. to_string(r[3]) .. "\t" .. ("1" if self.flip else "0"))
     func capture(self, on):
         if on == self.captured:
@@ -1168,6 +1172,7 @@ class GLView extends gui.Widget:
         if res != 0:
             if n != self.seen:
                 self.seen = n
+                lay_force = true
                 self.place_surface(true)
                 if settings.debug and n % 30 == 0:
                     log("game window: frame " .. to_string(n) .. ", drawn by the GPU from resource " .. to_string(res) .. ", " .. ("mouse captured" if self.captured else "mouse free"))
@@ -1381,6 +1386,144 @@ func show(rx, ry, rw, rh):
     if gpu != nil:
         ipc.send(gpu, "flush\t" .. to_string(rx * S) .. "\t" .. to_string(ry * S) .. "\t" .. to_string(rw * S) .. "\t" .. to_string(rh * S))
 
+# ---- the layered desktop: with VirGL the GPU composes the screen from layers: the wallpaper and icons, one picture per window, the menu bar, dock and menus on top ----
+# A layer is a texture of gpud (B8G8R8A8) that guid fills through shared memory; the colour key (magenta) is transparent. Moving or raising a window only changes the stack gpud is told about.
+const LK = 0xFF00FF
+let lay = {}                      # layer id -> {canvas, va, w, h}
+let lay_frames = {}               # layer id of a window -> its Frame
+let lay_ids = []                  # the keys of lay_frames
+let lay_was = false               # the last picture was drawn through the layers
+let lay_next = 10
+let lay_sig = ""
+let lay_stale = true              # every layer must be drawn again (the desktop was drawn the old way for a while)
+
+func gpu_layer(id, w, h):
+    let L = lay[id]
+    if L != nil and L.w == w and L.h == h:
+        return L
+    ipc.send(gpu_pid, "layer_new\t" .. to_string(id) .. "\t" .. to_string(w) .. "\t" .. to_string(h))
+    while true:
+        let m = ipc.recv_from()
+        if m[0] == gpu_pid and m[1].starts_with("layer\t"):
+            let r = m[1].split("\t")
+            if r[1] == "0":
+                return nil
+            let seg = ipc.shm_open(to_int(r[1]))
+            let c = gfx.canvas(w, h, 0x000000)
+            L = {canvas: c, va: seg[0], w: w, h: h, fresh: true}
+            lay[id] = L
+            return L
+        held.append(m)
+
+func lay_upload(id, L, x, y, w, h, key):
+    ipc.canvas_to_shm_rect(L.canvas, L.va, x, y, w, h, key)
+    ipc.send(gpu_pid, "layer_up\t" .. to_string(id) .. "\t" .. to_string(x) .. "\t" .. to_string(y) .. "\t" .. to_string(w) .. "\t" .. to_string(h))
+
+func rects_meet(d, x0, y0, x1, y1):
+    return d[0] < x1 and d[2] > x0 and d[1] < y1 and d[3] > y0
+
+# draws what changed into the layers and tells the GPU the stack; false: the desktop has to be drawn the old way (a modal dialog dims everything, the second pointer is drawn into the picture)
+func lay_frame():
+    if desk.modal != nil or settings.mc:
+        lay_stale = true
+        return false
+    if desk.needs_layout:
+        desk.relayout()
+    let full = desk.full or lay_stale or (desk.needs_draw and desk.damage == nil)
+    let d = desk.damage
+    let ov = desk.overlay_on() or desk.ov_prev
+    let touched = false
+    let w0 = desk.width
+    let h0 = desk.height
+    # a window that is gone gives its layer back
+    for id in lay_ids.filter(i => true):
+        if not desk.wins.contains(lay_frames[id]):
+            ipc.send(gpu_pid, "layer_free\t" .. to_string(id))
+            lay[id] = nil
+            lay_frames[id] = nil
+            lay_ids = lay_ids.filter(i => i != id)
+    # the base: wallpaper and icons
+    let base_dirty = full
+    if not full and d != nil:
+        for ch in desk.root.children:
+            if ch != desk.bar and ch != desk.dock and ch != desk.wall and not desk.wins.contains(ch) and rects_meet(d, ch.x - 2, ch.y - 2, ch.x + ch.w + 2, ch.y + ch.h + 2):
+                base_dirty = true
+    let B = gpu_layer(1, w0, h0)
+    if B == nil:
+        return false
+    if base_dirty or B.fresh:
+        let was = []
+        for ch in desk.root.children:
+            was.append(ch.visible)
+            if desk.wins.contains(ch) or ch == desk.bar or ch == desk.dock:
+                ch.visible = false
+        B.canvas.clear(0x000000)
+        desk.draw_root(B.canvas)
+        let i = 0
+        for ch in desk.root.children:
+            ch.visible = was[i]
+            i += 1
+        lay_upload(1, B, 0, 0, w0, h0, -1)
+        B.fresh = false
+        touched = true
+    # the windows
+    let wm_on = true
+    for f in desk.wins:
+        if not f.visible:
+            continue
+        if f.lid == 0:
+            f.lid = lay_next
+            lay_next += 1
+        let F = gpu_layer(f.lid, f.w, f.h)
+        if F == nil:
+            return false
+        if lay_frames[f.lid] == nil:
+            lay_ids.append(f.lid)
+        lay_frames[f.lid] = f
+        let dirty = full or F.fresh or f.ldirty
+        if not dirty and d != nil:
+            dirty = rects_meet(d, f.x - 2, f.y - 2, f.x + f.w + 2, f.y + f.h + 6)
+        if dirty:
+            F.canvas.clear(LK)
+            desk.draw_widget_at(f, F.canvas, 0, 0)
+            lay_upload(f.lid, F, 0, 0, f.w, f.h, LK)
+            F.fresh = false
+            f.ldirty = false
+            touched = true
+    # the top: menu bar, dock, menus
+    let T = gpu_layer(2, w0, h0)
+    if T == nil:
+        return false
+    let top_dirty = full or T.fresh or ov
+    if not top_dirty and d != nil:
+        top_dirty = rects_meet(d, 0, 0, w0, desk.bar.h) or rects_meet(d, desk.dock.x, desk.dock.y, desk.dock.x + desk.dock.w, desk.dock.y + desk.dock.h)
+    if top_dirty:
+        T.canvas.clear(LK)
+        desk.draw_widget_at(desk.bar, T.canvas, desk.bar.x, desk.bar.y)
+        desk.draw_widget_at(desk.dock, T.canvas, desk.dock.x, desk.dock.y)
+        desk.draw_overlays(T.canvas)
+        lay_upload(2, T, 0, 0, w0, h0, LK)
+        T.fresh = false
+        touched = true
+    desk.mark_drawn()
+    lay_stale = false
+    # the stack, bottom first
+    let es = ["L,1,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,0"]
+    for f in desk.wins:
+        if not f.visible or f.lid == 0:
+            continue
+        for v in glwins:
+            if v.frame == f and v.res != 0 and v.sw > 0:
+                es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
+        es.append("L," .. to_string(f.lid) .. "," .. to_string(f.x * S) .. "," .. to_string(f.y * S) .. "," .. to_string(f.w * S) .. "," .. to_string(f.h * S) .. ",255,0")
+    es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,0")
+    let sig = es.join(" ")
+    if touched or sig != lay_sig or lay_force:
+        lay_sig = sig
+        lay_force = false
+        ipc.send(gpu_pid, "compose\t" .. es.join("\t"))
+    return true
+
 # ---- the input driver: events arrive as messages (inputd is interrupt driven), the pointer position is kept here ----
 let input = uinput.Input(W, H)
 for i in range(100):
@@ -1409,8 +1552,12 @@ apply_sound()
 mc_reset()
 if settings.autostart != "" and settings.autostart in programs:
     programs[settings.autostart](nil)
-desk.draw()
-show(0, 0, W // S, H // S)
+if lay_on:
+    wm.set_layered(true)
+    lay_was = lay_frame()
+if not lay_was:
+    desk.draw()
+    show(0, 0, W // S, H // S)
 set_pointer("arrow")
 cursor_to(input.mx, input.my)
 log("ready after " .. to_string(psys.ms()) .. " ms")
@@ -1436,7 +1583,12 @@ while desk.running:
     if wait < 1:
         wait = 1
     io.flush()
-    let m = ipc.recv_from(true, wait)
+    let m = nil
+    if len(held) > 0:
+        m = held[0]
+        held = held.slice(1, len(held))
+    else:
+        m = ipc.recv_from(true, wait)
     wakeups += 1
     if settings.debug and psys.ms() - wake_t0 >= 5000:
         log("loop: " .. to_string(wakeups * 1000 // (psys.ms() - wake_t0)) .. " wakeups a second, " .. to_string(frames) .. " pictures so far")
@@ -1488,6 +1640,13 @@ while desk.running:
         if mc.shown != nil:
             desk.add_damage(mc.shown[0], mc.shown[1], mc.shown[2], mc.shown[3])
         desk.add_damage(mc.x - 2, mc.y - 2, mc.x + 22, mc.y + 26)
+    if lay_on and (desk.needs_draw or lay_force):
+        if lay_frame():
+            lay_was = true
+            frames += 1
+        elif lay_was:
+            lay_was = false
+            desk.redraw()                          # (the old way needs the whole picture once)
     if desk.needs_draw:
         desk.draw()
         let r = desk.last_rect

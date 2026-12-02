@@ -501,6 +501,36 @@ export class App:
         self.frames += 1
         return c
 
+    # a widget drawn into another canvas as if it sat at (ox, oy) (the layers of a compositing desktop: a window has a picture of its own); its place is put back
+    func draw_widget_at(self, w, c, ox, oy):
+        STAMP += 1
+        let sx = w.x
+        let sy = w.y
+        w.x = ox
+        w.y = oy
+        w.cax = ox
+        w.cay = oy
+        w.cs = STAMP
+        w.draw(c)
+        w.x = sx
+        w.y = sy
+        STAMP += 1
+    # what draw() puts over the widget tree: the open menus, the tip, the toasts, a drag in progress
+    func draw_overlays(self, c):
+        if self.popup != nil:
+            self.popup.draw_popup(c)
+        if self.ctx != nil:
+            self.ctx.draw(c)
+        self.draw_tip(c)
+        self.draw_toasts(c)
+        self.draw_drag(c)
+        self.ov_prev = self.overlay_on()
+    # the picture is up to date (a compositing desktop drew its layers itself)
+    func mark_drawn(self):
+        self.needs_draw = false
+        self.full = false
+        self.damage = nil
+        self.frames += 1
     func draw_root(self, c):
         STAMP += 1
         let r = self.root

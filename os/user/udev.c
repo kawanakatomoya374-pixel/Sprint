@@ -437,7 +437,7 @@ static SpStatus i_canvas_to_shm_rect(SpVM *vm, int argc, const SpValue *argv, Sp
     if (w <= 0 || h <= 0) { *ret = sp_nil(); return SP_OK; }
     uint8_t *dst = shm_span(vm, argv[1], sp_int(0), (int64_t)cw * ch * 4, "canvas_to_shm_rect");
     if (!dst) return SP_E_RUNTIME;
-    uint32_t k = (uint32_t)key & 0xFFFFFF;
+    uint32_t k = key < 0 ? 0xFF000000u : ((uint32_t)key & 0xFFFFFFu);        /* (no key: a value no 24-bit colour has) */
     size_t stride = (size_t)cw;
     for (int64_t row = y; row < y + h; row++) {
         const uint32_t *s = px + (size_t)row * stride + (size_t)x;

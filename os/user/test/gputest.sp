@@ -54,7 +54,7 @@ sys.sleep_ms(4000)
 func make_layer(id, lw, lh, fill):
     ipc.send(pid, "layer_new\t" .. to_string(id) .. "\t" .. to_string(lw) .. "\t" .. to_string(lh))
     let a = ipc.recv_from()[1].split("\t")
-    if a[0] != "ok":
+    if a[0] != "layer" or a[1] == "0":
         say("layer " .. to_string(id) .. ": " .. a.join(" "))
         return nil
     let ls = ipc.shm_open(to_int(a[1]))

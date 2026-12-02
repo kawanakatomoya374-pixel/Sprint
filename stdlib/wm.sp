@@ -29,6 +29,11 @@ func clampi(v, lo, hi):
     return lo if v < lo else (hi if v > hi else v)
 
 # a top-level window: title bar, content area, buttons, resize grip
+# true when the desktop is composed by the GPU from layers (a window then has a picture of its own, the shadow is the GPU's job)
+let LAYERED = false
+export func set_layered(on):
+    LAYERED = on
+
 export class Frame extends gui.Widget:
     let title = ""
     let content = nil
@@ -42,6 +47,8 @@ export class Frame extends gui.Widget:
     let resizable = true
     let on_close = nil
     let desktop = nil
+    let lid = 0                        # the id of its layer (a compositing desktop)
+    let ldirty = false                 # its layer must be drawn again
     override func init(self, title, x, y, w, h, content = nil):
         super(x, y, w, h)
         self.title = title
@@ -144,9 +151,10 @@ export class Frame extends gui.Widget:
                 self.desktop.minimize(self)
         self.dirty()
     override func draw_self(self, c, ax, ay):
-        c.set_alpha(70 if self.active else 40)
-        c.fill_round_rect(ax + 1, ay + 4, self.w, self.h, 6, THEME.shadow)
-        c.set_alpha(255)
+        if not LAYERED:
+            c.set_alpha(70 if self.active else 40)
+            c.fill_round_rect(ax + 1, ay + 4, self.w, self.h, 6, THEME.shadow)
+            c.set_alpha(255)
         c.fill_round_rect(ax, ay, self.w, self.h, 6, THEME.panel)
         # a flat title bar in the accent colour while the window is active (the same round corners as the window)
         c.fill_round_rect(ax, ay, self.w, TB + 4, 6, THEME.accent if self.active else THEME.border)

@@ -53,7 +53,7 @@ while running:
         if op == "info":
             ipc.send(src, "err\tENODEV\t" .. problem)
     elif op == "info":
-        ipc.send(src, "ok\t" .. to_string(gpu.w) .. "\t" .. to_string(gpu.h) .. "\t" .. to_string(gpu.w * 4) .. "\t" .. to_string(gpu.blk[0]))
+        ipc.send(src, "ok\t" .. to_string(gpu.w) .. "\t" .. to_string(gpu.h) .. "\t" .. to_string(gpu.w * 4) .. "\t" .. to_string(gpu.blk[0]) .. "\t" .. ("1" if gpu.on3d else "0"))
     elif op == "clear3d":
         # a test of the 3D path: a rendering context, a render-target resource shown on the scanout, cleared to the colour (r g b in 0..255)
         if not gpu.virgl:
@@ -166,7 +166,7 @@ while running:
         # layer_new id w h -> ok<TAB>segment: a texture with alpha for a window; the client fills the shared memory and announces it with layer_up
         let blk = gpu.layer_new(to_int(q[1]), to_int(q[2]), to_int(q[3]))
         log("layer " .. q[1] .. " " .. q[2] .. "x" .. q[3] .. ": " .. ("ok" if blk != nil else "FAILED"))
-        ipc.send(src, ("ok\t" .. to_string(blk[0])) if blk != nil else "err\tEIO\tlayer")
+        ipc.send(src, ("layer\t" .. to_string(blk[0])) if blk != nil else "layer\t0")
     elif op == "layer_up":
         let oku = gpu.layer_up(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]))
         if not oku:
