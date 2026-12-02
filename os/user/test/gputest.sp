@@ -94,7 +94,7 @@ func shape(x0, y0, x1, y1, step):
             i += 1
             line = line .. ("." if v == 0x333333 else ("B" if v == 0x0000FF else ("G" if v == 0x00FF00 else ("R" if (v >> 16) & 255 > 100 else "?"))))
         say("shape y=" .. to_string(gy) .. " " .. line)
-shape(90, 90, 410, 410, 10)
+shape(90, 90, 410, 410, 20)
 let grid = ["probe"]
 for gy in range(20, 460, 40):
     for gx in range(20, 620, 40):
