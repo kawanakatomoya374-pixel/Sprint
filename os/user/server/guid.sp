@@ -45,6 +45,7 @@ let lay_ghosts = []               # windows that were closed and fade out: {id, 
 let lay_busy = false              # an animation is running (the frame tick stays at 20 ms)
 let programs = {}                 # the openers of the programs by their menu label
 let lay_testwin = nil
+let lay_tick = 0
 let lay_cycle = 0                 # the step of the animation test
 let lay_force = false             # a program's own picture changed: compose again
 let held = []                     # messages that came while the GPU server was asked something
@@ -1271,6 +1272,9 @@ func glwin_input(e):
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
     if settings.animtest and lay_on and lay_was:
+        lay_tick += 1
+        if lay_tick % 3 != 0:
+            return nil                             # (a step every three seconds: the host's renderer is slow, an animation takes a while)
         lay_cycle += 1
         let step = lay_cycle % 8
         let tw = desk.top()

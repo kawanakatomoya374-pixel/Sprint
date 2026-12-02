@@ -13,7 +13,7 @@ if os.path.exists(os.path.join(OUT, "gpu3d_qemu.log")): os.remove(os.path.join(O
 def check(c, what):
     print(("ok   " if c else "FAIL ") + what)
     if not c: fails.append(what)
-def run_gl(img, seconds, disk=None):
+def run_gl(img, seconds, disk=None, stop=None):
     subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
     xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
     ser = os.path.join(OUT, "gpu3d.log")
@@ -27,7 +27,7 @@ def run_gl(img, seconds, disk=None):
         while time.time() - t0 < seconds:
             time.sleep(1)
             L = open(ser, errors="replace").read() if os.path.exists(ser) else ""
-            if "[gputest] done" in L or L.count("verify3d:") >= 3: break
+            if "[gputest] done" in L or (stop is None and L.count("verify3d:") >= 3) or (stop is not None and stop in L): break
     finally:
         q.kill(); xv.kill()
     return open(ser, errors="replace").read()
@@ -70,7 +70,7 @@ fsimg2 = os.path.join(OUT, "g4.img")
 if os.path.exists(fsimg2): os.remove(fsimg2)
 def tool2(*a): return subprocess.run([SP, "run", "--max-heap", "1000000000", "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg2] + list(a), capture_output=True, text=True)
 tool2("mkfs", "8"); tool2("mkdir", "/etc"); tool2("put", os.path.join(OUT, "g3.json"), "/etc/sprintos.json")
-L = run_gl(DESK, 120, fsimg2)
+L = run_gl(DESK, 150, fsimg2, "animation test step 8")
 for kind in ("open", "minimise", "restore", "resize", "close"):
     fr = re.findall(r"animation " + kind + r": (\d+),(\d+) (\d+)x(\d+) alpha (\d+)", L)
     need = 3          # (a frame takes long on the host renderer: the short animations show one picture or two)
