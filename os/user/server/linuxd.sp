@@ -31,6 +31,7 @@ const ECHILD = 10
 const EAGAIN = 11
 const ENOMEM = 12
 const ENODEV = 19
+const EIO = 5
 const EACCES = 13
 const EFAULT = 14
 const EEXIST = 17
