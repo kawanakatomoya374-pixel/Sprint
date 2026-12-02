@@ -90,11 +90,29 @@ static void write_ppm(GLFWwindow *w, const char *path) {
     fclose(f);
 }
 static double t_fin, t_read, t_conv;
+/* the picture is read back through two pixel buffer objects (the host works on the next picture while this program converts the previous one): the window shows the frame before the last one drawn */
+static unsigned pbo[2]; static int pbo_i, pbo_ready;
+static void (*glGenBuffers_)(int, unsigned *), (*glBindBuffer_)(unsigned, unsigned), (*glBufferData_)(unsigned, long, const void *, unsigned);
+static void *(*glMapBuffer_)(unsigned, unsigned); static unsigned (*glUnmapBuffer_)(unsigned);
 void glfwSwapBuffers(GLFWwindow *w) {
     double a = now();
-    glFinish();
+    int want = getenv("GLSHIM_FRAMES") ? atoi(getenv("GLSHIM_FRAMES")) : 0;
+    if (!glGenBuffers_) {
+        glGenBuffers_ = shim_getproc("glGenBuffers"); glBindBuffer_ = shim_getproc("glBindBuffer"); glBufferData_ = shim_getproc("glBufferData"); glMapBuffer_ = shim_getproc("glMapBuffer"); glUnmapBuffer_ = shim_getproc("glUnmapBuffer");
+        glGenBuffers_(2, pbo);
+        for (int i = 0; i < 2; ++i) { glBindBuffer_(0x88EB, pbo[i]); glBufferData_(0x88EB, (long)w->w * w->h * 4, NULL, 0x88E1); }
+        glBindBuffer_(0x88EB, 0);
+    }
+    glBindBuffer_(0x88EB, pbo[pbo_i]);
+    glReadPixels(0, 0, w->w, w->h, GL_RGBA, GL_UNSIGNED_BYTE, 0);               /* (into the buffer: does not wait) */
     double b = now();
-    glReadPixels(0, 0, w->w, w->h, GL_RGBA, GL_UNSIGNED_BYTE, w->px);
+    if (pbo_ready || want) {                                                      /* the buffer of the previous picture (or, for a test that wants this very frame, this one) */
+        glBindBuffer_(0x88EB, pbo[want ? pbo_i : pbo_i ^ 1]);
+        void *m = glMapBuffer_(0x88EB, 0x88B8);
+        if (m) { memcpy(w->px, m, (size_t)w->w * w->h * 4); glUnmapBuffer_(0x88EB); }
+    }
+    glBindBuffer_(0x88EB, 0);
+    pbo_i ^= 1; pbo_ready = 1;
     double c = now();
     ++w->frames;
     if (shared) {                                                      /* RGBA, bottom row first -> 0x00RRGGBB, top row first */
@@ -106,8 +124,7 @@ void glfwSwapBuffers(GLFWwindow *w) {
         shared[4] = w->frames;
     }
     t_fin += b - a; t_read += c - b; t_conv += now() - c;
-    if (getenv("GLSHIM_DEBUG") && w->frames % 60 == 0) { fprintf(stderr, "glshim: per frame: render+finish %.1f ms, read-back %.1f ms, convert+share %.1f ms (%.1f fps overall)\n", t_fin * 1000 / 60, t_read * 1000 / 60, t_conv * 1000 / 60, w->frames / (now() - t0)); t_fin = t_read = t_conv = 0; }
-    int want = getenv("GLSHIM_FRAMES") ? atoi(getenv("GLSHIM_FRAMES")) : 0;
+    if (getenv("GLSHIM_DEBUG") && w->frames % 60 == 0) { fprintf(stderr, "glshim: per frame: read request %.1f ms, wait for the previous picture %.1f ms, convert+share %.1f ms (%.1f fps overall)\n", t_fin * 1000 / 60, t_read * 1000 / 60, t_conv * 1000 / 60, w->frames / (now() - t0)); t_fin = t_read = t_conv = 0; }
     if (want && w->frames == want) {
         long sum = 0; for (size_t i = 0; i < (size_t)w->w * w->h; ++i) sum += w->px[i * 4] + w->px[i * 4 + 1] * 3 + w->px[i * 4 + 2] * 7;
         fprintf(stderr, "glshim: frame %d checksum %ld, %.1f fps\n", w->frames, sum, w->frames / (now() - t0));
