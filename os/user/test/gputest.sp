@@ -53,7 +53,11 @@ ipc.send(pid, "clear3d\t255\t0\t255")
 let c3 = ipc.recv_from()
 say("3d: " .. c3[1].replace("\t", " "))
 if c3[1] == "ok":
-    sys.sleep_ms(12000)                  # time to look at the screen
+    sys.sleep_ms(1500)
+    ipc.send(pid, "quad3d")
+    let q3 = ipc.recv_from()
+    say("quad: " .. q3[1].replace("\t", " "))
+    sys.sleep_ms(6000)                   # time to look at the screen
 ipc.send(pid, "quit")
 sys.wait(gpud)
 say("done")

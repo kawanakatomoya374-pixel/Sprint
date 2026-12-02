@@ -26,6 +26,7 @@ const CMD_RESOURCE_CREATE_3D = 0x204
 const CMD_SUBMIT_3D = 0x207
 const CMD_CTX_ATTACH_RESOURCE = 0x202
 const CMD_TRANSFER_FROM_HOST_3D = 0x206
+const CMD_TRANSFER_TO_HOST_3D = 0x205
 const CMD_UPDATE_CURSOR = 0x300
 const CMD_MOVE_CURSOR = 0x301
 const RESP_OK = 0x1100
@@ -153,7 +154,7 @@ export class Gpu:
         uio.poke8(r + 32 + i, 0)
         return self.command(96)
     # a 3D resource (target 2 = 2D texture): bind bits 2 render target, 8 sampler view, 1 << 18 scanout, ... as in virgl_protocol.h; format 2 = B8G8R8X8, 1 = B8G8R8A8
-    func res3d(self, id, target, fmt, bind, w, h):
+    func res3d(self, id, target, fmt, bind, w, h, flags = 0):
         let r = self.start_cmd(self.ctrl, CMD_RESOURCE_CREATE_3D)
         uio.poke32(r + 24, id)
         uio.poke32(r + 28, target)
@@ -165,7 +166,7 @@ export class Gpu:
         uio.poke32(r + 52, 1)
         uio.poke32(r + 56, 0)
         uio.poke32(r + 60, 0)
-        uio.poke32(r + 64, 0)
+        uio.poke32(r + 64, flags)                                 # bit 0: row 0 is the top (otherwise OpenGL's bottom-up order)
         return self.command(72)
     func ctx_attach(self, ctx, res):
         let r = self.ctx_cmd(CMD_CTX_ATTACH_RESOURCE, ctx)
@@ -197,6 +198,21 @@ export class Gpu:
         uio.poke32(r + 56, res)
         uio.poke32(r + 60, 0)
         uio.poke32(r + 64, w * 4)
+        uio.poke32(r + 68, 0)
+        return self.command(72)
+    # the guest memory behind a resource (rows of `stride` bytes) into the host's copy: a w x h box, for a buffer h is 1 and w the bytes
+    func write3d(self, ctx, res, w, h, stride):
+        let r = self.ctx_cmd(CMD_TRANSFER_TO_HOST_3D, ctx)
+        uio.poke32(r + 24, 0)
+        uio.poke32(r + 28, 0)
+        uio.poke32(r + 32, 0)
+        uio.poke32(r + 36, w)
+        uio.poke32(r + 40, h)
+        uio.poke32(r + 44, 1)
+        uio.poke64(r + 48, 0)
+        uio.poke32(r + 56, res)
+        uio.poke32(r + 60, 0)
+        uio.poke32(r + 64, stride)
         uio.poke32(r + 68, 0)
         return self.command(72)
     func pixel(self, blk, x, y):

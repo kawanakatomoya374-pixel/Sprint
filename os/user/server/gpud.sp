@@ -11,6 +11,7 @@
 # The driver itself is drivers/vgpu.sp (it needs only uio); this file is the message loop around it.
 import io
 import ipc
+import uio
 import vgpu
 import vgl
 
@@ -66,6 +67,48 @@ while running:
                 let rb = gpu.read3d(1, 3, gpu.w, gpu.h)
                 log("clear3d readback " .. ("ok" if rb else "failed") .. ": pixel " .. to_string(gpu.pixel(back, 10, 10)))
             log("clear3d " .. ("done" if ok else "failed"))
+            ipc.send(src, "ok" if ok else "err\tEIO\t3D command failed")
+    elif op == "quad3d":
+        # a test of textured drawing: a 64 x 64 checkerboard texture is drawn as a quad over the screen through a vertex and a fragment shader (TGSI text)
+        if not gpu.virgl:
+            ipc.send(src, "err\tENOSYS\tno VirGL")
+        else:
+            let W = gpu.w
+            let H = gpu.h
+            let ok = gpu.ctx_create(2, "sprint")
+            ok = ok and gpu.res3d(13, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_RENDER_TARGET | vgl.BIND_SCANOUT | vgl.BIND_SAMPLER_VIEW, W, H, 1)
+            ok = ok and gpu.res3d(15, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_SAMPLER_VIEW, 64, 64, 1)
+            ok = ok and gpu.res3d(16, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 128, 1)
+            for r in [13, 15, 16]:
+                ok = ok and gpu.ctx_attach(2, r)
+            let back = gpu.backing(13, W * H * 4)
+            let tex = gpu.backing(15, 64 * 64 * 4)
+            let vbo = gpu.backing(16, 128)
+            for y in range(64):
+                for x in range(64):
+                    uio.poke32(tex[1] + 4 * (y * 64 + x), 0xFF0000 if ((x // 8) + (y // 8)) % 2 == 0 else 0x00FF00)
+            # four vertices of a strip: position (x, y, z, w) in clip space, then the texture coordinate; the quad covers the middle of the screen
+            let verts = [-0.5, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, -0.5, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.5, -0.5, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+            for i in range(len(verts)):
+                uio.poke32(vbo[1] + 4 * i, vgl.fbits(verts[i]))
+            ok = ok and gpu.write3d(2, 15, 64, 64, 64 * 4)
+            ok = ok and gpu.write3d(2, 16, 128, 1, 128)
+            let words = vgl.create_surface(4, 13, vgl.FMT_B8G8R8X8)
+            let seq = [vgl.set_framebuffer(4), vgl.clear_color(0.0, 0.0, 0.3, 1.0), vgl.create_blend(10, false), vgl.bind_object(vgl.OBJ_BLEND, 10), vgl.create_dsa(11), vgl.bind_object(vgl.OBJ_DSA, 11),
+                       vgl.create_rasterizer(12), vgl.bind_object(vgl.OBJ_RASTERIZER, 12), vgl.create_shader(13, vgl.SHADER_VERTEX, vgl.VS_QUAD), vgl.bind_shader(13, vgl.SHADER_VERTEX),
+                       vgl.create_shader(14, vgl.SHADER_FRAGMENT, vgl.FS_QUAD), vgl.bind_shader(14, vgl.SHADER_FRAGMENT),
+                       vgl.create_vertex_elements(15, [[0, 0, vgl.FMT_R32G32B32A32_FLOAT], [16, 0, vgl.FMT_R32G32B32A32_FLOAT]]), vgl.bind_object(vgl.OBJ_VERTEX_ELEMENTS, 15),
+                       vgl.set_vertex_buffer(32, 0, 16), vgl.set_viewport(W, H), vgl.create_sampler_view(16, 15, vgl.FMT_B8G8R8X8), vgl.create_sampler_state(17, 0),
+                       vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16), vgl.bind_sampler_state(vgl.SHADER_FRAGMENT, 0, 17), vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 0, 4)]
+            for part in seq:
+                for w in part:
+                    words.append(w)
+            ok = ok and gpu.submit3d(2, words)
+            ok = ok and gpu.scanout_res(13, W, H)
+            if ok and back != nil:
+                let rb = gpu.read3d(2, 13, W, H)
+                log("quad3d readback " .. ("ok" if rb else "failed") .. ": corner " .. to_string(gpu.pixel(back, 5, 5)) .. " centre-left " .. to_string(gpu.pixel(back, W // 2 - W // 4 + 4, H // 2 - H // 4 + 4)) .. " centre-right " .. to_string(gpu.pixel(back, W // 2 - W // 4 + 12 * W // 128 * 2, H // 2 - H // 4 + 4)))
+            log("quad3d " .. ("done" if ok else "failed"))
             ipc.send(src, "ok" if ok else "err\tEIO\t3D command failed")
     elif op == "flush":
         gpu.flush(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]))
