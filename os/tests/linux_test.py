@@ -107,7 +107,7 @@ def serve_dns():
         r += bytes([0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 7])
         d.sendto(bytes(r), a)
 for fn in (serve_http, serve_udp, serve_dns): threading.Thread(target=fn, daemon=True).start()
-q = subprocess.Popen(["qemu-system-x86_64", "-m", "256", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=ide,index=1",
+q = subprocess.Popen(["qemu-system-x86_64", "-m", "512", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=ide,index=1",
                       "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:17001-:7001", "-device", "e1000,netdev=n0",
                       "-display", "none", "-no-reboot", "-serial", "file:" + ser], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 fwd_reply = b""
