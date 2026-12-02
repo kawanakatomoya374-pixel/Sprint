@@ -22,6 +22,9 @@ const CMD_RESOURCE_FLUSH = 0x104
 const CMD_TRANSFER_TO_HOST_2D = 0x105
 const CMD_ATTACH_BACKING = 0x106
 const CMD_GET_CAPSET_INFO = 0x108
+const CMD_GET_CAPSET = 0x109
+const CMD_RESOURCE_UNREF = 0x102
+const CMD_CTX_DETACH_RESOURCE = 0x203
 const CMD_CTX_CREATE = 0x200
 const CMD_RESOURCE_CREATE_3D = 0x204
 const CMD_SUBMIT_3D = 0x207
@@ -46,6 +49,7 @@ export class Gpu:
     let w = 0
     let h = 0
     let blk = nil
+    let big = nil                    # 128 KiB: a command buffer of any size goes here (request at 0, reply at 120 KiB)
     let on3d = false                 # the desktop is shown through the 3D path
     let back3 = nil
     let cursor_blk = nil
@@ -170,6 +174,36 @@ export class Gpu:
         uio.poke32(r + 56, 0)
         uio.poke32(r + 60, 0)
         uio.poke32(r + 64, flags)                                 # bit 0: row 0 is the top (otherwise OpenGL's bottom-up order)
+        return self.command(72)
+    # a 3D resource with every field (what DRM_IOCTL_VIRTGPU_RESOURCE_CREATE passes)
+    func res3d_full(self, id, target, fmt, bind, w, h, d, array, last_level, nsamples, flags):
+        let r = self.start_cmd(self.ctrl, CMD_RESOURCE_CREATE_3D)
+        uio.poke32(r + 24, id)
+        uio.poke32(r + 28, target)
+        uio.poke32(r + 32, fmt)
+        uio.poke32(r + 36, bind)
+        uio.poke32(r + 40, w)
+        uio.poke32(r + 44, h)
+        uio.poke32(r + 48, d)
+        uio.poke32(r + 52, array)
+        uio.poke32(r + 56, last_level)
+        uio.poke32(r + 60, nsamples)
+        uio.poke32(r + 64, flags)
+        return self.command(72)
+    # TRANSFER_TO_HOST_3D (to) or TRANSFER_FROM_HOST_3D with every field
+    func xfer3d(self, ctx, res, to_host, x, y, z, w, h, d, level, stride, layer_stride, offset):
+        let r = self.ctx_cmd(CMD_TRANSFER_TO_HOST_3D if to_host else CMD_TRANSFER_FROM_HOST_3D, ctx)
+        uio.poke32(r + 24, x)
+        uio.poke32(r + 28, y)
+        uio.poke32(r + 32, z)
+        uio.poke32(r + 36, w)
+        uio.poke32(r + 40, h)
+        uio.poke32(r + 44, d)
+        uio.poke64(r + 48, offset)
+        uio.poke32(r + 56, res)
+        uio.poke32(r + 60, level)
+        uio.poke32(r + 64, stride)
+        uio.poke32(r + 68, layer_stride)
         return self.command(72)
     func ctx_attach(self, ctx, res):
         let r = self.ctx_cmd(CMD_CTX_ATTACH_RESOURCE, ctx)
@@ -320,6 +354,59 @@ export class Gpu:
         for i in range(len(words)):
             uio.poke32(r + 32 + 4 * i, words[i])
         return self.command(32 + 4 * len(words))
+    # ---- for Linux programs (the DRM node of linuxd): command buffers of any size, capsets, freeing ----
+    func big_block(self):
+        if self.big == nil:
+            self.big = uio.dma_alloc(131072)
+        return self.big
+    # a command buffer of `nbytes` bytes already in memory at `addr` (up to 120000 bytes)
+    func submit3d_mem(self, ctx, addr, nbytes):
+        if nbytes > 120000:
+            return false
+        let b = self.big_block()
+        for i in range(0, 24, 4):
+            uio.poke32(b[1] + i, 0)
+        uio.poke32(b[1], CMD_SUBMIT_3D)
+        uio.poke32(b[1] + 16, ctx)
+        uio.poke32(b[1] + 24, nbytes)
+        uio.poke32(b[1] + 28, 0)
+        uio.memcpy(b[1] + 32, addr, nbytes)
+        if not self.ctrl.submit(32 + nbytes, 24, b[2], b[2] + 122880):
+            return false
+        return uio.peek32(b[1] + 122880) == RESP_OK
+    # the capset `id` of version `ver` into memory at `addr` (at most `max` bytes); returns the number of bytes, or -1
+    func capset(self, id, ver, addr, max):
+        let b = self.big_block()
+        for i in range(0, 24, 4):
+            uio.poke32(b[1] + i, 0)
+        uio.poke32(b[1], CMD_GET_CAPSET)
+        uio.poke32(b[1] + 24, id)
+        uio.poke32(b[1] + 28, ver)
+        let want = 24
+        for c in self.capsets:
+            if c[0] == id:
+                want = 24 + c[2]
+        if want > 8192:
+            return -1
+        if not self.ctrl.submit(32, want, b[2], b[2] + 122880):
+            return -1
+        if uio.peek32(b[1] + 122880) != 0x1104:                       # RESP_OK_CAPSET
+            return -1
+        let n = want - 24
+        if n > max:
+            n = max
+        uio.memcpy(addr, b[1] + 122880 + 24, n)
+        return n
+    func ctx_detach(self, ctx, res):
+        let r = self.ctx_cmd(CMD_CTX_DETACH_RESOURCE, ctx)
+        uio.poke32(r + 24, res)
+        uio.poke32(r + 28, 0)
+        return self.command(32)
+    func res_unref(self, res):
+        let r = self.start_cmd(self.ctrl, CMD_RESOURCE_UNREF)
+        uio.poke32(r + 24, res)
+        uio.poke32(r + 28, 0)
+        return self.command(32)
     # shows a 3D resource (instead of the 2D screen resource) on scanout 0
     func scanout_res(self, res, w, h):
         let r = self.start_cmd(self.ctrl, CMD_SET_SCANOUT)

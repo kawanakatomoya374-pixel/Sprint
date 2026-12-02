@@ -36,6 +36,9 @@ if problem == nil and gpu.virgl:
     let ok3 = gpu.setup3d()
     log("the desktop is shown through the GPU (VirGL textured quad): " .. ("on" if ok3 else "off, 2D"))
 ipc.register("gpu")
+let next_ctx = 100                # rendering contexts of Linux programs
+let next_res = 100                # and their resources
+let res_blocks = {}
 let running = true
 while running:
     io.flush()
@@ -119,6 +122,57 @@ while running:
             gpu.flush3d(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]))
         else:
             gpu.flush(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]))
+    elif op == "gctx":
+        # a rendering context for a Linux program (its DRM file): -> ok<TAB>context id
+        if not gpu.virgl:
+            ipc.send(src, "err\tENODEV\tno VirGL")
+        else:
+            next_ctx += 1
+            ipc.send(src, "ok\t" .. to_string(next_ctx) if gpu.ctx_create(next_ctx, "linux") else "err\tEIO\tcontext")
+    elif op == "gctx_free":
+        ipc.send(src, "ok")
+    elif op == "gres":
+        # gres ctx target format bind width height depth array last_level nsamples flags bytes -> ok<TAB>resource id<TAB>segment<TAB>bytes (the segment is the memory behind the resource)
+        let ctx = to_int(q[1])
+        next_res += 1
+        let res = next_res
+        let bytes = to_int(q[12])
+        bytes = (bytes + 4095) // 4096 * 4096 if bytes > 0 else 4096
+        let ok = gpu.res3d_full(res, to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]), to_int(q[6]), to_int(q[7]), to_int(q[8]), to_int(q[9]), to_int(q[10]), to_int(q[11]))
+        let blk = nil
+        if ok:
+            blk = gpu.backing(res, bytes)
+        ok = ok and blk != nil and gpu.ctx_attach(ctx, res)
+        if ok:
+            res_blocks[res] = blk
+            ipc.send(src, "ok\t" .. to_string(res) .. "\t" .. to_string(blk[0]) .. "\t" .. to_string(bytes))
+        else:
+            ipc.send(src, "err\tEIO\tresource")
+    elif op == "gimport":
+        ipc.send(src, "ok" if gpu.ctx_attach(to_int(q[1]), to_int(q[2])) else "err\tEIO\tattach")
+    elif op == "gfree":
+        let res = to_int(q[2])
+        gpu.ctx_detach(to_int(q[1]), res)
+        gpu.res_unref(res)
+        res_blocks[res] = nil
+        ipc.send(src, "ok")
+    elif op == "gexec":
+        # gexec ctx segment bytes: the command buffer is at the start of the shared segment
+        let seg = ipc.shm_open(to_int(q[2]))
+        let ok = gpu.submit3d_mem(to_int(q[1]), seg[0], to_int(q[3]))
+        ipc.shm_close(seg[0])
+        ipc.send(src, "ok" if ok else "err\tEIO\texec")
+    elif op == "gxfer":
+        # gxfer ctx res dir x y z w h d level stride layer_stride offset   (dir 1: to the host, 0: from it)
+        let ctx = to_int(q[1])
+        let res = to_int(q[2])
+        let ok = gpu.xfer3d(ctx, res, q[3] == "1", to_int(q[4]), to_int(q[5]), to_int(q[6]), to_int(q[7]), to_int(q[8]), to_int(q[9]), to_int(q[10]), to_int(q[11]), to_int(q[12]), to_int(q[13]))
+        ipc.send(src, "ok" if ok else "err\tEIO\ttransfer")
+    elif op == "gcaps":
+        # gcaps id ver -> ok<TAB>segment<TAB>bytes
+        let seg = ipc.shm_create(8192)
+        let n = gpu.capset(to_int(q[1]), to_int(q[2]), seg[1], 8192)
+        ipc.send(src, "ok\t" .. to_string(seg[0]) .. "\t" .. to_string(n) if n > 0 else "err\tEINVAL\tcapset")
     elif op == "verify3d":
         let v = gpu.verify3d()
         log("verify3d: " .. to_string(v[0]) .. " of " .. to_string(v[1]) .. " sampled pixels of the GPU's picture equal the desktop's")

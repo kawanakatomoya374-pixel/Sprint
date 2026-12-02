@@ -7,6 +7,7 @@ import fsclient
 
 let fsd = sys.spawn("fsd")
 let netd = sys.spawn("netd")
+let gpud = sys.spawn("gpud")              # (the render node of the Linux programs talks to it; without a GPU it only says so)
 let fs = fsclient.connect(5000)
 for i in range(500):
     if ipc.lookup("net") != nil:

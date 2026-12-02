@@ -285,6 +285,9 @@ func fclose(f):
     if f.kind == "ptm" or f.kind == "pts":
         pty_closed(f)
         return nil
+    if f.kind == "dri":
+        dri_release(f)
+        return nil
     if f.kind == "pipe":
         let p = f.pipe
         if f.end == "r":
@@ -958,12 +961,14 @@ func do_open(g, path, flags, mode):
         return g.alloc_fd({kind: "random"})
     if p == "/dev/tty" or p == "/dev/console":
         return g.alloc_fd({kind: "console", fd: 1})
+    if p == "/dev/dri/renderD128" or p == "/dev/dri/card0":
+        return g.alloc_fd(dri_new("render" if p.ends_with("D128") else "card"))
     if p == "/dev/ptmx":
         return pty_open_master(g, flags)
     if p.starts_with("/dev/pts/"):
         let pn = to_int(p.slice(9))
         return pty_open_slave(g, pn, flags) if pn != nil else -ENOENT
-    if p.starts_with("/proc") or p == "/etc/resolv.conf" or p == "/dev" or p.starts_with("/dev/fd") or p == "/dev/stdin" or p == "/dev/stdout" or p == "/dev/stderr":
+    if p.starts_with("/proc") or p == "/etc/resolv.conf" or p == "/dev" or p == "/dev/dri" or p.starts_with("/sys") or p.starts_with("/dev/fd") or p == "/dev/stdin" or p == "/dev/stdout" or p == "/dev/stderr":
         let vfd = open_virtual(g, p)
         if vfd != nil:
             return vfd
@@ -1069,7 +1074,14 @@ func stat_path(g, p, buf, follow = true):
         b[24] = 0o20666 & 255
         b[25] = (0o20666 >> 8) & 255
         return wr(g, buf, b)
-    if ap.starts_with("/proc") or ap == "/dev" or ap.starts_with("/dev/fd") or ap == "/dev/stdin" or ap == "/dev/stdout" or ap == "/dev/stderr":
+    if ap == "/dev/dri/renderD128" or ap == "/dev/dri/card0":
+        let bd = fill_stat("file", 0, 0, 230 if ap.ends_with("D128") else 231)
+        let md = 0o20666
+        bd[24] = md & 255
+        bd[25] = (md >> 8) & 255
+        put64(bd, 40, (226 << 8) | (128 if ap.ends_with("D128") else 0))
+        return wr(g, buf, bd)
+    if ap.starts_with("/proc") or ap == "/dev" or ap == "/dev/dri" or ap.starts_with("/sys") or ap.starts_with("/dev/fd") or ap == "/dev/stdin" or ap == "/dev/stdout" or ap == "/dev/stderr":
         let vk = virtual_stat_kind(g, ap)
         if vk != nil:
             let sz = 0
@@ -1098,6 +1110,13 @@ func sys_fstat(g, a):
     let f = g.fds[a[0]]
     if f == nil:
         return -EBADF
+    if f.kind == "dri":
+        let bd = fill_stat("file", 0, 0, 230 if f.node == "render" else 231)
+        let md = 0o20666
+        bd[24] = md & 255
+        bd[25] = (md >> 8) & 255
+        put64(bd, 40, (226 << 8) | (128 if f.node == "render" else 0))
+        return wr(g, a[1], bd)
     if f.kind == "console" or f.kind == "stdin":
         let b = fill_stat("file", 0, 0, 5)
         let m = 0o20620
@@ -1343,10 +1362,239 @@ func sys_fcntl(g, a):
         return f.seals ?? 0
     return 0
 
+
+# ================= /dev/dri: the GPU for Linux programs (the virtio_gpu DRM render node) =================
+# After C-OS's design (docs/GPU_FOR_LINUX.md there): the node answers as the Linux virtio_gpu driver; every open file has one VirGL context (made by gpud when the program first needs it),
+# buffer objects are resources in gpud whose memory (a DMA segment) is attached to the program on mmap; EXECBUFFER copies the command buffer to gpud, which runs it on the host.
+let gpu_srv = nil
+let gpu_scratch = nil          # a shared segment for command buffers on their way to gpud
+func gpu_call(text):
+    if gpu_srv == nil:
+        gpu_srv = ipc.lookup("gpu")
+    if gpu_srv == nil:
+        return nil
+    ipc.send(gpu_srv, text)
+    while true:
+        let m = ipc.recv_from()
+        if m[0] == gpu_srv:
+            return m[1].split("\t")
+        if fs != nil:
+            fs.backlog.append(m)               # (a message for the main loop that came while we waited for gpud)
+
+func copy_bytes(b, n):
+    let out = []
+    for i in range(n):
+        out.append(b[i] if i < len(b) else 0)
+    return out
+
+func dri_new(node):
+    return {kind: "dri", node: node, ctx: 0, bos: {}, next_h: 1, flags: 0}
+
+func dri_ctx(f):
+    if f.ctx == 0:
+        let r = gpu_call("gctx")
+        if r == nil or r[0] != "ok":
+            return 0
+        f.ctx = to_int(r[1])
+    return f.ctx
+
+func dri_release(f):
+    if f.ctx != 0:
+        for h in keys(f.bos):
+            let bo = f.bos[h]
+            if bo != nil:
+                gpu_call("gfree\t" .. to_string(f.ctx) .. "\t" .. to_string(bo.res))
+        gpu_call("gctx_free\t" .. to_string(f.ctx))
+        f.ctx = 0
+    f.bos = {}
+
+func dri_text(b):
+    return sslcore.from_str(b)
+
+# the answer of DRM_IOCTL_VERSION: writes the string into the program's buffer (at most name_len bytes) and the real length back
+func dri_version_str(g, base, off, s):
+    let cap = u64(base, off)
+    let ptr = u64(base, off + 8)
+    let data = sslcore.from_str(s)
+    if ptr != 0 and cap > 0:
+        wr(g, ptr, data.slice(0, imin(len(data), cap)))
+    return len(data)
+
+func dri_ioctl(g, f, a):
+    let req = a[1]
+    let arg = a[2]
+    let nr = req & 255
+    let ty = (req >> 8) & 255
+    if ty != 0x64:
+        return -ENOTTY
+    if nr >= 0x40:
+        return virtgpu_ioctl(g, f, nr - 0x40, arg)
+    if nr == 0x00:                                  # VERSION {int major, minor, patch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc}
+        let b = rd(g, arg, 64)
+        if b == nil:
+            return -EFAULT
+        let o = copy_bytes(b, 64)
+        put32(o, 0, 0)
+        put32(o, 4, 1)
+        put32(o, 8, 0)
+        put64(o, 16, dri_version_str(g, b, 16, "virtio_gpu"))
+        put64(o, 32, dri_version_str(g, b, 32, "0"))
+        put64(o, 48, dri_version_str(g, b, 48, "virtio-gpu"))
+        return wr(g, arg, sslcore.concat([o]))
+    if nr == 0x0c:                                  # GET_CAP {capability, value}
+        let b = rd(g, arg, 16)
+        let cap = u64(b, 0)
+        let v = 0
+        if cap == 1:
+            v = 1                                   # DUMB_BUFFER
+        elif cap == 2:
+            v = 1                                   # VBLANK_HIGH_CRTC
+        elif cap == 3:
+            v = 24                                  # PREFERRED_DEPTH
+        elif cap == 5:
+            v = 3                                   # PRIME: import and export (without it Mesa's GBM refuses to make GPU buffers)
+        elif cap == 6:
+            v = 1                                   # TIMESTAMP_MONOTONIC
+        elif cap == 8 or cap == 9:
+            v = 64                                  # CURSOR_WIDTH / HEIGHT
+        elif cap == 0x12:
+            v = 1                                   # CRTC_IN_VBLANK_EVENT
+        let o = copy_bytes(b, 16)
+        put64(o, 8, v)
+        return wr(g, arg, sslcore.concat([o]))
+    if nr == 0x0d or nr == 0x07:                    # SET_CLIENT_CAP, SET_VERSION: accepted
+        return 0
+    if nr == 0x09:                                  # GEM_CLOSE {handle, pad}
+        let b = rd(g, arg, 8)
+        let h = u32(b, 0)
+        let bo = f.bos[h]
+        if bo == nil:
+            return -ENOENT
+        f.bos[h] = nil
+        if f.ctx != 0:
+            gpu_call("gfree\t" .. to_string(f.ctx) .. "\t" .. to_string(bo.res))
+        return 0
+    if nr == 0x1e or nr == 0x11 or nr == 0x12:      # GET_MAGIC, AUTH_MAGIC, ... : a render node has no master
+        return 0
+    return -ENOTTY
+
+# DRM_COMMAND_BASE + n (include/uapi/drm/virtgpu_drm.h)
+func virtgpu_ioctl(g, f, n, arg):
+    if n == 0x03:                                   # GETPARAM {param, value*}
+        let b = rd(g, arg, 16)
+        let param = u64(b, 0)
+        let v = 0
+        if param == 1:
+            v = 1                                   # 3D_FEATURES
+        elif param == 2:
+            v = 1                                   # CAPSET_QUERY_FIX
+        elif param == 6:
+            v = 1                                   # CONTEXT_INIT
+        elif param == 7:
+            v = 6                                   # SUPPORTED_CAPSET_IDs: capsets 1 and 2
+        elif param >= 3 and param <= 8:
+            v = 0
+        else:
+            return -EINVAL
+        let o = []
+        for i in range(8):
+            o.append(0)
+        put64(o, 0, v)
+        return wr(g, u64(b, 8), sslcore.concat([o]))
+    if n == 0x09:                                   # GET_CAPS {id, ver, addr, size, pad}
+        let b = rd(g, arg, 24)
+        let r = gpu_call("gcaps\t" .. to_string(u32(b, 0)) .. "\t" .. to_string(u32(b, 4)))
+        if r == nil or r[0] != "ok":
+            return -EINVAL
+        let seg = ipc.shm_open(to_int(r[1]))
+        let data = ipc.shm_bytes(seg[0], 0, imin(to_int(r[2]), u32(b, 16)))
+        ipc.shm_close(seg[0])
+        return wr(g, u64(b, 8), data)
+    if n == 0x0b:                                   # CONTEXT_INIT
+        return 0 if dri_ctx(f) != 0 else -ENODEV
+    if n == 0x04:                                   # RESOURCE_CREATE: 14 u32 {target, format, bind, width, height, depth, array_size, last_level, nr_samples, flags, bo_handle, res_handle, size, stride}
+        let b = rd(g, arg, 56)
+        if b == nil:
+            return -EFAULT
+        let ctx = dri_ctx(f)
+        if ctx == 0:
+            return -ENODEV
+        let size = u32(b, 48)
+        if size == 0:
+            size = u32(b, 12) * u32(b, 16) * 4
+        if size == 0 or size > (256 << 20):
+            return -EINVAL
+        let r = gpu_call("gres\t" .. to_string(ctx) .. "\t" .. to_string(u32(b, 0)) .. "\t" .. to_string(u32(b, 4)) .. "\t" .. to_string(u32(b, 8)) .. "\t" .. to_string(u32(b, 12)) .. "\t" .. to_string(u32(b, 16)) .. "\t" .. to_string(u32(b, 20)) .. "\t" .. to_string(u32(b, 24)) .. "\t" .. to_string(u32(b, 28)) .. "\t" .. to_string(u32(b, 32)) .. "\t" .. to_string(u32(b, 36)) .. "\t" .. to_string(size))
+        if r == nil or r[0] != "ok":
+            return -ENOMEM
+        let h = f.next_h
+        f.next_h += 1
+        f.bos[h] = {res: to_int(r[1]), seg: to_int(r[2]), bytes: to_int(r[3]), size: size}
+        let o = copy_bytes(b, 56)
+        put32(o, 40, h)
+        put32(o, 44, to_int(r[1]))
+        put32(o, 48, size)
+        return wr(g, arg, sslcore.concat([o]))
+    if n == 0x05:                                   # RESOURCE_INFO {bo_handle, res_handle, size, blob_mem}
+        let b = rd(g, arg, 16)
+        let bo = f.bos[u32(b, 0)]
+        if bo == nil:
+            return -ENOENT
+        let o = copy_bytes(b, 16)
+        put32(o, 4, bo.res)
+        put32(o, 8, bo.size)
+        return wr(g, arg, sslcore.concat([o]))
+    if n == 0x01:                                   # MAP {offset, handle, pad}: the offset to give mmap() on this file
+        let b = rd(g, arg, 16)
+        let h = u32(b, 8)
+        if f.bos[h] == nil:
+            return -ENOENT
+        let o = copy_bytes(b, 16)
+        put64(o, 0, h << 32)
+        return wr(g, arg, sslcore.concat([o]))
+    if n == 0x02:                                   # EXECBUFFER {flags, size, command, bo_handles, num_bo_handles, fence_fd, ...}
+        let b = rd(g, arg, 40)
+        let size = u32(b, 4)
+        let ctx = dri_ctx(f)
+        if ctx == 0:
+            return -ENODEV
+        if size == 0:
+            return 0
+        if size > 120000 or (size & 3) != 0:
+            return -EINVAL
+        let cmds = rd(g, u64(b, 8), size)
+        if cmds == nil:
+            return -EFAULT
+        if gpu_scratch == nil:
+            gpu_scratch = ipc.shm_create(131072)
+        ipc.shm_put(gpu_scratch[1], 0, cmds)
+        let r = gpu_call("gexec\t" .. to_string(ctx) .. "\t" .. to_string(gpu_scratch[0]) .. "\t" .. to_string(size))
+        if r == nil or r[0] != "ok":
+            return -EIO
+        if (u32(b, 0) & 2) != 0:                    # FENCE_FD_OUT: the commands are done when we answer, so the fence is a descriptor that is readable at once (Mesa polls it)
+            let fd = g.alloc_fd({kind: "eventfd", count: 1, sem: false})
+            let o = copy_bytes(b, 40)
+            put32(o, 28, fd)
+            wr(g, arg, sslcore.concat([o]))
+        return 0
+    if n == 0x06 or n == 0x07:                      # TRANSFER_FROM_HOST / TO_HOST {bo_handle, pad, box{x,y,z,w,h,d}, level, offset, stride, layer_stride}
+        let b = rd(g, arg, 44)
+        let bo = f.bos[u32(b, 0)]
+        if bo == nil or f.ctx == 0:
+            return -ENOENT
+        let r = gpu_call("gxfer\t" .. to_string(f.ctx) .. "\t" .. to_string(bo.res) .. "\t" .. ("1" if n == 0x07 else "0") .. "\t" .. to_string(u32(b, 4)) .. "\t" .. to_string(u32(b, 8)) .. "\t" .. to_string(u32(b, 12)) .. "\t" .. to_string(u32(b, 16)) .. "\t" .. to_string(u32(b, 20)) .. "\t" .. to_string(u32(b, 24)) .. "\t" .. to_string(u32(b, 28)) .. "\t" .. to_string(u32(b, 36)) .. "\t" .. to_string(u32(b, 40)) .. "\t" .. to_string(u32(b, 32)))
+        return 0 if r != nil and r[0] == "ok" else -EIO
+    if n == 0x08:                                   # WAIT {handle, flags}: commands are finished when their ioctl returns
+        let b = rd(g, arg, 8)
+        return 0 if f.bos[u32(b, 0)] != nil else -ENOENT
+    return -ENOTTY
+
 func sys_ioctl(g, a):
     let f = g.fds[a[0]]
     if f == nil:
         return -EBADF
+    if f.kind == "dri":
+        return dri_ioctl(g, f, a)
     if f.kind == "ptm" or f.kind == "pts":
         return pty_ioctl(g, f, a)
     return -ENOTTY
@@ -1436,6 +1684,16 @@ func sys_mmap(g, a):
     let f = nil
     if (flags & 0x20) == 0:
         f = g.fds[i32(fd)]
+        if f != nil and f.kind == "dri":
+            let bo = f.bos[off >> 32]                  # the offset DRM_IOCTL_VIRTGPU_MAP gave: handle << 32
+            if bo == nil or n > bo.bytes:
+                return -EINVAL
+            lx.unmap(g.pid, addr, n)
+            if lx.shm_attach(g.pid, addr, bo.seg, 0, n // 4096) < 0:
+                return -ENOMEM
+            lazy_remove(g, addr, addr + n)
+            vm_add(g, addr, addr + n, prot & 7, "/dev/dri/renderD128")
+            return addr
         if f == nil or f.kind != "file":
             return -EBADF
     if f != nil and f.kind == "file" and (flags & 0x03) == 1 and ((prot & 2) != 0 or sharedfiles[f.path] != nil) and (off & 4095) == 0:
@@ -3489,6 +3747,11 @@ func sys_readlinkat(g, a):
     return readlink_path(g, p, a[2], a[3])
 
 func readlink_path(g, p, buf, size):
+    if p.starts_with("/sys/dev/char/") and p.ends_with("/device/subsystem"):
+        let tb0 = sslcore.from_str("../../../../bus/pci")
+        let n0 = imin(len(tb0), size)
+        let r0 = wr(g, buf, tb0.slice(0, n0))
+        return r0 if r0 < 0 else n0
     if p == "/proc/self/exe":
         let b = sslcore.from_str(g.exe)
         let n = imin(len(b), size)
@@ -4322,7 +4585,80 @@ func proc_text(g, path):
     return nil
 
 # directories that exist only here: names of their entries
+# the PCI device of the virtual GPU as sysfs shows it (what libdrm reads to find a device: /sys/dev/char/226:N/device/...)
+const GPU_SLOT = "0000:00:02.0"
+func sys_gpu_node(p):               # "/sys/dev/char/226:128/..." -> ["226:128", rest] or nil
+    if not p.starts_with("/sys/dev/char/226:"):
+        return nil
+    let rest = p.slice(len("/sys/dev/char/"), len(p))
+    let i = rest.index_of("/") if "/" in rest else -1
+    let node = rest if i < 0 else rest.slice(0, i)
+    if node != "226:128" and node != "226:0":
+        return nil
+    return [node, "" if i < 0 else rest.slice(i, len(rest))]
+
+func sysfs_names(p):
+    if p == "/sys":
+        return ["dev"]
+    if p == "/sys/dev":
+        return ["char"]
+    if p == "/sys/dev/char":
+        return ["226:128", "226:0"]
+    let n = sys_gpu_node(p)
+    if n == nil:
+        return nil
+    if n[1] == "":
+        return ["device", "uevent"]
+    if n[1] == "/device":
+        return ["vendor", "device", "subsystem_vendor", "subsystem_device", "revision", "class", "config", "uevent", "boot_vga", "subsystem", "drm"]
+    if n[1] == "/device/drm":
+        return ["renderD128" if n[0] == "226:128" else "card0"]
+    return nil
+
+func sysfs_text(p):
+    let n = sys_gpu_node(p)
+    if n == nil or not n[1].starts_with("/device/"):
+        if n != nil and n[1] == "/uevent":
+            return "MAJOR=226\nMINOR=" .. n[0].slice(4, len(n[0])) .. "\nDEVNAME=dri/" .. ("renderD128" if n[0] == "226:128" else "card0") .. "\n"
+        return nil
+    let f = n[1].slice(8, len(n[1]))
+    if f == "vendor" or f == "subsystem_vendor":
+        return "0x1af4\n"
+    if f == "device":
+        return "0x1050\n"
+    if f == "subsystem_device":
+        return "0x1100\n"
+    if f == "revision":
+        return "0x01\n"
+    if f == "class":
+        return "0x030000\n"
+    if f == "boot_vga":
+        return "1\n"
+    if f == "uevent":
+        return "DRIVER=virtio-pci\nPCI_CLASS=30000\nPCI_ID=1AF4:1050\nPCI_SUBSYS_ID=1AF4:1100\nPCI_SLOT_NAME=" .. GPU_SLOT .. "\nMODALIAS=pci:v00001AF4d00001050sv00001AF4sd00001100bc03sc00i00\n"
+    if f == "config":                 # the first 64 bytes of the PCI configuration space, as text of raw bytes (see sysfs_bytes)
+        return ""
+    return nil
+
+# the PCI configuration space of the GPU: vendor 1AF4, device 1050, revision 1, class 03:00:00, subsystem 1AF4:1100
+func sysfs_config():
+    let c = []
+    for i in range(256):
+        c.append(0)
+    put16(c, 0, 0x1AF4)
+    put16(c, 2, 0x1050)
+    c[8] = 1
+    c[11] = 3
+    put16(c, 0x2c, 0x1AF4)
+    put16(c, 0x2e, 0x1100)
+    return sslcore.concat([c])
+
 func vdir_names(g, path):
+    let sn = sysfs_names(path)
+    if sn != nil:
+        return sn
+    if path == "/dev/dri":
+        return ["renderD128", "card0"]
     if path == "/proc":
         return ["self", "cpuinfo", "meminfo", "version", "uptime", "loadavg", "stat", "sys", to_string(g.pid)]
     if path == "/proc/self" or path == "/proc/" .. to_string(g.pid):
@@ -4336,7 +4672,7 @@ func vdir_names(g, path):
     if path == "/proc/sys" or path == "/proc/sys/vm" or path == "/proc/sys/kernel":
         return ["vm", "kernel"] if path == "/proc/sys" else (["overcommit_memory"] if path == "/proc/sys/vm" else ["pid_max", "random"])
     if path == "/dev":
-        return ["null", "zero", "urandom", "random", "tty", "console", "stdin", "stdout", "stderr", "fd"]
+        return ["null", "zero", "urandom", "random", "tty", "console", "stdin", "stdout", "stderr", "fd", "dri"]
     return nil
 
 # a /etc/resolv.conf of the volume that somebody wrote is the one programs get; the name server of the DHCP answer replaces a missing file, a broken link, and the file the C-OS packs carry
@@ -4358,11 +4694,19 @@ func open_virtual(g, p):
     if names != nil:
         let ents = [{kind: "dir", name: "."}, {kind: "dir", name: ".."}]
         for n in names:
-            ents.append({kind: "dir" if (n == "self" or n == "fd" or n == "sys" or n == "vm" or n == "kernel" or n == "random" or n == to_string(g.pid)) else "file", name: n})
+            ents.append({kind: "dir" if (n == "self" or n == "fd" or n == "sys" or n == "vm" or n == "kernel" or n == "random" or n == to_string(g.pid) or n == "dev" or n == "char" or n == "device" or n == "drm" or n == "dri" or n.starts_with("226:")) else "file", name: n})
         return g.alloc_fd({kind: "dir", path: p, pos: 0, names: ents, virtual: true})
     if p == "/etc/resolv.conf" and net != nil and resolv_is_virtual():      # the name server this machine learnt by DHCP (the packs carry a file for other machines: 8.8.8.8, or a link to a service that is not here)
         let rc = "nameserver " .. netstack.ip_str(net.st.dns) .. "\noptions timeout:2 attempts:2\n"
         return g.alloc_fd({kind: "mem", path: p, pos: 0, data: sslcore.from_str(rc), readable: true, writable: false, append: false})
+    if p.starts_with("/sys/dev/char/"):
+        let sn = sys_gpu_node(p)
+        if sn != nil and sn[1] == "/device/config":
+            return g.alloc_fd({kind: "mem", path: p, pos: 0, data: sysfs_config(), readable: true, writable: false, append: false})
+        let st = sysfs_text(p)
+        if st == nil:
+            return -ENOENT
+        return g.alloc_fd({kind: "mem", path: p, pos: 0, data: sslcore.from_str(st), readable: true, writable: false, append: false})
     if p.starts_with("/proc/"):
         let t = proc_text(g, p)
         if verbose == "trace":
@@ -4375,6 +4719,13 @@ func open_virtual(g, p):
 func virtual_stat_kind(g, p):
     if vdir_names(g, p) != nil:
         return "dir"
+    if p.starts_with("/sys/dev/char/"):
+        let sn = sys_gpu_node(p)
+        if sn != nil and sn[1] == "/device/subsystem":
+            return "symlink"
+        if sn != nil and (sn[1] == "/device/config" or sysfs_text(p) != nil):
+            return "file"
+        return nil
     if p == "/etc/resolv.conf" and net != nil and resolv_is_virtual():
         return "file"
     if p.starts_with("/proc/") and proc_text(g, p) != nil:

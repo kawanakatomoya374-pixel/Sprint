@@ -121,10 +121,10 @@ export class Queue:
     func resp_va(self):
         return self.blk[1] + 4096 + 2048
     # submit the request already written at req_va (req_len bytes) and, when resp_len > 0, wait for the device to fill resp_va
-    func submit(self, req_len, resp_len):
+    func submit(self, req_len, resp_len, req_phys = 0, resp_phys = 0):
         let base = self.blk[1]
-        let rphys = self.blk[2] + 4096
-        let respphys = self.blk[2] + 4096 + 2048
+        let rphys = req_phys if req_phys != 0 else self.blk[2] + 4096                 # (a request or a reply too big for the queue's own two buffers sits in memory of the caller's)
+        let respphys = resp_phys if resp_phys != 0 else self.blk[2] + 4096 + 2048
         uio.poke64(base, rphys)
         uio.poke32(base + 8, req_len)
         if resp_len > 0:
