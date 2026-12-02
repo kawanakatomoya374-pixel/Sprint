@@ -1515,15 +1515,15 @@ func lay_frame():
     desk.mark_drawn()
     lay_stale = false
     # the stack, bottom first
-    let es = ["L,1,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,0"]
+    let es = ["L,1,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1"]
     for f in desk.wins:
         if not f.visible or f.lid == 0:
             continue
         for v in glwins:
             if v.frame == f and v.res != 0 and v.sw > 0:
                 es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
-        es.append("L," .. to_string(f.lid) .. "," .. to_string(f.x * S) .. "," .. to_string(f.y * S) .. "," .. to_string(f.w * S) .. "," .. to_string(f.h * S) .. ",255,0")
-    es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,0")
+        es.append("L," .. to_string(f.lid) .. "," .. to_string(f.x * S) .. "," .. to_string(f.y * S) .. "," .. to_string(f.w * S) .. "," .. to_string(f.h * S) .. ",255,1")
+    es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1")
     let sig = es.join(" ")
     if touched or sig != lay_sig or lay_force:
         lay_sig = sig
