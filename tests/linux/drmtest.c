@@ -33,9 +33,11 @@ int main(void) {
     char name[32] = "", date[32] = "", desc[64] = "";
     struct drm_version v; memset(&v, 0, sizeof v);
     v.name = name; v.name_len = sizeof name - 1; v.date = date; v.date_len = sizeof date - 1; v.desc = desc; v.desc_len = sizeof desc - 1;
-    printf("DRM version = %d: %d.%d.%d name=%s\n", ioctl(fd, DRM_IOCTL_VERSION, &v), v.version_major, v.version_minor, v.version_patchlevel, name);
+    int vr = ioctl(fd, DRM_IOCTL_VERSION, &v);
+    printf("DRM version = %d: %d.%d.%d name=%s\n", vr, v.version_major, v.version_minor, v.version_patchlevel, name);
     struct drm_get_cap gc = { DRM_CAP_PRIME, 0 };
-    printf("DRM cap PRIME = %d value %llu\n", ioctl(fd, DRM_IOCTL_GET_CAP, &gc), (unsigned long long)gc.value);
+    int cr = ioctl(fd, DRM_IOCTL_GET_CAP, &gc);
+    printf("DRM cap PRIME = %d value %llu\n", cr, (unsigned long long)gc.value);
     for (uint64_t p = 1; p <= 8; ++p) {
         uint64_t val = 0xdead; struct drm_virtgpu_getparam gp = { p, (uintptr_t)&val };
         int r = ioctl(fd, DRM_IOCTL_VIRTGPU_GETPARAM, &gp);
@@ -43,7 +45,7 @@ int main(void) {
     }
     for (uint32_t id = 1; id <= 2; ++id) {
         uint8_t buf[2048]; memset(buf, 0, sizeof buf);
-        struct drm_virtgpu_get_caps c = { id, 1, (uintptr_t)buf, sizeof buf, 0 };
+        struct drm_virtgpu_get_caps c = { id, id, (uintptr_t)buf, sizeof buf, 0 };
         int r = ioctl(fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c);
         uint32_t nz = 0; for (int i = 0; i < 2048; ++i) nz += buf[i] != 0;
         printf("DRM get_caps id=%u ret=%d nonzero_bytes=%u\n", id, r, nz);

@@ -33,7 +33,7 @@ try:
 finally: q.kill(); xv.kill()
 L = open(ser, errors="replace").read()
 print(L[-3000:])
-check("DRM version = 0:" in L and "name=virtio_gpu" in L, "DRM_IOCTL_VERSION answers virtio_gpu")
+check("DRM version = 0: 0.1.0" in L and "name=virtio_gpu" in L, "DRM_IOCTL_VERSION answers virtio_gpu")
 check("DRM cap PRIME = 0 value 3" in L, "PRIME capability is 3")
 check("DRM create A = 0" in L and "DRM mmap A = ok" in L, "a buffer object is created and mapped")
 check("DRM roundtrip mismatches = 0" in L, "data goes to the host and comes back")
