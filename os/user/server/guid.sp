@@ -30,6 +30,13 @@ func log(s):
 # the display: the GPU server (gpud, a VirtIO-GPU) if the machine has one, else the kernel's framebuffer
 let gpu = nil
 let lay_on = false                # the GPU composes the desktop from layers (a picture of its own for each window): VirGL 3D
+let lay = {}                      # layer id -> {canvas, va, w, h}
+let lay_frames = {}               # layer id of a window -> its Frame
+let lay_ids = []                  # the keys of lay_frames
+let lay_was = false               # the last picture was drawn through the layers
+let lay_next = 10
+let lay_sig = ""
+let lay_stale = true              # every layer must be drawn again (the desktop was drawn the old way for a while)
 let lay_force = false             # a program's own picture changed: compose again
 let held = []                     # messages that came while the GPU server was asked something
 let info = nil
@@ -1251,6 +1258,13 @@ func glwin_input(e):
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
     if gpu != nil and psys.ms() % 5000 < 1100:
+        if lay_on and lay_was:
+            # the desktop drawn the old way (all in one picture) into the screen memory, without showing it: the GPU's layered picture must equal it
+            desk.redraw()
+            desk.draw()
+            gdev.present_scaled(desk.canvas, 0, 0, W // S, H // S, S)
+            lay_force = true
+            lay_stale = true
         ipc.send(gpu, "verify3d")                    # (a test aid: gpud compares the GPU's picture with the desktop's and logs it)
     let nums = []
     for n in ptys:
@@ -1389,13 +1403,6 @@ func show(rx, ry, rw, rh):
 # ---- the layered desktop: with VirGL the GPU composes the screen from layers: the wallpaper and icons, one picture per window, the menu bar, dock and menus on top ----
 # A layer is a texture of gpud (B8G8R8A8) that guid fills through shared memory; the colour key (magenta) is transparent. Moving or raising a window only changes the stack gpud is told about.
 const LK = 0xFF00FF
-let lay = {}                      # layer id -> {canvas, va, w, h}
-let lay_frames = {}               # layer id of a window -> its Frame
-let lay_ids = []                  # the keys of lay_frames
-let lay_was = false               # the last picture was drawn through the layers
-let lay_next = 10
-let lay_sig = ""
-let lay_stale = true              # every layer must be drawn again (the desktop was drawn the old way for a while)
 
 func gpu_layer(id, w, h):
     let L = lay[id]
