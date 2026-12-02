@@ -561,3 +561,12 @@ The shadow of a window is the GPU's work: six translucent black rectangles (laye
 window's own pictures (so the game's or the video's picture is not darkened). Moving a window (`Frame.on_drag`) draws nothing: only `desk.stack_changed` is set and guid sends gpud the new stack, so the CPU cost of a drag is a message, however
 big the window (`make os-gpu3d-test` has the desktop move its top window once a second with `"dragtest": true` and checks that no layer is drawn again, then that the picture still equals the old way of drawing). Layers are not freed in gpud when a window
 is resized (a new texture is made for the new size): a known leak while resizing.
+
+### Animations and translucent windows (on the GPU)
+
+`lay_frame` (guid.sp) plays the animations of the desktop in the stack it sends to gpud, without drawing the windows again: a window that is **opened** grows from 90 % of its size while it fades in, a **closed** window keeps its layer for the length of
+the animation (a ghost) and fades out, **minimising** shrinks the window layer towards the middle of the dock while it fades, **restoring** does the opposite, **maximising or restoring a maximised window** moves the layer's rectangle from the old to the new one.
+An animation is `ANIM_STEPS` (8) pictures eased out, one per layered picture, not a fixed time (the host renderer of the tests can be slow and starves the guest for seconds at times, so a time based animation would show a picture or none). Windows that are not active are
+drawn with alpha 226/255 (a little translucent); the colour key holes stay transparent. While an animation runs the frame tick stays at 20 ms; guid's picture check (`verify3d`) switches the effects off for a moment (no shadows, no translucency, no
+animations) so that it can compare with the old way of drawing. `make os-gpu3d-test` has a run with `"animtest": true`: the desktop minimises, restores, maximises, restores, closes and opens a window by itself, each step after the animation before it
+is over, and the test counts the pictures of each animation (16, 8, 8, 16, 8 in the last run).
