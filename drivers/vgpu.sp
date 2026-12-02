@@ -371,15 +371,16 @@ export class Gpu:
         return self.flush3d_only(rx, ry, rw, rh)
     # ---- window layers: textures with an alpha channel the desktop's windows are drawn into; the GPU stacks them (placement, order and alpha are cheap to change) ----
     # a layer texture of w x h pixels (B8G8R8A8); returns the DMA block the client fills (and then announces with layer_up)
-    func layer_new(self, id, w, h):
+    func layer_new(self, id, w, h, opaque = false):
         if id in self.layers:
             self.layer_free(id)
         let res = 300 + id
-        let ok = self.res3d(res, vgl.TARGET_2D, vgl.FMT_B8G8R8A8, vgl.BIND_SAMPLER_VIEW, w, h, 1)
+        let fmt = vgl.FMT_B8G8R8X8 if opaque else vgl.FMT_B8G8R8A8
+        let ok = self.res3d(res, vgl.TARGET_2D, fmt, vgl.BIND_SAMPLER_VIEW, w, h, 1)
         ok = ok and self.ctx_attach(1, res)
         let blk = uio.dma_alloc(w * h * 4)
         ok = ok and blk != nil and self.backing_of(res, blk, w * h * 4)
-        ok = ok and self.submit3d(1, vgl.create_sampler_view(100 + id, res, vgl.FMT_B8G8R8A8))
+        ok = ok and self.submit3d(1, vgl.create_sampler_view(100 + id, res, fmt))
         if not ok:
             return nil
         self.layers[id] = {res: res, view: 100 + id, w: w, h: h, blk: blk}
@@ -389,6 +390,13 @@ export class Gpu:
         if l == nil:
             return nil
         self.layers[id] = nil
+    # the layer's whole picture comes from memory at `va` (a decoded video frame: B, G, R, 0 words) and goes to the texture
+    func layer_blit(self, id, va):
+        let l = self.layers[id]
+        if l == nil:
+            return false
+        uio.memcpy(l.blk[1], va, l.w * l.h * 4)
+        return self.layer_up(id, 0, 0, l.w, l.h)
     # the pixels of a rectangle of the layer's memory go to the texture
     func layer_up(self, id, x, y, w, h):
         let l = self.layers[id]

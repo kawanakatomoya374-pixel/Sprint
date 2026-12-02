@@ -37,6 +37,7 @@ let lay_was = false               # the last picture was drawn through the layer
 let lay_next = 10
 let lay_sig = ""
 let lay_stale = true              # every layer must be drawn again (the desktop was drawn the old way for a while)
+let vid_views = []                # the video players' views that the GPU draws as layers of their own
 let lay_force = false             # a program's own picture changed: compose again
 let held = []                     # messages that came while the GPU server was asked something
 let info = nil
@@ -228,7 +229,7 @@ func audio_pid():
         audio_pid_cache = ipc.lookup("audio")
     return audio_pid_cache
 
-let media_ui = mediaui.install({desk: desk, log: s => log(s), place: () => place(), disk: () => disk_conn(), autoopen: () => take_autoopen()})
+let media_ui = mediaui.install({video_view: (w, h) => make_video_view(w, h), video_size: (v, w, h) => video_size(v, w, h), video_frame: (v, sg, off) => video_frame(v, sg, off), desk: desk, log: s => log(s), place: () => place(), disk: () => disk_conn(), autoopen: () => take_autoopen()})
 
 # ---- the second pointer -----------------------------------------------------------------------------------------------------------
 # Arrow keys move a second pointer, drawn on the desktop; a click key (settings: Alt for the left button, Fn for the right) presses a mouse button AT the second
@@ -1522,6 +1523,9 @@ func lay_frame():
         for v in glwins:
             if v.frame == f and v.res != 0 and v.sw > 0:
                 es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
+        for vv in vid_views:
+            if vv.ow > 0 and desk.frame_of(vv) == f:
+                es.append("L," .. to_string(vv.lid) .. "," .. to_string((vv.abs_x() + (vv.w - vv.ow) // 2) * S) .. "," .. to_string((vv.abs_y() + (vv.h - vv.oh) // 2) * S) .. "," .. to_string(vv.ow * S) .. "," .. to_string(vv.oh * S) .. ",255,1")
         es.append("L," .. to_string(f.lid) .. "," .. to_string(f.x * S) .. "," .. to_string(f.y * S) .. "," .. to_string(f.w * S) .. "," .. to_string(f.h * S) .. ",255,1")
     es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1")
     let sig = es.join(" ")
@@ -1530,6 +1534,40 @@ func lay_frame():
         lay_force = false
         ipc.send(gpu_pid, "compose\t" .. es.join("\t"))
     return true
+
+# ---- a video player's picture as a layer of its own: mediad decodes into shared memory, gpud copies the frame straight into the texture, guid only tells the GPU where it goes ----
+let vid_next = 5000
+
+class VideoLayerView extends gui.Widget:
+    let lid = 0
+    let ow = 0
+    let oh = 0
+    override func init(self, w, h):
+        super(0, 0, w, h)
+        vid_next += 1
+        self.lid = vid_next
+    override func draw_self(self, c, ax, ay):
+        c.fill_rect(ax, ay, self.w, self.h, 0x000000)
+        if self.ow > 0:
+            c.fill_rect(ax + (self.w - self.ow) // 2, ay + (self.h - self.oh) // 2, self.ow, self.oh, 0xFF00FF)      # the colour key: the video layer shows here
+
+func make_video_view(w, h):
+    if not lay_on:
+        return nil
+    let v = VideoLayerView(w, h)
+    vid_views.append(v)
+    return v
+
+func video_size(v, w, h):
+    v.ow = w
+    v.oh = h
+    ipc.send(gpu_pid, "layer_new\t" .. to_string(v.lid) .. "\t" .. to_string(w) .. "\t" .. to_string(h) .. "\tx")
+    v.dirty()
+    desk.redraw()
+
+func video_frame(v, seg, offset):
+    ipc.send(gpu_pid, "layer_blit\t" .. to_string(v.lid) .. "\t" .. to_string(seg) .. "\t" .. to_string(offset))
+    lay_force = true
 
 # ---- the input driver: events arrive as messages (inputd is interrupt driven), the pointer position is kept here ----
 let input = uinput.Input(W, H)

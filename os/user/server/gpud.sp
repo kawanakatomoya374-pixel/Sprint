@@ -39,6 +39,7 @@ ipc.register("gpu")
 let next_ctx = 100                # rendering contexts of Linux programs
 let next_res = 100                # and their resources
 let res_blocks = {}
+let seg_cache = {}               # segments of other processes opened for layer_blit
 let running = true
 while running:
     io.flush()
@@ -164,13 +165,20 @@ while running:
         ipc.send(src, "ok" if ok else "err\tEIO\texec")
     elif op == "layer_new":
         # layer_new id w h -> ok<TAB>segment: a texture with alpha for a window; the client fills the shared memory and announces it with layer_up
-        let blk = gpu.layer_new(to_int(q[1]), to_int(q[2]), to_int(q[3]))
+        let blk = gpu.layer_new(to_int(q[1]), to_int(q[2]), to_int(q[3]), len(q) > 4 and q[4] == "x")
         log("layer " .. q[1] .. " " .. q[2] .. "x" .. q[3] .. ": " .. ("ok" if blk != nil else "FAILED"))
         ipc.send(src, ("layer\t" .. to_string(blk[0])) if blk != nil else "layer\t0")
     elif op == "layer_up":
         let oku = gpu.layer_up(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]))
         if not oku:
             log("layer_up " .. q[1] .. " FAILED")
+    elif op == "layer_blit":
+        # layer_blit id segment offset: the layer's picture is taken from a shared segment of another process (a video frame)
+        let sg = seg_cache[q[2]]
+        if sg == nil:
+            sg = ipc.shm_open(to_int(q[2]))
+            seg_cache[q[2]] = sg
+        gpu.layer_blit(to_int(q[1]), sg[0] + to_int(q[3]))
     elif op == "layer_free":
         gpu.layer_free(to_int(q[1]))
     elif op == "compose":

@@ -203,8 +203,11 @@ export func install(ctx):
             pl.out_h = to_int(q[2])
             pl.duration = to_int(q[3])
             if to_int(q[6]) != 0:
-                pl.seg = ipc.shm_open(to_int(q[6]))
+                pl.segid = to_int(q[6])
+                pl.seg = ipc.shm_open(pl.segid)
                 pl.canvas = gfx.canvas(pl.out_w, pl.out_h, 0)
+                if pl.gpu_view:
+                    ctx.video_size(pl.view, pl.out_w, pl.out_h)
             pl.playing = true
             pl.status.set_text(pl.path .. "  " .. q[7])
             log("media: playing " .. pl.path .. " " .. q[7])
@@ -212,7 +215,9 @@ export func install(ctx):
             pl.status.set_text("Cannot play " .. pl.path .. ": " .. q[1])
             log("media: cannot play " .. pl.path .. ": " .. q[1])
         elif q[0] == "frame":
-            if pl.seg != nil and pl.view != nil:
+            if pl.seg != nil and pl.view != nil and pl.gpu_view:
+                ctx.video_frame(pl.view, pl.segid, to_int(q[1]) * pl.out_w * pl.out_h * 4)
+            elif pl.seg != nil and pl.view != nil:
                 ipc.shm_to_canvas(pl.seg[0], pl.canvas, to_int(q[1]) * pl.out_w * pl.out_h * 4)
                 pl.view.set_image(pl.canvas)
                 pl.view.dirty()
@@ -231,7 +236,14 @@ export func install(ctx):
         const VW = 400
         const VH = 225
         let pl = {playing: false, seg: nil, canvas: nil, out_w: 0, out_h: 0, duration: 0, path: "", status: gui.label("Pick a file", 1, 0), bar: gui.progress(0, 1000), view: nil, paused: false}
-        pl.view = gui.ImageView(gfx.canvas(VW, VH, 0x000000), 1) if video else nil
+        pl.view = nil
+        pl.gpu_view = false
+        pl.segid = 0
+        if video:
+            pl.view = ctx.video_view(VW, VH) if "video_view" in ctx else nil
+            pl.gpu_view = pl.view != nil
+            if pl.view == nil:
+                pl.view = gui.ImageView(gfx.canvas(VW, VH, 0x000000), 1)
         func send(line):
             let srv = media_server()
             if srv != nil:
