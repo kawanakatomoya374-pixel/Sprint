@@ -279,11 +279,11 @@ export class Gpu:
         let ok = self.ctx_create(1, "sprint")
         ok = ok and self.res3d(3, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_RENDER_TARGET | vgl.BIND_SCANOUT | vgl.BIND_SAMPLER_VIEW, W, H, 1)
         ok = ok and self.res3d(4, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_SAMPLER_VIEW, W, H, 1)
-        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 4096, 1)
+        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 16384, 1)
         for r in [3, 4, 6]:
             ok = ok and self.ctx_attach(1, r)
         ok = ok and self.backing_of(4, self.blk, W * H * 4)
-        let vbo = self.backing(6, 4096)
+        let vbo = self.backing(6, 16384)
         self.vbo = vbo
         if not ok or vbo == nil:
             return false
@@ -291,7 +291,7 @@ export class Gpu:
         let verts = [-1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
         for i in range(len(verts)):
             uio.poke32(vbo[1] + 4 * i, vgl.fbits(verts[i]))
-        ok = ok and self.write3d(1, 6, 4096, 1, 4096)
+        ok = ok and self.write3d(1, 6, 16384, 1, 16384)
         let words = vgl.create_surface(4, 3, vgl.FMT_B8G8R8X8)
         let seq = [vgl.create_blend(10, false), vgl.bind_object(vgl.OBJ_BLEND, 10), vgl.create_dsa(11), vgl.bind_object(vgl.OBJ_DSA, 11), vgl.create_rasterizer(12),
                    vgl.bind_object(vgl.OBJ_RASTERIZER, 12), vgl.create_shader(13, vgl.SHADER_VERTEX, vgl.VS_QUAD), vgl.bind_shader(13, vgl.SHADER_VERTEX),
@@ -346,7 +346,7 @@ export class Gpu:
             let verts = [x0, y0, 0.0, 1.0, 0.0, v0, 0.0, 0.0, x1, y0, 0.0, 1.0, 1.0, v0, 0.0, 0.0, x0, y1, 0.0, 1.0, 0.0, v1, 0.0, 0.0, x1, y1, 0.0, 1.0, 1.0, v1, 0.0, 0.0]
             for i in range(len(verts)):
                 uio.poke32(self.vbo[1] + 128 + 4 * i, vgl.fbits(verts[i]))
-            if not self.write3d(1, 6, 4096, 1, 4096):
+            if not self.write3d(1, 6, 16384, 1, 16384):
                 return false
         if not self.draw3d():
             return false
@@ -459,7 +459,7 @@ export class Gpu:
             parts.append(vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, view))
             parts.append(vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 8 + 4 * k, 4))
             k += 1
-        if not self.write3d(1, 6, 256 + 128 * k, 1, 4096):
+        if not self.write3d(1, 6, 256 + 128 * k, 1, 16384):
             return false
         for part in parts:
             for w in part:

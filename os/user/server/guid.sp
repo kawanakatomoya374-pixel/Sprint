@@ -38,6 +38,7 @@ let lay_next = 10
 let lay_sig = ""
 let lay_stale = true              # every layer must be drawn again (the desktop was drawn the old way for a while)
 let vid_views = []                # the video players' views that the GPU draws as layers of their own
+let lay_shadow = true             # the GPU draws a soft shadow under each window
 let lay_force = false             # a program's own picture changed: compose again
 let held = []                     # messages that came while the GPU server was asked something
 let info = nil
@@ -1260,13 +1261,19 @@ func glwin_input(e):
 func debug_screens(a):
     if gpu != nil and psys.ms() % 5000 < 1100:
         if lay_on and lay_was:
-            # the desktop drawn the old way (all in one picture) into the screen memory, without showing it: the GPU's layered picture must equal it
+            # the desktop drawn the old way (all in one picture) into the screen memory, without showing it: the GPU's layered picture (without the shadows, which the old way does not know) must equal it
+            lay_shadow = false
+            lay_force = true
+            lay_frame()
             desk.redraw()
             desk.draw()
             gdev.present_scaled(desk.canvas, 0, 0, W // S, H // S, S)
+            ipc.send(gpu, "verify3d")
+            lay_shadow = true
             lay_force = true
             lay_stale = true
-        ipc.send(gpu, "verify3d")                    # (a test aid: gpud compares the GPU's picture with the desktop's and logs it)
+        else:
+            ipc.send(gpu, "verify3d")                    # (a test aid: gpud compares the GPU's picture with the desktop's and logs it)
     let nums = []
     for n in ptys:
         nums.append(n)
@@ -1515,6 +1522,12 @@ func lay_frame():
         touched = true
     desk.mark_drawn()
     lay_stale = false
+    if lay_shadow:
+        let K = gpu_layer(3, 4, 4)
+        if K != nil and K.fresh:
+            K.canvas.clear(0x000000)
+            lay_upload(3, K, 0, 0, 4, 4, -1)
+            K.fresh = false
     # the stack, bottom first
     let es = ["L,1,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1"]
     for f in desk.wins:
@@ -1523,6 +1536,11 @@ func lay_frame():
         for v in glwins:
             if v.frame == f and v.res != 0 and v.sw > 0:
                 es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
+        if lay_shadow and f.state != "max":
+            # a soft shadow: a few translucent black rectangles, each a little bigger than the one before (the sum fades towards the outside)
+            for i in range(1, 7):
+                let d = i * 2
+                es.append("L,3," .. to_string((f.x - d + 1) * S) .. "," .. to_string((f.y - d + 4) * S) .. "," .. to_string((f.w + 2 * d) * S) .. "," .. to_string((f.h + 2 * d) * S) .. "," .. ("14" if f.active else "9") .. ",0")
         for vv in vid_views:
             if vv.ow > 0 and desk.frame_of(vv) == f:
                 es.append("L," .. to_string(vv.lid) .. "," .. to_string((vv.abs_x() + (vv.w - vv.ow) // 2) * S) .. "," .. to_string((vv.abs_y() + (vv.h - vv.oh) // 2) * S) .. "," .. to_string(vv.ow * S) .. "," .. to_string(vv.oh * S) .. ",255,1")
