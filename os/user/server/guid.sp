@@ -466,6 +466,62 @@ func open_calendar(ic = nil):
     desk.open_window("Calendar", p[0], p[1], 230, 220, gp.calendar(t[0], t[1], t[2]))
     log("open Calendar")
 
+func open_calculator(ic = nil):
+    let p = place()
+    let state = {acc: 0.0, cur: "0", op: "", fresh: true}
+    let disp = gui.label("0", 2)
+    func show_cur():
+        disp.set_text(state.cur)
+    func apply():
+        let b = to_float(state.cur)
+        if state.op == "+":
+            state.acc = state.acc + b
+        elif state.op == "-":
+            state.acc = state.acc - b
+        elif state.op == "*":
+            state.acc = state.acc * b
+        elif state.op == "/":
+            state.acc = state.acc / b if b != 0.0 else 0.0
+        else:
+            state.acc = b
+    func fmt(v):
+        let t = to_string(v)
+        if t.ends_with(".0"):
+            t = t.slice(0, len(t) - 2)
+        return t
+    func press(k):
+        if k == "C":
+            state.acc = 0.0
+            state.cur = "0"
+            state.op = ""
+            state.fresh = true
+        elif k == "+" or k == "-" or k == "*" or k == "/" or k == "=":
+            if not state.fresh or state.op == "":
+                apply()
+            state.cur = fmt(state.acc)
+            state.op = "" if k == "=" else k
+            state.fresh = true
+        elif k == ".":
+            if state.fresh:
+                state.cur = "0."
+                state.fresh = false
+            elif not ("." in state.cur):
+                state.cur = state.cur .. "."
+        else:
+            if state.fresh or state.cur == "0":
+                state.cur = k
+            else:
+                state.cur = state.cur .. k
+            state.fresh = false
+        show_cur()
+    let btns = []
+    for k in ["7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"]:
+        let key = k
+        btns.append(gui.button(key, w => press(key)))
+    btns.append(gui.button("C", w => press("C")))
+    desk.open_window("Calculator", p[0], p[1], 200, 240, gui.column([disp, gui.grid(4, btns, 4, 4)], 4, 8))
+    log("open Calculator")
+
 func open_about(ic = nil):
     let p = place()
     let txt = gui.label("Sprint OS\n\nThe kernel, the drivers and this desktop\nare written in Sprint; the desktop runs\nin ring 3 as its own Sprint VM.", 1, 0)
@@ -1024,7 +1080,7 @@ func make_start(d):
         rec.append(recent_entry(r))
     if len(rec) == 0:
         rec = [["(none yet)", nil]]
-    return [["Accessories", [entry("Terminal"), entry("Files"), entry("Notes"), entry("Paint"), entry("Calendar"), entry("Explorer"), entry("Demo"), entry("Shell")]],
+    return [["Accessories", [entry("Terminal"), entry("Files"), entry("Notes"), entry("Paint"), entry("Calendar"), entry("Calculator"), entry("Explorer"), entry("Demo"), entry("Shell")]],
             ["System", [entry("System"), entry("Settings"), entry("About")]],
             ["Recent", rec],
             "-",
@@ -1036,7 +1092,7 @@ if settings.debug:
     desk.every(1000, debug_screens)
 desk.set_start_menu(make_start)
 desk.set_desktop_menu([entry("Terminal"), entry("Files"), entry("Notes"), "-", entry("Settings"), entry("About")])
-for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar],
+for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar], ["Calculator", open_calculator],
              ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Linux display", open_xdisplay], ["Settings", open_settings]]:
     desk.add_icon_auto(item[0], program(item[0], item[1]))
 apply_settings()
