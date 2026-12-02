@@ -504,3 +504,8 @@ are served by linuxd (`dri_ioctl`, `virtgpu_ioctl`) and forwarded to gpud, which
 (DRM MAP offset = handle << 32). DRM_CAP_PRIME is 3 and EXECBUFFER with FENCE_FD_OUT returns an always-readable fd, as Mesa's virgl driver expects (found by reading C-OS).
 `make os-drm-test` (tests/linux/drmtest.c, a glibc program using the raw virtgpu ioctls) checks version, caps, create + mmap, the host round trip and a GPU clear.
 Next: Mesa EGL/GBM on top, then mc-classic-c on the GPU.
+
+Mesa on the node (`make os-egl-test`, tests/linux/eglgl.c): the host distribution's Mesa 25.2.8 (libEGL, libgbm, libgallium with the virtio_gpu/virgl driver, libGLESv2, 263 MB with LLVM, copied
+to a SprintFS disk once and kept in build/os/shots/egl_disk.img) opens the render node through GBM, `eglInitialize` gives EGL 1.5, a surfaceless GLES 3.2 context is made current ("virgl (LLVMPIPE...)": the
+renderer string of the host side) and a framebuffer object cleared on the GPU reads back all green. What libdrm/Mesa needed from linuxd: the sysfs PCI files of /sys/dev/char/226:N/device (uevent, vendor, device,
+subsystem_*), /dev/dri directory listing, PRIME = 3.
