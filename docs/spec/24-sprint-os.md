@@ -526,3 +526,14 @@ mouse movement ("rel") besides the gui events, and inputd's `lock x0 y0 x1 y1` k
 (`/mc` and `/resources` on the disk; `GLSHIM_WIN=/dev/shm/glwin0` in its environment). `make os-mc-gui-test`: the game starts from the desktop's autostart, shows 250+ colours, and receives W down/up, the left button
 and mouse movement from QEMU's monitor.
 Known: four checks of `make os-gui-test` (the menu-bar logo click after the Shell test, then Settings' radio group and the settings file) fail the same way at the commit before this work: they are not caused by it.
+
+## GPU compositing of a program's own picture (no read-back)
+
+mc-classic-c (through tests/linux/mcgl) draws into a **GBM window surface** of Mesa's EGL on the DRM node: the front buffer of the swap chain is a virtio-gpu resource (`DRM_IOCTL_VIRTGPU_RESOURCE_INFO` gives its
+number; header field 56 of /dev/shm/glwin0). guid does not copy any pixels: the game window's body is painted in the **colour key** (magenta 0xFF00FF) in the desktop's own picture, and `surface res x y w h flip`
+tells gpud where the picture belongs. gpud (drivers/vgpu.sp `set_surface`/`draw3d`) draws two textured quads into the scanout surface: first the program's buffer (a sampler view of its resource, attached to the
+desktop's rendering context), then the desktop texture with the shader `FS_KEYED`, which discards the key colour: windows above the game window, menus and the dock cover it as before, and everything the desktop
+draws stays the desktop's work. The rows of Mesa's window-surface buffers are bottom row first (`flip`). `verify3d` also checks the holes ("holes 160 of 160 show a program's picture"), `probe x y ...` reads
+scanout pixels back (a test aid), and `make os-mc-gui-test` checks the picture is upright. Speed: about 16 fps, the same as with the read-back, because the host's software renderer (llvmpipe) is the limit here: 30 ms of every
+60 ms frame; what is gone is the read-back (13 ms), the conversion and the desktop's copy. Command buffers of the DRM node are posted to the host without waiting (4 in flight; `WAIT` and transfers wait for them).
+The hardware cursor (virtio-gpu cursor queue, `cursor_image` / `cursor_move`) is in use for the first pointer; the virtio-gpu card has one cursor, so the second pointer stays software.
