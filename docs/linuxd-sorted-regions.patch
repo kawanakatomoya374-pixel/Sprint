@@ -1,0 +1,122 @@
+diff --git a/os/user/server/linuxd.sp b/os/user/server/linuxd.sp
+index 52f310a..3689863 100644
+--- a/os/user/server/linuxd.sp
++++ b/os/user/server/linuxd.sp
+@@ -426,40 +426,57 @@ func abspath_nf(g, p):
+ 
+ # ---- the memory map of a program (for /proc/self/maps) ----
+ func vm_remove(g, a, b):
+-    let hit = false
+-    for r in g.vm:
+-        if r[1] > a and r[0] < b:
+-            hit = true
+-            break
+-    if not hit:
+-        return nil                       # (the usual case: a fresh mapping replaces nothing, so no list is rebuilt)
+-    let out = []
+-    for r in g.vm:
+-        if r[1] <= a or r[0] >= b:
+-            out.append(r)
+-            continue
++    if b <= a:
++        return nil
++    let vm = g.vm
++    let i = vm_first(g, a)
++    let j = i
++    let pieces = []
++    while j < len(vm) and vm[j][0] < b:
++        let r = vm[j]
+         if r[0] < a:
+-            out.append([r[0], a, r[2], r[3]])
++            pieces.append([r[0], a, r[2], r[3]])
+         if r[1] > b:
+-            out.append([b, r[1], r[2], r[3]])
+-    g.vm = out
++            pieces.append([b, r[1], r[2], r[3]])
++        j += 1
++    if j == i:
++        return nil                       # (the usual case: a fresh mapping replaces nothing)
++    for k in range(j - i):
++        vm.remove_at(i)
++    let at = i
++    for pc in pieces:
++        vm.insert(at, pc)
++        at += 1
+ 
+ func vm_add(g, a, b, prot, name):
++    if b <= a:
++        return nil
+     vm_remove(g, a, b)
+-    g.vm.append([a, b, prot, name])
++    g.vm.insert(vm_first(g, a), [a, b, prot, name])
+ 
+ func vm_protect(g, a, b, prot):
+-    let out = []
+-    for r in g.vm:
+-        if r[1] <= a or r[0] >= b:
+-            out.append(r)
+-            continue
++    if b <= a:
++        return nil
++    let vm = g.vm
++    let i = vm_first(g, a)
++    let j = i
++    let pieces = []
++    while j < len(vm) and vm[j][0] < b:
++        let r = vm[j]
+         if r[0] < a:
+-            out.append([r[0], a, r[2], r[3]])
+-        out.append([imax(r[0], a), imin(r[1], b), prot, r[3]])
++            pieces.append([r[0], a, r[2], r[3]])
++        pieces.append([imax(r[0], a), imin(r[1], b), prot, r[3]])
+         if r[1] > b:
+-            out.append([b, r[1], r[2], r[3]])
+-    g.vm = out
++            pieces.append([b, r[1], r[2], r[3]])
++        j += 1
++    if j == i:
++        return nil
++    for k in range(j - i):
++        vm.remove_at(i)
++    let at = i
++    for pc in pieces:
++        vm.insert(at, pc)
++        at += 1
+ 
+ func hexn(v):
+     if v == 0:
+@@ -1650,16 +1667,27 @@ func sys_mprotect(g, a):
+     return 0
+ 
+ # is [a, b) free of mappings?
++# g.vm: the regions [start, end, prot, name], sorted by start and never overlapping (a binary search finds the first one that ends after an address)
++func vm_first(g, a):
++    let vm = g.vm
++    let lo = 0
++    let hi = len(vm)
++    while lo < hi:
++        let mid = (lo + hi) >> 1
++        if vm[mid][1] > a:
++            hi = mid
++        else:
++            lo = mid + 1
++    return lo
++
+ func vm_free(g, a, b):
+-    for r in g.vm:
+-        if r[0] < b and r[1] > a:
+-            return false
+-    return true
++    let i = vm_first(g, a)
++    return i >= len(g.vm) or g.vm[i][0] >= b
+ 
+ func vm_find(g, addr):
+-    for r in g.vm:
+-        if addr >= r[0] and addr < r[1]:
+-            return r
++    let i = vm_first(g, addr)
++    if i < len(g.vm) and g.vm[i][0] <= addr:
++        return g.vm[i]
+     return nil
+ 
+ func sys_mremap(g, a):

@@ -87,6 +87,16 @@ __attribute__((noreturn)) void exception_report(uint64_t vec, uint64_t err, uint
     serial_puts(" cr2=");
     put_hex(cr2);
     serial_puts("\n");
+    {   /* what is on the stack: return addresses of whoever was running (look them up with addr2line on kernel.elf) */
+        const uint64_t *sp = (const uint64_t *)__builtin_frame_address(0);
+        for (int i = 0; i < 96; i++) {
+            if (sp[i] >= 0x100000 && sp[i] < 0x1bd000) {
+                serial_puts("  ret ");
+                put_hex(sp[i]);
+                serial_puts("\n");
+            }
+        }
+    }
     for (;;) __asm__ volatile("cli; hlt");
 }
 

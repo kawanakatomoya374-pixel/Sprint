@@ -463,3 +463,9 @@ Open: text with other keys than ASCII (the Japanese input), the clipboard, resiz
 - Result: the first Firefox window appears within 200 s of boot instead of about 385 s (checked on two runs; a run shows a picture every 93 s).
 - Tried and dropped: spinning an idle CPU before halting (a futex round trip got slower, 0.4 -> 1.1 ms: the emulated CPUs share the host's cores).
 - Left: mmap/munmap/mprotect (about 6 ms per mmap, a round trip to the CPU that owns the guest), clone (140 ms), X11 recvmsg/writev (1-2 ms each in linuxd's Sprint code).
+
+### Tried after the futex step, not kept
+
+- The Linux server's region list (`g.vm`) as a sorted list with binary search (docs/linuxd-sorted-regions.patch; checked against a brute-force model on 4000 random operations): mmap did not get faster (about 7 ms per call, so the list was not its cost), and with it the kernel VM of linuxd's CPU stops about 100-200 s into the Firefox start-up (`scheduler hook failed`, then a general protection fault inside the error printing: the VM's error value is garbage). Without the patch the same run is stable. The cause is not found; it is a latent kernel bug that the patch's timing exposes, and the patch is the repro. The exception report now lists return addresses found on the stack.
+- lx_map as an asynchronous call to the CPU that owns the program: no gain either (sysbench mmap+munmap 1.9 ms with and without), so it stays synchronous.
+- The page-table root of a program is now unpublished before its address space is freed, so the C memory copy of linuxd never writes into frames that are being freed.

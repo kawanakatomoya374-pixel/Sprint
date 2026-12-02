@@ -238,6 +238,7 @@ export class Process:
             self.mmap_next = a
     # execve: a fresh, empty address space and registers (the old frames are freed)
     func reset_space(self):
+        k.pid_set_cr3(self.pid, 0)         # (the Linux server copies into a program's memory from another CPU: not into frames that are being freed)
         self.space.destroy()
         self.space = vmm.Space()
         self.regions = []
@@ -326,7 +327,9 @@ export class Process:
             # a thread: the memory is shared; the last one out frees it
             hw.ctx_free(self.ctx)
             self.mm.live -= 1
+            k.pid_set_cr3(self.pid, 0)
             if self.mm.live == 0 and self.mm.state == "zombie":
+                k.pid_set_cr3(self.mm.pid, 0)
                 self.mm.space.destroy()
             return nil
         if self.live > 1:
@@ -335,6 +338,7 @@ export class Process:
             hw.ctx_free(self.ctx)
             return nil
         shm.detach_all(self)
+        k.pid_set_cr3(self.pid, 0)
         self.space.destroy()
         hw.ctx_free(self.ctx)
 
