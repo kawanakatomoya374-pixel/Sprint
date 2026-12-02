@@ -120,8 +120,31 @@ export class Queue:
         return self.blk[1] + 4096
     func resp_va(self):
         return self.blk[1] + 4096 + 2048
+    # requests posted with post() are all answered (the device answers in order)
+    func wait_idle(self):
+        for i in range(2000000):
+            if uio.peek16(self.used + 2) == self.avail_idx:
+                self.last_used = self.avail_idx
+                return true
+        return false
+    # a request that does not wait: descriptors 2*slot and 2*slot+1 (slot 1.., slot 0 is for submit); the caller keeps the memory of the request and the answer until wait_idle
+    func post(self, slot, req_len, resp_len, req_phys, resp_phys):
+        let base = self.blk[1] + 32 * slot
+        uio.poke64(base, req_phys)
+        uio.poke32(base + 8, req_len)
+        uio.poke16(base + 12, 1)               # NEXT
+        uio.poke16(base + 14, 2 * slot + 1)
+        uio.poke64(base + 16, resp_phys)
+        uio.poke32(base + 24, resp_len)
+        uio.poke16(base + 28, 2)               # WRITE
+        uio.poke16(base + 30, 0)
+        uio.poke16(self.avail + 4 + 2 * (self.avail_idx % self.size), 2 * slot)
+        self.avail_idx = (self.avail_idx + 1) & 0xFFFF
+        uio.poke16(self.avail + 2, self.avail_idx)
+        uio.poke16(self.notify_addr, self.index)
     # submit the request already written at req_va (req_len bytes) and, when resp_len > 0, wait for the device to fill resp_va
     func submit(self, req_len, resp_len, req_phys = 0, resp_phys = 0):
+        self.wait_idle()
         let base = self.blk[1]
         let rphys = req_phys if req_phys != 0 else self.blk[2] + 4096                 # (a request or a reply too big for the queue's own two buffers sits in memory of the caller's)
         let respphys = resp_phys if resp_phys != 0 else self.blk[2] + 4096 + 2048

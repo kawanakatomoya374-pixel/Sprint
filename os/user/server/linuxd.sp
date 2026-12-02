@@ -1586,9 +1586,12 @@ func virtgpu_ioctl(g, f, n, arg):
             return -ENOENT
         let r = gpu_call("gxfer\t" .. to_string(f.ctx) .. "\t" .. to_string(bo.res) .. "\t" .. ("1" if n == 0x07 else "0") .. "\t" .. to_string(u32(b, 4)) .. "\t" .. to_string(u32(b, 8)) .. "\t" .. to_string(u32(b, 12)) .. "\t" .. to_string(u32(b, 16)) .. "\t" .. to_string(u32(b, 20)) .. "\t" .. to_string(u32(b, 24)) .. "\t" .. to_string(u32(b, 28)) .. "\t" .. to_string(u32(b, 36)) .. "\t" .. to_string(u32(b, 40)) .. "\t" .. to_string(u32(b, 32)))
         return 0 if r != nil and r[0] == "ok" else -EIO
-    if n == 0x08:                                   # WAIT {handle, flags}: commands are finished when their ioctl returns
+    if n == 0x08:                                   # WAIT {handle, flags}: gpud runs command buffers without waiting for the host; this waits for it
         let b = rd(g, arg, 8)
-        return 0 if f.bos[u32(b, 0)] != nil else -ENOENT
+        if f.bos[u32(b, 0)] == nil:
+            return -ENOENT
+        let r = gpu_call("gsync")
+        return 0 if r != nil and r[0] == "ok" else -EIO
     return -ENOTTY
 
 func sys_ioctl(g, a):

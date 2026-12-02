@@ -159,9 +159,12 @@ while running:
     elif op == "gexec":
         # gexec ctx segment bytes: the command buffer is at the start of the shared segment
         let seg = ipc.shm_open(to_int(q[2]))
-        let ok = gpu.submit3d_mem(to_int(q[1]), seg[0], to_int(q[3]))
+        let ok = gpu.submit3d_async(to_int(q[1]), seg[0], to_int(q[3]))
         ipc.shm_close(seg[0])
         ipc.send(src, "ok" if ok else "err\tEIO\texec")
+    elif op == "gsync":
+        # everything submitted so far has been run by the host
+        ipc.send(src, "ok" if gpu.sync() else "err\tEIO\tsync")
     elif op == "gxfer":
         # gxfer ctx res dir x y z w h d level stride layer_stride offset   (dir 1: to the host, 0: from it)
         let ctx = to_int(q[1])

@@ -58,6 +58,9 @@ export class Gpu:
     let cursor_y = 0
     let cursor_hot = nil
     let virgl = false                # the device offers the 3D (VirGL) command set and we accepted it
+    let abig = nil                   # the buffers of submit3d_async
+    let apos = 0
+    let apend = 0
     let capsets = nil                # [[capset id, max version, max size], ...] (id 1 = VIRGL, 2 = VIRGL2)
     func init(self):
         self.cursor_hot = [0, 0]
@@ -359,6 +362,31 @@ export class Gpu:
         if self.big == nil:
             self.big = uio.dma_alloc(131072)
         return self.big
+    # the same without waiting for the host (4 buffers in flight): the host works while the caller goes on; sync() waits for everything posted
+    func submit3d_async(self, ctx, addr, nbytes):
+        if nbytes > 120000:
+            return false
+        if self.abig == nil:
+            self.abig = [uio.dma_alloc(131072), uio.dma_alloc(131072), uio.dma_alloc(131072), uio.dma_alloc(131072)]
+        if self.apend >= 4:
+            self.ctrl.wait_idle()
+            self.apend = 0
+        let k = self.apos % 4
+        self.apos += 1
+        self.apend += 1
+        let b = self.abig[k]
+        for i in range(0, 24, 4):
+            uio.poke32(b[1] + i, 0)
+        uio.poke32(b[1], CMD_SUBMIT_3D)
+        uio.poke32(b[1] + 16, ctx)
+        uio.poke32(b[1] + 24, nbytes)
+        uio.poke32(b[1] + 28, 0)
+        uio.memcpy(b[1] + 32, addr, nbytes)
+        self.ctrl.post(1 + k, 32 + nbytes, 24, b[2], b[2] + 122880)
+        return true
+    func sync(self):
+        self.apend = 0
+        return self.ctrl.wait_idle()
     # a command buffer of `nbytes` bytes already in memory at `addr` (up to 120000 bytes)
     func submit3d_mem(self, ctx, addr, nbytes):
         if nbytes > 120000:
