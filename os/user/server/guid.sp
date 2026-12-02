@@ -1688,8 +1688,6 @@ func lay_frame():
     lay_ghosts = keep
     lay_busy = busy
     lay_prev = now
-    if busy:
-        lay_force = true                               # (the next picture of the animation)
     es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1")
     let sig = es.join(" ")
     if settings.debug and (touched or moved):
@@ -1698,6 +1696,8 @@ func lay_frame():
         lay_sig = sig
         lay_force = false
         ipc.send(gpu_pid, "compose\t" .. es.join("\t"))
+    if busy:
+        lay_force = true                               # (the next picture of the animation)
     return true
 
 # ---- a video player's picture as a layer of its own: mediad decodes into shared memory, gpud copies the frame straight into the texture, guid only tells the GPU where it goes ----
