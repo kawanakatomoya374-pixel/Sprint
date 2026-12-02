@@ -77,6 +77,19 @@ ipc.send(pid, "compose\tL,1,100,100,400,300,255,0\tL,2,200,150,200,150,128,0\tL,
 sys.sleep_ms(1500)
 ipc.send(pid, "probe\t110\t110\t210\t160\t270\t210\t330\t210\t10\t10")
 say("layers: " .. ipc.recv_from()[1].replace("\t", " "))
+let grid = ["probe"]
+for gy in range(20, 460, 40):
+    for gx in range(20, 620, 40):
+        grid.append(to_string(gx))
+        grid.append(to_string(gy))
+ipc.send(pid, grid.join("\t"))
+let gp = ipc.recv_from()[1].split("\t")
+for row in range(11):
+    let line = ""
+    for col in range(15):
+        let v = to_int(gp[1 + row * 15 + col])
+        line = line .. (" " .. to_string((v >> 16) & 255) .. "," .. to_string((v >> 8) & 255) .. "," .. to_string(v & 255))
+    say("map y=" .. to_string(20 + row * 40) .. line)
 ipc.send(pid, "clear3d\t255\t0\t255")
 let c3 = ipc.recv_from()
 say("3d: " .. c3[1].replace("\t", " "))
