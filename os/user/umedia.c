@@ -4,9 +4,10 @@
  *   media.open(data, max_w, max_h) -> handle         data: typed.u8 with the whole file; video comes out scaled to fit max_w x max_h (aspect kept, even sides)
  *   media.info(h) -> [duration_ms, video_w, video_h, fps_x1000, has_audio, rate, channels, out_w, out_h, has_video]
  *   media.names(h) -> "video codec / audio codec / container"
- *   media.next(h, vbuf, abuf) -> [kind, pts_ms, bytes]   kind 0: end, 1: a video frame (RGBA, out_w * out_h * 4 bytes, in vbuf), 2: audio (48000 Hz stereo s16 in abuf)
+ *   media.next(h, vbuf, abuf) -> [kind, pts_ms, bytes]   kind 0: end, 1: a video frame (B, G, R, 0 per pixel: the words of a canvas; out_w * out_h * 4 bytes, in vbuf), 2: audio (48000 Hz stereo s16 in abuf)
  *   media.seek(h, ms)
  *   media.close(h)
+ *   media.scale(rgba, sw, sh, out, dw, dh)   a still image (RGBA) scaled into out as canvas words
  * One handle is not for several threads (FFmpeg here is built without threads). */
 #define SP_EMBED_INTERNAL 1
 #include "sp.h"
@@ -217,7 +218,7 @@ static SpStatus m_next(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
             int r = avcodec_receive_frame(m->vctx, m->frame);
             if (r == 0) {
                 if (!vbuf || vcap < (int64_t)m->out_w * m->out_h * 4) return sp_throw(vm, "ValueError", "media.next: the video buffer is too small");
-                m->sws = sws_getCachedContext(m->sws, m->frame->width, m->frame->height, (enum AVPixelFormat)m->frame->format, m->out_w, m->out_h, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+                m->sws = sws_getCachedContext(m->sws, m->frame->width, m->frame->height, (enum AVPixelFormat)m->frame->format, m->out_w, m->out_h, AV_PIX_FMT_BGR0, SWS_BILINEAR, NULL, NULL, NULL);
                 uint8_t *dst[4] = {vbuf, NULL, NULL, NULL};
                 int ls[4] = {m->out_w * 4, 0, 0, 0};
                 sws_scale(m->sws, (const uint8_t *const *)m->frame->data, m->frame->linesize, 0, m->frame->height, dst, ls);
@@ -294,6 +295,27 @@ static SpStatus m_seek(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     return SP_OK;
 }
 
+/* media.scale(src, sw, sh, dst, dw, dh): src is typed.u8 RGBA (sw * sh * 4), dst receives dw * dh pixels as B, G, R, 0 (the words of a canvas), scaled smoothly */
+static SpStatus m_scale(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    unsigned char *src = typed_u8_data(argv[0]);
+    unsigned char *dst = typed_u8_data(argv[3]);
+    int64_t v[4];
+    if (!src || !dst) return sp_throw(vm, "TypeError", "media.scale: expected typed.u8 buffers");
+    if (need_i(vm, argv[1], &v[0]) != SP_OK || need_i(vm, argv[2], &v[1]) != SP_OK || need_i(vm, argv[4], &v[2]) != SP_OK || need_i(vm, argv[5], &v[3]) != SP_OK) return SP_E_RUNTIME;
+    if (v[0] < 1 || v[1] < 1 || v[2] < 1 || v[3] < 1 || typed_len(argv[0]) < v[0] * v[1] * 4 || typed_len(argv[3]) < v[2] * v[3] * 4) return sp_throw(vm, "ValueError", "media.scale: bad sizes");
+    struct SwsContext *sc = sws_getContext((int)v[0], (int)v[1], AV_PIX_FMT_RGBA, (int)v[2], (int)v[3], AV_PIX_FMT_BGR0, (int)v[2] * 2 >= (int)v[0] ? SWS_BICUBIC : SWS_AREA, NULL, NULL, NULL);
+    if (!sc) return sp_throw(vm, "MemoryError", "media.scale: out of memory");
+    const uint8_t *sp[4] = {src, NULL, NULL, NULL};
+    int sl[4] = {(int)v[0] * 4, 0, 0, 0};
+    uint8_t *dp[4] = {dst, NULL, NULL, NULL};
+    int dl[4] = {(int)v[2] * 4, 0, 0, 0};
+    sws_scale(sc, sp, sl, 0, (int)v[1], dp, dl);
+    sws_freeContext(sc);
+    *ret = sp_nil();
+    return SP_OK;
+}
+
 static SpStatus m_close(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     (void)argc;
     SpStatus st;
@@ -306,7 +328,7 @@ static SpStatus m_close(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
 
 static const SpNativeDesc media_fns[] = {
     {"open", 3, 3, 0, SP_NATIVE_ALLOCATES, m_open}, {"info", 1, 1, 0, SP_NATIVE_ALLOCATES, m_info}, {"names", 1, 1, 0, SP_NATIVE_ALLOCATES, m_names},
-    {"next", 3, 3, 0, SP_NATIVE_ALLOCATES, m_next}, {"seek", 2, 2, 0, 0, m_seek}, {"close", 1, 1, 0, 0, m_close},
+    {"next", 3, 3, 0, SP_NATIVE_ALLOCATES, m_next}, {"seek", 2, 2, 0, 0, m_seek}, {"close", 1, 1, 0, 0, m_close}, {"scale", 6, 6, 0, 0, m_scale},
 };
 #endif
 
