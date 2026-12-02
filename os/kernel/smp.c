@@ -45,6 +45,23 @@ static int64_t call_hook(int cpu, SpRef *r, int64_t v, int argc) {
     SpStatus st = sp_call(vm, sp_ref_get(r), argc, args, &ret);
     if (st != SP_OK) {
         serial_puts("\n[kernel] scheduler hook failed\n");
+        {
+            VM *v_ = (VM *)vm;
+            serial_puts("result ");
+            { char c_ = (char)('0' + (int)v_->result / 100 % 10); serial_write(&c_, 1); c_ = (char)('0' + (int)v_->result / 10 % 10); serial_write(&c_, 1); c_ = (char)('0' + (int)v_->result % 10); serial_write(&c_, 1); }
+            serial_puts(" uncaught-type ");
+            { char c_ = (char)('0' + (int)v_->uncaught.type % 10); serial_write(&c_, 1); }
+            serial_puts(v_->in_iter ? " in_iter" : " no-iter");
+            serial_puts(v_->in_host ? " in_host" : " no-host");
+            serial_puts(v_->hrun ? " hrun" : " no-hrun");
+            serial_puts(" pend: ");
+            ((VM *)vm)->pend_msg[sizeof(((VM *)vm)->pend_msg) - 1] = 0;
+            serial_puts(v_->pend_msg);
+            serial_puts(" msg: ");
+            v_->fatal_msg[255] = 0;
+            serial_puts(v_->fatal_msg);
+            serial_puts("\n");
+        }
         SpValue e = sp_last_error(vm);
         SpValue m;
         serial_puts("cpu ");
