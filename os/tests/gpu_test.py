@@ -64,7 +64,7 @@ if DESK:
         check("[guid] display: VirtIO-GPU through gpud" in log2() and "[guid] ready" in log2(), "the desktop (guid) draws through the GPU server instead of the kernel framebuffer")
         time.sleep(1)
         for _ in range(40): c("mouse_move -100 -100", 0.03)       # to the corner of the screen
-        for _ in range(2): c("mouse_move 110 0", 0.05)
+        for _ in range(2): c("mouse_move 96 0", 0.05)            # (the dock is centred: the Minecraft icon moved the first icon 14 pixels of the half-size desktop to the left)
         c("mouse_move 0 100", 0.05)
         for _ in range(6): c("mouse_move 0 100", 0.05)
         c("mouse_move 0 68", 0.3)        # the first icon of the dock at the bottom (the desktop is drawn at half size and shown twice as large on this 1280x800 screen)
