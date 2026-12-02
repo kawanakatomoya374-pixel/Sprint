@@ -26,12 +26,13 @@ try:
     while time.time() - t0 < 150:
         time.sleep(2)
         L = open(ser, errors="replace").read() if os.path.exists(ser) else ""
-        if L.count("video frame") >= 3: break
+        if "video frame 20 " in L and L.count("[gpud] probe") >= 4: break
 finally: q.kill(); xv.kill()
 L = open(ser, errors="replace").read()
 check("media: playing /clip.mp4" in L, "the video player opened the clip")
 check("drawn by the GPU from layer" in L, "frames reach the GPU as a layer of their own (%s)" % (re.findall(r"video frame \d+ drawn by the GPU from layer \d+", L)[-1:],))
 pr = re.findall(r"\[gpud\] probe (\d+),(\d+),(\d+),(\d+),(\d+),(\d+) -> (\d+),(\d+),(\d+)", L)
-vals = set(int(v) for p in pr for v in p[6:])
-check(len(pr) >= 2 and len(vals) >= 2 and 0 not in vals and 0xFF00FF not in vals, "the screen shows the video at its place: %d probes, colours %s" % (len(pr), sorted("%06x" % v for v in vals)[:6]))
+later = [p for p in pr if any(int(v) != 0 for v in p[6:])]          # (the first probe is made before the first frame has arrived)
+vals = set(int(v) for p in later for v in p[6:])
+check(len(later) >= 2 and len(vals) >= 3 and 0xFF00FF not in vals, "the screen shows the video at its place: %d probes, colours %s" % (len(pr), sorted("%06x" % v for v in vals)[:6]))
 sys.exit(1 if fails else 0)
