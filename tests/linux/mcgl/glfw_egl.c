@@ -89,9 +89,13 @@ static void write_ppm(GLFWwindow *w, const char *path) {
     for (int y = w->h - 1; y >= 0; --y) for (int x = 0; x < w->w; ++x) fwrite(w->px + ((size_t)y * w->w + x) * 4, 1, 3, f);
     fclose(f);
 }
+static double t_fin, t_read, t_conv;
 void glfwSwapBuffers(GLFWwindow *w) {
+    double a = now();
     glFinish();
+    double b = now();
     glReadPixels(0, 0, w->w, w->h, GL_RGBA, GL_UNSIGNED_BYTE, w->px);
+    double c = now();
     ++w->frames;
     if (shared) {                                                      /* RGBA, bottom row first -> 0x00RRGGBB, top row first */
         uint32_t *dst = (uint32_t *)((char *)shared + PIX_OFF);
@@ -101,6 +105,8 @@ void glfwSwapBuffers(GLFWwindow *w) {
         }
         shared[4] = w->frames;
     }
+    t_fin += b - a; t_read += c - b; t_conv += now() - c;
+    if (getenv("GLSHIM_DEBUG") && w->frames % 60 == 0) { fprintf(stderr, "glshim: per frame: render+finish %.1f ms, read-back %.1f ms, convert+share %.1f ms (%.1f fps overall)\n", t_fin * 1000 / 60, t_read * 1000 / 60, t_conv * 1000 / 60, w->frames / (now() - t0)); t_fin = t_read = t_conv = 0; }
     int want = getenv("GLSHIM_FRAMES") ? atoi(getenv("GLSHIM_FRAMES")) : 0;
     if (want && w->frames == want) {
         long sum = 0; for (size_t i = 0; i < (size_t)w->w * w->h; ++i) sum += w->px[i * 4] + w->px[i * 4 + 1] * 3 + w->px[i * 4 + 2] * 7;
