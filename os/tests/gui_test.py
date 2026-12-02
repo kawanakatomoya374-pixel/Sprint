@@ -94,10 +94,10 @@ def first(c, log, shot):
     check("[guid] open Terminal" in log(), "the desktop menu's first entry opens a Terminal")
     S = 2 if shot("probe")[1] >= 1200 else 1          # the desktop's automatic scale
     # a right click on the second icon of the dock (Notes): its menu's first entry opens it
-    goto(c, 276, 768)
+    goto(c, 276 - 14 * S, 768)             # (the dock is centred: each program in it moves the icons half an icon width)
     click(c, 2)
     at, w, h = shot("iconmenu")
-    check(at(280, 740) in (DARK_FIELD, (85, 91, 107)), "a right click on a dock icon opens its menu (%s)" % (at(280, 740),))
+    check(at(280 - 14 * S, 740) in (DARK_FIELD, (85, 91, 107)), "a right click on a dock icon opens its menu (%s)" % (at(280 - 14 * S, 740),))
     c("sendkey down"); c("sendkey ret", 1.0)
     check("[guid] open Notes" in log(), "the dock menu's Open opens the program")
     # a right click on the title bar of the window in front (the Notes): the window menu; Maximize covers the screen
