@@ -20,7 +20,7 @@ def run_gl(img, seconds, disk=None):
     args = ["qemu-system-x86_64", "-m", "512", "-smp", "2", "-drive", "format=raw,file=" + img + ",if=ide,index=0"]
     if disk: args += ["-drive", "format=raw,file=" + disk + ",if=ide,index=1"]
     args += ["-vga", "none", "-device", "virtio-vga-gl", "-display", "gtk,gl=on", "-no-reboot", "-serial", "file:" + ser]
-    q = subprocess.Popen(args, env=dict(os.environ, DISPLAY=":77"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    q = subprocess.Popen(args, env=dict(os.environ, DISPLAY=":77"), stdout=subprocess.DEVNULL, stderr=open(os.path.join(OUT, "gpu3d_qemu.log"), "w"))
     t0 = time.time()
     try:
         while time.time() - t0 < seconds:
