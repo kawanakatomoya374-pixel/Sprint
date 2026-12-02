@@ -11,6 +11,8 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <drm/virtgpu_drm.h>
 #include "GLFW/glfw3.h"
 void *(*shim_getproc)(const char *);
 void shim_load_gl(void);
@@ -19,6 +21,21 @@ static struct GLFWwindow win;
 static int (*eglInitialize_)(void *, int *, int *), (*eglBindAPI_)(unsigned), (*eglMakeCurrent_)(void *, void *, void *, void *), (*eglGetError_)(void);
 static void *(*eglGetPlatformDisplay_)(unsigned, void *, const intptr_t *), *(*eglCreateContext_)(void *, void *, void *, const int *);
 static double t0;
+/* the GPU path: the game draws into a GBM window surface; the front buffer is a virtio-gpu resource that the desktop compositor (gpud) samples itself: no read-back, no copy */
+static int gpu_mode;
+static void *egl_dpy, *egl_win, *gbm_surf, *prev_bo;
+static int (*eglSwapBuffers_)(void *, void *);
+static void *(*gbm_lock_front)(void *); static void (*gbm_release)(void *, void *);
+static uint32_t (*gbm_bo_handle_u32)(void *);
+static int drm_fd;
+static struct { uint32_t handle, res; } res_cache[16]; static int res_n;
+static uint32_t resource_of(uint32_t handle) {
+    for (int i = 0; i < res_n; ++i) if (res_cache[i].handle == handle) return res_cache[i].res;
+    struct drm_virtgpu_resource_info ri; memset(&ri, 0, sizeof ri); ri.bo_handle = handle;
+    if (ioctl(drm_fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &ri) != 0) return 0;
+    if (res_n < 16) { res_cache[res_n].handle = handle; res_cache[res_n++].res = ri.res_handle; }
+    return ri.res_handle;
+}
 /* the window of the SprintOS desktop: a shared file mapping (guid shows it and feeds the keyboard and mouse into it). 64-bit fields: 0 magic, 8 width, 16 height, 24 flags (1 mouse captured,
  * 2 closed by the program, 4 closed by the user), 32 frame counter, 40 events written (guid), 48 events read (here); events (4 fields each) from 64; pixels (0x00RRGGBB, top row first) from 16384 */
 static volatile int64_t *shared;
@@ -52,8 +69,28 @@ GLFWwindow *glfwCreateWindow(int w, int h, const char *title, GLFWmonitor *m, GL
     int maj, min;
     if (!dpy || !eglInitialize_(dpy, &maj, &min)) { fprintf(stderr, "glshim: eglInitialize failed (0x%x)\n", eglGetError_()); return NULL; }
     eglBindAPI_(0x30A2);                                                    /* EGL_OPENGL_API */
-    void *ctx = eglCreateContext_(dpy, NULL, NULL, NULL);
-    if (!ctx || !eglMakeCurrent_(dpy, NULL, NULL, ctx)) { fprintf(stderr, "glshim: no OpenGL context (0x%x)\n", eglGetError_()); return NULL; }
+    gpu_mode = getenv("GLSHIM_WIN") && !getenv("GLSHIM_READBACK");
+    void *cfg = NULL, *wsurf = NULL;
+    if (gpu_mode) {
+        int (*chooseconfig)(void *, const int *, void **, int, int *) = dlsym(egl, "eglChooseConfig"), (*getattr)(void *, void *, int, int *) = dlsym(egl, "eglGetConfigAttrib");
+        int cattr[] = { 0x3033, 4, 0x3040, 8, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3025, 24, 0x3038 };
+        void *cfgs[64]; int n = 0, vis = 0;
+        chooseconfig(dpy, cattr, cfgs, 64, &n);
+        for (int i = 0; i < n; ++i) { getattr(dpy, cfgs[i], 0x302E, &vis); if ((uint32_t)vis == 0x34325258) { cfg = cfgs[i]; break; } }     /* GBM_FORMAT_XRGB8888 */
+        void *(*gbm_surface_create)(void *, uint32_t, uint32_t, uint32_t, uint32_t) = dlsym(gbm, "gbm_surface_create");
+        gbm_lock_front = dlsym(gbm, "gbm_surface_lock_front_buffer"); gbm_release = dlsym(gbm, "gbm_surface_release_buffer");
+        union { void *p; uint32_t u32; } (*bo_handle)(void *) = dlsym(gbm, "gbm_bo_get_handle");
+        gbm_bo_handle_u32 = (uint32_t (*)(void *))bo_handle;                /* (the union is returned in a register: the low 32 bits are the handle) */
+        gbm_surf = cfg ? gbm_surface_create(dev, w, h, 0x34325258, 1 | 4) : NULL;
+        void *(*createwin)(void *, void *, void *, const intptr_t *) = dlsym(egl, "eglCreatePlatformWindowSurface");
+        wsurf = gbm_surf ? createwin(dpy, cfg, gbm_surf, NULL) : NULL;
+        eglSwapBuffers_ = dlsym(egl, "eglSwapBuffers");
+        drm_fd = fd; egl_dpy = dpy;
+        if (!wsurf) { fprintf(stderr, "glshim: no GBM window surface (0x%x): reading the picture back instead\n", eglGetError_()); gpu_mode = 0; cfg = NULL; }
+        else egl_win = wsurf;
+    }
+    void *ctx = eglCreateContext_(dpy, cfg, NULL, NULL);
+    if (!ctx || !eglMakeCurrent_(dpy, wsurf, wsurf, ctx)) { fprintf(stderr, "glshim: no OpenGL context (0x%x)\n", eglGetError_()); return NULL; }
     shim_load_gl();
     void (*glGenFramebuffers)(int, unsigned *) = shim_getproc("glGenFramebuffers"), (*glBindFramebuffer)(unsigned, unsigned) = shim_getproc("glBindFramebuffer");
     void (*glGenRenderbuffers)(int, unsigned *) = shim_getproc("glGenRenderbuffers"), (*glBindRenderbuffer)(unsigned, unsigned) = shim_getproc("glBindRenderbuffer");
@@ -61,10 +98,12 @@ GLFWwindow *glfwCreateWindow(int w, int h, const char *title, GLFWmonitor *m, GL
     const unsigned char *(*glGetString)(unsigned) = shim_getproc("glGetString");
     unsigned (*glCheckFramebufferStatus)(unsigned) = shim_getproc("glCheckFramebufferStatus");
     unsigned fb, cb, db;
+    if (gpu_mode) goto framebuffer_done;
     glGenFramebuffers(1, &fb); glBindFramebuffer(0x8D40, fb);
     glGenRenderbuffers(1, &cb); glBindRenderbuffer(0x8D41, cb); glRenderbufferStorage(0x8D41, 0x8058, w, h); glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, cb);
     glGenRenderbuffers(1, &db); glBindRenderbuffer(0x8D41, db); glRenderbufferStorage(0x8D41, 0x81A6, w, h); glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, db);
-    fprintf(stderr, "glshim: %s | %s | framebuffer %dx%d status 0x%x\n", glGetString(0x1F01), glGetString(0x1F02), w, h, glCheckFramebufferStatus(0x8D40));
+framebuffer_done:
+    fprintf(stderr, "glshim: %s | %s | %s %dx%d\n", glGetString(0x1F01), glGetString(0x1F02), gpu_mode ? "GBM window surface (the GPU shows the buffer)" : "framebuffer", w, h);
     if (getenv("GLSHIM_WIN")) {
         const char *path = getenv("GLSHIM_WIN"); size_t size = PIX_OFF + (size_t)w * h * 4;
         mkdir("/dev", 0755); mkdir("/dev/shm", 0755);
@@ -95,6 +134,18 @@ static unsigned pbo[2]; static int pbo_i, pbo_ready;
 static void (*glGenBuffers_)(int, unsigned *), (*glBindBuffer_)(unsigned, unsigned), (*glBufferData_)(unsigned, long, const void *, unsigned);
 static void *(*glMapBuffer_)(unsigned, unsigned); static unsigned (*glUnmapBuffer_)(unsigned);
 void glfwSwapBuffers(GLFWwindow *w) {
+    if (gpu_mode) {
+        eglSwapBuffers_(egl_dpy, egl_win);
+        void *bo = gbm_lock_front(gbm_surf);
+        if (bo) {
+            uint32_t res = resource_of(gbm_bo_handle_u32(bo));
+            ++w->frames;
+            if (shared) { shared[7] = res; shared[4] = w->frames; }
+            if (prev_bo) gbm_release(gbm_surf, prev_bo);
+            prev_bo = bo;
+        }
+        return;
+    }
     double a = now();
     int want = getenv("GLSHIM_FRAMES") ? atoi(getenv("GLSHIM_FRAMES")) : 0;
     if (!glGenBuffers_) {

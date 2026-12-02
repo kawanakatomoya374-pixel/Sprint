@@ -149,3 +149,5 @@ export func draw(mode, start, count):
 # the shaders of a textured quad: positions pass through, the colour is the texel
 export const VS_QUAD = "VERT\nDCL IN[0]\nDCL IN[1]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\n  0: MOV OUT[0], IN[0]\n  1: MOV OUT[1], IN[1]\n  2: END\n"
 export const FS_QUAD = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\n  0: TEX OUT[0], IN[0], SAMP[0], 2D\n  1: END\n"
+# the same, but texels of the colour key (magenta, 1 0 1) are not drawn: the desktop leaves holes where a program's own picture (a game's buffer drawn first) is to show
+export const FS_KEYED = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL TEMP[0..1]\nIMM[0] FLT32 { 1.0000, 0.0000, 1.0000, 0.0000}\n  0: TEX TEMP[0], IN[0], SAMP[0], 2D\n  1: SEQ TEMP[1], TEMP[0], IMM[0]\n  2: MUL TEMP[1].x, TEMP[1].xxxx, TEMP[1].yyyy\n  3: MUL TEMP[1].x, TEMP[1].xxxx, TEMP[1].zzzz\n  4: KILL_IF -TEMP[1].xxxx\n  5: MOV OUT[0], TEMP[0]\n  6: END\n"

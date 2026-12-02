@@ -58,6 +58,10 @@ export class Gpu:
     let cursor_y = 0
     let cursor_hot = nil
     let virgl = false                # the device offers the 3D (VirGL) command set and we accepted it
+    let surf = nil                   # [sampler view] of the program's picture drawn under the desktop
+    let surf_rect = nil
+    let views = {}                   # resource -> sampler view of the programs' pictures
+    let vbo = nil
     let abig = nil                   # the buffers of submit3d_async
     let apos = 0
     let apend = 0
@@ -272,22 +276,23 @@ export class Gpu:
         let ok = self.ctx_create(1, "sprint")
         ok = ok and self.res3d(3, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_RENDER_TARGET | vgl.BIND_SCANOUT | vgl.BIND_SAMPLER_VIEW, W, H, 1)
         ok = ok and self.res3d(4, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_SAMPLER_VIEW, W, H, 1)
-        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 128, 1)
+        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 256, 1)
         for r in [3, 4, 6]:
             ok = ok and self.ctx_attach(1, r)
         ok = ok and self.backing_of(4, self.blk, W * H * 4)
-        let vbo = self.backing(6, 128)
+        let vbo = self.backing(6, 256)
+        self.vbo = vbo
         if not ok or vbo == nil:
             return false
         # the whole screen as a strip of two triangles: clip-space position, then the texture coordinate
         let verts = [-1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
         for i in range(len(verts)):
             uio.poke32(vbo[1] + 4 * i, vgl.fbits(verts[i]))
-        ok = ok and self.write3d(1, 6, 128, 1, 128)
+        ok = ok and self.write3d(1, 6, 256, 1, 256)
         let words = vgl.create_surface(4, 3, vgl.FMT_B8G8R8X8)
         let seq = [vgl.create_blend(10, false), vgl.bind_object(vgl.OBJ_BLEND, 10), vgl.create_dsa(11), vgl.bind_object(vgl.OBJ_DSA, 11), vgl.create_rasterizer(12),
                    vgl.bind_object(vgl.OBJ_RASTERIZER, 12), vgl.create_shader(13, vgl.SHADER_VERTEX, vgl.VS_QUAD), vgl.bind_shader(13, vgl.SHADER_VERTEX),
-                   vgl.create_shader(14, vgl.SHADER_FRAGMENT, vgl.FS_QUAD), vgl.bind_shader(14, vgl.SHADER_FRAGMENT),
+                   vgl.create_shader(14, vgl.SHADER_FRAGMENT, vgl.FS_QUAD), vgl.bind_shader(14, vgl.SHADER_FRAGMENT), vgl.create_shader(20, vgl.SHADER_FRAGMENT, vgl.FS_KEYED),
                    vgl.create_vertex_elements(15, [[0, 0, vgl.FMT_R32G32B32A32_FLOAT], [16, 0, vgl.FMT_R32G32B32A32_FLOAT]]), vgl.bind_object(vgl.OBJ_VERTEX_ELEMENTS, 15),
                    vgl.set_vertex_buffer(32, 0, 6), vgl.set_viewport(W, H), vgl.create_sampler_view(16, 4, vgl.FMT_B8G8R8X8), vgl.create_sampler_state(17, 0),
                    vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16), vgl.bind_sampler_state(vgl.SHADER_FRAGMENT, 0, 17)]
@@ -302,9 +307,87 @@ export class Gpu:
         return ok
     func draw3d(self):
         let words = vgl.set_framebuffer(4)
-        for w in vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 0, 4):
-            words.append(w)
+        let parts = []
+        if self.surf != nil:
+            # a program's own picture first (its buffer object, sampled by the GPU as it is), then the desktop over it with holes (the colour key) where the picture shows
+            parts = [vgl.bind_shader(14, vgl.SHADER_FRAGMENT), vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, self.surf[0]), vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 4, 4),
+                     vgl.bind_shader(20, vgl.SHADER_FRAGMENT), vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16), vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 0, 4)]
+        else:
+            parts = [vgl.bind_shader(14, vgl.SHADER_FRAGMENT), vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16), vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 0, 4)]
+        for part in parts:
+            for w in part:
+                words.append(w)
         return self.submit3d(1, words)
+    # a program's buffer object (resource `res`, B8G8R8X8, `flip`: the rows are bottom first) is shown in the rectangle x y w h of the screen, under the desktop; nil res: no longer
+    func set_surface(self, res, x, y, w, h, flip):
+        let old = self.surf_rect
+        if res == nil or res == 0:
+            self.surf = nil
+            self.surf_rect = nil
+        else:
+            if not (res in self.views):
+                if not self.ctx_attach(1, res):
+                    return false
+                let handle = 30 + len(self.views)
+                if not self.submit3d(1, vgl.create_sampler_view(handle, res, vgl.FMT_B8G8R8X8)):
+                    return false
+                self.views[res] = handle
+            self.surf = [self.views[res]]
+            self.surf_rect = [x, y, w, h]
+            let x0 = -1.0 + 2.0 * x / self.w
+            let x1 = -1.0 + 2.0 * (x + w) / self.w
+            let y0 = 1.0 - 2.0 * y / self.h
+            let y1 = 1.0 - 2.0 * (y + h) / self.h
+            let v0 = 1.0 if flip else 0.0
+            let v1 = 0.0 if flip else 1.0
+            let verts = [x0, y0, 0.0, 1.0, 0.0, v0, 0.0, 0.0, x1, y0, 0.0, 1.0, 1.0, v0, 0.0, 0.0, x0, y1, 0.0, 1.0, 0.0, v1, 0.0, 0.0, x1, y1, 0.0, 1.0, 1.0, v1, 0.0, 0.0]
+            for i in range(len(verts)):
+                uio.poke32(self.vbo[1] + 128 + 4 * i, vgl.fbits(verts[i]))
+            if not self.write3d(1, 6, 256, 1, 256):
+                return false
+        if not self.draw3d():
+            return false
+        # what changed on the screen: the old and the new rectangle
+        let r = self.surf_rect if self.surf_rect != nil else old
+        if r == nil:
+            return true
+        let rx = r[0]
+        let ry = r[1]
+        let rw = r[2]
+        let rh = r[3]
+        if old != nil and self.surf_rect != nil:
+            rx = old[0] if old[0] < rx else rx
+            ry = old[1] if old[1] < ry else ry
+            rw = (old[0] + old[2] if old[0] + old[2] > r[0] + r[2] else r[0] + r[2]) - rx
+            rh = (old[1] + old[3] if old[1] + old[3] > r[1] + r[3] else r[1] + r[3]) - ry
+        elif old != nil:
+            rx = old[0]
+            ry = old[1]
+            rw = old[2]
+            rh = old[3]
+        return self.flush3d_only(rx, ry, rw, rh)
+    # the scanout surface is flushed (the quads were drawn already)
+    func flush3d_only(self, x, y, w, h):
+        if x < 0:
+            w += x
+            x = 0
+        if y < 0:
+            h += y
+            y = 0
+        if x + w > self.w:
+            w = self.w - x
+        if y + h > self.h:
+            h = self.h - y
+        if w <= 0 or h <= 0:
+            return true
+        let r = self.start_cmd(self.ctrl, CMD_RESOURCE_FLUSH)
+        uio.poke32(r + 24, x)
+        uio.poke32(r + 28, y)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke32(r + 40, 3)
+        uio.poke32(r + 44, 0)
+        return self.command(48)
     # show the rectangle: the new pixels go to the texture, the quad is drawn again, the scanout surface is flushed
     func flush3d(self, x, y, w, h):
         if x < 0:
@@ -341,12 +424,33 @@ export class Gpu:
             return [0, 0]
         let same = 0
         let n = 0
+        let keyed = 0
+        let shown = 0
         for y in range(3, self.h, 37):
             for x in range(5, self.w, 41):
-                n += 1
-                if (uio.peek32(self.back3[1] + 4 * (y * self.w + x)) & 0xffffff) == (uio.peek32(self.blk[1] + 4 * (y * self.w + x)) & 0xffffff):
-                    same += 1
-        return [same, n]
+                let want = uio.peek32(self.blk[1] + 4 * (y * self.w + x)) & 0xffffff
+                let got = uio.peek32(self.back3[1] + 4 * (y * self.w + x)) & 0xffffff
+                if want == 0xFF00FF and self.surf != nil:
+                    keyed += 1                                   # a hole of the desktop: the program's picture must show here (and not be the key itself)
+                    if got != 0xFF00FF:
+                        shown += 1
+                else:
+                    n += 1
+                    if got == want:
+                        same += 1
+        return [same, n, keyed, shown]
+    # the pixels (0xRRGGBB as text) of the scanout surface at the given "x", "y", "x", "y"... of the GPU's own picture
+    func probe(self, xy):
+        if self.back3 == nil:
+            self.back3 = self.backing(3, self.w * self.h * 4)
+        let out = []
+        if self.back3 == nil or not self.read3d(1, 3, self.w, self.h):
+            return out
+        for i in range(0, len(xy) - 1, 2):
+            let x = to_int(xy[i])
+            let y = to_int(xy[i + 1])
+            out.append(to_string(uio.peek32(self.back3[1] + 4 * (y * self.w + x)) & 0xffffff))
+        return out
     func pixel(self, blk, x, y):
         return uio.peek32(blk[1] + 4 * (y * self.w + x)) & 0xffffff
     # a command buffer: `words` is an array of 32-bit words (virgl commands, made by drivers/vgl.sp)

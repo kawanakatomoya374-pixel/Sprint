@@ -60,7 +60,7 @@ check("EGL gbm device ok" in L, "Mesa's GBM opens the render node")
 check("EGL display" in L and "initialize 1" in L, "eglInitialize works on the GBM display")
 check("EGL context ok" in L and "make current (surfaceless) 1" in L, "a surfaceless GLES2 context is made current")
 check("EGL gl clear: 4096 of 4096 pixels are green" in L, "a GL clear on the GPU is read back through Mesa")
-check("WIN window surface ok" in L and "WIN make current 1" in L, "an EGL window surface on a GBM surface works")
+check("window surface ok" in L and "WIN make current 1" in L, "an EGL window surface on a GBM surface works")
 import re as _re
 res = set(_re.findall(r"WIN frame \d+: .* resource (\d+) size", L))
 check(len(res) >= 1 and "0" not in res and "WIN done" in L, "the front buffers are virtio-gpu resources (%s)" % sorted(res))

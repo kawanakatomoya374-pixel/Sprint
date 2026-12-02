@@ -162,6 +162,11 @@ while running:
         let ok = gpu.submit3d_async(to_int(q[1]), seg[0], to_int(q[3]))
         ipc.shm_close(seg[0])
         ipc.send(src, "ok" if ok else "err\tEIO\texec")
+    elif op == "surface":
+        # surface res x y w h flip: a program's buffer object (resource number) is shown in that rectangle of the screen, under the desktop's colour-key holes; (no reply)
+        gpu.set_surface(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]), q[6] == "1")
+    elif op == "nosurface":
+        gpu.set_surface(nil, 0, 0, 0, 0, false)
     elif op == "gsync":
         # everything submitted so far has been run by the host
         ipc.send(src, "ok" if gpu.sync() else "err\tEIO\tsync")
@@ -178,9 +183,14 @@ while running:
         if n <= 0:
             log("gcaps id " .. q[1] .. " ver " .. q[2] .. " -> " .. to_string(n))
         ipc.send(src, "ok\t" .. to_string(seg[0]) .. "\t" .. to_string(n) if n > 0 else "err\tEINVAL\tcapset " .. to_string(n))
+    elif op == "probe":
+        # probe x y ... : pixels of the scanout surface read back (a test aid): ok<TAB>0xRRGGBB<TAB>...
+        let px = gpu.probe(q.slice(1, len(q)))
+        log("probe " .. q.slice(1, len(q)).join(",") .. " -> " .. px.join(","))
+        ipc.send(src, "ok\t" .. px.join("\t"))
     elif op == "verify3d":
         let v = gpu.verify3d()
-        log("verify3d: " .. to_string(v[0]) .. " of " .. to_string(v[1]) .. " sampled pixels of the GPU's picture equal the desktop's")
+        log("verify3d: " .. to_string(v[0]) .. " of " .. to_string(v[1]) .. " sampled pixels of the GPU's picture equal the desktop's; holes " .. to_string(v[3]) .. " of " .. to_string(v[2]) .. " show a program's picture")
         ipc.send(src, "ok\t" .. to_string(v[0]) .. "\t" .. to_string(v[1]))
     elif op == "cursor_image":
         let seg = ipc.shm_open(to_int(q[1]))

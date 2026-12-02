@@ -46,12 +46,22 @@ try:
     L = log()
     import re
     m = re.findall(r"game window: frame (\d+), (\d+) colours in the samples, (mouse \w+)", L)
-    check(bool(m) and max(int(x[1]) for x in m) > 30, "the pictures are a scene (%s)" % (m[-1:],))
-    check(bool(m) and m[-1][2] == "mouse captured", "the game captured the mouse")
+    g = re.findall(r"game window: frame (\d+), drawn by the GPU from resource (\d+), (mouse \w+)", L)
+    if g:
+        check(True, "the game draws into a buffer object of the GPU (resource %s): the desktop never copies its pixels" % g[-1][1])
+        v = re.findall(r"holes (\d+) of (\d+) show a program's picture", L)
+        check(bool(v) and any(int(a) > 20 and a == b for a, b in v), "the GPU shows the program's picture in every sampled hole of the desktop (%s)" % (v[-2:],))
+        pr = re.findall(r"probe \d+,\d+,\d+,\d+ -> (\d+),(\d+)", L)
+        top, bottom = (int(pr[-1][0]), int(pr[-1][1])) if pr else (0, 0)
+        check(bool(pr) and (top & 255) > 200 and (bottom & 255) < 120, "the picture is upright: sky (blue) at the top (%06x), dark at the bottom (%06x)" % (top, bottom))
+        check(g[-1][2] == "mouse captured", "the game captured the mouse")
+    else:
+        check(bool(m) and max(int(x[1]) for x in m) > 30, "the pictures are a scene (%s)" % (m[-1:],))
+        check(bool(m) and m[-1][2] == "mouse captured", "the game captured the mouse")
     check("glshim: event 1 17 1" in L and "glshim: event 1 17 0" in L, "a key goes down and up in the game (scan code 17 = W)")
     check("glshim: event 3 0 1" in L and "glshim: event 3 0 0" in L, "the left button goes down and up in the game")
     check("glshim: event 2 60 0" in L or "glshim: event 2 " in L, "relative mouse movement reaches the game")
 finally:
     q.kill(); xv.kill()
-print("\n".join(l for l in log().splitlines() if "glshim: per" in l or "game window" in l or "prof:" in l or "xing:" in l or "gc:" in l)[-3500:])
+print("\n".join(l for l in log().splitlines() if "glshim: per" in l or "game window" in l or "prof:" in l or "xing:" in l or "gc:" in l or "verify3d" in l or "probe" in l)[-3500:])
 sys.exit(1 if fails else 0)

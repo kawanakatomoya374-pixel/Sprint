@@ -1093,6 +1093,9 @@ class GLView extends gui.Widget:
     let px = -1
     let py = -1
     let alive = true
+    let res = 0
+    let placed = nil
+    let flip = false
     override func init(self, seg):
         super(0, 0, 640, 360)
         self.seg = seg
@@ -1106,9 +1109,20 @@ class GLView extends gui.Widget:
         ipc.shm_set(va, o + 16, b)
         ipc.shm_set(va, 40, n + 1)
     override func draw_self(self, c, ax, ay):
+        if self.res != 0:
+            c.fill_rect(ax, ay, self.w, self.h, 0xFF00FF)            # the colour key: the GPU shows the program's own picture here
+            return nil
         c.fill_rect(ax, ay, self.w, self.h, 0x000000)
         if self.canvas != nil:
             c.blit(self.canvas, ax, ay)
+    # the program's picture is a buffer object the GPU draws under the desktop: tell gpud where
+    func place_surface(self, force):
+        let r = [self.abs_x() * S, self.abs_y() * S, self.sw * S, self.sh * S, self.res]
+        if not force and self.placed != nil and self.placed[0] == r[0] and self.placed[1] == r[1] and self.placed[2] == r[2] and self.placed[3] == r[3] and self.placed[4] == r[4]:
+            return nil
+        self.placed = r
+        if gpu != nil:
+            ipc.send(gpu, "surface\t" .. to_string(self.res) .. "\t" .. to_string(r[0]) .. "\t" .. to_string(r[1]) .. "\t" .. to_string(r[2]) .. "\t" .. to_string(r[3]) .. "\t" .. ("1" if self.flip else "0"))
     func capture(self, on):
         if on == self.captured:
             return nil
@@ -1146,11 +1160,27 @@ class GLView extends gui.Widget:
             return nil
         self.capture(flags & 1 != 0)
         let n = ipc.shm_get(va, 32)
-        if n != self.seen:
+        let res = ipc.shm_get(va, 56) if gpu != nil else 0       # the program draws into a buffer object of the GPU (a virtio-gpu resource): no copy at all
+        if res != self.res:
+            self.res = res
+            self.dirty()
+            desk.redraw()
+        if res != 0:
+            if n != self.seen:
+                self.seen = n
+                self.place_surface(true)
+                if settings.debug and n % 30 == 0:
+                    log("game window: frame " .. to_string(n) .. ", drawn by the GPU from resource " .. to_string(res) .. ", " .. ("mouse captured" if self.captured else "mouse free"))
+                if settings.debug and n % 60 == 0 and gpu != nil:       # (a test aid: gpud reads the scanout surface back at the top and the bottom of the picture and logs the pixels)
+                    let cx = (self.abs_x() + self.sw // 2) * S
+                    ipc.send(gpu, "probe\t" .. to_string(cx) .. "\t" .. to_string((self.abs_y() + 10) * S) .. "\t" .. to_string(cx) .. "\t" .. to_string((self.abs_y() + self.sh - 12) * S))
+            else:
+                self.place_surface(false)
+        elif n != self.seen:
             self.seen = n
             ipc.shm_to_canvas(va, self.canvas, GLW_PIX)
             self.dirty()
-            if settings.debug and n % 30 == 0:
+            if settings.debug and n % 30 == 0 and self.res == 0:
                 let seen = {}
                 for k in range(0, 4096, 7):
                     seen[ipc.shm_get(va, GLW_PIX + (k * 331 % (w * h)) * 4) & 0xFFFFFF] = true
@@ -1192,6 +1222,8 @@ func glwin_message(q):
     let fr = view.frame
     func closing(f):
         view.capture(false)
+        if view.res != 0 and gpu != nil:
+            ipc.send(gpu, "nosurface")
         if view.alive:
             ipc.shm_set(seg[0], 24, ipc.shm_get(seg[0], 24) | 4)
         view.alive = false
