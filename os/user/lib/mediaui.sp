@@ -4,7 +4,7 @@
 #
 #   let ui = mediaui.install({desk: desk, log: log, place: place, disk: disk_conn})
 #   ui.open_image(ic), ui.open_audio(ic), ui.open_video(ic)           window openers (the desktop's icons)
-#   ui.audio_message(text)                                            what audiod answered (guid's main loop passes it on)
+#   ui.mediad_message(text), ui.media_server()                        what mediad sent (guid's main loop passes it on)
 import gui
 import gfx
 import ipc
@@ -183,176 +183,90 @@ export func install(ctx):
         if first != "":
             show_path(first)
 
-    # ---- the player (audio and video) ----
-    let audio_pid = nil
-    let players = []              # the open players, to hand audiod's answers to
-    func audio_server():
-        if audio_pid == nil:
-            audio_pid = ipc.lookup("audio")
-        return audio_pid
-    func audio_message(text):
+    # ---- the player (audio and video): a window that talks to mediad, the media server (it decodes, keeps time and plays the sound; here only a picture is copied per frame) ----
+    let media_pid = nil
+    let active = nil              # the player that opened the file mediad is playing now
+    func media_server():
+        if media_pid == nil:
+            media_pid = ipc.lookup("media")
+        return media_pid
+    # what mediad sends: the answer to "open", "frame", "pos", "end"
+    func mediad_message(text):
+        let pl = active
+        if pl == nil:
+            return nil
         let q = text.split("\t")
-        for pl in players:
-            if q[0] == "ok" and len(q) == 1:
-                pl.acked = true                                   # a block of sound is queued for the DMA
-            elif q[0] == "ok" and len(q) == 2:
-                pl.played = to_int(q[1])                          # the answer to "pos"
-                pl.pos_known = true
-    ui.audio_message = audio_message
+        if q[0] == "ok":
+            pl.out_w = to_int(q[1])
+            pl.out_h = to_int(q[2])
+            pl.duration = to_int(q[3])
+            if to_int(q[6]) != 0:
+                pl.seg = ipc.shm_open(to_int(q[6]))
+                pl.canvas = gfx.canvas(pl.out_w, pl.out_h, 0)
+            pl.playing = true
+            pl.status.set_text(pl.path .. "  " .. q[7])
+            log("media: playing " .. pl.path .. " " .. q[7])
+        elif q[0] == "err":
+            pl.status.set_text("Cannot play " .. pl.path .. ": " .. q[1])
+            log("media: cannot play " .. pl.path .. ": " .. q[1])
+        elif q[0] == "frame":
+            if pl.seg != nil and pl.view != nil:
+                ipc.shm_to_canvas(pl.seg[0], pl.canvas, to_int(q[1]) * pl.out_w * pl.out_h * 4)
+                pl.view.set_image(pl.canvas)
+                pl.view.dirty()
+        elif q[0] == "pos":
+            if pl.duration > 0:
+                pl.bar.set_value(imin(1000, to_int(q[1]) * 1000 // pl.duration))
+        elif q[0] == "end":
+            pl.playing = false
+            pl.status.set_text(pl.path .. "  (finished)")
+            log("media: finished " .. pl.path)
+    ui.mediad_message = mediad_message
+    ui.media_server = media_server
 
     func open_player(title, video):
         let p = ctx.place()
         const VW = 400
         const VH = 225
-        let pl = {h: nil, playing: false, acked: true, played: 0, pos_known: false, base_pts: -1, sent: 0, aq: [], vq: [], vseg: nil, aseg: nil, info: nil, canvas: nil,
-                  eof: false, t0: 0, path: "", last_pos_q: 0, ended: false, shown_pts: 0, duration: 0, vslot_next: 0, aoff: 0, primed: false}
-        let status = gui.label("Pick a file", 1, 0)
-        let bar = gui.progress(0, 1000)
-        let view = gui.ImageView(gfx.canvas(VW, VH, 0x000000), 1) if video else nil
-        func stop():
-            if pl.h != nil:
-                media.close(pl.h)
-                pl.h = nil
-            if pl.vseg != nil:
-                ipc.shm_close(pl.vseg[1])
-                pl.vseg = nil
-            if pl.aseg != nil:
-                ipc.shm_close(pl.aseg[1])
-                pl.aseg = nil
-            pl.playing = false
+        let pl = {playing: false, seg: nil, canvas: nil, out_w: 0, out_h: 0, duration: 0, path: "", status: gui.label("Pick a file", 1, 0), bar: gui.progress(0, 1000), view: nil, paused: false}
+        pl.view = gui.ImageView(gfx.canvas(VW, VH, 0x000000), 1) if video else nil
+        func send(line):
+            let srv = media_server()
+            if srv != nil:
+                ipc.send(srv, line)
         func start(path):
-            stop()
-            let srv = audio_server()
-            try:
-                let data = ctx.disk().read_bytes(path)
-                pl.h = media.open(data, VW, VH)
-            catch e:
-                status.set_text("Cannot play " .. path .. ": " .. e.message)
+            if media_server() == nil:
+                pl.status.set_text("No media server")
                 return nil
-            pl.info = media.info(pl.h)
+            active = pl
             pl.path = path
-            pl.duration = pl.info[0]
-            pl.aq = []
-            pl.vq = []
-            pl.acked = true
-            pl.played = 0
-            pl.pos_known = false
-            pl.base_pts = -1
-            pl.sent = 0
-            pl.eof = false
-            pl.ended = false
-            pl.primed = false
-            pl.shown_pts = 0
-            if pl.info[4] == 1 and srv != nil:
-                pl.aseg = ipc.shm_create(AUDIO_RING)
-                pl.aoff = 0
-            if pl.info[9] == 1:
-                pl.vseg = ipc.shm_create(pl.info[7] * pl.info[8] * 4 * VIDEO_SLOTS)
-                if video:
-                    pl.canvas = gfx.canvas(pl.info[7], pl.info[8], 0)
-            pl.t0 = psys.ms()
-            pl.playing = true
-            status.set_text(path .. "  " .. media.names(pl.h) .. (" (no sound server)" if pl.info[4] == 1 and srv == nil else ""))
-            log("media: playing " .. path .. " " .. media.names(pl.h))
-        # where the playback is, in ms of the file: the wall clock, started again when the first block of sound goes to the card (so pictures and sound begin together)
-        func clock():
-            return psys.ms() - pl.t0
-        func decode(budget_ms):
-            let t_end = psys.ms() + budget_ms
-            while psys.ms() < t_end and not pl.eof:
-                if len(pl.aq) >= 40 or len(pl.vq) >= VIDEO_SLOTS - 1:
-                    break
-                let vaddr = 0
-                if pl.vseg != nil:
-                    vaddr = pl.vseg[1] + pl.info[7] * pl.info[8] * 4 * pl.vslot_next
-                let aaddr = 0
-                if pl.aseg != nil:
-                    aaddr = pl.aseg[1] + pl.aoff
-                let r = media.next(pl.h, vaddr, aaddr)
-                if r[0] == 0:
-                    pl.eof = true
-                elif r[0] == 1:
-                    if pl.vseg != nil:
-                        pl.vq.append({slot: pl.vslot_next, pts: r[1]})
-                        pl.vslot_next = (pl.vslot_next + 1) % VIDEO_SLOTS
-                elif r[0] == 2:
-                    if pl.aseg != nil:
-                        if pl.base_pts < 0:
-                            pl.base_pts = r[1]
-                        pl.aq.append({off: pl.aoff, bytes: r[2]})
-                        pl.aoff += r[2]
-                        if pl.aoff + AUDIO_SLOT > AUDIO_RING:
-                            pl.aoff = 0
-        func tick(a):
-            if not pl.playing or pl.h == nil:
-                return nil
-            let srv = audio_server()
-            decode(16)
-            # sound: one block at a time to audiod, the next when it has queued the last
-            if not pl.primed and pl.aseg != nil:                  # the first blocks wait until about 0.3 s of sound is decoded, so the card does not run dry at the start
-                let have = 0
-                for blk0 in pl.aq:
-                    have += blk0.bytes
-                if have >= 57600 or pl.eof or len(pl.vq) >= VIDEO_SLOTS - 2:
-                    pl.primed = true                              # (enough sound, or the pictures are waiting and no more sound is coming soon)
-            if srv != nil and pl.aseg != nil and pl.acked and pl.primed and len(pl.aq) > 0:
-                let blk = pl.aq[0]
-                pl.aq.remove_at(0)
-                let total = blk.bytes
-                while len(pl.aq) > 0 and pl.aq[0].off == blk.off + total:        # blocks that follow each other in the ring go in one message
-                    total += pl.aq[0].bytes
-                    pl.aq.remove_at(0)
-                if pl.sent == 0 and pl.base_pts >= 0:
-                    pl.t0 = psys.ms() - pl.base_pts
-                ipc.send(srv, "pcm\t" .. to_string(pl.aseg[0]) .. "\t" .. to_string(blk.off) .. "\t" .. to_string(total))
-                pl.acked = false
-                pl.sent += total
-            let now = clock()
-            if pl.aseg == nil or pl.sent > 0 or pl.eof:
-                while len(pl.vq) > 0 and pl.vq[0].pts <= now:
-                    let f = pl.vq[0]
-                    pl.vq.remove_at(0)
-                    if len(pl.vq) > 0 and pl.vq[0].pts <= now:
-                        continue                                  # late: skip to the newer picture
-                    if view != nil and pl.canvas != nil:
-                        ipc.shm_to_canvas(pl.vseg[1], pl.canvas, f.slot * pl.info[7] * pl.info[8] * 4)
-                        view.set_image(pl.canvas)
-                        view.dirty()
-                    pl.shown_pts = f.pts
-            if pl.duration > 0:
-                bar.set_value(imin(1000, now * 1000 // pl.duration))
-            if pl.eof and len(pl.aq) == 0 and len(pl.vq) == 0 and pl.acked:
-                if not pl.ended:
-                    pl.ended = true
-                    status.set_text(pl.path .. "  (finished)")
-                    log("media: finished " .. pl.path)
-                pl.playing = false
-        desk.every(10, tick)
+            pl.seg = nil
+            pl.paused = false
+            send("open\t" .. path .. "\t" .. to_string(VW) .. "\t" .. to_string(VH))
         func toggle(w):
-            if pl.h != nil:
-                pl.playing = not pl.playing
+            if active != pl or not pl.playing:
+                return nil
+            pl.paused = not pl.paused
+            send("pause" if pl.paused else "resume")
         func rewind(w):
-            if pl.h != nil:
-                media.seek(pl.h, 0)
-                pl.aq = []
-                pl.vq = []
-                pl.eof = false
-                pl.base_pts = -1
-                pl.sent = 0
-                pl.played = 0
-                pl.pos_known = false
-                pl.t0 = psys.ms()
+            if active == pl:
+                send("seek\t0")
+                pl.paused = false
+                send("resume")
                 pl.playing = true
+        func stop_play(w):
+            if active == pl:
+                send("stop")
+                pl.playing = false
         let kinds = ["mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "mpg", "mpeg", "ts", "wmv", "ogv", "gif"] if video else ["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac", "wma", "aiff", "mp2", "ac3"]
         let b = browser(kinds, start, 12)
-        players.append(pl)
-        let controls = gui.row([gui.button("Play / Pause", toggle), gui.button("Restart", rewind), gui.button("Stop", w => stop())], 4, 2)
+        let controls = gui.row([gui.button("Play / Pause", toggle), gui.button("Restart", rewind), gui.button("Stop", stop_play)], 4, 2)
         let kids = []
         if video:
-            kids.append(view)
-        kids.append(bar)
+            kids.append(pl.view)
+        kids.append(pl.bar)
         kids.append(controls)
-        kids.append(status)
+        kids.append(pl.status)
         let left = gui.column([b.where, b.list], 4, 4)
         desk.open_window(title, p[0], p[1], 660 if video else 420, 330 if video else 300, gui.row([left, gui.column(kids, 4, 4)], 4, 6))
         log("open " .. title)

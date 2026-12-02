@@ -1253,8 +1253,10 @@ while desk.running:
             pass                                   # an answer to a setting (speed, double click time)
         elif linux_pid != nil and m[0] == linux_pid:
             linux_message(m[1])
-        elif audio_pid() == m[0]:
-            media_ui.audio_message(m[1])
+        elif m[0] == media_ui.media_server():
+            media_ui.mediad_message(m[1])
+        elif m[0] == audio_pid():
+            pass                                   # answers of the sound server (volume)
         else:
             serve(m[0], m[1])
         m = ipc.recv_from(false)
