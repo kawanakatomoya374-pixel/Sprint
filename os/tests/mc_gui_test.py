@@ -18,7 +18,8 @@ check(os.path.exists(fsimg), "the Mesa disk exists (run make os-egl-test, then o
 def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-write=" + tmp, "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
 tool("rm", "/mc"); tool("put", os.path.join(tmp, "mc"), "/mc")
 tool("mkdir", "/etc"); tool("rm", "/etc/sprintos.json")
-open(os.path.join(tmp, "s.json"), "w").write('{"debug":true,"autostart":"Minecraft"}\n'); tool("put", os.path.join(tmp, "s.json"), "/etc/sprintos.json")
+DBG = os.environ.get("MC_DEBUG", "true")        # "beat": linuxd's heartbeat with the system call profile (MC_WAIT seconds more, for the third beat)
+open(os.path.join(tmp, "s.json"), "w").write('{"debug":%s,"autostart":"Minecraft"}\n' % (DBG if DBG == "true" else '"' + DBG + '"')); tool("put", os.path.join(tmp, "s.json"), "/etc/sprintos.json")
 subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
 xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
 ser = os.path.join(OUT, "mcgui.log"); mon = os.path.join(OUT, "mcgui.sock")
@@ -41,7 +42,7 @@ try:
     c("mouse_button 1", 0.3); c("mouse_button 0", 0.5)
     c("sendkey w 600", 1.5)
     c("mouse_move 60 0", 0.3); c("mouse_move -30 10", 1.0)
-    time.sleep(2)
+    time.sleep(2 + int(os.environ.get("MC_WAIT", "0")))
     L = log()
     import re
     m = re.findall(r"game window: frame (\d+), (\d+) colours in the samples, (mouse \w+)", L)
@@ -52,5 +53,5 @@ try:
     check("glshim: event 2 60 0" in L or "glshim: event 2 " in L, "relative mouse movement reaches the game")
 finally:
     q.kill(); xv.kill()
-print("\n".join(l for l in log().splitlines() if "glshim" in l or "game window" in l)[-2500:])
+print("\n".join(l for l in log().splitlines() if "glshim: per" in l or "game window" in l or "prof:" in l or "xing:" in l or "gc:" in l)[-3500:])
 sys.exit(1 if fails else 0)
