@@ -1292,6 +1292,7 @@ func debug_screens(a):
         elif step == 6:
             programs["Terminal"](nil)
         log("animation test step " .. to_string(lay_cycle))
+        return nil                                 # (the check below would draw the desktop without effects right now and the animation would never start)
     if settings.dragtest and lay_on and lay_was:
         let tf = desk.top()
         if tf != nil and tf.state == "normal":
