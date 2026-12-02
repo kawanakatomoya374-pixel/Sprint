@@ -1275,8 +1275,8 @@ func glwin_input(e):
 func debug_screens(a):
     if settings.animtest and lay_on and lay_was:
         lay_tick += 1
-        if lay_tick % 3 != 0:
-            return nil                             # (a step every three seconds: the host's renderer is slow, an animation takes a while)
+        if lay_tick % 3 != 0 or lay_busy:
+            return nil                             # (a step every three seconds, and only when the animation before it is over: the host's renderer may be slow)
         lay_cycle += 1
         let step = lay_cycle % 8
         let tw = desk.top()

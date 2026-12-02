@@ -70,7 +70,7 @@ fsimg2 = os.path.join(OUT, "g4.img")
 if os.path.exists(fsimg2): os.remove(fsimg2)
 def tool2(*a): return subprocess.run([SP, "run", "--max-heap", "1000000000", "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg2] + list(a), capture_output=True, text=True)
 tool2("mkfs", "8"); tool2("mkdir", "/etc"); tool2("put", os.path.join(OUT, "g3.json"), "/etc/sprintos.json")
-L = run_gl(DESK, 150, fsimg2, "animation test step 8")
+L = run_gl(DESK, 300, fsimg2, "animation test step 8")
 for kind in ("open", "minimise", "restore", "resize", "close"):
     fr = re.findall(r"animation " + kind + r"(?: \([^)]*\))?: (\d+),(\d+) (\d+)x(\d+) alpha (\d+)", L)
     need = 3          # (a frame takes long on the host renderer: the short animations show one picture or two)
