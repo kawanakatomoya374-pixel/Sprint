@@ -30,6 +30,7 @@ mb2_end:
     .global pml4
 pml4:   .skip 4096
 pdpt:   .skip 4096
+    .global pd0
 pd0:    .skip 4096
 pd1:    .skip 4096
 pd2:    .skip 4096

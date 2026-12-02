@@ -101,6 +101,34 @@ static void pic_disable(void) {
     outb(0xA1, 0xFF);
 }
 
+/* The kernel's own code and read-only data are mapped read-only (4 KiB pages instead of the 2 MiB ones of boot.S), and CR0.WP makes ring 0 obey: a stray write
+   into the image (a wild pointer, a DMA is not stopped by this) stops at the instruction that did it, with its address in the exception report. */
+extern char pd0[];
+extern char __image_start[], __data_start[];
+static uint64_t g_ro_pt[8][512] __attribute__((aligned(4096)));
+void protect_image(void) {
+    uint64_t lo = (uint64_t)(uintptr_t)__image_start, hi = (uint64_t)(uintptr_t)__data_start;
+    if (lo != 0x100000u || hi > 8u * 2u * 1024u * 1024u) return; /* relocated by a loader, or an image that does not fit: leave it writable */
+    uint64_t *pd = (uint64_t *)(uintptr_t)pd0;
+    for (uint64_t i = 0; i * 2u * 1024u * 1024u < hi; i++) {
+        for (uint64_t j = 0; j < 512; j++) {
+            uint64_t a = i * 2u * 1024u * 1024u + j * 4096u;
+            g_ro_pt[i][j] = a | 1u | ((a >= lo && a < hi) ? 0u : 2u); /* present; writable except the image's code and read-only data */
+        }
+        pd[i] = (uint64_t)(uintptr_t)g_ro_pt[i] | 3u;
+    }
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) : : "memory"); /* flush */
+    uint64_t cr0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 | (1ull << 16)) : "memory");
+}
+void cpu_enable_wp(void) {
+    uint64_t cr0;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 | (1ull << 16)) : "memory");
+}
+
 /* make this CPU ready: its GDT/TSS/IDT, GS base (per-CPU block) and the SYSCALL MSRs */
 void cpu_init(int id) {
     static int built;
@@ -110,6 +138,7 @@ void cpu_init(int id) {
         gdt_build();
         built = 1;
     }
+    if (id != 0) cpu_enable_wp();
     PerCpu *pc = &g_pc[id];
     pc->self = (uint64_t)(uintptr_t)pc;
     pc->id = (uint64_t)id;

@@ -147,6 +147,7 @@ kernel_trap:
     movq 8(%rsp), %rsi
     movq 16(%rsp), %rdx
     movq %cr2, %rcx
+    movq %rsp, %r8                      /* the frame: vec, err, rip, cs, rflags, then the stack of whoever faulted */
     andq $-16, %rsp
     call exception_report
 2:  cli

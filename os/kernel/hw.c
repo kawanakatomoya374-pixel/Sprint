@@ -74,12 +74,33 @@ static SpStatus h_outl(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
         *ret = sp_int((int64_t)v);                                                             \
         return SP_OK;                                                                          \
     }
+extern char _end[];
+/* a write by a native function into the kernel's own image (its code, data, stacks) is a bug in the caller: stop where it happens */
+static void guard_dest(const char *who, uint64_t a, uint64_t n) {
+    uint64_t lo = 0x100000u, hi = (uint64_t)(uintptr_t)_end;
+    if (n != 0 && a < hi && a + n > lo) {
+        kernel_note_hex(who, (unsigned long)a);
+        kernel_note_hex("  length", (unsigned long)n);
+        kpanic("a native function writes into the kernel image");
+    }
+}
+/* a poke into the image, or a page-table entry that maps a frame of the image (a program must never see the kernel's own memory) */
+static void guard_poke(uint64_t a, uint64_t n, uint64_t v) {
+    guard_dest("hw.poke", a, n);
+    uint64_t hi = (uint64_t)(uintptr_t)_end;
+    if (n == 8 && (v & 1u) && (v & 4u) && ((v & 0x000FFFFFFFFFF000ull) < hi) && ((v & 0x000FFFFFFFFFF000ull) >= 0x100000u)) {
+        kernel_note_hex("hw.poke64: a user entry maps a frame of the kernel image: entry at", (unsigned long)a);
+        kernel_note_hex("  value", (unsigned long)v);
+        kpanic("page-table entry into the kernel image");
+    }
+}
 #define POKE(NAME, T)                                                                          \
     static SpStatus NAME(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {              \
         (void)argc;                                                                            \
         ARG_INT(0, a);                                                                         \
         ARG_INT(1, x);                                                                         \
         T v = (T)x;                                                                            \
+        guard_poke((uint64_t)a, sizeof v, (uint64_t)x);                                        \
         memcpy((void *)(uintptr_t)a, &v, sizeof v);                                            \
         *ret = sp_nil();                                                                       \
         return SP_OK;                                                                          \
@@ -431,6 +452,7 @@ static SpStatus h_memset(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) 
     ARG_INT(0, a);
     ARG_INT(1, v);
     ARG_INT(2, n);
+    guard_dest("hw.memset", (uint64_t)a, (uint64_t)n);
     memset((void *)(uintptr_t)a, (int)v, (size_t)n);
     *ret = sp_nil();
     return SP_OK;
@@ -440,6 +462,7 @@ static SpStatus h_memcpy(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) 
     ARG_INT(0, d);
     ARG_INT(1, src);
     ARG_INT(2, n);
+    guard_dest("hw.memcpy", (uint64_t)d, (uint64_t)n);
     memmove((void *)(uintptr_t)d, (const void *)(uintptr_t)src, (size_t)n);
     *ret = sp_nil();
     return SP_OK;
@@ -467,6 +490,7 @@ int64_t hw_copy_user(uint64_t sp4, uint64_t sva, uint64_t dp4, uint64_t dva, int
         uint64_t c2 = 4096u - (b & 4095u);
         if (c2 < chunk) chunk = c2;
         if (chunk > (uint64_t)(n - done)) chunk = (uint64_t)(n - done);
+        guard_dest("copy_user", b, chunk);
         memmove((void *)(uintptr_t)b, (const void *)(uintptr_t)a, (size_t)chunk);
         done += (int64_t)chunk;
     }

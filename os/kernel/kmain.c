@@ -69,6 +69,14 @@ size_t log_read(char *out, size_t max, size_t *cursor) {
     return n;
 }
 
+static void put_hex(uint64_t v);
+void kernel_note_hex(const char *what, unsigned long v) {
+    serial_puts(what);
+    serial_puts(" ");
+    put_hex(v);
+    serial_puts("\n");
+}
+
 static void put_hex(uint64_t v) {
     char b[19] = "0x";
     for (int i = 0; i < 16; i++) b[2 + i] = "0123456789abcdef"[(v >> (60 - 4 * i)) & 15];
@@ -76,7 +84,7 @@ static void put_hex(uint64_t v) {
     serial_puts(b);
 }
 
-__attribute__((noreturn)) void exception_report(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
+__attribute__((noreturn)) void exception_report(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2, const uint64_t *frame) {
     g_quiet = 0;
     serial_puts("\n*** CPU exception ");
     put_hex(vec);
@@ -88,8 +96,11 @@ __attribute__((noreturn)) void exception_report(uint64_t vec, uint64_t err, uint
     put_hex(cr2);
     serial_puts("\n");
     {   /* what is on the stack: return addresses of whoever was running (look them up with addr2line on kernel.elf) */
-        const uint64_t *sp = (const uint64_t *)__builtin_frame_address(0);
-        for (int i = 0; i < 96; i++) {
+        const uint64_t *sp = frame + 5;       /* the stack the faulting code was running on */
+        serial_puts("  stack ");
+        put_hex((uint64_t)(uintptr_t)sp);
+        serial_puts("\n");
+        for (int i = 0; i < 64; i++) {
             if (sp[i] >= 0x100000 && sp[i] < 0x1bd000) {
                 serial_puts("  ret ");
                 put_hex(sp[i]);
@@ -532,6 +543,7 @@ __attribute__((noreturn)) void kmain(uint64_t mbi) {
     cpu_init(0);
     clock_init();
     parse_boot_info(mbi);
+    protect_image();
     serial_puts("[kernel] Sprint OS booting\n");
     carve_user_memory();
     upage_init();

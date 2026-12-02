@@ -692,12 +692,26 @@ static const SpNativeDesc *find_hd(const VM *vm, const NativeDesc *nd) {
     return NULL;
 }
 
+#ifdef SP_OS
+extern void serial_puts(const char *) __attribute__((weak));
+extern char __image_start[] __attribute__((weak));
+extern char __data_start[] __attribute__((weak));
+extern void kernel_note_hex(const char *, unsigned long) __attribute__((weak));
+#endif
 static int host_call(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const SpNativeDesc *hd = NULL;
     if (argv[-1].type == T_FUNCTION && AS_FUNC(argv[-1])->nat) hd = find_hd(vm, AS_FUNC(argv[-1])->nat);
     if (!hd) return vm_set_error(vm, E_RUNTIME, "host function lost its descriptor");
     if (hd->capability && (vm->caps & (int)hd->capability) != (int)hd->capability)
         return vm_set_error(vm, E_PERM, "%s requires a capability that was not granted", hd->name);
+#ifdef SP_OS
+    if (serial_puts && kernel_note_hex && __image_start && ((uintptr_t)hd->fn < (uintptr_t)__image_start || (uintptr_t)hd->fn >= (uintptr_t)__data_start)) {
+        kernel_note_hex("[host_call: native with a bad fn] desc", (unsigned long)(uintptr_t)hd);
+        kernel_note_hex("  fn", (unsigned long)(uintptr_t)hd->fn);
+        kernel_note_hex("  name", (unsigned long)(uintptr_t)hd->name);
+        kernel_note_hex("  min/max", (unsigned long)hd->min_arity | ((unsigned long)hd->max_arity << 16));
+    }
+#endif
     unsigned sv_flags = vm->hflags;
     int sv_host = vm->in_host, sv_iter = vm->in_iter, sv_root = vm->nnroot;
     vm->hflags = hd->flags;
@@ -717,6 +731,15 @@ static int host_call(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         return 0;
     case SP_E_RUNTIME: case SP_E_PERMISSION: case SP_E_IMPORT:
         if (pending(vm)) return 1;
+#ifdef SP_OS
+        {
+            if (serial_puts) {
+                serial_puts("\n[native failed without an error: ");
+                serial_puts(hd->name);
+                serial_puts("]\n");
+            }
+        }
+#endif
         return vm_set_error(vm, st == SP_E_PERMISSION ? E_PERM : E_RUNTIME, "%s() failed without reporting an error", hd->name);
     case SP_E_MEMORY: vm_fatal(vm, RS_MEMORY, "%s", vm->fatal_msg[0] ? vm->fatal_msg : "out of memory");
     case SP_E_PANIC: vm_fatal(vm, RS_PANIC, "%s", vm->fatal_msg);

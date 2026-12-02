@@ -6,7 +6,7 @@ SECTIONS
     .multiboot2 : { KEEP(*(.multiboot2)) }
     .text : ALIGN(4096) { *(.text .text.*) }
     .rodata : ALIGN(4096) { *(.rodata .rodata.*) }
-    .data : ALIGN(4096) { *(.data .data.*) }
+    .data : ALIGN(4096) { __data_start = .; *(.data .data.*) }
     .bss : ALIGN(4096) { *(COMMON) *(.bss .bss.*) }
     _end = .;
     __tls_size = SIZEOF(.tbss);

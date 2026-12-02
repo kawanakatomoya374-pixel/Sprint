@@ -25,5 +25,7 @@ void ioapic_set_mask(uint32_t gsi, int masked);
 void cpu_init(int id);
 void cpu_capture_fs(void);
 uint8_t *cpu_iopb(int id);
+void protect_image(void);   /* cpu.c: the kernel's code and read-only data become read-only (every CPU then turns CR0.WP on) */
+void cpu_enable_wp(void);
 int enter_user(void *ctx); /* cpu.S */
 #endif

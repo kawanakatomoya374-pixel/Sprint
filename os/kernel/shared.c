@@ -39,6 +39,8 @@ static inline void spin_lock(Spin *l) {
 }
 static inline void spin_unlock(Spin *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
 
+extern char _end_img[] __asm__("_end");
+
 /* ---- physical pages for user processes (a bitmap, 1 = free) ---- */
 enum { PG = 4096, PG_WORDS = 1u << 14 }; /* up to 1 Mi pages = 4 GiB */
 static uint64_t pg_bits[PG_WORDS];
@@ -88,6 +90,10 @@ uint64_t upage_alloc(void) {
         }
     }
     spin_unlock(&pg_lock);
+    if (out && out < (uint64_t)(uintptr_t)_end_img && out + PG > 0x100000u) {
+        kernel_note_hex("upage_alloc gave a frame inside the kernel image", (unsigned long)out);
+        kpanic("user page in the kernel image");
+    }
     if (out) memset((void *)(uintptr_t)out, 0, PG);
     return out;
 }
