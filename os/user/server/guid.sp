@@ -1570,7 +1570,7 @@ func video_frame(v, seg, offset):
     ipc.send(gpu_pid, "layer_blit\t" .. to_string(v.lid) .. "\t" .. to_string(seg) .. "\t" .. to_string(offset))
     lay_force = true
     v.n += 1
-    if settings.debug and v.n % 20 == 0:                  # (a test aid: gpud reads three pixels of the video back and logs them)
+    if settings.debug and (v.n % 20 == 0 or v.n < 4):     # (a test aid: gpud reads three pixels of the video back and logs them)
         let cx = (v.abs_x() + v.w // 2) * S
         let cy = (v.abs_y() + v.h // 2) * S
         ipc.send(gpu_pid, "probe\t" .. to_string(cx - 60 * S) .. "\t" .. to_string(cy) .. "\t" .. to_string(cx) .. "\t" .. to_string(cy) .. "\t" .. to_string(cx + 60 * S) .. "\t" .. to_string(cy))
