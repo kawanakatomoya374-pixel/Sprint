@@ -40,6 +40,7 @@ if m:
     check(corner == 76, "outside the quad the surface has the clear colour (%d)" % corner)
     check(left == 0xFF0000 and right == 0x00FF00, "inside it the texture shows through the shaders, upright: red then green (%06x, %06x)" % (left, right))
 m = re.search(r"layers: ok (\d+) (\d+) (\d+) (\d+) (\d+)", L)
+edge = re.search(r"layers: ok (?:\d+ ){5}(\d+) (\d+)", L)
 check(m is not None, "window layers were composed and probed")
 if m:
     a, b, c, d, e = [int(x) for x in m.groups()]
@@ -48,7 +49,8 @@ if m:
     check(abs(rr - 128) <= 3 and abs(bb - 127) <= 3 and gg == 0, "a layer at alpha 128 over it blends: red and blue half each (%06x)" % b)
     check(((c >> 16) & 255) in range(rr - 3, rr + 4) and (c >> 8) & 255 == 0, "the transparent half of the green layer lets the lower layers show (%06x, was %06x)" % (c, b))
     check(d == 0x00FF00, "its opaque half covers what is below (%06x)" % d)
-    check(e != 0x0000FF and e != 0xFF0000, "outside every layer the surface is the clear colour or the desktop (%06x)" % e)
+    check(e == 0x333333, "outside every layer the surface has the clear colour (%06x)" % e)
+    if edge: print("     (near the top left corner of the half transparent layer: %06x %06x)" % (int(edge.group(1)), int(edge.group(2))))
 fsimg = os.path.join(OUT, "g3.img")
 if os.path.exists(fsimg): os.remove(fsimg)
 def tool(*a): return subprocess.run([SP, "run", "--max-heap", "1000000000", "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)

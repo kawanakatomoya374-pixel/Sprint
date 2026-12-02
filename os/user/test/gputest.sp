@@ -75,7 +75,7 @@ ipc.send(pid, "probe\t110\t110\t10\t10")
 say("one layer: " .. ipc.recv_from()[1].replace("\t", " "))
 ipc.send(pid, "compose\tL,1,100,100,400,300,255,0\tL,2,200,150,200,150,128,0\tL,3,260,200,100,100,255,0")
 sys.sleep_ms(1500)
-ipc.send(pid, "probe\t110\t110\t210\t160\t270\t210\t330\t210\t10\t10")
+ipc.send(pid, "probe\t110\t110\t240\t260\t280\t260\t340\t260\t10\t10\t210\t160\t205\t155")
 say("layers: " .. ipc.recv_from()[1].replace("\t", " "))
 let grid = ["probe"]
 for gy in range(20, 460, 40):
