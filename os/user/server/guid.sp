@@ -1477,8 +1477,8 @@ func lay_ease(t):
     let u = 1.0 - t
     return 1.0 - u * u * u
 
-func lay_start(id, kind, from, to, a0, a1):
-    lay_anim[id] = {t0: psys.ms(), dur: ANIM_MS, from: from, to: to, a0: a0, a1: a1, kind: kind}
+func lay_start(id, kind, r0, r1, a0, a1):
+    lay_anim[id] = {t0: psys.ms(), dur: ANIM_MS, r0: r0, r1: r1, a0: a0, a1: a1, kind: kind}
 
 # where a window shrinks to when it is minimised (the middle of the dock)
 func lay_dock_rect():
@@ -1492,7 +1492,7 @@ func lay_at(a, now):
     let e = lay_ease(t)
     let r = []
     for i in range(4):
-        r.append(to_int(a.from[i] + (a.to[i] - a.from[i]) * e))
+        r.append(to_int(a.r0[i] + (a.r1[i] - a.r0[i]) * e))
     r.append(to_int(a.a0 + (a.a1 - a.a0) * e))
     return r
 
