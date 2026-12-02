@@ -92,6 +92,11 @@ static void guard_poke(uint64_t a, uint64_t n, uint64_t v) {
     if (n == 8 && (v & 1u) && (v & 4u) && ((v & 0x000FFFFFFFFFF000ull) < hi) && ((v & 0x000FFFFFFFFFF000ull) >= 0x100000u)) {
         kernel_note_hex("hw.poke64: a user entry maps a frame of the kernel image: entry at", (unsigned long)a);
         kernel_note_hex("  value", (unsigned long)v);
+        kernel_note_hex("  _end", (unsigned long)(uintptr_t)_end);
+        for (int i = 0; i < g_nuser_mem; i++) {
+            kernel_note_hex("  user memory start", (unsigned long)g_user_mem[i].start);
+            kernel_note_hex("                len", (unsigned long)g_user_mem[i].len);
+        }
         kpanic("page-table entry into the kernel image");
     }
 }
