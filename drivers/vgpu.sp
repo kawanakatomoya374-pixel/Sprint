@@ -390,6 +390,9 @@ export class Gpu:
         if l == nil:
             return nil
         self.layers[id] = nil
+        self.ctx_detach(1, l.res)
+        self.res_unref(l.res)                            # (the host forgets the texture and its backing)
+        return l.blk                                     # (the caller lets go of the memory)
     # the layer's whole picture comes from memory at `va` (a decoded video frame: B, G, R, 0 words) and goes to the texture
     func layer_blit(self, id, va):
         let l = self.layers[id]

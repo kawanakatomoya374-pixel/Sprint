@@ -1426,6 +1426,8 @@ func gpu_layer(id, w, h):
     let L = lay[id]
     if L != nil and L.w == w and L.h == h:
         return L
+    if L != nil:
+        ipc.shm_close(L.va)                      # (the old picture's memory: gpud frees the texture when the new layer takes the id)
     ipc.send(gpu_pid, "layer_new\t" .. to_string(id) .. "\t" .. to_string(w) .. "\t" .. to_string(h))
     while true:
         let m = ipc.recv_from()

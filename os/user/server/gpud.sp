@@ -165,6 +165,9 @@ while running:
         ipc.send(src, "ok" if ok else "err\tEIO\texec")
     elif op == "layer_new":
         # layer_new id w h -> ok<TAB>segment: a texture with alpha for a window; the client fills the shared memory and announces it with layer_up
+        let old = gpu.layer_free(to_int(q[1]))
+        if old != nil:
+            ipc.shm_close(old[1])
         let blk = gpu.layer_new(to_int(q[1]), to_int(q[2]), to_int(q[3]), len(q) > 4 and q[4] == "x")
         log("layer " .. q[1] .. " " .. q[2] .. "x" .. q[3] .. ": " .. ("ok" if blk != nil else "FAILED"))
         ipc.send(src, ("layer\t" .. to_string(blk[0])) if blk != nil else "layer\t0")
@@ -180,7 +183,9 @@ while running:
             seg_cache[q[2]] = sg
         gpu.layer_blit(to_int(q[1]), sg[0] + to_int(q[3]))
     elif op == "layer_free":
-        gpu.layer_free(to_int(q[1]))
+        let old = gpu.layer_free(to_int(q[1]))
+        if old != nil:
+            ipc.shm_close(old[1])
     elif op == "compose":
         # compose kind,id,x,y,w,h,alpha,flip kind,id,... (bottom first); (no reply)
         let es = []
