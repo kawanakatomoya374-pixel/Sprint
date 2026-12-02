@@ -141,6 +141,7 @@ void glfwSwapBuffers(GLFWwindow *w) {
             uint32_t res = resource_of(gbm_bo_handle_u32(bo));
             ++w->frames;
             if (shared) { shared[7] = res; shared[4] = w->frames; }
+            if (getenv("GLSHIM_DEBUG") && w->frames % 60 == 0) fprintf(stderr, "glshim: GPU buffer %u, %.1f fps overall\n", res, w->frames / (now() - t0));
             if (prev_bo) gbm_release(gbm_surf, prev_bo);
             prev_bo = bo;
         }
