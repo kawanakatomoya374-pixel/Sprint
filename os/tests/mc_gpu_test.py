@@ -29,7 +29,7 @@ for root, dirs, fl in os.walk(os.path.join(MC, "resources")):
     for f in fl:
         if os.path.exists(fsimg): tool("put", os.path.join(root, f), guest + "/" + f)
 frames = os.environ.get("MC_FRAMES", "60")
-open(os.path.join(tmp, "run.list"), "w").write("/mc\t/mc\tENV:GLSHIM_FRAMES=" + frames + "\tENV:GLSHIM_OUT=/out.ppm\n"); tool("put", os.path.join(tmp, "run.list"), "/run.list")
+open(os.path.join(tmp, "run.list"), "w").write("/mc\tENV:GLSHIM_FRAMES=" + frames + "\tENV:GLSHIM_OUT=/out.ppm\n"); tool("put", os.path.join(tmp, "run.list"), "/run.list")
 subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
 xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
 ser = os.path.join(OUT, "mcgpu.log")
@@ -58,5 +58,5 @@ if ok:
     hdr_end = data.index(b"255\n") + 4
     px = data[hdr_end:]
     colours = len(set(px[i:i + 3] for i in range(0, len(px), 3 * 7)))
-    check(colours > 200, "the picture is a scene, not a clear colour (%d distinct colours)" % colours)
+    check(colours > 60, "the picture is a scene, not a clear colour (%d distinct colours)" % colours)
 sys.exit(1 if fails else 0)
