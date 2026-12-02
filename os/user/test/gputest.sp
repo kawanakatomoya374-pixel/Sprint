@@ -77,6 +77,19 @@ ipc.send(pid, "compose\tL,1,100,100,400,300,255,0\tL,2,200,150,200,150,128,0\tL,
 sys.sleep_ms(1500)
 ipc.send(pid, "probe\t110\t110\t240\t260\t280\t260\t340\t260\t10\t10\t210\t160\t205\t155")
 say("layers: " .. ipc.recv_from()[1].replace("\t", " "))
+let rowp = ["probe"]
+for gx in range(196, 300, 8):
+    rowp.append(to_string(gx))
+    rowp.append("160")
+for gy in range(146, 300, 8):
+    rowp.append("210")
+    rowp.append(to_string(gy))
+ipc.send(pid, rowp.join("\t"))
+let rp = ipc.recv_from()[1].split("\t")
+let rl = ""
+for i in range(1, len(rp)):
+    rl = rl .. " " .. to_string(to_int(rp[i]) & 255) .. "/" .. to_string((to_int(rp[i]) >> 16) & 255)
+say("edge (blue/red) along y=160 from x=196 step 8, then along x=210 from y=146 step 8:" .. rl)
 let grid = ["probe"]
 for gy in range(20, 460, 40):
     for gx in range(20, 620, 40):
