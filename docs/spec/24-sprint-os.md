@@ -554,3 +554,10 @@ With the layered desktop a video window does not copy its frames through the des
 (B8G8R8X8) layer of the clip's size, and for every frame mediad announces guid sends `layer_blit id segment offset`: gpud copies the decoded frame (mediad's shared ring) straight into the layer's memory and the texture. guid only tells the
 stack where the layer goes (placed under the window layer, whose hole shows it). `make os-video-gpu-test` checks that frames arrive as a layer and that the scanout, read back at the video's place, shows the colourful test pattern.
 Without VirGL (2D card) the old path (a canvas per frame through the image view) is used.
+
+### Shadows and moving windows on the layered desktop
+
+The shadow of a window is the GPU's work: six translucent black rectangles (layer 3, a 4x4 black texture, alpha 14/255 for the active window and 9 for the others), each 2 pixels bigger than the one before and 4 pixels down, are drawn before the
+window's own pictures (so the game's or the video's picture is not darkened). Moving a window (`Frame.on_drag`) draws nothing: only `desk.stack_changed` is set and guid sends gpud the new stack, so the CPU cost of a drag is a message, however
+big the window (`make os-gpu3d-test` has the desktop move its top window once a second with `"dragtest": true` and checks that no layer is drawn again, then that the picture still equals the old way of drawing). Layers are not freed in gpud when a window
+is resized (a new texture is made for the new size): a known leak while resizing.
