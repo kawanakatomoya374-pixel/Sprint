@@ -495,3 +495,12 @@ F9 (or Settings > Pointer) turns it on. The arrow keys then move a second pointe
 - With VirGL (QEMU `virtio-vga-gl`) gpud makes the screen memory the desktop draws into a texture and, on every `flush`, uploads the changed rectangle, draws a full-screen quad with the shaders into a scanout surface and flushes it: **the desktop is shown by the GPU, not by a 2D copy**. Without VirGL (plain `virtio-vga`) the old 2D path is used. The viewport's y scale is negative and the surfaces are created with the "row 0 is the top" flag; then the picture stands upright.
 - Checked: `make os-gpu3d-test` (QEMU with `-device virtio-vga-gl -display gtk,gl=on` on Xvfb, the host's OpenGL is llvmpipe): a checkerboard quad (`quad3d`: corner = clear colour, then red and green blocks in the right places), and the desktop with `verify3d` (208 of 208 sampled pixels of the surface read back equal the desktop's memory, three times).
 - Not done yet: one texture per window (compositing windows, shadows and the dock on the GPU instead of one big texture), and the virtgpu DRM render node for Linux programs. mc-classic-c (C99 + OpenGL 1.x, GLFW, GLEW, zlib) is cloned for that test; it needs the guest's Mesa to talk to the GPU, which is the DRM node's job.
+
+## The DRM render node for Linux programs (virtio_gpu)
+
+With a VirGL card, linuxd shows `/dev/dri/renderD128` and `card0` (plus the sysfs files libdrm reads: `/sys/dev/char/226:N/device/{vendor,device,...}`). The ioctls
+are served by linuxd (`dri_ioctl`, `virtgpu_ioctl`) and forwarded to gpud, which owns the card: `gctx` (context), `gres` (3D resource), `gimport`, `gfree`, `gexec`
+(a command buffer in shared memory, `submit3d_mem`), `gxfer` (transfers) and `gcaps` (capsets 1 and 2). Buffer objects are DMA memory mapped into the program
+(DRM MAP offset = handle << 32). DRM_CAP_PRIME is 3 and EXECBUFFER with FENCE_FD_OUT returns an always-readable fd, as Mesa's virgl driver expects (found by reading C-OS).
+`make os-drm-test` (tests/linux/drmtest.c, a glibc program using the raw virtgpu ioctls) checks version, caps, create + mmap, the host round trip and a GPU clear.
+Next: Mesa EGL/GBM on top, then mc-classic-c on the GPU.
