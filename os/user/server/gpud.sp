@@ -208,7 +208,10 @@ while running:
         log("probe " .. q.slice(1, len(q)).join(",") .. " -> " .. px.join(","))
         ipc.send(src, "ok\t" .. px.join("\t"))
     elif op == "verify3d":
+        gpu.first_bad = nil
         let v = gpu.verify3d()
+        if gpu.first_bad != nil:
+            log("verify3d: first difference at " .. to_string(gpu.first_bad[0]) .. "," .. to_string(gpu.first_bad[1]) .. ": got " .. to_string(gpu.first_bad[2]) .. " want " .. to_string(gpu.first_bad[3]))
         log("verify3d: " .. to_string(v[0]) .. " of " .. to_string(v[1]) .. " sampled pixels of the GPU's picture equal the desktop's; holes " .. to_string(v[3]) .. " of " .. to_string(v[2]) .. " show a program's picture")
         ipc.send(src, "ok\t" .. to_string(v[0]) .. "\t" .. to_string(v[1]))
     elif op == "cursor_image":

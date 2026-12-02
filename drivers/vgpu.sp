@@ -58,6 +58,7 @@ export class Gpu:
     let cursor_y = 0
     let cursor_hot = nil
     let virgl = false                # the device offers the 3D (VirGL) command set and we accepted it
+    let first_bad = nil              # the first sampled pixel of verify3d that differed [x, y, got, want]
     let surf = nil                   # [sampler view] of the program's picture drawn under the desktop
     let surf_rect = nil
     let layers = {}                  # id -> {res, view, w, h, blk}
@@ -529,6 +530,8 @@ export class Gpu:
                     n += 1
                     if got == want:
                         same += 1
+                    elif self.first_bad == nil:
+                        self.first_bad = [x, y, got, want]
         return [same, n, keyed, shown]
     # the pixels (0xRRGGBB as text) of the scanout surface at the given "x", "y", "x", "y"... of the GPU's own picture
     func probe(self, xy):
