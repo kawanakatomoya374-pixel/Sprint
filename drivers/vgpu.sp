@@ -387,11 +387,11 @@ export class Gpu:
             if c[0] == id:
                 want = 24 + c[2]
         if want > 8192:
-            return -1
+            return -2
         if not self.ctrl.submit(32, want, b[2], b[2] + 122880):
-            return -1
+            return -3
         if uio.peek32(b[1] + 122880) != 0x1104:                       # RESP_OK_CAPSET
-            return -1
+            return -1000 - uio.peek32(b[1] + 122880)
         let n = want - 24
         if n > max:
             n = max

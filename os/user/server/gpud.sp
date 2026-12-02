@@ -172,7 +172,9 @@ while running:
         # gcaps id ver -> ok<TAB>segment<TAB>bytes
         let seg = ipc.shm_create(8192)
         let n = gpu.capset(to_int(q[1]), to_int(q[2]), seg[1], 8192)
-        ipc.send(src, "ok\t" .. to_string(seg[0]) .. "\t" .. to_string(n) if n > 0 else "err\tEINVAL\tcapset")
+        if n <= 0:
+            log("gcaps id " .. q[1] .. " ver " .. q[2] .. " -> " .. to_string(n))
+        ipc.send(src, "ok\t" .. to_string(seg[0]) .. "\t" .. to_string(n) if n > 0 else "err\tEINVAL\tcapset " .. to_string(n))
     elif op == "verify3d":
         let v = gpu.verify3d()
         log("verify3d: " .. to_string(v[0]) .. " of " .. to_string(v[1]) .. " sampled pixels of the GPU's picture equal the desktop's")
