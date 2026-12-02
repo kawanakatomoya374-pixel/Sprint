@@ -63,6 +63,12 @@ export class AC97:
                 break
         uio.outl(self.nabm + NABM_PO, self.bdl[2])
         return nil
+    # volume 0..100 and mute (the codec's attenuators: 6 bits master, 5 bits PCM, 1.5 dB a step)
+    func set_volume(self, percent, mute):
+        let m = (100 - percent) * 63 // 200
+        let q = 0
+        uio.outw(self.nam + NAM_MASTER, ((m << 8) | m) | (0x8000 if mute else 0))
+        uio.outw(self.nam + NAM_PCM, ((q << 8) | q) | (0x8000 if mute else 0))
     func irq_line(self):
         return pci.cfg_r32(self.bdf, 0x3C) & 255
     func civ(self):

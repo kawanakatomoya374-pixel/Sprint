@@ -171,6 +171,7 @@ os-gpu-test: $(OSB)/sprintos-gputest.img $(OSB)/sprintos.img $(BUILD)/sprint
 os-gui-test: $(OSB)/sprintos.img $(BUILD)/sprint
 	python3 os/tests/gui_test.py $(OSB)/sprintos.img
 	python3 os/tests/pointer2_test.py $(OSB)/sprintos.img
+	python3 os/tests/media_gui_test.py $(OSB)/sprintos.img
 
 # interactive Linux programs (less, nano, vi) in the Shell window: the terminal emulator on whole-screen programs
 os-tty-test: $(OSB)/sprintos.img $(BUILD)/sprint

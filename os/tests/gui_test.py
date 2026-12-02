@@ -151,7 +151,7 @@ def first(c, log, shot):
         return False
     start_button()
     c("sendkey down", 0.15); c("sendkey right", 0.3)
-    for _ in range(7): c("sendkey down", 0.15)                     # Terminal ... Demo, Shell
+    for _ in range(8): c("sendkey down", 0.15)                     # Terminal ... Calculator ... Demo, Shell
     c("sendkey ret", 1.0)
     check(wait_log("Shell is pty 0", 90), "the Shell starts the Linux layer and a program on a pseudo terminal")
     check(wait_screen("sprint$", 60), "the Shell window shows dash's prompt (%s)" % ((screen() or ["", "", ""])[2][:60],))

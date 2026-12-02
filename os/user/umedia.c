@@ -4,7 +4,7 @@
  *   media.open(data, max_w, max_h) -> handle         data: typed.u8 with the whole file; video comes out scaled to fit max_w x max_h (aspect kept, even sides)
  *   media.info(h) -> [duration_ms, video_w, video_h, fps_x1000, has_audio, rate, channels, out_w, out_h, has_video]
  *   media.names(h) -> "video codec / audio codec / container"
- *   media.next(h, vbuf, abuf) -> [kind, pts_ms, bytes]   kind 0: end, 1: a video frame (B, G, R, 0 per pixel: the words of a canvas; out_w * out_h * 4 bytes, in vbuf), 2: audio (48000 Hz stereo s16 in abuf)
+ *   media.next(h, vbuf, abuf) -> [kind, pts_ms, bytes]   kind 0: end, 1: a video frame, 2: audio (48000 Hz stereo s16). vbuf and abuf are typed.u8, or an address in a shared segment (video up to out_w * out_h * 4 bytes, audio up to 65536)
  *   media.seek(h, ms)
  *   media.close(h)
  *   media.scale(rgba, sw, sh, out, dw, dh)   a still image (RGBA) scaled into out as canvas words
@@ -209,15 +209,23 @@ static SpStatus m_next(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     SpStatus st;
     Media *m = get(vm, argv[0], &st);
     if (!m) return st;
-    unsigned char *vbuf = typed_u8_data(argv[1]);
-    unsigned char *abuf = typed_u8_data(argv[2]);
-    int64_t vcap = typed_len(argv[1]), acap = typed_len(argv[2]);
+    /* the buffers are typed.u8, or an address (an int: a shared segment, so that a picture or a block of sound is written where its reader looks, with no copy) */
+    unsigned char *vbuf = argv[1].type == SP_T_INT ? (unsigned char *)(uintptr_t)argv[1].as.i : typed_u8_data(argv[1]);
+    unsigned char *abuf = argv[2].type == SP_T_INT ? (unsigned char *)(uintptr_t)argv[2].as.i : typed_u8_data(argv[2]);
+    int64_t vcap = argv[1].type == SP_T_INT ? INT64_C(1) << 28 : typed_len(argv[1]);
+    int64_t acap = argv[2].type == SP_T_INT ? 65536 : typed_len(argv[2]);
     int64_t out[3] = {0, 0, 0};
     for (;;) {
         if (m->v_pending) {
             int r = avcodec_receive_frame(m->vctx, m->frame);
             if (r == 0) {
-                if (!vbuf || vcap < (int64_t)m->out_w * m->out_h * 4) return sp_throw(vm, "ValueError", "media.next: the video buffer is too small");
+                if (!vbuf) {                                   /* nobody wants the picture: the frame is dropped */
+                    out[0] = 1;
+                    out[1] = to_ms(m->frame->best_effort_timestamp, m->vtb);
+                    av_frame_unref(m->frame);
+                    break;
+                }
+                if (vcap < (int64_t)m->out_w * m->out_h * 4) return sp_throw(vm, "ValueError", "media.next: the video buffer is too small");
                 m->sws = sws_getCachedContext(m->sws, m->frame->width, m->frame->height, (enum AVPixelFormat)m->frame->format, m->out_w, m->out_h, AV_PIX_FMT_BGR0, SWS_BILINEAR, NULL, NULL, NULL);
                 uint8_t *dst[4] = {vbuf, NULL, NULL, NULL};
                 int ls[4] = {m->out_w * 4, 0, 0, 0};
@@ -239,8 +247,14 @@ static SpStatus m_next(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
                     if (swr_alloc_set_opts2(&m->swr, &stereo, AV_SAMPLE_FMT_S16, 48000, &m->frame->ch_layout, (enum AVSampleFormat)m->frame->format, m->frame->sample_rate, 0, NULL) < 0 || swr_init(m->swr) < 0)
                         return sp_throw(vm, "ValueError", "media.next: cannot convert this audio");
                 }
+                if (!abuf) {                                   /* nobody plays the sound: the block is dropped */
+                    out[0] = 2;
+                    out[1] = to_ms(m->frame->best_effort_timestamp, m->atb);
+                    av_frame_unref(m->frame);
+                    break;
+                }
                 int max_out = (int)(acap / 4);
-                if (!abuf || max_out < 1024) return sp_throw(vm, "ValueError", "media.next: the audio buffer is too small");
+                if (max_out < 1024) return sp_throw(vm, "ValueError", "media.next: the audio buffer is too small");
                 uint8_t *dst[1] = {abuf};
                 int got = swr_convert(m->swr, dst, max_out, (const uint8_t **)m->frame->extended_data, m->frame->nb_samples);
                 int64_t pts = to_ms(m->frame->best_effort_timestamp, m->atb);
@@ -332,12 +346,22 @@ static const SpNativeDesc media_fns[] = {
 };
 #endif
 
+#ifndef HAVE_FFMPEG
+static SpStatus m_missing(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    (void)argv;
+    (void)ret;
+    return sp_throw(vm, "OSError", "media: this image was built without FFmpeg (tools/build_ffmpeg.sh)");
+}
+static const SpNativeDesc media_fns[] = {
+    {"open", 3, 3, 0, 0, m_missing}, {"info", 1, 1, 0, 0, m_missing}, {"names", 1, 1, 0, 0, m_missing}, {"next", 3, 3, 0, 0, m_missing},
+    {"seek", 2, 2, 0, 0, m_missing}, {"close", 1, 1, 0, 0, m_missing}, {"scale", 6, 6, 0, 0, m_missing},
+};
+#endif
+
 int umedia_register(SpVM *vm) {
 #ifdef HAVE_FFMPEG
     av_log_set_level(AV_LOG_ERROR);
-    return (int)sp_register_module(vm, "media", media_fns, sizeof media_fns / sizeof media_fns[0]);
-#else
-    (void)vm;
-    return 0;
 #endif
+    return (int)sp_register_module(vm, "media", media_fns, sizeof media_fns / sizeof media_fns[0]);
 }

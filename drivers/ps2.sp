@@ -111,6 +111,10 @@ export class Input:
     let last_click_x = 0
     let last_click_y = 0
     let have_mouse = false
+    let speed = 2                  # pointer speed in halves: 1 slow .. 4 fast (2 = what the mouse reports)
+    let rem_x = 0
+    let rem_y = 0
+    let dbl_ms = 400               # two presses closer than this are a double click
     let clock = nil
     func init(self, width, height, clock):
         self.clock = clock
@@ -262,6 +266,13 @@ export class Input:
             wheel = p[3] & 15
             if wheel > 7:
                 wheel -= 16
+        if self.speed != 2:
+            self.rem_x += dx * self.speed
+            self.rem_y += dy * self.speed
+            dx = to_int(self.rem_x / 2)
+            dy = to_int(self.rem_y / 2)
+            self.rem_x -= dx * 2
+            self.rem_y -= dy * 2
         if dx != 0 or dy != 0:
             self.mx += dx
             self.my -= dy
@@ -274,7 +285,7 @@ export class Input:
                 let btn = 1 if bit == 1 else (3 if bit == 2 else 2)
                 if nb & bit != 0:
                     let now = self.clock()
-                    if btn == self.last_click_btn and now - self.last_click_ms < 400 and math.abs(self.mx - self.last_click_x) < 5 and math.abs(self.my - self.last_click_y) < 5:
+                    if btn == self.last_click_btn and now - self.last_click_ms < self.dbl_ms and math.abs(self.mx - self.last_click_x) < 5 and math.abs(self.my - self.last_click_y) < 5:
                         self.click_count += 1
                     else:
                         self.click_count = 1

@@ -41,6 +41,12 @@ while running:
         subscriber = src
         dev.set_size(to_int(q[1]), to_int(q[2]))
         ipc.send(src, "ok\t" .. to_string(dev.mx) .. "\t" .. to_string(dev.my))
+    elif q[0] == "speed":                      # pointer speed 1..4 (halves of what the mouse reports), double click time in ms
+        dev.speed = to_int(q[1])
+        ipc.send(src, "ok")
+    elif q[0] == "dbl":
+        dev.dbl_ms = to_int(q[1])
+        ipc.send(src, "ok")
     elif q[0] == "quit":
         ipc.send(src, "ok")
         running = false

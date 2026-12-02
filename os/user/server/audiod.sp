@@ -5,6 +5,7 @@
 #   "info"                          -> "ok<TAB>48000<TAB>2<TAB>16"  or "err<TAB>why"  (the one format the device plays: clients convert to it)
 #   "pcm<TAB>seg<TAB>off<TAB>n"     play n bytes at offset off of the shared segment seg; the answer "ok" comes when all of them are queued for the DMA
 #                                   (so a client that sends its next block after each answer keeps the device fed without ever running far ahead)
+#   "volume<TAB>0..100<TAB>1|0"     the volume and whether it is muted (answer "done")
 #   "pos"                           -> "ok<TAB>bytes played so far" (what a video player keeps its pictures in step with)
 #   "quit"
 import io
@@ -82,6 +83,10 @@ while running:
             else:
                 pending.append([s[0] + off, n, src])
                 pump()
+    elif q[0] == "volume":                     # volume<TAB>0..100<TAB>1 when muted
+        if problem == nil:
+            dev.set_volume(to_int(q[1]), len(q) > 2 and q[2] == "1")
+        ipc.send(src, "done")
     elif q[0] == "pos":
         ipc.send(src, "ok\t" .. to_string(dev.played() if problem == nil else 0))
     elif q[0] == "quit":

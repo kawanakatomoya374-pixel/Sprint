@@ -21,6 +21,7 @@ import vtterm
 import sslcore
 import sys as lang
 import uinput
+import mediaui
 
 func log(s):
     print("[guid] " .. s)
@@ -149,9 +150,10 @@ shell.install("dput", hw_dput)
 # The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
 const SETTINGS_PATH = "/etc/sprintos.json"
 const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
+const AUTOSTARTS = ["(nothing)", "Terminal", "Files", "Notes", "System", "Paint", "Calendar", "Calculator", "Images", "Audio", "Video", "Linux display", "Settings"]
 # keys that can click for the second pointer (Fn: a few keyboards report it, so AltGr answers to it too)
 const MC_KEYS = ["Alt", "AltGr", "LCtrl", "RCtrl", "Menu", "Fn", "None"]
-let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", mc: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", open: "", volume: 90, mute: false, speed: 2, dbl: 400, mc: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -179,6 +181,16 @@ func load_settings():
                 settings.mc_left = v.mc_left
             if "mc_right" in v and v.mc_right in MC_KEYS:
                 settings.mc_right = v.mc_right
+            if "volume" in v and type(v.volume) == "int" and v.volume >= 0 and v.volume <= 100:
+                settings.volume = v.volume
+            if "mute" in v and type(v.mute) == "bool":
+                settings.mute = v.mute
+            if "speed" in v and type(v.speed) == "int" and v.speed >= 1 and v.speed <= 4:
+                settings.speed = v.speed
+            if "dbl" in v and type(v.dbl) == "int" and v.dbl >= 150 and v.dbl <= 900:
+                settings.dbl = v.dbl
+            if "open" in v and type(v.open) == "string":
+                settings.open = v.open
             if "autostart" in v and type(v.autostart) == "string":
                 settings.autostart = v.autostart       # a program (by its menu label) opened when the desktop is up
             log("settings loaded: " .. json.stringify(settings))
@@ -193,6 +205,19 @@ log("UI scale " .. to_string(S) .. " (logical screen " .. to_string(W // S) .. "
 
 let desk = wm.Desktop(W // S, H // S)
 desk.show_cursor = false          # the pointer is drawn by hw, straight onto the framebuffer
+
+func take_autoopen():                  # settings.open: a file the first media window opens by itself (a test aid)
+    let v = settings.open
+    settings.open = ""
+    return v
+
+let audio_pid_cache = nil
+func audio_pid():
+    if audio_pid_cache == nil:
+        audio_pid_cache = ipc.lookup("audio")
+    return audio_pid_cache
+
+let media_ui = mediaui.install({desk: desk, log: s => log(s), place: () => place(), disk: () => disk_conn(), autoopen: () => take_autoopen()})
 
 # ---- the second pointer -----------------------------------------------------------------------------------------------------------
 # Arrow keys move a second pointer, drawn on the desktop; a click key (settings: Alt for the left button, Fn for the right) presses a mouse button AT the second
@@ -627,6 +652,17 @@ func apply_settings():
     let w = WALLPAPERS[settings.wallpaper]
     desk.set_wallpaper(w[1], w[2])
 
+let input_pid = nil
+func apply_sound():
+    let a = audio_pid()
+    if a != nil:
+        ipc.send(a, "volume\t" .. to_string(settings.volume) .. "\t" .. ("1" if settings.mute else "0"))
+
+func apply_input():
+    if input_pid != nil:
+        ipc.send(input_pid, "speed\t" .. to_string(settings.speed))
+        ipc.send(input_pid, "dbl\t" .. to_string(settings.dbl))
+
 func save_settings():
     try:
         try:
@@ -696,7 +732,33 @@ func open_settings(ic = nil):
                               gui.label("Distance of one arrow key press (pixels)"), gui.spinner(settings.mc_step, 1, 64, 1, on_mc_step),
                               gui.label("Left click key"), gui.dropdown(MC_KEYS, MC_KEYS.index_of(settings.mc_left), on_mc_left),
                               gui.label("Right click key"), gui.dropdown(MC_KEYS, MC_KEYS.index_of(settings.mc_right), on_mc_right)], 4, 8)
-    desk.open_window("Settings", p[0], p[1], 440, 330, gui.tabs(["Appearance", "Display", "Pointer", "Time", "System"], [look, display, pointer, time, about]))
+    func on_volume(w):
+        settings.volume = w.value
+        apply_sound()
+        save_settings()
+    func on_mute(w):
+        settings.mute = w.checked
+        apply_sound()
+        save_settings()
+    func on_speed(w):
+        settings.speed = w.selected + 1
+        apply_input()
+        save_settings()
+    func on_dbl(w):
+        settings.dbl = w.value
+        apply_input()
+        save_settings()
+    func on_autostart(w):
+        settings.autostart = "" if w.selected == 0 else AUTOSTARTS[w.selected]
+        save_settings()
+    let sound = gui.column([gui.label("Volume"), gui.slider(0, 100, settings.volume, on_volume), gui.checkbox("Mute", settings.mute, on_mute),
+                            gui.label("Sound card: " .. ("AC'97 (audiod)" if audio_pid() != nil else "none"), 1, 0)], 4, 8)
+    let mouse = gui.column([gui.label("Pointer speed"), gui.radio(["Slow", "Normal", "Fast", "Very fast"], settings.speed - 1, on_speed),
+                            gui.label("Double click time (ms)"), gui.spinner(settings.dbl, 150, 900, 50, on_dbl), gui.separator(),
+                            gui.label("The second pointer is on the Pointer tab.", 1, 0)], 4, 8)
+    let startup = gui.column([gui.label("Open at start"), gui.dropdown(AUTOSTARTS, AUTOSTARTS.index_of(settings.autostart) if settings.autostart in AUTOSTARTS else 0, on_autostart),
+                              gui.label("The program opens by itself when the desktop is up.", 1, 0)], 4, 8)
+    desk.open_window("Settings", p[0], p[1], 460, 340, gui.tabs(["Appearance", "Display", "Sound", "Mouse", "Pointer", "Startup", "Time", "System"], [look, display, sound, mouse, pointer, startup, time, about]))
     log("open Settings")
 
 func power_off(app):
@@ -1092,7 +1154,7 @@ if settings.debug:
     desk.every(1000, debug_screens)
 desk.set_start_menu(make_start)
 desk.set_desktop_menu([entry("Terminal"), entry("Files"), entry("Notes"), "-", entry("Settings"), entry("About")])
-for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar], ["Calculator", open_calculator],
+for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar], ["Calculator", open_calculator], ["Images", w => media_ui.open_image(w)], ["Audio", w => media_ui.open_audio(w)], ["Video", w => media_ui.open_video(w)],
              ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Linux display", open_xdisplay], ["Settings", open_settings]]:
     desk.add_icon_auto(item[0], program(item[0], item[1]))
 apply_settings()
@@ -1138,7 +1200,6 @@ func show(rx, ry, rw, rh):
 
 # ---- the input driver: events arrive as messages (inputd is interrupt driven), the pointer position is kept here ----
 let input = uinput.Input(W, H)
-let input_pid = nil
 for i in range(100):
     input_pid = ipc.lookup("input")
     if input_pid != nil:
@@ -1160,6 +1221,8 @@ else:
 # ---- main loop ----------------------------------------------------------------------------------
 # The process sleeps in ipc.recv_from() until something happens: an input event from inputd, a request from a client, or the 20 ms frame tick (a timer
 # interrupt of the kernel). No device is polled.
+apply_input()
+apply_sound()
 mc_reset()
 if settings.autostart != "" and settings.autostart in programs:
     programs[settings.autostart](nil)
@@ -1186,8 +1249,12 @@ while desk.running:
                     e.y = e.y // S
                 if not mc_filter(e, evs):
                     evs.append(e)
+        elif m[0] == input_pid:
+            pass                                   # an answer to a setting (speed, double click time)
         elif linux_pid != nil and m[0] == linux_pid:
             linux_message(m[1])
+        elif audio_pid() == m[0]:
+            media_ui.audio_message(m[1])
         else:
             serve(m[0], m[1])
         m = ipc.recv_from(false)
