@@ -14,7 +14,7 @@ src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "test
 check(subprocess.run(["gcc", "-O2", "-pie", "-fPIE", "-o", os.path.join(tmp, "eglgl"), src, "-ldl"], capture_output=True).returncode == 0, "gcc builds eglgl")
 fsimg = os.path.join(OUT, "egl_disk.img")      # kept between runs (the libraries take minutes to copy): delete it to rebuild
 fresh = not os.path.exists(fsimg)
-def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-read=/usr", "--allow-read=/lib", "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
+def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-read=/usr", "--allow-read=/lib", "--allow-write=" + tmp, "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
 L64 = "/usr/lib/x86_64-linux-gnu"
 roots = [L64 + "/libEGL.so.1", L64 + "/libEGL_mesa.so.0", L64 + "/libgbm.so.1", L64 + "/gbm/dri_gbm.so", L64 + "/libGLESv2.so.2", L64 + "/libGLdispatch.so.0", L64 + "/dri/libdril_dri.so"] + \
         [os.path.join(L64, f) for f in os.listdir(L64) if f.startswith("libgallium")]
