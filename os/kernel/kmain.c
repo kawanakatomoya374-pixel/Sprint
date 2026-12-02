@@ -208,7 +208,7 @@ Range g_user_mem[64];
 int g_nuser_mem;
 
 static void carve_user_memory(void) {
-    uint64_t keep = g_mem_total / 2 < (96ull << 20) ? g_mem_total / 2 : (96ull << 20); /* bytes the C heap keeps */
+    uint64_t keep = g_mem_total / 4 < (320ull << 20) ? g_mem_total / 4 : (320ull << 20); /* bytes the C heap keeps */
     uint64_t have = 0;
     for (int i = 0; i < g_nfree; i++) have += g_free[i].len;
     uint64_t take = have > keep ? have - keep : 0;

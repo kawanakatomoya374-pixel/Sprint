@@ -47,6 +47,18 @@ static int64_t call_hook(int cpu, SpRef *r, int64_t v, int argc) {
         serial_puts("\n[kernel] scheduler hook failed\n");
         SpValue e = sp_last_error(vm);
         SpValue m;
+        serial_puts("cpu ");
+        { char c_ = (char)('0' + cpu % 10); serial_write(&c_, 1); }
+        serial_puts(" status ");
+        { char c_ = (char)('0' + (int)st / 100 % 10); serial_write(&c_, 1); c_ = (char)('0' + (int)st / 10 % 10); serial_write(&c_, 1); c_ = (char)('0' + (int)st % 10); serial_write(&c_, 1); }
+        serial_puts(" error type ");
+        { char c_ = (char)('0' + (int)e.type % 10); serial_write(&c_, 1); }
+        serial_puts(": ");
+        if (e.type == SP_T_STRING) {
+            size_t n2;
+            const char *s2 = sp_string_data(e, &n2);
+            serial_write(s2, n2);
+        }
         if (e.type == SP_T_ERROR && sp_get_member(vm, e, "message", &m) == SP_OK && m.type == SP_T_STRING) {
             size_t n;
             const char *s = sp_string_data(m, &n);
