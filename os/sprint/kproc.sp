@@ -352,6 +352,7 @@ export func setup_user(p, rip, sp):
     hw.poke64(p.ctx + CTX_CS, 0x23)
     hw.poke64(p.ctx + CTX_SS, 0x1B)
     hw.poke64(p.ctx + CTX_CR3, p.space.pml4)
+    k.pid_set_cr3(p.pid, p.space.pml4)
     hw.poke16(p.ctx + CTX_FX, 0x37F)
     hw.poke32(p.ctx + CTX_FX + 24, 0x1F80)
 
@@ -366,6 +367,7 @@ export func clone_thread(src, pid, sp):
     c.parent = src.pid
     c.handler = src.handler
     hw.memcpy(c.ctx, src.ctx, 768)
+    k.pid_set_cr3(c.pid, c.space.pml4)
     hw.poke64(c.ctx + CTX_RAX, 0)
     if sp != 0:
         hw.poke64(c.ctx + CTX_RSP, sp)
@@ -407,6 +409,7 @@ export func fork(src, pid):
         shm.attach_at(c, e[1], e[0], e[3] if len(e) > 3 else 0, e[2] if len(e) > 2 else -1)
     hw.memcpy(c.ctx, src.ctx, 768)
     hw.poke64(c.ctx + CTX_CR3, c.space.pml4)
+    k.pid_set_cr3(c.pid, c.space.pml4)
     return c
 
 # push a C string below sp; returns the new sp
@@ -453,6 +456,7 @@ export func spawn(pid, name, src, n, argv):
     hw.poke64(p.ctx + CTX_CS, 0x23)
     hw.poke64(p.ctx + CTX_SS, 0x1B)
     hw.poke64(p.ctx + CTX_CR3, p.space.pml4)
+    k.pid_set_cr3(p.pid, p.space.pml4)
     hw.poke16(p.ctx + CTX_FX, 0x37F)
     hw.poke32(p.ctx + CTX_FX + 24, 0x1F80)
     return p

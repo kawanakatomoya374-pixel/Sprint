@@ -135,6 +135,8 @@ func spawn_here(pid, mod, parent):
     p.gui = GUI.contains(mod)
     p.mmio = DRIVERS.contains(mod)
     p.lx = LX.contains(mod)
+    if p.lx:
+        hw.poke64(p.ctx + 208, 1)
     p.dma = p.mmio
     if mod in PORTS:
         p.ports = PORTS[mod]
@@ -277,6 +279,22 @@ func lx_forward(p, nr, a0, a1, a2, a3, c):
         p.ensure(a1, 664)
     elif nr == 1056:
         p.ensure_read(a1, 664)
+    if nr == 1044 or nr == 1045:        # memory copies: the page tables are shared memory, so copy from here when every page is there (no hop to the owner's CPU)
+        let cr3 = k.pid_cr3(a0)
+        if cr3 != 0 and a3 > 0:
+            let done = 0
+            while done < a3:
+                let got = 0
+                if nr == 1044:
+                    got = hw.copy_user(p.space.pml4, a2 + done, cr3, a1 + done, a3 - done)
+                else:
+                    got = hw.copy_user(cr3, a1 + done, p.space.pml4, a2 + done, a3 - done)
+                if got == 0:
+                    break
+                done += got
+            if done == a3:
+                set_ret(p, 0)
+                return true
     let sync = nr in LX_SYNC
     let text = to_string(nr) .. "\t" .. to_string(a0) .. "\t" .. to_string(a1) .. "\t" .. to_string(a2) .. "\t" .. to_string(a3) .. "\t" .. to_string(p.space.pml4)
     if not mbox_send_wait(c, KIND_LX, p.pid, 1 if sync else 0, 0, text):

@@ -57,6 +57,9 @@ let guests = {}           # pid of the first thread -> Guest (a process)
 let ptys = {}             # pseudo terminal number -> pty (see "pseudo terminals")
 let tmap = {}             # thread id -> the Guest it belongs to
 let clear_tids = {}       # thread id -> address to clear (and wake) when the thread ends
+let cur_nr = 0
+let xrd = {}
+let xwr = {}
 let cur_tid = 0           # the thread whose system call is being served
 let futex_q = {}          # "pid:address" -> [[tid, bitset], ...]
 let table = {}            # system call number -> function(g, a)
@@ -300,11 +303,15 @@ func release_fds(g):
 func rd(g, addr, n):
     if n == 0:
         return sslcore.concat([[]])
+    if verbose == "beat":
+        xrd[cur_nr] = (xrd[cur_nr] if cur_nr in xrd else 0) + 1
     return lx.read(g.pid, addr, n)
 
 func wr(g, addr, b):
     if len(b) == 0:
         return 0
+    if verbose == "beat":
+        xwr[cur_nr] = (xwr[cur_nr] if cur_nr in xwr else 0) + 1
     let t0 = psys.ms()
     let r = lx.write(g.pid, addr, b)
     prof_wr += psys.ms() - t0
@@ -1746,7 +1753,7 @@ func ended(g, status):
 
 # ---- pipes ----
 func new_pipe():
-    return {data: nil, size: 0, readers: 1, writers: 1, rwait: []}
+    return {data: nil, size: 0, doff: 0, readers: 1, writers: 1, rwait: []}
 
 func pipe_wake(p):
     # serve the readers that are waiting
@@ -1770,11 +1777,7 @@ func cancel_pipe_wait(p, tid):
     p.rwait = keep
 
 func pipe_take(p, n):
-    let all = sslcore.concat(p.data)
-    let out = all.slice(0, n)
-    let rest = all.slice(n)
-    p.data = [rest] if len(rest) > 0 else []
-    p.size = len(rest)
+    let out = sock_take(p, n)      # (p.data / p.size like a socket's: only the chunks the read reaches are touched)
     touch(p)
     return out
 
@@ -1837,8 +1840,10 @@ func pty_new():
             cc[15] = 22
             let tin = new_pipe()
             tin.data = []
+            tin.doff = 0
             let tout = new_pipe()
             tout.data = []
+            tout.doff = 0
             tout.writers = 0
             let pty = {n: n, iflag: 0x500, oflag: 5, cflag: 0xbf, lflag: 0x8a3b, cc: cc, rows: 24, cols: 80, locked: true, line: [], to_slave: tin, to_master: tout,
                        slaves: 0, slave_ever: false, master: true, eof_pending: false, pgrp: 0, ctty: {}, sub: 0, mfd: nil}
@@ -1887,7 +1892,8 @@ func pty_hup(pty):
 # what the slave reads: in canonical mode up to and including the first newline (the line discipline only puts whole lines there)
 func pts_take(pty, n):
     let p = pty.to_slave
-    let all = sslcore.concat(p.data)
+    let all = sslcore.concat(p.data).slice(p.doff ?? 0)
+    p.doff = 0
     let m = imin(n, len(all))
     if (pty.lflag & LFL_ICANON) != 0:
         for i in range(m):
@@ -2113,6 +2119,7 @@ func pty_ioctl(g, f, a):
             pty_put(pty, "s", l)                          # leaving line mode: what was typed so far is there to read
         if cmd == 0x5404:
             pty.to_slave.data = []
+            pty.to_slave.doff = 0
             pty.to_slave.size = 0
         pts_wake(pty)
         return 0
@@ -2169,6 +2176,7 @@ func pty_ioctl(g, f, a):
         if arg == 0 or arg == 2:
             let p = pty.to_master if f.kind == "ptm" else pty.to_slave
             p.data = []
+            p.doff = 0
             p.size = 0
         return 0
     return -ENOTTY
@@ -4968,12 +4976,30 @@ func sock_send(g, f, data, flags, dest):
     return len(data)
 
 func sock_take(f, n):
-    let all = sslcore.concat(f.data)
-    let out = all.slice(0, n)
-    let rest = all.slice(n)
-    f.data = [rest] if len(rest) > 0 else []
-    f.size = len(rest)
-    return out
+    # only the chunks the read reaches are touched, and the first one is not copied again for what is left of it (f.doff: how much of it was read)
+    let parts = []
+    let need = n
+    let data = f.data
+    let off = f.doff ?? 0
+    while need > 0 and len(data) > 0:
+        let c = data[0]
+        let avail = len(c) - off
+        if avail <= need:
+            parts.append(c if off == 0 else c.slice(off))
+            need -= avail
+            data.remove_at(0)
+            off = 0
+        else:
+            parts.append(c.slice(off, off + need))
+            off += need
+            need = 0
+    f.doff = off
+    f.size -= n - need
+    if len(parts) == 0:
+        return sslcore.concat([[]])
+    if len(parts) == 1:
+        return parts[0]
+    return sslcore.concat(parts)
 
 # bytes, an errno, or nil when the caller has to wait
 func sock_recv_check(f, n, peek):
@@ -5018,7 +5044,7 @@ func sock_recv_check(f, n, peek):
                     take = imin(take, q[1][0] - rp)
                 carry = q[0]
         if peek:
-            return sslcore.concat(f.data).slice(0, take)
+            return sslcore.concat(f.data).slice(f.doff ?? 0, (f.doff ?? 0) + take)
         let out = sock_take(f, take)
         f.rpos = (f.rpos ?? 0) + take
         if carry != nil:
@@ -5134,6 +5160,7 @@ func sys_recvmsg(g, a):
     let f = sock_of(g, a[0])
     if f == nil:
         return -EBADF
+    let tq0 = psys.ms()
     let mh = rd(g, a[1], 56)
     if mh == nil:
         return -EFAULT
@@ -5147,13 +5174,17 @@ func sys_recvmsg(g, a):
             return -EFAULT
         sizes.append([u64(e, 0), u64(e, 8)])
         total += u64(e, 8)
+    prof_add(9011, psys.ms() - tq0)
     func check():
+        let tq1 = psys.ms()
         let r = sock_recv_check(f, total, (a[2] & 2) != 0)
+        prof_add(9012, psys.ms() - tq1)
         if r == nil:
             return nil
         if type(r) == "int":
             return r
         msg_log("recvmsg", g, a[0], r, recv_fds)
+        let tq2 = psys.ms()
         let off = 0
         for s in sizes:
             if off >= len(r):
@@ -5205,8 +5236,12 @@ func sys_recvmsg(g, a):
         put64(cb, 0, ctl)
         wr(g, a[1] + 40, sslcore.concat([cb]))                    # controllen
         wr(g, a[1] + 48, sslcore.concat([[mflags, 0, 0, 0]]))     # flags
+        prof_add(9013, psys.ms() - tq2)
         return len(r)
-    return block(check, 0 if nb else -1, -EAGAIN, () => watch_list([f]))
+    let tq3 = psys.ms()
+    let rb = block(check, 0 if nb else -1, -EAGAIN, () => watch_list([f]))
+    prof_add(9014, psys.ms() - tq3)
+    return rb
 
 func sys_shutdown(g, a):
     let f = sock_of(g, a[0])
@@ -5677,6 +5712,7 @@ func serve_call(g, text):
     let f = table[nr]
     let t_start = psys.ms()
     last_nr[cur_tid] = nr
+    cur_nr = nr
     let r = nil
     if f == nil:
         if verbose:
@@ -5871,6 +5907,11 @@ while running:
                 for i in range(imin(12, len(byc))):
                     cl = cl .. " " .. to_string(byc[i][1]) .. ":" .. to_string(byc[i][0]) .. "x"
                 log("prof: " .. to_string(total) .. " calls; top by count:" .. cl)
+                let xl = ""
+                for nr in keys(prof):
+                    if nr < 9000 and prof[nr][0] >= 200:
+                        xl = xl .. " " .. to_string(nr) .. ":" .. to_string(prof[nr][0]) .. "c/" .. to_string(xrd[nr] if nr in xrd else 0) .. "r/" .. to_string(xwr[nr] if nr in xwr else 0) .. "w"
+                log("xing:" .. xl)
             if beat_n % 3 == 0:                      # keep the files behind shared mappings (the X screen) up to date on the volume, so a run that gets cut off still leaves its picture
                 for path in keys(sharedfiles):
                     shared_writeback(path)

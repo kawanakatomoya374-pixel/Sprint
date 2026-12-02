@@ -34,6 +34,8 @@ static inline uint32_t inl(uint16_t p) { uint32_t v; __asm__ volatile("inl %1, %
 
 void serial_write(const char *s, size_t n);
 void serial_puts(const char *s);
+int64_t hw_copy_user(uint64_t sp4, uint64_t sva, uint64_t dp4, uint64_t dva, int64_t n); /* hw.c: a copy between two address spaces, as far as every page is mapped */
+uint64_t shared_pid_cr3(int64_t p);                                                      /* shared.c: the page-table root of a live process (0: none) */
 uint64_t uptime_ms(void);
 uint64_t uptime_us(void);
 void kpanic(const char *msg) __attribute__((noreturn));

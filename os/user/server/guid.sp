@@ -165,7 +165,9 @@ func load_settings():
                 settings.tz = v.tz
             if "h24" in v and type(v.h24) == "bool":
                 settings.h24 = v.h24
-            if "debug" in v and v.debug == true:
+            if "debug" in v and (v.debug == "beat" or v.debug == "prof"):
+                settings.debug = v.debug
+            elif "debug" in v and v.debug == true:
                 settings.debug = true                  # a test aid: the screens of the terminal windows are written to the log
             if "autostart" in v and type(v.autostart) == "string":
                 settings.autostart = v.autostart       # a program (by its menu label) opened when the desktop is up
@@ -548,7 +550,7 @@ func linux_service():
                 break
             psys.sleep_ms(20)
     if linux_pid != nil and settings.debug:
-        ipc.send(linux_pid, "verbose\ttrue")        # (a test aid: the Linux layer logs what it does; its "ok" answer is ignored)
+        ipc.send(linux_pid, "verbose\t" .. (settings.debug if type(settings.debug) == "string" else "true"))        # "beat" / "prof" pick a profile; (a test aid: the Linux layer logs what it does; its "ok" answer is ignored)
     return linux_pid
 
 func find_shell():

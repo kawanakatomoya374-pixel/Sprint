@@ -150,6 +150,7 @@ uint64_t upage_alloc_contig(uint64_t n) {
 /* ---- process ids and which CPU owns each ---- */
 enum { MAX_PID = 1 << 16 };
 static uint8_t pid_cpu[MAX_PID];
+static uint64_t pid_cr3[MAX_PID]; /* the page-table root of each process, for a copy from another CPU */
 static volatile uint32_t pid_next = 1;
 static volatile int g_nproc;
 static volatile int g_load[MAX_CPUS], g_ready[MAX_CPUS];
@@ -265,10 +266,30 @@ static SpStatus k_pid_cpu(SpVM *vm, int argc, const SpValue *argv, SpValue *ret)
     *ret = sp_int(v - 1); /* -1: no such (live) process */
     return SP_OK;
 }
+uint64_t shared_pid_cr3(int64_t p) {
+    return (p > 0 && p < MAX_PID && __atomic_load_n(&pid_cpu[p], __ATOMIC_ACQUIRE)) ? __atomic_load_n(&pid_cr3[p], __ATOMIC_ACQUIRE) : 0;
+}
+static SpStatus k_pid_set_cr3(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    ARG(0, p);
+    ARG(1, v);
+    if (p > 0 && p < MAX_PID) __atomic_store_n(&pid_cr3[p], (uint64_t)v, __ATOMIC_RELEASE);
+    *ret = sp_int(0);
+    return SP_OK;
+}
+static SpStatus k_pid_cr3(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    ARG(0, p);
+    *ret = sp_int((int64_t)shared_pid_cr3(p));
+    return SP_OK;
+}
 static SpStatus k_pid_gone(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     (void)argc;
     ARG(0, p);
-    if (p > 0 && p < MAX_PID) __atomic_store_n(&pid_cpu[p], 0, __ATOMIC_RELEASE);
+    if (p > 0 && p < MAX_PID) {
+        __atomic_store_n(&pid_cpu[p], 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&pid_cr3[p], 0, __ATOMIC_RELEASE);
+    }
     *ret = sp_int(__atomic_sub_fetch(&g_nproc, 1, __ATOMIC_ACQ_REL)); /* the number of live processes left */
     return SP_OK;
 }
@@ -574,7 +595,7 @@ static SpStatus k_ipi(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
 static const SpNativeDesc k_fns[] = {
     {"page_ref", 1, 1, 0, 0, k_page_ref}, {"page_refs", 1, 1, 0, 0, k_page_refs}, {"page_alloc", 0, 0, 0, 0, k_page_alloc}, {"page_free", 1, 1, 0, 0, k_page_free}, {"page_alloc_contig", 1, 1, 0, 0, k_page_alloc_contig},
     {"pages_free", 0, 0, 0, 0, k_pages_free}, {"pages_total", 0, 0, 0, 0, k_pages_total},
-    {"pid_new", 1, 1, 0, 0, k_pid_new}, {"pid_cpu", 1, 1, 0, 0, k_pid_cpu}, {"pid_gone", 1, 1, 0, 0, k_pid_gone}, {"nproc", 0, 0, 0, 0, k_nproc},
+    {"pid_new", 1, 1, 0, 0, k_pid_new}, {"pid_cpu", 1, 1, 0, 0, k_pid_cpu}, {"pid_gone", 1, 1, 0, 0, k_pid_gone}, {"pid_set_cr3", 2, 2, 0, 0, k_pid_set_cr3}, {"pid_cr3", 1, 1, 0, 0, k_pid_cr3}, {"nproc", 0, 0, 0, 0, k_nproc},
     {"load_set", 2, 2, 0, 0, k_load_set}, {"load_get", 1, 1, 0, 0, k_load_get}, {"ready_set", 1, 1, 0, 0, k_ready_set}, {"ready", 1, 1, 0, 0, k_ready},
     {"name_set", 2, 2, 0, 0, k_name_set}, {"name_get", 1, 1, 0, 0, k_name_get},
     {"shm_create", 1, 1, 0, 0, k_shm_create}, {"shm_adopt", 2, 2, 0, 0, k_shm_adopt}, {"shm_n", 1, 1, 0, 0, k_shm_n}, {"shm_page", 2, 2, 0, 0, k_shm_page},

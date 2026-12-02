@@ -457,17 +457,11 @@ static uint64_t walk_user(uint64_t root, uint64_t v, int need_write) {
 }
 /* copy_user(src_pml4, src_va, dst_pml4, dst_va, n) -> bytes copied: copies between two address spaces page by page and stops at the first page
    that is not mapped in either (the caller maps it and calls again) */
-static SpStatus h_copy_user(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
-    (void)argc;
-    ARG_INT(0, sp4);
-    ARG_INT(1, sva);
-    ARG_INT(2, dp4);
-    ARG_INT(3, dva);
-    ARG_INT(4, n);
+int64_t hw_copy_user(uint64_t sp4, uint64_t sva, uint64_t dp4, uint64_t dva, int64_t n) {
     int64_t done = 0;
     while (done < n) {
-        uint64_t a = walk_user((uint64_t)sp4, (uint64_t)(sva + done), 0);
-        uint64_t b = walk_user((uint64_t)dp4, (uint64_t)(dva + done), 1);
+        uint64_t a = walk_user(sp4, sva + (uint64_t)done, 0);
+        uint64_t b = walk_user(dp4, dva + (uint64_t)done, 1);
         if (a == 0 || b == 0) break;
         uint64_t chunk = 4096u - (a & 4095u);
         uint64_t c2 = 4096u - (b & 4095u);
@@ -476,7 +470,16 @@ static SpStatus h_copy_user(SpVM *vm, int argc, const SpValue *argv, SpValue *re
         memmove((void *)(uintptr_t)b, (const void *)(uintptr_t)a, (size_t)chunk);
         done += (int64_t)chunk;
     }
-    *ret = sp_int(done);
+    return done;
+}
+static SpStatus h_copy_user(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    ARG_INT(0, sp4);
+    ARG_INT(1, sva);
+    ARG_INT(2, dp4);
+    ARG_INT(3, dva);
+    ARG_INT(4, n);
+    *ret = sp_int(hw_copy_user((uint64_t)sp4, (uint64_t)sva, (uint64_t)dp4, (uint64_t)dva, n));
     return SP_OK;
 }
 /* map_user(pml4, va, n, flags) -> array: backs every page of [va, va + n) that has no page yet with a zeroed one (and makes the missing page tables), in one call;

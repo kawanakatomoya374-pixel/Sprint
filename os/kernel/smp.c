@@ -70,6 +70,22 @@ static int64_t call_hook(int cpu, SpRef *r, int64_t v, int argc) {
     return ret.type == SP_T_INT ? ret.as.i : 0;
 }
 
+/* lx_write / lx_read (1044 / 1045) of the Linux server, done here when every page is mapped: no round trip through the scheduler (in Sprint code) */
+static int fast_lx(void *ctx) {
+    uint64_t *c = (uint64_t *)ctx;
+    if (c[CTX_LXF / 8] != 1) return 0;
+    uint64_t nr = c[CTX_RAX / 8];
+    if (nr != 1044 && nr != 1045) return 0;
+    int64_t n = (int64_t)c[CTX_R10 / 8];
+    uint64_t cr3 = shared_pid_cr3((int64_t)c[CTX_RDI / 8]);
+    if (!cr3 || n <= 0) return 0;
+    uint64_t own = c[CTX_CR3 / 8];
+    int64_t done = nr == 1044 ? hw_copy_user(own, c[CTX_RDX / 8], cr3, c[CTX_RSI / 8], n) : hw_copy_user(cr3, c[CTX_RSI / 8], own, c[CTX_RDX / 8], n);
+    if (done != n) return 0;
+    c[CTX_RAX / 8] = 0;
+    return 1;
+}
+
 /* the scheduler loop of one CPU: ask Sprint what to run, run it in ring 3, report the trap back */
 static void smp_loop(int id) __attribute__((noreturn));
 static void smp_loop(int id) {
@@ -80,6 +96,7 @@ static void smp_loop(int id) {
             continue;
         }
         int64_t v = enter_user((void *)(uintptr_t)ctx);
+        while (v == TRAP_SYSCALL && fast_lx((void *)(uintptr_t)ctx)) v = enter_user((void *)(uintptr_t)ctx);
         (void)call_hook(id, g_trap[id], v, 2);
     }
 }
