@@ -1475,27 +1475,25 @@ func rects_meet(d, x0, y0, x1, y1):
 
 # draws what changed into the layers and tells the GPU the stack; false: the desktop has to be drawn the old way (a modal dialog dims everything, the second pointer is drawn into the picture)
 const INACTIVE_ALPHA = 226
-const ANIM_MS = 170
+const ANIM_STEPS = 8              # an animation is this many pictures, however fast they come (the host's renderer may be slow)
 
 func lay_ease(t):
     let u = 1.0 - t
     return 1.0 - u * u * u
 
 func lay_start(id, kind, r0, r1, a0, a1):
-    lay_anim[id] = {t0: psys.ms(), dur: ANIM_MS, r0: r0, r1: r1, a0: a0, a1: a1, kind: kind}
+    lay_anim[id] = {i: 0, r0: r0, r1: r1, a0: a0, a1: a1, kind: kind}
 
 # where a window shrinks to when it is minimised (the middle of the dock)
 func lay_dock_rect():
     return [desk.width // 2 - 20, desk.height - 14, 40, 10]
 
 # the state of an animation now: [x, y, w, h, alpha 0..255] or nil when it is over
-func lay_at(a, now):
-    let t = (now - a.t0) / a.dur
-    if t >= 1.0:
+func lay_at(a):
+    a.i += 1
+    if a.i > ANIM_STEPS:
         return nil
-    if t < 0.0:
-        t = 0.0
-    let e = lay_ease(t)
+    let e = lay_ease(a.i / ANIM_STEPS)
     let r = []
     for i in range(4):
         r.append(to_int(a.r0[i] + (a.r1[i] - a.r0[i]) * e))
@@ -1526,7 +1524,7 @@ func lay_frame():
         if not desk.wins.contains(lay_frames[id]):
             let lst = lay_last[id]
             if lay_shadow and lst != nil and lst[0]:
-                lay_ghosts.append({id: id, rect: [lst[2], lst[3], lst[4], lst[5]], t0: now})       # (the closed window fades out)
+                lay_ghosts.append({id: id, rect: [lst[2], lst[3], lst[4], lst[5]], i: 0})       # (the closed window fades out)
             else:
                 ipc.send(gpu_pid, "layer_free\t" .. to_string(id))
                 lay[id] = nil
@@ -1637,7 +1635,7 @@ func lay_frame():
         let anim = false
         let an = lay_anim[f.lid] if lay_shadow else nil
         if an != nil:
-            let st = lay_at(an, now)
+            let st = lay_at(an)
             if st == nil:
                 lay_anim[f.lid] = nil
             else:
@@ -1665,10 +1663,9 @@ func lay_frame():
     # windows that were closed fade out
     let keep = []
     for g in lay_ghosts:
-        let t = (now - g.t0) / ANIM_MS
-        if t < 0.0:
-            t = 0.0
-        if t >= 1.0:
+        g.i += 1
+        let t = g.i / ANIM_STEPS
+        if g.i > ANIM_STEPS:
             ipc.send(gpu_pid, "layer_free\t" .. to_string(g.id))
             lay[g.id] = nil
         else:
