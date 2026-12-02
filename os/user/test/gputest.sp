@@ -74,6 +74,14 @@ if c3[1] == "ok":
     make_layer(1, 400, 300, (x, y) => 0xFF0000FF)                               # opaque blue
     make_layer(2, 200, 150, (x, y) => 0xFFFF0000)                               # opaque red, placed at alpha 128
     make_layer(3, 100, 100, (x, y) => 0x0000FF00 if x < 50 else 0xFF00FF00)       # green: the left half has alpha 0
+    ipc.send(pid, "compose")
+    sys.sleep_ms(500)
+    ipc.send(pid, "probe\t10\t10")
+    say("empty stack: " .. ipc.recv_from()[1].replace("\t", " "))
+    ipc.send(pid, "compose\tL,1,100,100,400,300,255,0")
+    sys.sleep_ms(500)
+    ipc.send(pid, "probe\t110\t110\t10\t10")
+    say("one layer: " .. ipc.recv_from()[1].replace("\t", " "))
     ipc.send(pid, "compose\tL,1,100,100,400,300,255,0\tL,2,200,150,200,150,128,0\tL,3,260,200,100,100,255,0")
     sys.sleep_ms(1500)
     ipc.send(pid, "probe\t110\t110\t210\t160\t270\t210\t330\t210\t10\t10")

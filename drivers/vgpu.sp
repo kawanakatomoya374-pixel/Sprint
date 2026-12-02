@@ -410,7 +410,7 @@ export class Gpu:
         if len(entries) > 120:
             entries = entries.slice(0, 120)
         let words = vgl.set_framebuffer(4)
-        let parts = [vgl.clear_color(0.0, 0.0, 0.0, 1.0), vgl.bind_object(vgl.OBJ_BLEND, 21), vgl.bind_shader(22, vgl.SHADER_FRAGMENT)]
+        let parts = [vgl.clear_color(0.2, 0.2, 0.2, 1.0), vgl.bind_object(vgl.OBJ_BLEND, 21), vgl.bind_shader(22, vgl.SHADER_FRAGMENT)]
         let k = 0
         for e in entries:
             let view = nil
