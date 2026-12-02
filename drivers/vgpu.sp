@@ -58,6 +58,7 @@ export class Gpu:
     let cursor_y = 0
     let cursor_hot = nil
     let virgl = false                # the device offers the 3D (VirGL) command set and we accepted it
+    let has_ext = false              # the last stack has a program's own picture in it
     let first_bad = nil              # the first sampled pixel of verify3d that differed [x, y, got, want]
     let surf = nil                   # [sampler view] of the program's picture drawn under the desktop
     let surf_rect = nil
@@ -410,6 +411,10 @@ export class Gpu:
     func compose(self, entries):
         if len(entries) > 120:
             entries = entries.slice(0, 120)
+        self.has_ext = false
+        for e in entries:
+            if e[0] == "R":
+                self.has_ext = true
         let words = vgl.set_framebuffer(4)
         let parts = [vgl.clear_color(0.2, 0.2, 0.2, 1.0), vgl.bind_object(vgl.OBJ_BLEND, 21), vgl.bind_shader(22, vgl.SHADER_FRAGMENT)]
         let k = 0
@@ -522,7 +527,7 @@ export class Gpu:
             for x in range(5, self.w, 41):
                 let want = uio.peek32(self.blk[1] + 4 * (y * self.w + x)) & 0xffffff
                 let got = uio.peek32(self.back3[1] + 4 * (y * self.w + x)) & 0xffffff
-                if want == 0xFF00FF and self.surf != nil:
+                if want == 0xFF00FF and (self.surf != nil or self.has_ext):
                     keyed += 1                                   # a hole of the desktop: the program's picture must show here (and not be the key itself)
                     if got != 0xFF00FF:
                         shown += 1
