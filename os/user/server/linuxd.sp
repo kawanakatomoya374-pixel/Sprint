@@ -4593,11 +4593,10 @@ func sys_gpu_node(p):               # "/sys/dev/char/226:128/..." -> ["226:128",
     if not p.starts_with("/sys/dev/char/226:"):
         return nil
     let rest = p.slice(len("/sys/dev/char/"), len(p))
-    let i = rest.index_of("/") if "/" in rest else -1
-    let node = rest if i < 0 else rest.slice(0, i)
+    let node = rest.split("/")[0]
     if node != "226:128" and node != "226:0":
         return nil
-    return [node, "" if i < 0 else rest.slice(i, len(rest))]
+    return [node, rest.slice(len(node), len(rest))]
 
 func sysfs_names(p):
     if p == "/sys":
