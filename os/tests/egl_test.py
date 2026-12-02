@@ -12,7 +12,8 @@ def check(c, what):
     if not c: fails.append(what)
 src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "linux", "eglgl.c")
 check(subprocess.run(["gcc", "-O2", "-pie", "-fPIE", "-o", os.path.join(tmp, "eglgl"), src, "-ldl"], capture_output=True).returncode == 0, "gcc builds eglgl")
-fsimg = os.path.join(tmp, "fs.img")
+fsimg = os.path.join(OUT, "egl_disk.img")      # kept between runs (the libraries take minutes to copy): delete it to rebuild
+fresh = not os.path.exists(fsimg)
 def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-read=/usr", "--allow-read=/lib", "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
 L64 = "/usr/lib/x86_64-linux-gnu"
 roots = [L64 + "/libEGL.so.1", L64 + "/libEGL_mesa.so.0", L64 + "/libgbm.so.1", L64 + "/gbm/dri_gbm.so", L64 + "/libGLESv2.so.2", L64 + "/libGLdispatch.so.0", L64 + "/dri/libdril_dri.so"] + \
@@ -30,15 +31,16 @@ add("/lib64/ld-linux-x86-64.so.2", "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
 add(L64 + "/dri/virtio_gpu_dri.so", L64 + "/dri/libdril_dri.so")
 add("/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
 print("%d files, %d MB" % (len(files), sum(os.path.getsize(h) for h in files.values()) >> 20)); sys.stdout.flush()
-tool("mkfs", "480"); made = set()
-for guest, host in sorted(files.items()):
+made = set()
+if fresh: tool("mkfs", "480")
+for guest, host in (sorted(files.items()) if fresh else []):
     parent = ""
     for comp in os.path.dirname(guest).strip("/").split("/"):
         parent += "/" + comp
         if parent not in made: made.add(parent); tool("mkdir", parent)
     tool("put", host, guest)
-tool("put", os.path.join(tmp, "eglgl"), "/eglgl")
-open(os.path.join(tmp, "run.list"), "w").write("/eglgl\t/eglgl\tENV:LIBGL_DEBUG=verbose\tENV:EGL_LOG_LEVEL=debug\n"); tool("put", os.path.join(tmp, "run.list"), "/run.list")
+tool("rm", "/eglgl"); tool("put", os.path.join(tmp, "eglgl"), "/eglgl"); tool("rm", "/run.list")
+open(os.path.join(tmp, "run.list"), "w").write("VERBOSE:paths\n/eglgl\t/eglgl\tENV:LIBGL_DEBUG=verbose\tENV:EGL_LOG_LEVEL=debug\n"); tool("put", os.path.join(tmp, "run.list"), "/run.list")
 subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
 xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
 ser = os.path.join(OUT, "egl.log")
