@@ -547,3 +547,10 @@ the widgets (menus, tip, toasts, drag). Only the layers whose area the damage re
 dims everything or the second pointer is on, and the first layered frame afterwards draws everything again. Verification (`make os-gpu3d-test`): guid draws the desktop the old way into the screen memory without showing it, gpud reads the scanout surface back and
 compares: all sampled pixels equal (208 of 208). The layer stack itself is tested in gputest (blue, alpha 128 red, a layer with a transparent half: probed colours and the shape of each layer).
 Notes from getting it to work: the scanout surface is read back top row first; the vertex y of a quad is `-1 + 2 y / H` and a texture made from a canvas needs flip (v 1 at the top), Mesa's window-surface buffers do not.
+
+### The video player's picture on the GPU
+
+With the layered desktop a video window does not copy its frames through the desktop any more: the player's view (`VideoLayerView` in guid.sp) paints the colour key where the picture goes, `layer_new id w h x` makes an opaque
+(B8G8R8X8) layer of the clip's size, and for every frame mediad announces guid sends `layer_blit id segment offset`: gpud copies the decoded frame (mediad's shared ring) straight into the layer's memory and the texture. guid only tells the
+stack where the layer goes (placed under the window layer, whose hole shows it). `make os-video-gpu-test` checks that frames arrive as a layer and that the scanout, read back at the video's place, shows the colourful test pattern.
+Without VirGL (2D card) the old path (a canvas per frame through the image view) is used.
