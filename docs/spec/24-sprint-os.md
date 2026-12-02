@@ -515,3 +515,14 @@ tests/linux/mcgl/build.sh against small replacement headers and `glfw_egl.c` (a 
 picture back) and `glgen.c` (the GL entry points through eglGetProcAddress). The pack in C-OS-APPS cannot run: its `.c-os` files are native C-OS programs. On SprintOS (virgl, host llvmpipe) the
 game generates a world and draws it: docs/mc-gpu.png is frame 400 (14.7 fps including the world generation and the read-back; the host renderer is software). No sound yet (audio_null.c), no input yet
 (the shim has no keyboard/mouse), and the picture is not shown in a window yet: next steps.
+
+## Game windows for Linux programs
+
+A Linux program that wants a window on the desktop shares one with guid (the shim of tests/linux/mcgl does it for mc-classic-c). It maps the file `/dev/shm/glwin0` (MAP_SHARED, one kernel segment, like the
+X screen); linuxd tells guid ("glwin") when such a file is made. Layout (64-bit fields): 0 magic, 8 width, 16 height, 24 flags (1 mouse captured, 2 closed by the program, 4 closed by the user), 32 frame counter,
+40 events written (guid), 48 events read (the program); 64.. a ring of 256 events (type, a, b, spare): 1 key (scan code | extended << 8, down), 2 relative mouse, 3 button, 4 wheel, 5 character, 6 pointer position; pixels
+(0x00RRGGBB, top row first) from byte 16384. guid copies a new picture into the window every tick; the window is the focus for the keys. The PS/2 driver now reports every key transition ("scan") and the raw
+mouse movement ("rel") besides the gui events, and inputd's `lock x0 y0 x1 y1` keeps the pointer inside a rectangle while a program has captured the mouse. The dock has a Minecraft icon
+(`/mc` and `/resources` on the disk; `GLSHIM_WIN=/dev/shm/glwin0` in its environment). `make os-mc-gui-test`: the game starts from the desktop's autostart, shows 250+ colours, and receives W down/up, the left button
+and mouse movement from QEMU's monitor.
+Known: four checks of `make os-gui-test` (the menu-bar logo click after the Shell test, then Settings' radio group and the settings file) fail the same way at the commit before this work: they are not caused by it.
