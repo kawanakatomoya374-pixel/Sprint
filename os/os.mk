@@ -121,7 +121,7 @@ $(OSB)/sprintos-hybrid-test.img: $(OSB)/kernel.elf $(HYBRID_SP) $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/hybridboot.sp $(OSB)/kernel32.elf $@ "init=init" $(OSB)/kernel.elf
 
 # (os-explorer-test is at the end)
-.PHONY: os-egl-test os-drm-test os-gpu3d-test os-media-test os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
+.PHONY: os-mc-gpu-test os-egl-test os-drm-test os-gpu3d-test os-media-test os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
 # `make os`: check the tools, then build the bootable ISO
 os: os-check os-iso
 	@echo "ISO ready: $(OSB)/sprintos.iso   (try: make os-run)"
@@ -259,3 +259,7 @@ os-drm-test: $(OSB)/sprintos-lxrun.img $(BUILD)/sprint
 # Mesa's EGL/GBM/GLES (the host distribution's, with LLVM) on the DRM render node
 os-egl-test: $(OSB)/sprintos-lxrun.img $(BUILD)/sprint
 	python3 os/tests/egl_test.py $(OSB)/sprintos-lxrun.img
+
+# mc-classic-c on the GPU (needs a clone of github.com/degradka/mc-classic-c at $MC_SRC/.. and the Mesa disk of os-egl-test)
+os-mc-gpu-test: $(OSB)/sprintos-lxrun.img $(BUILD)/sprint
+	python3 os/tests/mc_gpu_test.py $(OSB)/sprintos-lxrun.img
