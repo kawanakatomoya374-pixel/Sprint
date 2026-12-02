@@ -73,5 +73,5 @@ tool2("mkfs", "8"); tool2("mkdir", "/etc"); tool2("put", os.path.join(OUT, "g3.j
 L = run_gl(DESK, 120, fsimg2)
 for kind in ("open", "minimise", "restore", "resize", "close"):
     fr = re.findall(r"animation " + kind + r": (\d+),(\d+) (\d+)x(\d+) alpha (\d+)", L)
-    check(len(set(fr)) >= 2 or kind == "close", "the %s animation shows more than one picture (%d, e.g. %s)" % (kind, len(set(fr)), fr[:2]))
+    check(len(set(fr)) >= 2, "the %s animation shows more than one picture (%d, e.g. %s)" % (kind, len(set(fr)), fr[:2]))
 sys.exit(1 if fails else 0)

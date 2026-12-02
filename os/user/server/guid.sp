@@ -1271,15 +1271,19 @@ func glwin_input(e):
 func debug_screens(a):
     if settings.animtest and lay_on and lay_was:
         lay_cycle += 1
-        let step = lay_cycle % 4
+        let step = lay_cycle % 8
         let tw = desk.top()
         if step == 1 and tw != nil:
             lay_testwin = tw
             desk.minimize(tw)
         elif step == 2 and lay_testwin != nil:
             desk.activate(lay_testwin)
-        elif tw != nil and (step == 3 or step == 0):
+        elif tw != nil and (step == 3 or step == 4):
             desk.toggle_max(tw)
+        elif step == 5 and tw != nil:
+            desk.close_frame(tw)
+        elif step == 6:
+            programs["Terminal"](nil)
         log("animation test step " .. to_string(lay_cycle))
     if settings.dragtest and lay_on and lay_was:
         let tf = desk.top()
