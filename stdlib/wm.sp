@@ -127,6 +127,12 @@ export class Frame extends gui.Widget:
             return nil
         let area = self.desktop.work_area()
         if self.mode == "move" and self.state == "normal":
+            if LAYERED:
+                # the window has a picture of its own: moving it only changes where the GPU puts it
+                self.x = clampi(px - self.grab[0], 40 - self.w, area[2] - 40)
+                self.y = clampi(py - self.grab[1], area[1], area[1] + area[3] - TB)
+                self.desktop.stack_changed = true
+                return nil
             self.dirty()
             self.x = clampi(px - self.grab[0], 40 - self.w, area[2] - 40)
             self.y = clampi(py - self.grab[1], area[1], area[1] + area[3] - TB)
@@ -478,6 +484,7 @@ export class Desktop extends gui.App:
     let bar = nil
     let dock = nil
     let start_entries = []
+    let stack_changed = false          # a window moved: a compositing desktop only has to tell the GPU
     let icon_n = 0
     override func init(self, width, height, title = ""):
         super(width, height, title)

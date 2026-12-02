@@ -166,7 +166,7 @@ const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c
 const AUTOSTARTS = ["(nothing)", "Terminal", "Files", "Notes", "System", "Paint", "Calendar", "Calculator", "Images", "Audio", "Video", "Linux display", "Minecraft", "Settings"]
 # keys that can click for the second pointer (Fn: a few keyboards report it, so AltGr answers to it too)
 const MC_KEYS = ["Alt", "AltGr", "LCtrl", "RCtrl", "Menu", "Fn", "None"]
-let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", open: "", volume: 90, mute: false, speed: 2, dbl: 400, mc: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
+let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", open: "", volume: 90, mute: false, speed: 2, dbl: 400, mc: false, dragtest: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
 
 func load_settings():
     try:
@@ -182,6 +182,8 @@ func load_settings():
                 settings.tz = v.tz
             if "h24" in v and type(v.h24) == "bool":
                 settings.h24 = v.h24
+            if "dragtest" in v and v.dragtest == true:
+                settings.dragtest = true               # a test aid: the top window is moved by the desktop itself once a second
             if "debug" in v and (v.debug == "beat" or v.debug == "prof"):
                 settings.debug = v.debug
             elif "debug" in v and v.debug == true:
@@ -1259,6 +1261,14 @@ func glwin_input(e):
 
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
+    if settings.dragtest and lay_on and lay_was:
+        let tf = desk.top()
+        if tf != nil and tf.state == "normal":
+            tf.mode = "move"
+            tf.grab = [10, 5]
+            tf.on_drag(tf.x + 10 + (24 if tf.x < 300 else -270), tf.y + 5)
+            tf.mode = ""
+            log("window moved to " .. to_string(tf.x) .. "," .. to_string(tf.y))
     if gpu != nil and psys.ms() % 5000 < 1100:
         if lay_on and lay_was:
             # the desktop drawn the old way (all in one picture) into the screen memory, without showing it: the GPU's layered picture (without the shadows, which the old way does not know) must equal it
@@ -1448,6 +1458,10 @@ func lay_frame():
     let d = desk.damage
     let ov = desk.overlay_on() or desk.ov_prev
     let touched = false
+    let n_base = 0
+    let n_win = 0
+    let n_top = 0
+    let moved = desk.stack_changed
     let w0 = desk.width
     let h0 = desk.height
     # a window that is gone gives its layer back
@@ -1481,6 +1495,7 @@ func lay_frame():
         lay_upload(1, B, 0, 0, w0, h0, -1)
         B.fresh = false
         touched = true
+        n_base = 1
     # the windows
     let wm_on = true
     for f in desk.wins:
@@ -1505,6 +1520,7 @@ func lay_frame():
             F.fresh = false
             f.ldirty = false
             touched = true
+            n_win += 1
     # the top: menu bar, dock, menus
     let T = gpu_layer(2, w0, h0)
     if T == nil:
@@ -1520,7 +1536,9 @@ func lay_frame():
         lay_upload(2, T, 0, 0, w0, h0, LK)
         T.fresh = false
         touched = true
+        n_top = 1
     desk.mark_drawn()
+    desk.stack_changed = false
     lay_stale = false
     if lay_shadow:
         let K = gpu_layer(3, 4, 4)
@@ -1547,6 +1565,8 @@ func lay_frame():
         es.append("L," .. to_string(f.lid) .. "," .. to_string(f.x * S) .. "," .. to_string(f.y * S) .. "," .. to_string(f.w * S) .. "," .. to_string(f.h * S) .. ",255,1")
     es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1")
     let sig = es.join(" ")
+    if settings.debug and (touched or moved):
+        log("layers drawn: " .. to_string(n_base) .. " base, " .. to_string(n_win) .. " windows, " .. to_string(n_top) .. " top" .. (" (a window moved)" if moved else ""))
     if touched or sig != lay_sig or lay_force:
         lay_sig = sig
         lay_force = false
@@ -1710,7 +1730,7 @@ while desk.running:
         if mc.shown != nil:
             desk.add_damage(mc.shown[0], mc.shown[1], mc.shown[2], mc.shown[3])
         desk.add_damage(mc.x - 2, mc.y - 2, mc.x + 22, mc.y + 26)
-    if lay_on and (desk.needs_draw or lay_force):
+    if lay_on and (desk.needs_draw or lay_force or desk.stack_changed):
         if lay_frame():
             lay_was = true
             frames += 1
