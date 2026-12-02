@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""The desktop through the GPU (VirGL). QEMU runs with `-device virtio-vga-gl -display gtk,gl=on` on a virtual X server (Xvfb; the host's OpenGL is llvmpipe here): gpud sets up a 3D
+context, the screen memory becomes a texture and a vertex + fragment shader (TGSI) draws it into the scanout surface on every flush. Two images are tried:
+  sprintos-gputest.img: draws a checkerboard texture as a quad (quad3d) and reads the surface back: the corner is the clear colour, the two blocks below the corner are red and green;
+  sprintos.img: the desktop, which sends "verify3d" every few seconds in debug mode: every sampled pixel of what the GPU drew must equal the desktop's own memory."""
+import json, os, re, subprocess, sys, time
+GPUTEST, DESK = sys.argv[1], sys.argv[2]
+OUT = os.path.join(os.path.dirname(DESK), "shots")
+os.makedirs(OUT, exist_ok=True)
+SP = os.path.join(os.path.dirname(os.path.dirname(DESK)), "sprint")
+fails = []
+def check(c, what):
+    print(("ok   " if c else "FAIL ") + what)
+    if not c: fails.append(what)
+def run_gl(img, seconds, disk=None):
+    subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
+    xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
+    ser = os.path.join(OUT, "gpu3d.log")
+    if os.path.exists(ser): os.remove(ser)
+    args = ["qemu-system-x86_64", "-m", "512", "-smp", "2", "-drive", "format=raw,file=" + img + ",if=ide,index=0"]
+    if disk: args += ["-drive", "format=raw,file=" + disk + ",if=ide,index=1"]
+    args += ["-vga", "none", "-device", "virtio-vga-gl", "-display", "gtk,gl=on", "-no-reboot", "-serial", "file:" + ser]
+    q = subprocess.Popen(args, env=dict(os.environ, DISPLAY=":77"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    t0 = time.time()
+    try:
+        while time.time() - t0 < seconds:
+            time.sleep(1)
+            L = open(ser, errors="replace").read() if os.path.exists(ser) else ""
+            if "[gputest] done" in L or L.count("verify3d:") >= 3: break
+    finally:
+        q.kill(); xv.kill()
+    return open(ser, errors="replace").read()
+L = run_gl(GPUTEST, 90)
+m = re.search(r"quad3d readback ok: corner (\d+) centre-left (\d+) centre-right (\d+)", L)
+check(m is not None, "the checkerboard quad was drawn and read back")
+if m:
+    corner, left, right = map(int, m.groups())
+    check(corner == 76, "outside the quad the surface has the clear colour (%d)" % corner)
+    check(left == 0xFF0000 and right == 0x00FF00, "inside it the texture shows through the shaders, upright: red then green (%06x, %06x)" % (left, right))
+fsimg = os.path.join(OUT, "g3.img")
+if os.path.exists(fsimg): os.remove(fsimg)
+def tool(*a): return subprocess.run([SP, "run", "--max-heap", "1000000000", "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
+open(os.path.join(OUT, "g3.json"), "w").write(json.dumps({"debug": True}))
+tool("mkfs", "8"); tool("mkdir", "/etc"); tool("put", os.path.join(OUT, "g3.json"), "/etc/sprintos.json")
+L = run_gl(DESK, 90, fsimg)
+check("the desktop is shown through the GPU (VirGL textured quad): on" in L, "gpud shows the desktop through the GPU when the card has VirGL")
+v = re.findall(r"verify3d: (\d+) of (\d+)", L)
+check(len(v) >= 2 and all(a == b and int(b) > 100 for a, b in v), "what the GPU drew equals the desktop's memory at every sampled pixel (%s)" % (v[:3],))
+sys.exit(1 if fails else 0)

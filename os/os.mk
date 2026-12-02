@@ -121,7 +121,7 @@ $(OSB)/sprintos-hybrid-test.img: $(OSB)/kernel.elf $(HYBRID_SP) $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/hybridboot.sp $(OSB)/kernel32.elf $@ "init=init" $(OSB)/kernel.elf
 
 # (os-explorer-test is at the end)
-.PHONY: os-media-test os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
+.PHONY: os-gpu3d-test os-media-test os-audio-test os-explorer-test os-linux-test os os-check os-kernel os-user os-iso os-run os-test os-img os-img-run os-img-test os-uefi os-uefi-run os-uefi-test os-hybrid os-hybrid-run os-hybrid-uefi-run os-hybrid-test
 # `make os`: check the tools, then build the bootable ISO
 os: os-check os-iso
 	@echo "ISO ready: $(OSB)/sprintos.iso   (try: make os-run)"
@@ -162,6 +162,10 @@ os-media-test: $(OSB)/sprintos-mediatest.img $(BUILD)/sprint
 # an AC'97 sound card: the audiod server plays a 440 Hz and an 880 Hz tone from ring 3; QEMU's wav backend writes what the card played
 os-audio-test: $(OSB)/sprintos-audiotest.img $(BUILD)/sprint
 	python3 os/tests/audio_test.py $(OSB)/sprintos-audiotest.img
+
+# the desktop through the GPU: VirGL on QEMU's virtio-vga-gl (needs Xvfb; the host renders with llvmpipe)
+os-gpu3d-test: $(OSB)/sprintos-gputest.img $(OSB)/sprintos.img $(BUILD)/sprint
+	python3 os/tests/gpu3d_test.py $(OSB)/sprintos-gputest.img $(OSB)/sprintos.img
 
 # a VirtIO-GPU (virtio-vga): the gpud server drives it from ring 3; QEMU's screendump shows what it displayed
 os-gpu-test: $(OSB)/sprintos-gputest.img $(OSB)/sprintos.img $(BUILD)/sprint

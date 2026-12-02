@@ -31,6 +31,10 @@ if problem != nil:
     log("no GPU: " .. problem)
 else:
     log("VirtIO-GPU ready: " .. to_string(gpu.w) .. "x" .. to_string(gpu.h) .. ", control queue " .. to_string(gpu.ctrl.size) .. ", cursor queue " .. ("yes" if gpu.curq != nil else "no") .. ", 3D " .. ("VirGL, capsets " .. caps_text(gpu.capsets) if gpu.virgl else "no"))
+if problem == nil and gpu.virgl:
+    # with 3D the desktop goes through the GPU as well: its pixels are a texture, a shader draws them into the scanout surface
+    let ok3 = gpu.setup3d()
+    log("the desktop is shown through the GPU (VirGL textured quad): " .. ("on" if ok3 else "off, 2D"))
 ipc.register("gpu")
 let running = true
 while running:
@@ -111,7 +115,14 @@ while running:
             log("quad3d " .. ("done" if ok else "failed"))
             ipc.send(src, "ok" if ok else "err\tEIO\t3D command failed")
     elif op == "flush":
-        gpu.flush(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]))
+        if gpu.on3d:
+            gpu.flush3d(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]))
+        else:
+            gpu.flush(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]))
+    elif op == "verify3d":
+        let v = gpu.verify3d()
+        log("verify3d: " .. to_string(v[0]) .. " of " .. to_string(v[1]) .. " sampled pixels of the GPU's picture equal the desktop's")
+        ipc.send(src, "ok\t" .. to_string(v[0]) .. "\t" .. to_string(v[1]))
     elif op == "cursor_image":
         let seg = ipc.shm_open(to_int(q[1]))
         let good = gpu.set_cursor_image(seg[0], to_int(q[2]), to_int(q[3]))

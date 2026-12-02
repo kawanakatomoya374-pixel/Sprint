@@ -10,6 +10,7 @@
 import uio
 import pci
 import virtio
+import vgl
 
 const VIRTIO_VENDOR = 0x1AF4
 const GPU_DEVICE = 0x1050          # 0x1040 + virtio device id 16
@@ -45,6 +46,8 @@ export class Gpu:
     let w = 0
     let h = 0
     let blk = nil
+    let on3d = false                 # the desktop is shown through the 3D path
+    let back3 = nil
     let cursor_blk = nil
     let cursor_ready = false
     let cursor_x = 0
@@ -200,21 +203,113 @@ export class Gpu:
         uio.poke32(r + 64, w * 4)
         uio.poke32(r + 68, 0)
         return self.command(72)
-    # the guest memory behind a resource (rows of `stride` bytes) into the host's copy: a w x h box, for a buffer h is 1 and w the bytes
-    func write3d(self, ctx, res, w, h, stride):
+    # the guest memory behind a resource into the host's copy: the box (x, y, w, h), starting at byte `offset` of the memory, rows of `stride` bytes (for a buffer: h is 1, w the bytes)
+    func write3d(self, ctx, res, w, h, stride, x = 0, y = 0, offset = 0):
         let r = self.ctx_cmd(CMD_TRANSFER_TO_HOST_3D, ctx)
-        uio.poke32(r + 24, 0)
-        uio.poke32(r + 28, 0)
+        uio.poke32(r + 24, x)
+        uio.poke32(r + 28, y)
         uio.poke32(r + 32, 0)
         uio.poke32(r + 36, w)
         uio.poke32(r + 40, h)
         uio.poke32(r + 44, 1)
-        uio.poke64(r + 48, 0)
+        uio.poke64(r + 48, offset)
         uio.poke32(r + 56, res)
         uio.poke32(r + 60, 0)
         uio.poke32(r + 64, stride)
         uio.poke32(r + 68, 0)
         return self.command(72)
+    # an existing block of guest memory ([segment id, address, bus address]) as the memory behind a resource too
+    func backing_of(self, res, blk, bytes):
+        let r = self.start_cmd(self.ctrl, CMD_ATTACH_BACKING)
+        uio.poke32(r + 24, res)
+        uio.poke32(r + 28, 1)
+        uio.poke64(r + 32, blk[2])
+        uio.poke32(r + 40, bytes)
+        uio.poke32(r + 44, 0)
+        return self.command(48)
+    # ---- the desktop shown through the GPU: the screen memory is a texture, a quad with it is drawn (vertex + fragment shader) into the scanout surface ----
+    # resources: 3 the scanout surface, 4 the texture (backed by the screen memory the desktop draws in), 6 the vertex buffer of the quad
+    func setup3d(self):
+        let W = self.w
+        let H = self.h
+        let ok = self.ctx_create(1, "sprint")
+        ok = ok and self.res3d(3, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_RENDER_TARGET | vgl.BIND_SCANOUT | vgl.BIND_SAMPLER_VIEW, W, H, 1)
+        ok = ok and self.res3d(4, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_SAMPLER_VIEW, W, H, 1)
+        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 128, 1)
+        for r in [3, 4, 6]:
+            ok = ok and self.ctx_attach(1, r)
+        ok = ok and self.backing_of(4, self.blk, W * H * 4)
+        let vbo = self.backing(6, 128)
+        if not ok or vbo == nil:
+            return false
+        # the whole screen as a strip of two triangles: clip-space position, then the texture coordinate
+        let verts = [-1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+        for i in range(len(verts)):
+            uio.poke32(vbo[1] + 4 * i, vgl.fbits(verts[i]))
+        ok = ok and self.write3d(1, 6, 128, 1, 128)
+        let words = vgl.create_surface(4, 3, vgl.FMT_B8G8R8X8)
+        let seq = [vgl.create_blend(10, false), vgl.bind_object(vgl.OBJ_BLEND, 10), vgl.create_dsa(11), vgl.bind_object(vgl.OBJ_DSA, 11), vgl.create_rasterizer(12),
+                   vgl.bind_object(vgl.OBJ_RASTERIZER, 12), vgl.create_shader(13, vgl.SHADER_VERTEX, vgl.VS_QUAD), vgl.bind_shader(13, vgl.SHADER_VERTEX),
+                   vgl.create_shader(14, vgl.SHADER_FRAGMENT, vgl.FS_QUAD), vgl.bind_shader(14, vgl.SHADER_FRAGMENT),
+                   vgl.create_vertex_elements(15, [[0, 0, vgl.FMT_R32G32B32A32_FLOAT], [16, 0, vgl.FMT_R32G32B32A32_FLOAT]]), vgl.bind_object(vgl.OBJ_VERTEX_ELEMENTS, 15),
+                   vgl.set_vertex_buffer(32, 0, 6), vgl.set_viewport(W, H), vgl.create_sampler_view(16, 4, vgl.FMT_B8G8R8X8), vgl.create_sampler_state(17, 0),
+                   vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16), vgl.bind_sampler_state(vgl.SHADER_FRAGMENT, 0, 17)]
+        for part in seq:
+            for w in part:
+                words.append(w)
+        ok = ok and self.submit3d(1, words)
+        ok = ok and self.write3d(1, 4, W, H, W * 4)
+        ok = ok and self.draw3d()
+        ok = ok and self.scanout_res(3, W, H)
+        self.on3d = ok
+        return ok
+    func draw3d(self):
+        let words = vgl.set_framebuffer(4)
+        for w in vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 0, 4):
+            words.append(w)
+        return self.submit3d(1, words)
+    # show the rectangle: the new pixels go to the texture, the quad is drawn again, the scanout surface is flushed
+    func flush3d(self, x, y, w, h):
+        if x < 0:
+            w += x
+            x = 0
+        if y < 0:
+            h += y
+            y = 0
+        if x >= self.w or y >= self.h:
+            return nil
+        if x + w > self.w:
+            w = self.w - x
+        if y + h > self.h:
+            h = self.h - y
+        if w <= 0 or h <= 0:
+            return nil
+        if not self.write3d(1, 4, w, h, self.w * 4, x, y, y * self.w * 4 + x * 4):
+            return nil
+        if not self.draw3d():
+            return nil
+        let r = self.start_cmd(self.ctrl, CMD_RESOURCE_FLUSH)
+        uio.poke32(r + 24, x)
+        uio.poke32(r + 28, y)
+        uio.poke32(r + 32, w)
+        uio.poke32(r + 36, h)
+        uio.poke32(r + 40, 3)
+        uio.poke32(r + 44, 0)
+        self.command(48)
+    # a check: the scanout surface read back must equal the screen memory (samples on a grid); returns [equal, sampled]
+    func verify3d(self):
+        if self.back3 == nil:
+            self.back3 = self.backing(3, self.w * self.h * 4)
+        if self.back3 == nil or not self.read3d(1, 3, self.w, self.h):
+            return [0, 0]
+        let same = 0
+        let n = 0
+        for y in range(3, self.h, 37):
+            for x in range(5, self.w, 41):
+                n += 1
+                if (uio.peek32(self.back3[1] + 4 * (y * self.w + x)) & 0xffffff) == (uio.peek32(self.blk[1] + 4 * (y * self.w + x)) & 0xffffff):
+                    same += 1
+        return [same, n]
     func pixel(self, blk, x, y):
         return uio.peek32(blk[1] + 4 * (y * self.w + x)) & 0xffffff
     # a command buffer: `words` is an array of 32-bit words (virgl commands, made by drivers/vgl.sp)

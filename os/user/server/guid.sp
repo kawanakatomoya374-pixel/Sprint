@@ -1065,6 +1065,8 @@ func xdisplay_message(q):
 
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
+    if gpu != nil and psys.ms() % 5000 < 1100:
+        ipc.send(gpu, "verify3d")                    # (a test aid: gpud compares the GPU's picture with the desktop's and logs it)
     let nums = []
     for n in ptys:
         nums.append(n)
@@ -1278,6 +1280,8 @@ while desk.running:
             media_ui.mediad_message(m[1])
         elif m[0] == audio_pid():
             pass                                   # answers of the sound server (volume)
+        elif gpu != nil and m[0] == gpu_pid:
+            pass                                   # an answer of the GPU server
         else:
             serve(m[0], m[1])
         m = ipc.recv_from(false)
