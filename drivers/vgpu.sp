@@ -421,7 +421,7 @@ export class Gpu:
             entries = entries.slice(0, 120)
         self.has_ext = false
         for e in entries:
-            if e[0] == "R":
+            if e[0] == "R" or e[1] >= 5000:
                 self.has_ext = true
         let words = vgl.set_framebuffer(4)
         let parts = [vgl.clear_color(0.2, 0.2, 0.2, 1.0), vgl.bind_object(vgl.OBJ_BLEND, 21), vgl.bind_shader(22, vgl.SHADER_FRAGMENT)]

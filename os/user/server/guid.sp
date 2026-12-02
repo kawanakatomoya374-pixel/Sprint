@@ -1542,6 +1542,7 @@ class VideoLayerView extends gui.Widget:
     let lid = 0
     let ow = 0
     let oh = 0
+    let n = 0
     override func init(self, w, h):
         super(0, 0, w, h)
         vid_next += 1
@@ -1568,6 +1569,12 @@ func video_size(v, w, h):
 func video_frame(v, seg, offset):
     ipc.send(gpu_pid, "layer_blit\t" .. to_string(v.lid) .. "\t" .. to_string(seg) .. "\t" .. to_string(offset))
     lay_force = true
+    v.n += 1
+    if settings.debug and v.n % 20 == 0:                  # (a test aid: gpud reads three pixels of the video back and logs them)
+        let cx = (v.abs_x() + v.w // 2) * S
+        let cy = (v.abs_y() + v.h // 2) * S
+        ipc.send(gpu_pid, "probe\t" .. to_string(cx - 60 * S) .. "\t" .. to_string(cy) .. "\t" .. to_string(cx) .. "\t" .. to_string(cy) .. "\t" .. to_string(cx + 60 * S) .. "\t" .. to_string(cy))
+        log("video frame " .. to_string(v.n) .. " drawn by the GPU from layer " .. to_string(v.lid))
 
 # ---- the input driver: events arrive as messages (inputd is interrupt driven), the pointer position is kept here ----
 let input = uinput.Input(W, H)
