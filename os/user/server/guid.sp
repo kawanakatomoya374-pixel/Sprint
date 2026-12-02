@@ -1489,6 +1489,8 @@ func lay_at(a, now):
     let t = (now - a.t0) / a.dur
     if t >= 1.0:
         return nil
+    if t < 0.0:
+        t = 0.0
     let e = lay_ease(t)
     let r = []
     for i in range(4):
@@ -1660,6 +1662,8 @@ func lay_frame():
     let keep = []
     for g in lay_ghosts:
         let t = (now - g.t0) / ANIM_MS
+        if t < 0.0:
+            t = 0.0
         if t >= 1.0:
             ipc.send(gpu_pid, "layer_free\t" .. to_string(g.id))
             lay[g.id] = nil
