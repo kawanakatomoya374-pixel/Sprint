@@ -509,3 +509,9 @@ Mesa on the node (`make os-egl-test`, tests/linux/eglgl.c): the host distributio
 to a SprintFS disk once and kept in build/os/shots/egl_disk.img) opens the render node through GBM, `eglInitialize` gives EGL 1.5, a surfaceless GLES 3.2 context is made current ("virgl (LLVMPIPE...)": the
 renderer string of the host side) and a framebuffer object cleared on the GPU reads back all green. What libdrm/Mesa needed from linuxd: the sysfs PCI files of /sys/dev/char/226:N/device (uevent, vendor, device,
 subsystem_*), /dev/dri directory listing, PRIME = 3.
+
+mc-classic-c on the GPU (`make os-mc-gpu-test`; clone github.com/degradka/mc-classic-c to /tmp/mcsrc or set MC_SRC): the game's C source (c0.30, GLFW + GLEW + GLU, fixed-function OpenGL) is built with
+tests/linux/mcgl/build.sh against small replacement headers and `glfw_egl.c` (a GLFW over Mesa's EGL on /dev/dri/renderD128: GBM device, desktop-GL compatibility context, a framebuffer object; glfwSwapBuffers reads the
+picture back) and `glgen.c` (the GL entry points through eglGetProcAddress). The pack in C-OS-APPS cannot run: its `.c-os` files are native C-OS programs. On SprintOS (virgl, host llvmpipe) the
+game generates a world and draws it: docs/mc-gpu.png is frame 400 (14.7 fps including the world generation and the read-back; the host renderer is software). No sound yet (audio_null.c), no input yet
+(the shim has no keyboard/mouse), and the picture is not shown in a window yet: next steps.
