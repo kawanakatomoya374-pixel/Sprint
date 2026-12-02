@@ -13,7 +13,7 @@ def check(c, what):
 src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "linux", "eglgl.c")
 check(subprocess.run(["gcc", "-O2", "-pie", "-fPIE", "-o", os.path.join(tmp, "eglgl"), src, "-ldl"], capture_output=True).returncode == 0, "gcc builds eglgl")
 fsimg = os.path.join(tmp, "fs.img")
-def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
+def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-read=/usr", "--allow-read=/lib", "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
 L64 = "/usr/lib/x86_64-linux-gnu"
 roots = [L64 + "/libEGL.so.1", L64 + "/libEGL_mesa.so.0", L64 + "/libgbm.so.1", L64 + "/gbm/dri_gbm.so", L64 + "/libGLESv2.so.2", L64 + "/libGLdispatch.so.0", L64 + "/dri/libdril_dri.so"] + \
         [os.path.join(L64, f) for f in os.listdir(L64) if f.startswith("libgallium")]
@@ -38,7 +38,7 @@ for guest, host in sorted(files.items()):
         if parent not in made: made.add(parent); tool("mkdir", parent)
     tool("put", host, guest)
 tool("put", os.path.join(tmp, "eglgl"), "/eglgl")
-open(os.path.join(tmp, "run.list"), "w").write("ENV:LIBGL_DEBUG=verbose\tENV:EGL_LOG_LEVEL=debug\n/eglgl\t/eglgl\n"); tool("put", os.path.join(tmp, "run.list"), "/run.list")
+open(os.path.join(tmp, "run.list"), "w").write("/eglgl\t/eglgl\tENV:LIBGL_DEBUG=verbose\tENV:EGL_LOG_LEVEL=debug\n"); tool("put", os.path.join(tmp, "run.list"), "/run.list")
 subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
 xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
 ser = os.path.join(OUT, "egl.log")
