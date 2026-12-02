@@ -60,6 +60,7 @@ export class Gpu:
     let virgl = false                # the device offers the 3D (VirGL) command set and we accepted it
     let surf = nil                   # [sampler view] of the program's picture drawn under the desktop
     let surf_rect = nil
+    let layers = {}                  # id -> {res, view, w, h, blk}
     let views = {}                   # resource -> sampler view of the programs' pictures
     let vbo = nil
     let abig = nil                   # the buffers of submit3d_async
@@ -276,11 +277,11 @@ export class Gpu:
         let ok = self.ctx_create(1, "sprint")
         ok = ok and self.res3d(3, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_RENDER_TARGET | vgl.BIND_SCANOUT | vgl.BIND_SAMPLER_VIEW, W, H, 1)
         ok = ok and self.res3d(4, vgl.TARGET_2D, vgl.FMT_B8G8R8X8, vgl.BIND_SAMPLER_VIEW, W, H, 1)
-        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 256, 1)
+        ok = ok and self.res3d(6, vgl.TARGET_BUFFER, vgl.FMT_R8_UNORM, vgl.BIND_VERTEX_BUFFER, 4096, 1)
         for r in [3, 4, 6]:
             ok = ok and self.ctx_attach(1, r)
         ok = ok and self.backing_of(4, self.blk, W * H * 4)
-        let vbo = self.backing(6, 256)
+        let vbo = self.backing(6, 4096)
         self.vbo = vbo
         if not ok or vbo == nil:
             return false
@@ -288,11 +289,11 @@ export class Gpu:
         let verts = [-1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
         for i in range(len(verts)):
             uio.poke32(vbo[1] + 4 * i, vgl.fbits(verts[i]))
-        ok = ok and self.write3d(1, 6, 256, 1, 256)
+        ok = ok and self.write3d(1, 6, 4096, 1, 4096)
         let words = vgl.create_surface(4, 3, vgl.FMT_B8G8R8X8)
         let seq = [vgl.create_blend(10, false), vgl.bind_object(vgl.OBJ_BLEND, 10), vgl.create_dsa(11), vgl.bind_object(vgl.OBJ_DSA, 11), vgl.create_rasterizer(12),
                    vgl.bind_object(vgl.OBJ_RASTERIZER, 12), vgl.create_shader(13, vgl.SHADER_VERTEX, vgl.VS_QUAD), vgl.bind_shader(13, vgl.SHADER_VERTEX),
-                   vgl.create_shader(14, vgl.SHADER_FRAGMENT, vgl.FS_QUAD), vgl.bind_shader(14, vgl.SHADER_FRAGMENT), vgl.create_shader(20, vgl.SHADER_FRAGMENT, vgl.FS_KEYED),
+                   vgl.create_shader(14, vgl.SHADER_FRAGMENT, vgl.FS_QUAD), vgl.bind_shader(14, vgl.SHADER_FRAGMENT), vgl.create_shader(20, vgl.SHADER_FRAGMENT, vgl.FS_KEYED), vgl.create_shader(22, vgl.SHADER_FRAGMENT, vgl.FS_LAYER), vgl.create_blend(21, true),
                    vgl.create_vertex_elements(15, [[0, 0, vgl.FMT_R32G32B32A32_FLOAT], [16, 0, vgl.FMT_R32G32B32A32_FLOAT]]), vgl.bind_object(vgl.OBJ_VERTEX_ELEMENTS, 15),
                    vgl.set_vertex_buffer(32, 0, 6), vgl.set_viewport(W, H), vgl.create_sampler_view(16, 4, vgl.FMT_B8G8R8X8), vgl.create_sampler_state(17, 0),
                    vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16), vgl.bind_sampler_state(vgl.SHADER_FRAGMENT, 0, 17)]
@@ -343,7 +344,7 @@ export class Gpu:
             let verts = [x0, y0, 0.0, 1.0, 0.0, v0, 0.0, 0.0, x1, y0, 0.0, 1.0, 1.0, v0, 0.0, 0.0, x0, y1, 0.0, 1.0, 0.0, v1, 0.0, 0.0, x1, y1, 0.0, 1.0, 1.0, v1, 0.0, 0.0]
             for i in range(len(verts)):
                 uio.poke32(self.vbo[1] + 128 + 4 * i, vgl.fbits(verts[i]))
-            if not self.write3d(1, 6, 256, 1, 256):
+            if not self.write3d(1, 6, 4096, 1, 4096):
                 return false
         if not self.draw3d():
             return false
@@ -366,6 +367,96 @@ export class Gpu:
             rw = old[2]
             rh = old[3]
         return self.flush3d_only(rx, ry, rw, rh)
+    # ---- window layers: textures with an alpha channel the desktop's windows are drawn into; the GPU stacks them (placement, order and alpha are cheap to change) ----
+    # a layer texture of w x h pixels (B8G8R8A8); returns the DMA block the client fills (and then announces with layer_up)
+    func layer_new(self, id, w, h):
+        if id in self.layers:
+            self.layer_free(id)
+        let res = 300 + id
+        let ok = self.res3d(res, vgl.TARGET_2D, vgl.FMT_B8G8R8A8, vgl.BIND_SAMPLER_VIEW, w, h, 1)
+        ok = ok and self.ctx_attach(1, res)
+        let blk = uio.dma_alloc(w * h * 4)
+        ok = ok and blk != nil and self.backing_of(res, blk, w * h * 4)
+        ok = ok and self.submit3d(1, vgl.create_sampler_view(100 + id, res, vgl.FMT_B8G8R8A8))
+        if not ok:
+            return nil
+        self.layers[id] = {res: res, view: 100 + id, w: w, h: h, blk: blk}
+        return blk
+    func layer_free(self, id):
+        let l = self.layers[id]
+        if l == nil:
+            return nil
+        self.layers[id] = nil
+    # the pixels of a rectangle of the layer's memory go to the texture
+    func layer_up(self, id, x, y, w, h):
+        let l = self.layers[id]
+        if l == nil:
+            return false
+        if x < 0:
+            w += x
+            x = 0
+        if y < 0:
+            h += y
+            y = 0
+        if x + w > l.w:
+            w = l.w - x
+        if y + h > l.h:
+            h = l.h - y
+        if w <= 0 or h <= 0:
+            return true
+        return self.write3d(1, l.res, w, h, l.w * 4, x, y, y * l.w * 4 + x * 4)
+    # the stack, bottom first: entries [kind, id, x, y, w, h, alpha 0..255, flip]; kind "L": a layer, "R": a program's buffer object (resource number); drawn into the scanout surface, then flushed
+    func compose(self, entries):
+        if len(entries) > 120:
+            entries = entries.slice(0, 120)
+        let words = vgl.set_framebuffer(4)
+        let parts = [vgl.clear_color(0.0, 0.0, 0.0, 1.0), vgl.bind_object(vgl.OBJ_BLEND, 21), vgl.bind_shader(22, vgl.SHADER_FRAGMENT)]
+        let k = 0
+        for e in entries:
+            let view = nil
+            if e[0] == "L":
+                let l = self.layers[e[1]]
+                if l == nil:
+                    continue
+                view = l.view
+            else:
+                if not (e[1] in self.views):
+                    if not self.ctx_attach(1, e[1]):
+                        continue
+                    let handle = 30 + len(self.views)
+                    if not self.submit3d(1, vgl.create_sampler_view(handle, e[1], vgl.FMT_B8G8R8X8)):
+                        continue
+                    self.views[e[1]] = handle
+                view = self.views[e[1]]
+            let x = e[2]
+            let y = e[3]
+            let w = e[4]
+            let h = e[5]
+            let a = e[6] / 255.0
+            let x0 = -1.0 + 2.0 * x / self.w
+            let x1 = -1.0 + 2.0 * (x + w) / self.w
+            let y0 = 1.0 - 2.0 * y / self.h
+            let y1 = 1.0 - 2.0 * (y + h) / self.h
+            let v0 = 1.0 if e[7] else 0.0
+            let v1 = 0.0 if e[7] else 1.0
+            let verts = [x0, y0, 0.0, 1.0, 0.0, v0, a, 0.0, x1, y0, 0.0, 1.0, 1.0, v0, a, 0.0, x0, y1, 0.0, 1.0, 0.0, v1, a, 0.0, x1, y1, 0.0, 1.0, 1.0, v1, a, 0.0]
+            for i in range(32):
+                uio.poke32(self.vbo[1] + 256 + 128 * k + 4 * i, vgl.fbits(verts[i]))
+            parts.append(vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, view))
+            parts.append(vgl.draw(vgl.PRIM_TRIANGLE_STRIP, 8 + 4 * k, 4))
+            k += 1
+        if not self.write3d(1, 6, 256 + 128 * k, 1, 4096):
+            return false
+        for part in parts:
+            for w in part:
+                words.append(w)
+        # (the desktop's own state is restored for the legacy path)
+        for part in [vgl.bind_object(vgl.OBJ_BLEND, 10), vgl.bind_shader(14, vgl.SHADER_FRAGMENT), vgl.set_sampler_view(vgl.SHADER_FRAGMENT, 0, 16)]:
+            for w in part:
+                words.append(w)
+        if not self.submit3d(1, words):
+            return false
+        return self.flush3d_only(0, 0, self.w, self.h)
     # the scanout surface is flushed (the quads were drawn already)
     func flush3d_only(self, x, y, w, h):
         if x < 0:

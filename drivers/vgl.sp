@@ -67,6 +67,7 @@ export const SHADER_VERTEX = 0
 export const SHADER_FRAGMENT = 1
 export const FMT_R32G32_FLOAT = 29
 export const FMT_R32G32B32A32_FLOAT = 31
+export const FMT_B8G8R8A8 = 1
 export const FMT_R8_UNORM = 64
 export const TARGET_BUFFER = 0
 export const TARGET_2D = 2
@@ -151,3 +152,6 @@ export const VS_QUAD = "VERT\nDCL IN[0]\nDCL IN[1]\nDCL OUT[0], POSITION\nDCL OU
 export const FS_QUAD = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\n  0: TEX OUT[0], IN[0], SAMP[0], 2D\n  1: END\n"
 # the same, but texels of the colour key (magenta, 1 0 1) are not drawn: the desktop leaves holes where a program's own picture (a game's buffer drawn first) is to show
 export const FS_KEYED = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL TEMP[0..1]\nIMM[0] FLT32 { 1.0000, 0.0000, 1.0000, 0.0000}\n  0: TEX TEMP[0], IN[0], SAMP[0], 2D\n  1: SEQ TEMP[1], TEMP[0], IMM[0]\n  2: MUL TEMP[1].x, TEMP[1].xxxx, TEMP[1].yyyy\n  3: MUL TEMP[1].x, TEMP[1].xxxx, TEMP[1].zzzz\n  4: KILL_IF -TEMP[1].xxxx\n  5: MOV OUT[0], TEMP[0]\n  6: END\n"
+
+# a window layer: the texel with its own alpha, times the alpha (0..1) the layer carries in the third texture coordinate
+export const FS_LAYER = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL TEMP[0]\n  0: TEX TEMP[0], IN[0], SAMP[0], 2D\n  1: MUL TEMP[0].w, TEMP[0].wwww, IN[0].zzzz\n  2: MOV OUT[0], TEMP[0]\n  3: END\n"

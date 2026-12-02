@@ -30,13 +30,23 @@ def run_gl(img, seconds, disk=None):
     finally:
         q.kill(); xv.kill()
     return open(ser, errors="replace").read()
-L = run_gl(GPUTEST, 90)
+L = run_gl(GPUTEST, 120)
 m = re.search(r"quad3d readback ok: corner (\d+) centre-left (\d+) centre-right (\d+)", L)
 check(m is not None, "the checkerboard quad was drawn and read back")
 if m:
     corner, left, right = map(int, m.groups())
     check(corner == 76, "outside the quad the surface has the clear colour (%d)" % corner)
     check(left == 0xFF0000 and right == 0x00FF00, "inside it the texture shows through the shaders, upright: red then green (%06x, %06x)" % (left, right))
+m = re.search(r"layers: ok (\d+) (\d+) (\d+) (\d+) (\d+)", L)
+check(m is not None, "window layers were composed and probed")
+if m:
+    a, b, c, d, e = [int(x) for x in m.groups()]
+    check(a == 0x0000FF, "a layer alone: the blue one is opaque (%06x)" % a)
+    rr, gg, bb = (b >> 16) & 255, (b >> 8) & 255, b & 255
+    check(abs(rr - 128) <= 3 and abs(bb - 127) <= 3 and gg == 0, "a layer at alpha 128 over it blends: red and blue half each (%06x)" % b)
+    check(((c >> 16) & 255) in range(rr - 3, rr + 4) and (c >> 8) & 255 == 0, "the transparent half of the green layer lets the lower layers show (%06x, was %06x)" % (c, b))
+    check(d == 0x00FF00, "its opaque half covers what is below (%06x)" % d)
+    check(e != 0x0000FF and e != 0xFF0000, "outside every layer the surface is the clear colour or the desktop (%06x)" % e)
 fsimg = os.path.join(OUT, "g3.img")
 if os.path.exists(fsimg): os.remove(fsimg)
 def tool(*a): return subprocess.run([SP, "run", "--max-heap", "1000000000", "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)

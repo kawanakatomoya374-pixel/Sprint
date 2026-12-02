@@ -162,6 +162,21 @@ while running:
         let ok = gpu.submit3d_async(to_int(q[1]), seg[0], to_int(q[3]))
         ipc.shm_close(seg[0])
         ipc.send(src, "ok" if ok else "err\tEIO\texec")
+    elif op == "layer_new":
+        # layer_new id w h -> ok<TAB>segment: a texture with alpha for a window; the client fills the shared memory and announces it with layer_up
+        let blk = gpu.layer_new(to_int(q[1]), to_int(q[2]), to_int(q[3]))
+        ipc.send(src, ("ok\t" .. to_string(blk[0])) if blk != nil else "err\tEIO\tlayer")
+    elif op == "layer_up":
+        gpu.layer_up(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]))
+    elif op == "layer_free":
+        gpu.layer_free(to_int(q[1]))
+    elif op == "compose":
+        # compose kind,id,x,y,w,h,alpha,flip kind,id,... (bottom first); (no reply)
+        let es = []
+        for t in q.slice(1, len(q)):
+            let f = t.split(",")
+            es.append([f[0], to_int(f[1]), to_int(f[2]), to_int(f[3]), to_int(f[4]), to_int(f[5]), to_int(f[6]), f[7] == "1"])
+        gpu.compose(es)
     elif op == "surface":
         # surface res x y w h flip: a program's buffer object (resource number) is shown in that rectangle of the screen, under the desktop's colour-key holes; (no reply)
         gpu.set_surface(to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4]), to_int(q[5]), q[6] == "1")

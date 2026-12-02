@@ -418,6 +418,37 @@ static SpStatus i_shm_to_canvas(SpVM *vm, int argc, const SpValue *argv, SpValue
     *ret = sp_nil();
     return SP_OK;
 }
+/* canvas_to_shm_rect(canvas, va, x, y, w, h, key): the rectangle of a canvas into shared memory laid out like the canvas (a texture of the canvas's size), as B8G8R8A8: alpha 255, or 0 for the colour `key` */
+static SpStatus i_canvas_to_shm_rect(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int cw, ch;
+    const uint32_t *px = gfx_canvas_pixels(argv[0], &cw, &ch);
+    if (!px) return sp_throw(vm, "TypeError", "ipc.canvas_to_shm_rect: expected a canvas");
+    int64_t v[5];
+    for (int i = 0; i < 5; i++) {
+        if (argv[2 + i].type != SP_T_INT) return sp_throw(vm, "TypeError", "ipc.canvas_to_shm_rect: expected integers");
+        v[i] = argv[2 + i].as.i;
+    }
+    int64_t x = v[0], y = v[1], w = v[2], h = v[3], key = v[4];
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > cw) w = cw - x;
+    if (y + h > ch) h = ch - y;
+    if (w <= 0 || h <= 0) { *ret = sp_nil(); return SP_OK; }
+    uint8_t *dst = shm_span(vm, argv[1], sp_int(0), (int64_t)cw * ch * 4, "canvas_to_shm_rect");
+    if (!dst) return SP_E_RUNTIME;
+    uint32_t k = (uint32_t)key & 0xFFFFFF;
+    for (int64_t row = y; row < y + h; row++) {
+        const uint32_t *s = px + (size_t)row * cw + x;
+        uint32_t *d = (uint32_t *)(dst + ((size_t)row * cw + x) * 4);
+        for (int64_t i = 0; i < w; i++) {
+            uint32_t c = s[i] & 0xFFFFFF;
+            d[i] = c == k ? 0u : (c | 0xFF000000u);
+        }
+    }
+    *ret = sp_nil();
+    return SP_OK;
+}
 static SpStatus i_canvas_to_shm(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
     (void)argc;
     int w, h;
@@ -490,7 +521,7 @@ static SpStatus i_lookup(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) 
     return SP_OK;
 }
 static const SpNativeDesc ipc_fns[] = {
-    {"shm_to_canvas", 2, 3, 0, 0, i_shm_to_canvas}, {"canvas_to_shm", 2, 2, 0, 0, i_canvas_to_shm},
+    {"shm_to_canvas", 2, 3, 0, 0, i_shm_to_canvas}, {"canvas_to_shm", 2, 2, 0, 0, i_canvas_to_shm}, {"canvas_to_shm_rect", 7, 7, 0, 0, i_canvas_to_shm_rect},
     {"recv_from", 0, 2, 0, SP_NATIVE_ALLOCATES, i_recv_from}, {"irq_register", 2, 2, 0, 0, i_irq_register}, {"irq_ack", 1, 1, 0, 0, i_irq_ack}, {"register", 1, 1, 0, 0, i_register}, {"lookup", 1, 1, 0, 0, i_lookup},
     {"shm_create", 1, 1, 0, SP_NATIVE_ALLOCATES, i_shm_create}, {"shm_open", 1, 1, 0, SP_NATIVE_ALLOCATES, i_shm_open},
     {"shm_close", 1, 1, 0, 0, i_shm_close}, {"shm_read", 3, 3, 0, SP_NATIVE_ALLOCATES, i_shm_read},
