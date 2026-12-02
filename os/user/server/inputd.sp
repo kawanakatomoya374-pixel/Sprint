@@ -47,6 +47,11 @@ while running:
     elif q[0] == "dbl":
         dev.dbl_ms = to_int(q[1])
         ipc.send(src, "ok")
+    elif q[0] == "lock":                       # lock x0 y0 x1 y1 (or "lock off"): keep the pointer inside a rectangle
+        dev.lock = nil if q[1] == "off" else [to_int(q[1]), to_int(q[2]), to_int(q[3]), to_int(q[4])]
+        if dev.lock != nil:
+            dev.clamp_pos()
+        ipc.send(src, "ok")
     elif q[0] == "quit":
         ipc.send(src, "ok")
         running = false

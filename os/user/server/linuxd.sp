@@ -1778,6 +1778,10 @@ func shared_file(path, bytes):
         pass
     e = [seg[0], seg[1], seg[2]]
     sharedfiles[path] = e
+    if path.starts_with("/dev/shm/glwin"):                # a game window: the desktop shows it
+        let gui = ipc.lookup("gui")
+        if gui != nil:
+            ipc.send(gui, "glwin\t" .. to_string(seg[0]) .. "\t" .. to_string(seg[2]) .. "\t" .. path)
     return e
 
 # the memory of a shared file mapping back into the file

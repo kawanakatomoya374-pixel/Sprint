@@ -37,6 +37,10 @@ export class Input:
                 out.append({type: "modkey", name: f[1], down: f[2] == "1"})
             elif t == "key":
                 out.append(gui.key(f[1]))
+            elif t == "scan":
+                out.append({type: "scan", code: to_int(f[1]), ext: f[2] == "1", down: f[3] == "1"})
+            elif t == "rel":
+                out.append({type: "rel", dx: to_int(f[1]), dy: to_int(f[2])})
             else:
                 out.append(gui.text(f[1]))
         return out

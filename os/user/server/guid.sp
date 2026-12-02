@@ -150,7 +150,7 @@ shell.install("dput", hw_dput)
 # The settings are one JSON object kept on the disk (/etc/sprintos.json, through fsd); a missing or broken file leaves the defaults.
 const SETTINGS_PATH = "/etc/sprintos.json"
 const WALLPAPERS = [["Ocean", 0x1d2b53, 0x2a7f9e], ["Sunset", 0x4a1942, 0xe9724c], ["Forest", 0x10331f, 0x4f9d5d], ["Graphite", 0x20232a, 0x4a5060]]
-const AUTOSTARTS = ["(nothing)", "Terminal", "Files", "Notes", "System", "Paint", "Calendar", "Calculator", "Images", "Audio", "Video", "Linux display", "Settings"]
+const AUTOSTARTS = ["(nothing)", "Terminal", "Files", "Notes", "System", "Paint", "Calendar", "Calculator", "Images", "Audio", "Video", "Linux display", "Minecraft", "Settings"]
 # keys that can click for the second pointer (Fn: a few keyboards report it, so AltGr answers to it too)
 const MC_KEYS = ["Alt", "AltGr", "LCtrl", "RCtrl", "Menu", "Fn", "None"]
 let settings = {theme: "dark", wallpaper: 0, scale: 0, tz: 0, h24: true, debug: false, autostart: "", open: "", volume: 90, mute: false, speed: 2, dbl: 400, mc: false, mc_step: 8, mc_left: "Alt", mc_right: "Fn"}          # scale 0 = automatic; tz = hours from UTC; h24 = 24-hour clock
@@ -888,6 +888,7 @@ func linux_message(text):
 # /etc/xstart.sh starts the X server (-fbdir /dev/shm) and the programs; the window copies the screen (XWD header, then 32-bit pixels) every few frames.
 const XSCREEN = "/dev/shm/Xvfb_screen0"
 let xdisp = nil
+let glwins = []                 # the game windows (GLView)
 
 func be32(b, o):
     return (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]
@@ -984,6 +985,19 @@ class XView extends gui.Widget:
             for cp in base.codepoints():
                 self.tap(cp, mods)
 
+# Minecraft Classic (mc-classic-c, /mc and /resources on the disk): drawn by the GPU through Mesa in the Linux layer, shown in a game window
+func open_minecraft(ic = nil):
+    for v in glwins:
+        if v.frame != nil:
+            desk.activate(v.frame)
+            return nil
+    let svc = linux_service()
+    if svc == nil:
+        log("open Minecraft: the Linux layer did not start")
+        return nil
+    ipc.send(svc, "run\t/mc\t\tHOME=/root\x1fGLSHIM_WIN=/dev/shm/glwin0\x1fPATH=/usr/bin:/bin" .. ("\x1fGLSHIM_DEBUG=1" if settings.debug else ""))
+    log("starting Minecraft")
+
 func open_xdisplay(ic = nil):
     if xdisp != nil:
         return nil
@@ -1062,6 +1076,140 @@ func xdisplay_message(q):
     d.frame.relayout()
     desk.redraw()
     log("Linux display " .. to_string(w) .. "x" .. to_string(h))
+
+# ---- game windows: a Linux program (mc-classic-c through tests/linux/mcgl) shares a window with guid in a file mapping /dev/shm/glwin*: the program writes its pictures (0x00RRGGBB words from byte 16384),
+# guid writes the keyboard and mouse events into a ring (64-bit fields: 0 magic, 8 width, 16 height, 24 flags (1 mouse captured, 2 closed by the program, 4 closed by the user), 32 frame counter, 40 events written, 48 events read; events of
+# four fields from 64: 1 key (scan code | extended << 8, down), 2 relative mouse (dx, dy), 3 button (0 left, 1 right, 2 middle; down), 4 wheel, 5 character, 6 pointer position)
+const GLW_PIX = 16384
+
+class GLView extends gui.Widget:
+    let seg = nil
+    let canvas = nil
+    let sw = 0
+    let sh = 0
+    let seen = -1
+    let frame = nil
+    let captured = false
+    let px = -1
+    let py = -1
+    let alive = true
+    override func init(self, seg):
+        super(0, 0, 640, 360)
+        self.seg = seg
+        self.focusable = true
+    func put(self, t, a, b):
+        let va = self.seg[0]
+        let n = ipc.shm_get(va, 40)
+        let o = 64 + (n % 256) * 32
+        ipc.shm_set(va, o, t)
+        ipc.shm_set(va, o + 8, a)
+        ipc.shm_set(va, o + 16, b)
+        ipc.shm_set(va, 40, n + 1)
+    override func draw_self(self, c, ax, ay):
+        c.fill_rect(ax, ay, self.w, self.h, 0x000000)
+        if self.canvas != nil:
+            c.blit(self.canvas, ax, ay)
+    func capture(self, on):
+        if on == self.captured:
+            return nil
+        self.captured = on
+        if input_pid != nil:
+            if on and self.frame != nil:
+                let x = (self.abs_x() + 4) * S
+                let y = (self.abs_y() + 4) * S
+                ipc.send(input_pid, "lock\t" .. to_string(x) .. "\t" .. to_string(y) .. "\t" .. to_string(x + (self.sw - 8) * S) .. "\t" .. to_string(y + (self.sh - 8) * S))
+            else:
+                ipc.send(input_pid, "lock\toff")
+    override func on_tick(self, ms):
+        let va = self.seg[0]
+        if ipc.shm_get(va, 0) != 0x57474C53:
+            return nil
+        let w = ipc.shm_get(va, 8)
+        let h = ipc.shm_get(va, 16)
+        if w < 8 or h < 8 or w > 2000 or h > 2000:
+            return nil
+        if self.canvas == nil or w != self.sw or h != self.sh:
+            self.canvas = gfx.canvas(w, h, 0x000000)
+            self.sw = w
+            self.sh = h
+            if self.frame != nil:
+                self.frame.w = w + 12
+                self.frame.h = h + 34
+                self.frame.relayout()
+                desk.redraw()
+        let flags = ipc.shm_get(va, 24)
+        if flags & 2 != 0 and self.alive:
+            self.alive = false
+            self.capture(false)
+            if self.frame != nil:
+                desk.close_frame(self.frame)
+            return nil
+        self.capture(flags & 1 != 0)
+        let n = ipc.shm_get(va, 32)
+        if n != self.seen:
+            self.seen = n
+            ipc.shm_to_canvas(va, self.canvas, GLW_PIX)
+            self.dirty()
+            if settings.debug and n % 30 == 0:
+                let seen = {}
+                for k in range(0, 4096, 7):
+                    seen[ipc.shm_get(va, GLW_PIX + (k * 331 % (w * h)) * 4) & 0xFFFFFF] = true
+                log("game window: frame " .. to_string(n) .. ", " .. to_string(len(seen)) .. " colours in the samples, " .. ("mouse captured" if self.captured else "mouse free"))
+        if not self.captured and self.app != nil:
+            let x = self.app.mx - self.abs_x()
+            let y = self.app.my - self.abs_y()
+            if x != self.px or y != self.py:
+                self.px = x
+                self.py = y
+                self.put(6, x, y)
+    override func on_mouse_down(self, x, y, button):
+        self.pressed = true
+        self.put(3, 0 if button == 1 else (1 if button == 3 else 2), 1)
+    override func on_mouse_up(self, x, y, button, inside):
+        if self.pressed:
+            self.pressed = false
+            self.put(3, 0 if button == 1 else (1 if button == 3 else 2), 0)
+    override func on_wheel(self, dy):
+        self.put(4, -dy if dy != 0 else 0, 0)
+        return true
+    override func on_text(self, s):
+        for cp in s.codepoints():
+            self.put(5, cp, 0)
+    override func on_key(self, k):
+        return true
+    func scan(self, code, ext, down):
+        self.put(1, code | (256 if ext else 0), 1 if down else 0)
+    func rel(self, dx, dy):
+        if self.captured:
+            self.put(2, dx, dy)
+
+func glwin_message(q):
+    # "glwin <segment> <bytes> <path>": a program made a game window
+    let seg = ipc.shm_open(to_int(q[1]))
+    let view = GLView(seg)
+    let p = place()
+    view.frame = desk.open_window("Game", p[0], p[1], 652, 394, view)
+    let fr = view.frame
+    func closing(f):
+        view.capture(false)
+        if view.alive:
+            ipc.shm_set(seg[0], 24, ipc.shm_get(seg[0], 24) | 4)
+        view.alive = false
+        glwins = glwins.filter(x => x != view)
+        ipc.shm_close(seg[0])
+        return true
+    fr.on_close = closing
+    glwins.append(view)
+    log("game window " .. q[3])
+
+# raw keyboard and mouse movement go to the focused game window
+func glwin_input(e):
+    for v in glwins:
+        if v.frame != nil and v.app != nil and v.app.focus == v:
+            if e.type == "scan":
+                v.scan(e.code, e.ext, e.down)
+            else:
+                v.rel(e.dx, e.dy)
 
 # a test aid ("debug": true in /etc/sprintos.json): the screen of each terminal window, written to the log when it changes
 func debug_screens(a):
@@ -1156,9 +1304,9 @@ if settings.debug:
     desk.every(1000, debug_screens)
 desk.set_start_menu(make_start)
 desk.set_desktop_menu([entry("Terminal"), entry("Files"), entry("Notes"), "-", entry("Settings"), entry("About")])
-const TITLES = {"Images": ["Image viewer"], "Audio": ["Audio player"], "Video": ["Video player"], "System": ["System"], "Paint": ["Paint"]}
+const TITLES = {"Minecraft": ["Game"], "Images": ["Image viewer"], "Audio": ["Audio player"], "Video": ["Video player"], "System": ["System"], "Paint": ["Paint"]}
 for item in [["Terminal", open_terminal], ["Notes", open_notes], ["Files", open_files], ["System", open_monitor], ["Paint", open_paint], ["Calendar", open_calendar], ["Calculator", open_calculator], ["Images", w => media_ui.open_image(w)], ["Audio", w => media_ui.open_audio(w)], ["Video", w => media_ui.open_video(w)],
-             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Linux display", open_xdisplay], ["Settings", open_settings]]:
+             ["About", open_about], ["Demo", open_demo], ["Explorer", open_explorer], ["Shell", open_shell], ["Linux display", open_xdisplay], ["Minecraft", open_minecraft], ["Settings", open_settings]]:
     desk.add_app(item[0], program(item[0], item[1]), TITLES[item[0]] if item[0] in TITLES else nil)
 apply_settings()
 
@@ -1244,7 +1392,7 @@ let wake_t0 = psys.ms()
 # how long the loop may sleep between two ticks: 20 ms (50 pictures a second) while anything moves or the user is at work, a quarter of a second on a quiet desktop
 # (timers and cursor blinking still see the time pass: the tick carries the milliseconds that went by)
 func tick_period(now):
-    if xdisp != nil or now < active_until or len(desk.tweens) > 0 or len(desk.toasts) > 0 or settings.mc:
+    if xdisp != nil or len(glwins) > 0 or now < active_until or len(desk.tweens) > 0 or len(desk.toasts) > 0 or settings.mc:
         return 20
     let p = 250
     for tm in desk.timers:
@@ -1270,10 +1418,15 @@ while desk.running:
                 if S > 1 and "x" in e:
                     e.x = e.x // S                  # the pointer is kept in screen pixels, the desktop works in logical ones
                     e.y = e.y // S
-                if not mc_filter(e, evs):
+                if e.type == "scan" or e.type == "rel":
+                    glwin_input(e)
+                elif not mc_filter(e, evs):
                     evs.append(e)
         elif m[0] == input_pid:
             pass                                   # an answer to a setting (speed, double click time)
+        elif m[1].starts_with("glwin\t"):
+            linux_pid = m[0] if linux_pid == nil else linux_pid
+            glwin_message(m[1].split("\t"))
         elif linux_pid != nil and m[0] == linux_pid:
             linux_message(m[1])
         elif m[0] == media_ui.media_server():

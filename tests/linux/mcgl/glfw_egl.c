@@ -8,22 +8,37 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include "GLFW/glfw3.h"
 void *(*shim_getproc)(const char *);
 void shim_load_gl(void);
-struct GLFWwindow { int w, h, closing, frames; int cursor_mode; double cx, cy; GLFWkeyfun key; GLFWscrollfun scroll; GLFWmousebuttonfun mouse; GLFWcharfun chr; unsigned char *px; };
+struct GLFWwindow { int w, h, closing, frames; unsigned char keys[512]; unsigned char btn[3]; int cursor_mode; double cx, cy; GLFWkeyfun key; GLFWscrollfun scroll; GLFWmousebuttonfun mouse; GLFWcharfun chr; unsigned char *px; };
 static struct GLFWwindow win;
 static int (*eglInitialize_)(void *, int *, int *), (*eglBindAPI_)(unsigned), (*eglMakeCurrent_)(void *, void *, void *, void *), (*eglGetError_)(void);
 static void *(*eglGetPlatformDisplay_)(unsigned, void *, const intptr_t *), *(*eglCreateContext_)(void *, void *, void *, const int *);
 static double t0;
+/* the window of the SprintOS desktop: a shared file mapping (guid shows it and feeds the keyboard and mouse into it). 64-bit fields: 0 magic, 8 width, 16 height, 24 flags (1 mouse captured,
+ * 2 closed by the program, 4 closed by the user), 32 frame counter, 40 events written (guid), 48 events read (here); events (4 fields each) from 64; pixels (0x00RRGGBB, top row first) from 16384 */
+static volatile int64_t *shared;
+static int64_t ring_read;
+#define PIX_OFF 16384
+static const unsigned short SC[128] = { 0, 256, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 45, 61, 259, 258, 81, 87, 69, 82, 84, 89, 85, 73, 79, 80, 91, 93, 257, 341, 65, 83, 68, 70, 71, 72, 74, 75, 76, 59, 39, 96, 340, 92, 90, 88, 67, 86, 66, 78, 77, 44, 46, 47, 344, 332, 342, 32, 280, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 282, 281, 327, 328, 329, 333, 324, 325, 326, 334, 321, 322, 323, 320, 330, 0, 0, 0, 300, 301 };
+static int scan_key(int code, int ext) {
+    if (!ext) return code < 128 ? SC[code] : 0;
+    switch (code) { case 0x1C: return 335; case 0x1D: return 345; case 0x35: return 331; case 0x38: return 346; case 0x47: return 268; case 0x48: return 265; case 0x49: return 266; case 0x4B: return 263; case 0x4D: return 262; case 0x4F: return 269; case 0x50: return 264; case 0x51: return 267; case 0x52: return 260; case 0x53: return 261; case 0x5B: return 343; case 0x5C: return 347; case 0x5D: return 348; }
+    return 0;
+}
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 int glfwInit(void) { return 1; }
-void glfwTerminate(void) {}
+void glfwTerminate(void) { if (shared) shared[3] |= 2; }
 void glfwWindowHint(int h, int v) { (void)h; (void)v; }
 GLFWmonitor *glfwGetPrimaryMonitor(void) { return (GLFWmonitor *)1; }
 const GLFWvidmode *glfwGetVideoMode(GLFWmonitor *m) { static GLFWvidmode vm = { 854, 480, 8, 8, 8, 60 }; (void)m; return &vm; }
 GLFWwindow *glfwCreateWindow(int w, int h, const char *title, GLFWmonitor *m, GLFWwindow *share) {
     (void)m; (void)share;
+    if (getenv("GLSHIM_WIN")) { w = 640; h = 360; }
     if (getenv("GLSHIM_W")) w = atoi(getenv("GLSHIM_W"));
     if (getenv("GLSHIM_H")) h = atoi(getenv("GLSHIM_H"));
     const char *node = getenv("GLSHIM_NODE") ? getenv("GLSHIM_NODE") : "/dev/dri/renderD128";
@@ -50,11 +65,20 @@ GLFWwindow *glfwCreateWindow(int w, int h, const char *title, GLFWmonitor *m, GL
     glGenRenderbuffers(1, &cb); glBindRenderbuffer(0x8D41, cb); glRenderbufferStorage(0x8D41, 0x8058, w, h); glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, cb);
     glGenRenderbuffers(1, &db); glBindRenderbuffer(0x8D41, db); glRenderbufferStorage(0x8D41, 0x81A6, w, h); glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, db);
     fprintf(stderr, "glshim: %s | %s | framebuffer %dx%d status 0x%x\n", glGetString(0x1F01), glGetString(0x1F02), w, h, glCheckFramebufferStatus(0x8D40));
+    if (getenv("GLSHIM_WIN")) {
+        const char *path = getenv("GLSHIM_WIN"); size_t size = PIX_OFF + (size_t)w * h * 4;
+        int sfd = open(path, O_RDWR | O_CREAT, 0666);
+        if (sfd >= 0 && ftruncate(sfd, size) == 0) {
+            void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+            if (m != MAP_FAILED) { shared = m; shared[1] = w; shared[2] = h; shared[3] = 0; shared[4] = 0; shared[5] = 0; shared[6] = 0; shared[0] = 0x57474C53; }
+        }
+        fprintf(stderr, "glshim: window %s %s\n", path, shared ? "ok" : "FAILED");
+    }
     win.w = w; win.h = h; win.px = malloc((size_t)w * h * 4); win.cx = w / 2.0; win.cy = h / 2.0; t0 = now();
     (void)title;
     return &win;
 }
-void glfwDestroyWindow(GLFWwindow *w) { (void)w; }
+void glfwDestroyWindow(GLFWwindow *w) { (void)w; if (shared) shared[3] |= 2; }
 void glfwMakeContextCurrent(GLFWwindow *w) { (void)w; }
 void glfwSwapInterval(int i) { (void)i; }
 static void write_ppm(GLFWwindow *w, const char *path) {
@@ -67,6 +91,14 @@ void glfwSwapBuffers(GLFWwindow *w) {
     glFinish();
     glReadPixels(0, 0, w->w, w->h, GL_RGBA, GL_UNSIGNED_BYTE, w->px);
     ++w->frames;
+    if (shared) {                                                      /* RGBA, bottom row first -> 0x00RRGGBB, top row first */
+        uint32_t *dst = (uint32_t *)((char *)shared + PIX_OFF);
+        for (int y = 0; y < w->h; ++y) {
+            const unsigned char *src = w->px + (size_t)(w->h - 1 - y) * w->w * 4; uint32_t *d = dst + (size_t)y * w->w;
+            for (int x = 0; x < w->w; ++x) d[x] = (uint32_t)src[x * 4] << 16 | (uint32_t)src[x * 4 + 1] << 8 | src[x * 4 + 2];
+        }
+        shared[4] = w->frames;
+    }
     int want = getenv("GLSHIM_FRAMES") ? atoi(getenv("GLSHIM_FRAMES")) : 0;
     if (want && w->frames == want) {
         long sum = 0; for (size_t i = 0; i < (size_t)w->w * w->h; ++i) sum += w->px[i * 4] + w->px[i * 4 + 1] * 3 + w->px[i * 4 + 2] * 7;
@@ -75,15 +107,32 @@ void glfwSwapBuffers(GLFWwindow *w) {
         w->closing = 1;
     }
 }
-void glfwPollEvents(void) {}
+void glfwPollEvents(void) {
+    if (!shared) return;
+    if (shared[3] & 4) win.closing = 1;
+    int64_t wr = shared[5];
+    while (ring_read < wr) {
+        volatile int64_t *e = shared + 8 + (ring_read & 255) * 4; int64_t t = e[0], a = e[1], b = e[2]; ++ring_read;
+        if (getenv("GLSHIM_DEBUG")) fprintf(stderr, "glshim: event %d %d %d\n", (int)t, (int)a, (int)b);
+        if (t == 1) {                                                  /* a key: scan code | extended << 8, b down */
+            int k = scan_key((int)(a & 255), (int)(a >> 8));
+            if (k > 0 && k < 512) { int was = win.keys[k]; win.keys[k] = (unsigned char)b; if (win.key) win.key(&win, k, (int)a, b ? (was ? GLFW_REPEAT : GLFW_PRESS) : GLFW_RELEASE, 0); }
+        } else if (t == 2) { win.cx += (double)a; win.cy += (double)b; }
+        else if (t == 3 && a >= 0 && a < 3) { win.btn[a] = (unsigned char)b; if (win.mouse) win.mouse(&win, (int)a, b ? GLFW_PRESS : GLFW_RELEASE, 0); }
+        else if (t == 4) { if (win.scroll) win.scroll(&win, 0.0, (double)a); }
+        else if (t == 5) { if (win.chr) win.chr(&win, (unsigned)a); }
+        else if (t == 6 && win.cursor_mode != GLFW_CURSOR_DISABLED) { win.cx = (double)a; win.cy = (double)b; }
+    }
+    shared[6] = ring_read;
+}
 int glfwWindowShouldClose(GLFWwindow *w) { return w->closing; }
 void glfwGetFramebufferSize(GLFWwindow *w, int *x, int *y) { *x = w->w; *y = w->h; }
 void glfwGetWindowSize(GLFWwindow *w, int *x, int *y) { *x = w->w; *y = w->h; }
-int glfwGetKey(GLFWwindow *w, int k) { (void)w; (void)k; return 0; }
-int glfwGetMouseButton(GLFWwindow *w, int b) { (void)w; (void)b; return 0; }
+int glfwGetKey(GLFWwindow *w, int k) { return k > 0 && k < 512 ? w->keys[k] : 0; }
+int glfwGetMouseButton(GLFWwindow *w, int b) { return b >= 0 && b < 3 ? w->btn[b] : 0; }
 void glfwGetCursorPos(GLFWwindow *w, double *x, double *y) { *x = w->cx; *y = w->cy; }
 void glfwSetCursorPos(GLFWwindow *w, double x, double y) { w->cx = x; w->cy = y; }
-void glfwSetInputMode(GLFWwindow *w, int m, int v) { if (m == GLFW_CURSOR) w->cursor_mode = v; }
+void glfwSetInputMode(GLFWwindow *w, int m, int v) { if (m == GLFW_CURSOR) { w->cursor_mode = v; if (shared) { if (v == GLFW_CURSOR_DISABLED) shared[3] |= 1; else shared[3] &= ~1; } } }
 int glfwGetInputMode(GLFWwindow *w, int m) { return m == GLFW_CURSOR ? w->cursor_mode : 0; }
 int glfwGetWindowAttrib(GLFWwindow *w, int a) { (void)w; return a == GLFW_FOCUSED; }
 GLFWkeyfun glfwSetKeyCallback(GLFWwindow *w, GLFWkeyfun f) { GLFWkeyfun o = w->key; w->key = f; return o; }

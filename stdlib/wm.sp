@@ -211,7 +211,7 @@ export class TopBar extends gui.Widget:
 # ---- the icons of the dock: each program has a small picture drawn with a few shapes ----
 const ICON_COLORS = {"Terminal": [0x2b3440, 0x0d1117], "Files": [0x6cb4ff, 0x2f7de1], "Notes": [0xffe27a, 0xf0b429], "System": [0x4ad295, 0x1f9d6b], "Paint": [0xff8fa3, 0xe04f7a],
                      "Calendar": [0xffffff, 0xe6e8ee], "Calculator": [0x4a4f5a, 0x23262d], "About": [0x8ab4ff, 0x4a77d8], "Demo": [0xc79bff, 0x7b4fd0], "Explorer": [0x7fe0ff, 0x2a9fd6],
-                     "Shell": [0x333b47, 0x11151b], "Linux display": [0x5b6472, 0x2a2f38], "Settings": [0xb5bcc9, 0x7a8394], "Images": [0x8be0a8, 0x2f9e6a], "Audio": [0xff9a62, 0xe05a2b], "Video": [0xa78bff, 0x5a3fd1]}
+                     "Shell": [0x333b47, 0x11151b], "Linux display": [0x5b6472, 0x2a2f38], "Settings": [0xb5bcc9, 0x7a8394], "Images": [0x8be0a8, 0x2f9e6a], "Audio": [0xff9a62, 0xe05a2b], "Video": [0xa78bff, 0x5a3fd1], "Minecraft": [0x8fd16a, 0x4a8c2e]}
 
 export func draw_app_icon(c, name, x, y, s):
     let cols = ICON_COLORS[name] if name in ICON_COLORS else [0xb0b8c8, 0x6a7385]
@@ -280,6 +280,11 @@ export func draw_app_icon(c, name, x, y, s):
         c.line(x + 12, y + 5, x + 17, y + 8, 0xffffff)
     elif name == "Video":
         c.fill_triangle(x + 8, y + 5, x + 8, y + 17, x + 18, y + 11, 0xffffff)
+    elif name == "Minecraft":
+        c.fill_rect(x + 4, y + 7, 15, 12, 0x8a5a2b)
+        c.fill_rect(x + 4, y + 7, 15, 5, 0x5fb23c)
+        c.fill_rect(x + 7, y + 14, 3, 3, 0x6b4520)
+        c.fill_rect(x + 13, y + 15, 3, 3, 0x6b4520)
 
 # the dock along the bottom: one icon per program; a dot under an icon says the program has windows open; a click opens the program or brings its window up
 export class Dock extends gui.Widget:

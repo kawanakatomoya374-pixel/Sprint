@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""mc-classic-c in a desktop window, drawn by the GPU (virgl) through Mesa, with the keyboard and mouse of the desktop: the desktop (autostart "Minecraft") starts the game in the Linux layer, the game
+shares a window with guid (/dev/shm/glwin0), QEMU's monitor types a key and moves/clicks the mouse and the program's own log shows what it received. Needs the disk of os-egl-test (Mesa) and a clone of
+github.com/degradka/mc-classic-c ($MC_SRC, version folder c0.30). usage: mc_gui_test.py sprintos.img"""
+import os, socket, subprocess, sys, tempfile, time
+IMG = sys.argv[1]
+SP = os.environ.get("SPRINT", "build/sprint")
+OUT = os.path.join(os.path.dirname(IMG), "shots"); os.makedirs(OUT, exist_ok=True)
+tmp = tempfile.mkdtemp(); fails = []
+def check(c, what):
+    print(("ok   " if c else "FAIL ") + what)
+    if not c: fails.append(what)
+MC = os.environ.get("MC_SRC", "/tmp/mcsrc/c0.30")
+here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "linux", "mcgl")
+check(subprocess.run([os.path.join(here, "build.sh"), os.path.join(MC, "src"), os.path.join(tmp, "mc")], capture_output=True).returncode == 0, "mc-classic-c builds against the EGL shim")
+fsimg = os.path.join(OUT, "egl_disk.img")
+check(os.path.exists(fsimg), "the Mesa disk exists (run make os-egl-test, then os-mc-gpu-test, first)")
+def tool(*a): return subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + tmp, "--allow-write=" + tmp, "--allow-read=" + OUT, "--allow-write=" + OUT, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
+tool("rm", "/mc"); tool("put", os.path.join(tmp, "mc"), "/mc")
+tool("mkdir", "/etc"); tool("rm", "/etc/sprintos.json")
+open(os.path.join(tmp, "s.json"), "w").write('{"debug":true,"autostart":"Minecraft"}\n'); tool("put", os.path.join(tmp, "s.json"), "/etc/sprintos.json")
+subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
+xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
+ser = os.path.join(OUT, "mcgui.log"); mon = os.path.join(OUT, "mcgui.sock")
+for f in (ser, mon):
+    if os.path.exists(f): os.remove(f)
+q = subprocess.Popen(["qemu-system-x86_64", "-m", "2048", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=none,id=d1,cache=unsafe", "-device", "virtio-blk-pci,drive=d1",
+                      "-vga", "none", "-device", "virtio-vga-gl", "-display", "gtk,gl=on", "-no-reboot", "-serial", "file:" + ser, "-monitor", "unix:" + mon + ",server,nowait"], env=dict(os.environ, DISPLAY=":77"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def log(): return open(ser, errors="replace").read() if os.path.exists(ser) else ""
+def wait(text, secs):
+    t0 = time.time()
+    while text not in log() and time.time() - t0 < secs: time.sleep(1)
+    return text in log()
+try:
+    time.sleep(3); s = socket.socket(socket.AF_UNIX); s.connect(mon)
+    def c(x, t=0.2): s.send((x + "\n").encode()); time.sleep(t)
+    check(wait("ready after", 180), "the desktop is up")
+    check(wait("game window /dev/shm/glwin0", 400), "the game started in the Linux layer and shares a window with guid")
+    check(wait("game window: frame", 120), "the window receives the game's pictures")
+    L = log()
+    import re
+    m = re.findall(r"game window: frame (\d+), (\d+) colours in the samples, (mouse \w+)", L)
+    check(bool(m) and max(int(x[1]) for x in m) > 30, "the pictures are a scene (%s)" % (m[-1:],))
+    check(bool(m) and m[-1][2] == "mouse captured", "the game captured the mouse")
+    c("mouse_move 5 5", 0.5)
+    c("mouse_button 1", 0.3); c("mouse_button 0", 0.5)
+    c("sendkey w 600", 1.5)
+    c("mouse_move 60 0", 0.3); c("mouse_move -30 10", 1.0)
+    time.sleep(2)
+    L = log()
+    check("glshim: event 1 17 1" in L and "glshim: event 1 17 0" in L, "a key goes down and up in the game (scan code 17 = W)")
+    check("glshim: event 3 0 1" in L and "glshim: event 3 0 0" in L, "the left button goes down and up in the game")
+    check("glshim: event 2 60 0" in L or "glshim: event 2 " in L, "relative mouse movement reaches the game")
+finally:
+    q.kill(); xv.kill()
+print("\n".join(l for l in log().splitlines() if "glshim" in l or "game window" in l)[-2500:])
+sys.exit(1 if fails else 0)

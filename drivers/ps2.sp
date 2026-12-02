@@ -22,6 +22,10 @@ func ev_up(x, y, button, mods):
     return {type: "mouse_up", x: x, y: y, button: button, mods: mods}
 func ev_mod(name, down):
     return {type: "mod", name: name, down: down}
+func ev_scan(code, ext, down):
+    return {type: "scan", code: code, ext: ext, down: down}
+func ev_rel(dx, dy):
+    return {type: "rel", dx: dx, dy: dy}
 func ev_wheel(x, y, dy):
     return {type: "wheel", x: x, y: y, dy: dy}
 
@@ -40,6 +44,10 @@ export func encode(ev):
         return "mod\t" .. ev.name .. "\t" .. ("1" if ev.down else "0")
     if t == "key":
         return "key\t" .. ev.key
+    if t == "scan":
+        return "scan\t" .. to_string(ev.code) .. "\t" .. ("1" if ev.ext else "0") .. "\t" .. ("1" if ev.down else "0")
+    if t == "rel":
+        return "rel\t" .. to_string(ev.dx) .. "\t" .. to_string(ev.dy)
     return "text\t" .. ev.text
 
 const DATA = 0x60
@@ -114,6 +122,7 @@ export class Input:
     let speed = 2                  # pointer speed in halves: 1 slow .. 4 fast (2 = what the mouse reports)
     let rem_x = 0
     let rem_y = 0
+    let lock = nil                 # [x0, y0, x1, y1]: the pointer may not leave this rectangle (a game that captures the mouse)
     let dbl_ms = 400               # two presses closer than this are a double click
     let clock = nil
     func init(self, width, height, clock):
@@ -189,6 +198,7 @@ export class Input:
         let code = b & 0x7F
         let ext = self.ext
         self.ext = false
+        out.append(ev_scan(code, ext, not up))              # (every key transition, for programs that want the keys held: games)
         if code == 0x1D:
             self.ctrl = not up
             out.append(ev_mod("RCtrl" if ext else "LCtrl", not up))
@@ -240,6 +250,15 @@ export class Input:
             pre = pre .. "Shift+"
         out.append(ev_key(pre .. name))
     func clamp_pos(self):
+        if self.lock != nil:
+            if self.mx < self.lock[0]:
+                self.mx = self.lock[0]
+            if self.mx > self.lock[2]:
+                self.mx = self.lock[2]
+            if self.my < self.lock[1]:
+                self.my = self.lock[1]
+            if self.my > self.lock[3]:
+                self.my = self.lock[3]
         if self.mx < 0:
             self.mx = 0
         if self.my < 0:
@@ -274,6 +293,7 @@ export class Input:
             self.rem_x -= dx * 2
             self.rem_y -= dy * 2
         if dx != 0 or dy != 0:
+            out.append(ev_rel(dx, -dy))
             self.mx += dx
             self.my -= dy
             self.clamp_pos()
