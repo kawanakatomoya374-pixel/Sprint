@@ -67,7 +67,9 @@ GLFWwindow *glfwCreateWindow(int w, int h, const char *title, GLFWmonitor *m, GL
     fprintf(stderr, "glshim: %s | %s | framebuffer %dx%d status 0x%x\n", glGetString(0x1F01), glGetString(0x1F02), w, h, glCheckFramebufferStatus(0x8D40));
     if (getenv("GLSHIM_WIN")) {
         const char *path = getenv("GLSHIM_WIN"); size_t size = PIX_OFF + (size_t)w * h * 4;
+        mkdir("/dev", 0755); mkdir("/dev/shm", 0755);
         int sfd = open(path, O_RDWR | O_CREAT, 0666);
+        if (sfd < 0) perror("glshim: open window file");
         if (sfd >= 0 && ftruncate(sfd, size) == 0) {
             void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
             if (m != MAP_FAILED) { shared = m; shared[1] = w; shared[2] = h; shared[3] = 0; shared[4] = 0; shared[5] = 0; shared[6] = 0; shared[0] = 0x57474C53; }
