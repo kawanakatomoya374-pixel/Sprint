@@ -438,12 +438,15 @@ static SpStatus i_canvas_to_shm_rect(SpVM *vm, int argc, const SpValue *argv, Sp
     uint8_t *dst = shm_span(vm, argv[1], sp_int(0), (int64_t)cw * ch * 4, "canvas_to_shm_rect");
     if (!dst) return SP_E_RUNTIME;
     uint32_t k = (uint32_t)key & 0xFFFFFF;
+    size_t stride = (size_t)cw;
     for (int64_t row = y; row < y + h; row++) {
-        const uint32_t *s = px + (size_t)row * cw + x;
-        uint32_t *d = (uint32_t *)(dst + ((size_t)row * cw + x) * 4);
+        const uint32_t *s = px + (size_t)row * stride + (size_t)x;
+        uint32_t d;
+        uint8_t *dp = dst + ((size_t)row * stride + (size_t)x) * 4u;
         for (int64_t i = 0; i < w; i++) {
-            uint32_t c = s[i] & 0xFFFFFF;
-            d[i] = c == k ? 0u : (c | 0xFF000000u);
+            uint32_t c = s[i] & 0xFFFFFFu;
+            d = c == k ? 0u : (c | 0xFF000000u);
+            memcpy(dp + (size_t)i * 4u, &d, 4);
         }
     }
     *ret = sp_nil();
