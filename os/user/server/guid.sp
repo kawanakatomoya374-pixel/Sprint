@@ -1236,12 +1236,32 @@ log("ready after " .. to_string(psys.ms()) .. " ms")
 let last = psys.ms()
 let frames = 0
 let evs = []
+let active_until = 0
+let wakeups = 0
+let wake_t0 = psys.ms()
+# how long the loop may sleep between two ticks: 20 ms (50 pictures a second) while anything moves or the user is at work, a quarter of a second on a quiet desktop
+# (timers and cursor blinking still see the time pass: the tick carries the milliseconds that went by)
+func tick_period(now):
+    if xdisp != nil or now < active_until or len(desk.tweens) > 0 or len(desk.toasts) > 0 or settings.mc:
+        return 20
+    let p = 250
+    for tm in desk.timers:
+        if tm.every > 0 and tm.every < p:
+            p = tm.every if tm.every >= 20 else 20
+    return p
 while desk.running:
-    let wait = 20 - (psys.ms() - last)
+    let wait = tick_period(psys.ms()) - (psys.ms() - last)
     if wait < 1:
         wait = 1
     io.flush()
     let m = ipc.recv_from(true, wait)
+    wakeups += 1
+    if settings.debug and psys.ms() - wake_t0 >= 5000:
+        log("loop: " .. to_string(wakeups * 1000 // (psys.ms() - wake_t0)) .. " wakeups a second, " .. to_string(frames) .. " pictures so far")
+        wakeups = 0
+        wake_t0 = psys.ms()
+    if m != nil:
+        active_until = psys.ms() + 1500
     while m != nil:
         if m[0] == input_pid and m[1].starts_with("in\t"):
             for e in input.feed(m[1].slice(3, len(m[1]))):
@@ -1269,7 +1289,7 @@ while desk.running:
     evs = []
     desk.pump()
     let now = psys.ms()
-    if now - last >= 20:
+    if now - last >= tick_period(now):
         xdisplay_tick(now)
         desk.dispatch(gui.tick(now - last))
         desk.pump()

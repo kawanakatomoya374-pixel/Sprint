@@ -114,7 +114,14 @@ export func install(ctx):
         const FH = 300
         let view = gui.ImageView(gfx.canvas(FW, FH, 0x202020), 1)
         let info = gui.label("Pick a picture (JPEG, PNG, WebP, GIF, BMP ...)", 1, 0)
-        let st = {frames: nil, idx: 0, due: 0}
+        let st = {frames: nil, idx: 0, due: 0, timer: false}
+        func tick(a):
+            if st.frames != nil and len(st.frames) > 1 and view.app != nil and psys.ms() >= st.due:
+                st.idx = (st.idx + 1) % len(st.frames)
+                let f = st.frames[st.idx]
+                view.set_image(f.canvas)
+                view.dirty()
+                st.due = psys.ms() + (f.delay_ms if f.delay_ms > 0 else 100)
         func show_path(path):
             let t0 = psys.ms()
             let data = ctx.disk().read_bytes(path)
@@ -160,6 +167,9 @@ export func install(ctx):
             if len(frames) == 0:
                 info.set_text("Nothing to show in " .. path)
                 return nil
+            if len(frames) > 1 and not st.timer:
+                st.timer = true
+                desk.every(20, tick)                  # (only an animation needs the 50 ticks a second)
             st.frames = frames
             st.idx = 0
             st.due = psys.ms() + frames[0].delay_ms
@@ -167,14 +177,6 @@ export func install(ctx):
             view.dirty()
             info.set_text(path .. "  " .. to_string(w) .. "x" .. to_string(h) .. ("  " .. to_string(len(frames)) .. " frames" if len(frames) > 1 else "") .. "  " .. to_string(psys.ms() - t0) .. " ms")
             log("media: image " .. path .. " " .. to_string(w) .. "x" .. to_string(h))
-        func tick(a):
-            if st.frames != nil and len(st.frames) > 1 and view.app != nil and psys.ms() >= st.due:
-                st.idx = (st.idx + 1) % len(st.frames)
-                let f = st.frames[st.idx]
-                view.set_image(f.canvas)
-                view.dirty()
-                st.due = psys.ms() + (f.delay_ms if f.delay_ms > 0 else 100)
-        desk.every(20, tick)
         let b = browser(["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "ico"], show_path, 14)
         let left = gui.column([b.where, b.list], 4, 4)
         desk.open_window("Image viewer", p[0], p[1], 600, 360, gui.row([left, gui.column([view, info], 4, 4)], 4, 6))
