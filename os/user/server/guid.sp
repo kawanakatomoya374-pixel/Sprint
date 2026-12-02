@@ -1095,7 +1095,7 @@ class GLView extends gui.Widget:
     let alive = true
     let res = 0
     let placed = nil
-    let flip = true                    # (Mesa's window surfaces are stored bottom row first)
+    let flip = false
     override func init(self, seg):
         super(0, 0, 640, 360)
         self.seg = seg

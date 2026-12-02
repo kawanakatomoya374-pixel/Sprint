@@ -337,8 +337,8 @@ export class Gpu:
             self.surf_rect = [x, y, w, h]
             let x0 = -1.0 + 2.0 * x / self.w
             let x1 = -1.0 + 2.0 * (x + w) / self.w
-            let y0 = 1.0 - 2.0 * y / self.h
-            let y1 = 1.0 - 2.0 * (y + h) / self.h
+            let y0 = -1.0 + 2.0 * y / self.h
+            let y1 = -1.0 + 2.0 * (y + h) / self.h
             let v0 = 1.0 if flip else 0.0
             let v1 = 0.0 if flip else 1.0
             let verts = [x0, y0, 0.0, 1.0, 0.0, v0, 0.0, 0.0, x1, y0, 0.0, 1.0, 1.0, v0, 0.0, 0.0, x0, y1, 0.0, 1.0, 0.0, v1, 0.0, 0.0, x1, y1, 0.0, 1.0, 1.0, v1, 0.0, 0.0]
@@ -435,8 +435,8 @@ export class Gpu:
             let a = e[6] / 255.0
             let x0 = -1.0 + 2.0 * x / self.w
             let x1 = -1.0 + 2.0 * (x + w) / self.w
-            let y0 = 1.0 - 2.0 * y / self.h
-            let y1 = 1.0 - 2.0 * (y + h) / self.h
+            let y0 = -1.0 + 2.0 * y / self.h
+            let y1 = -1.0 + 2.0 * (y + h) / self.h
             let v0 = 1.0 if e[7] else 0.0
             let v1 = 0.0 if e[7] else 1.0
             let verts = [x0, y0, 0.0, 1.0, 0.0, v0, a, 0.0, x1, y0, 0.0, 1.0, 1.0, v0, a, 0.0, x0, y1, 0.0, 1.0, 0.0, v1, a, 0.0, x1, y1, 0.0, 1.0, 1.0, v1, a, 0.0]
