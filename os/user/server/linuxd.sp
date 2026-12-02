@@ -2489,6 +2489,9 @@ func next_wake():
     return best
 
 # ---- futexes: a thread that waits stays blocked until another one wakes it (or the timeout) ----
+func fx_addr(key):
+    return to_int(key.split(":")[1])
+
 func futex_drop(key, tid):
     let l = futex_q[key]
     if l == nil:
@@ -2497,6 +2500,8 @@ func futex_drop(key, tid):
     for w in l:
         if w[0] != tid:
             keep.append(w)
+    if len(keep) < len(l):
+        lx.futex_adj(fx_addr(key), len(keep) - len(l))
     futex_q[key] = keep
 
 func futex_wake(key, n):
@@ -2506,6 +2511,7 @@ func futex_wake(key, n):
         return 0
     while len(l) > 0 and woken < n:
         let w = l.remove_at(0)
+        lx.futex_adj(fx_addr(key), -1)
         reply(w[0], 0)
         woken += 1
         # its timeout (if any) is cancelled
@@ -2531,13 +2537,16 @@ func sys_futex(g, a):
     let op = a[1] & 127
     let key = to_string(g.pid) .. ":" .. to_string(a[0])
     if op == 0 or op == 9:         # FUTEX_WAIT, FUTEX_WAIT_BITSET
+        lx.futex_adj(a[0], 1)            # counted in before the word is read: a wake that sees the count 0 has its store before our read
         let cur = read_i32(g, a[0])
         if cur == nil:
+            lx.futex_adj(a[0], -1)
             return -EFAULT
         let want = a[2]
         if want >= 2147483648:
             want -= 4294967296
         if cur != want:
+            lx.futex_adj(a[0], -1)
             return -EAGAIN
         if futex_q[key] == nil:
             futex_q[key] = []
@@ -2547,6 +2556,8 @@ func sys_futex(g, a):
         if a[3] != 0:
             let ts = rd(g, a[3], 16)
             if ts == nil:
+                futex_drop(key, tid)
+                blocked[tid] = nil
                 return -EFAULT
             let ms = u64(ts, 0) * 1000 + u64(ts, 8) // 1000000
             if op == 9:
@@ -2573,6 +2584,8 @@ func sys_futex(g, a):
                 if futex_q[key2] == nil:
                     futex_q[key2] = []
                 futex_q[key2].append(l.remove_at(0))
+                lx.futex_adj(fx_addr(key), -1)
+                lx.futex_adj(fx_addr(key2), 1)
                 moved += 1
             n += moved
         return n

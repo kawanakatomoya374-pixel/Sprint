@@ -660,6 +660,7 @@ static SpStatus l_start(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
 static SpStatus l_reply(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1047, ret); }
 static SpStatus l_kill(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1048, ret); }
 static SpStatus l_setfs(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1049, ret); }
+static SpStatus l_futex_adj(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1063, ret); }
 static SpStatus l_setgs(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) { (void)argc; return l_call3(vm, argv, 1062, ret); }
 /* write_va(pid, addr, va, n): like write, from a raw address of this process (an attached shared segment) */
 static SpStatus l_write_va(SpVM *vm, int argc, const SpValue *argv, SpValue *ret) {
@@ -674,7 +675,7 @@ static const SpNativeDesc lx_fns[] = {
     {"write_va", 4, 4, 0, 0, l_write_va},
     {"create", 0, 0, 0, 0, l_create}, {"map", 4, 4, 0, 0, l_map}, {"unmap", 3, 3, 0, 0, l_unmap}, {"protect", 4, 4, 0, 0, l_protect},
     {"write", 3, 5, 0, 0, l_write}, {"read", 3, 3, 0, SP_NATIVE_ALLOCATES, l_read}, {"start", 3, 3, 0, 0, l_start},
-    {"reply", 2, 2, 0, 0, l_reply}, {"fork", 1, 1, 0, 0, l_fork}, {"shm_attach", 3, 5, 0, 0, l_shm_attach}, {"parse7", 1, 1, 0, SP_NATIVE_ALLOCATES, l_parse7}, {"shm_new", 1, 1, 0, 0, l_shm_new}, {"shm_drop", 1, 1, 0, 0, l_shm_drop}, {"shm_detach", 2, 2, 0, 0, l_shm_detach}, {"getctx", 1, 1, 0, SP_NATIVE_ALLOCATES, l_getctx}, {"setctx", 2, 2, 0, 0, l_setctx}, {"sigpend", 2, 2, 0, 0, l_sigpend}, {"clone", 2, 2, 0, 0, l_clone}, {"resume", 1, 1, 0, 0, l_resume}, {"setsp", 2, 2, 0, 0, l_setsp}, {"reset", 1, 1, 0, 0, l_reset}, {"kill", 2, 2, 0, 0, l_kill}, {"setfs", 2, 2, 0, 0, l_setfs}, {"setgs", 2, 2, 0, 0, l_setgs},
+    {"reply", 2, 2, 0, 0, l_reply}, {"fork", 1, 1, 0, 0, l_fork}, {"shm_attach", 3, 5, 0, 0, l_shm_attach}, {"parse7", 1, 1, 0, SP_NATIVE_ALLOCATES, l_parse7}, {"shm_new", 1, 1, 0, 0, l_shm_new}, {"shm_drop", 1, 1, 0, 0, l_shm_drop}, {"shm_detach", 2, 2, 0, 0, l_shm_detach}, {"getctx", 1, 1, 0, SP_NATIVE_ALLOCATES, l_getctx}, {"setctx", 2, 2, 0, 0, l_setctx}, {"sigpend", 2, 2, 0, 0, l_sigpend}, {"clone", 2, 2, 0, 0, l_clone}, {"resume", 1, 1, 0, 0, l_resume}, {"setsp", 2, 2, 0, 0, l_setsp}, {"reset", 1, 1, 0, 0, l_reset}, {"kill", 2, 2, 0, 0, l_kill}, {"setfs", 2, 2, 0, 0, l_setfs}, {"setgs", 2, 2, 0, 0, l_setgs}, {"futex_adj", 2, 2, 0, 0, l_futex_adj},
 };
 
 

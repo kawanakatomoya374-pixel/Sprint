@@ -471,6 +471,7 @@ func lx_syscall(p, nr):
         return true
     if nr == 1046:   # lx_start(pid, rip, rsp): let it run
         kproc.setup_user(q, a1, a2)
+        hw.poke64(q.ctx + 208, 2)         # a Linux program: its FUTEX_WAKEs with nobody waiting are answered in C
         q.state = "run"
         if not order.contains(q.pid):
             order.append(q.pid)

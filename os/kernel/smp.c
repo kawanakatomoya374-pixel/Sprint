@@ -70,11 +70,33 @@ static int64_t call_hook(int cpu, SpRef *r, int64_t v, int argc) {
     return ret.type == SP_T_INT ? ret.as.i : 0;
 }
 
+/* futex waiters, counted per slot of the word's address (the Linux server counts a thread in before it reads the futex word and out when it leaves the wait): a
+   FUTEX_WAKE that finds its slot empty has nobody to wake and is answered here, without a trip to the server */
+static int g_fx[1024];
+
 /* lx_write / lx_read (1044 / 1045) of the Linux server, done here when every page is mapped: no round trip through the scheduler (in Sprint code) */
 static int fast_lx(void *ctx) {
     uint64_t *c = (uint64_t *)ctx;
-    if (c[CTX_LXF / 8] != 1) return 0;
+    uint64_t flag = c[CTX_LXF / 8];
     uint64_t nr = c[CTX_RAX / 8];
+    if (flag == 2) {                                       /* a Linux program */
+        if (nr != 202) return 0;
+        uint64_t op = c[CTX_RSI / 8] & 127;
+        if (op != 1 && op != 10) return 0;                 /* FUTEX_WAKE, FUTEX_WAKE_BITSET */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);           /* the word's store comes before the count is read */
+        if (__atomic_load_n(&g_fx[(c[CTX_RDI / 8] >> 2) & 1023], __ATOMIC_SEQ_CST) != 0) return 0;
+        c[CTX_RAX / 8] = 0;
+        return 1;
+    }
+    if (flag != 1) return 0;
+    if (nr == 1063) {                                      /* lx_futex_adj(address, delta) */
+        int64_t d = (int64_t)c[CTX_RSI / 8];
+        int *slot = &g_fx[(c[CTX_RDI / 8] >> 2) & 1023];
+        int v = __atomic_add_fetch(slot, (int)d, __ATOMIC_SEQ_CST);
+        if (v < 0) __atomic_store_n(slot, 0, __ATOMIC_SEQ_CST);
+        c[CTX_RAX / 8] = 0;
+        return 1;
+    }
     if (nr != 1044 && nr != 1045) return 0;
     int64_t n = (int64_t)c[CTX_R10 / 8];
     uint64_t cr3 = shared_pid_cr3((int64_t)c[CTX_RDI / 8]);
