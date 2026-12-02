@@ -49,6 +49,34 @@ for y in range(100, 140):
 ipc.send(pid, "flush\t500\t100\t200\t40")
 say("drawn")
 sys.sleep_ms(4000)
+# window layers (before clear3d, which makes the rendering context anew)
+# window layers: three textures with alpha stacked by the GPU (a blue one, a red one at half alpha, a green one with a transparent hole), the scanout read back with probe
+func make_layer(id, lw, lh, fill):
+    ipc.send(pid, "layer_new\t" .. to_string(id) .. "\t" .. to_string(lw) .. "\t" .. to_string(lh))
+    let a = ipc.recv_from()[1].split("\t")
+    if a[0] != "ok":
+        say("layer " .. to_string(id) .. ": " .. a.join(" "))
+        return nil
+    let ls = ipc.shm_open(to_int(a[1]))
+    for y in range(lh):
+        for x in range(lw):
+            uio.poke32(ls[0] + 4 * (y * lw + x), fill(x, y))
+    ipc.send(pid, "layer_up\t" .. to_string(id) .. "\t0\t0\t" .. to_string(lw) .. "\t" .. to_string(lh))
+make_layer(1, 400, 300, (x, y) => 0xFF0000FF)                               # opaque blue
+make_layer(2, 200, 150, (x, y) => 0xFFFF0000)                               # opaque red, placed at alpha 128
+make_layer(3, 100, 100, (x, y) => 0x0000FF00 if x < 50 else 0xFF00FF00)       # green: the left half has alpha 0
+ipc.send(pid, "compose")
+sys.sleep_ms(500)
+ipc.send(pid, "probe\t10\t10")
+say("empty stack: " .. ipc.recv_from()[1].replace("\t", " "))
+ipc.send(pid, "compose\tL,1,100,100,400,300,255,0")
+sys.sleep_ms(500)
+ipc.send(pid, "probe\t110\t110\t10\t10")
+say("one layer: " .. ipc.recv_from()[1].replace("\t", " "))
+ipc.send(pid, "compose\tL,1,100,100,400,300,255,0\tL,2,200,150,200,150,128,0\tL,3,260,200,100,100,255,0")
+sys.sleep_ms(1500)
+ipc.send(pid, "probe\t110\t110\t210\t160\t270\t210\t330\t210\t10\t10")
+say("layers: " .. ipc.recv_from()[1].replace("\t", " "))
 ipc.send(pid, "clear3d\t255\t0\t255")
 let c3 = ipc.recv_from()
 say("3d: " .. c3[1].replace("\t", " "))
@@ -58,34 +86,6 @@ if c3[1] == "ok":
     let q3 = ipc.recv_from()
     say("quad: " .. q3[1].replace("\t", " "))
     sys.sleep_ms(6000)                   # time to look at the screen
-if c3[1] == "ok":
-    # window layers: three textures with alpha stacked by the GPU (a blue one, a red one at half alpha, a green one with a transparent hole), the scanout read back with probe
-    func make_layer(id, lw, lh, fill):
-        ipc.send(pid, "layer_new\t" .. to_string(id) .. "\t" .. to_string(lw) .. "\t" .. to_string(lh))
-        let a = ipc.recv_from()[1].split("\t")
-        if a[0] != "ok":
-            say("layer " .. to_string(id) .. ": " .. a.join(" "))
-            return nil
-        let ls = ipc.shm_open(to_int(a[1]))
-        for y in range(lh):
-            for x in range(lw):
-                uio.poke32(ls[0] + 4 * (y * lw + x), fill(x, y))
-        ipc.send(pid, "layer_up\t" .. to_string(id) .. "\t0\t0\t" .. to_string(lw) .. "\t" .. to_string(lh))
-    make_layer(1, 400, 300, (x, y) => 0xFF0000FF)                               # opaque blue
-    make_layer(2, 200, 150, (x, y) => 0xFFFF0000)                               # opaque red, placed at alpha 128
-    make_layer(3, 100, 100, (x, y) => 0x0000FF00 if x < 50 else 0xFF00FF00)       # green: the left half has alpha 0
-    ipc.send(pid, "compose")
-    sys.sleep_ms(500)
-    ipc.send(pid, "probe\t10\t10")
-    say("empty stack: " .. ipc.recv_from()[1].replace("\t", " "))
-    ipc.send(pid, "compose\tL,1,100,100,400,300,255,0")
-    sys.sleep_ms(500)
-    ipc.send(pid, "probe\t110\t110\t10\t10")
-    say("one layer: " .. ipc.recv_from()[1].replace("\t", " "))
-    ipc.send(pid, "compose\tL,1,100,100,400,300,255,0\tL,2,200,150,200,150,128,0\tL,3,260,200,100,100,255,0")
-    sys.sleep_ms(1500)
-    ipc.send(pid, "probe\t110\t110\t210\t160\t270\t210\t330\t210\t10\t10")
-    say("layers: " .. ipc.recv_from()[1].replace("\t", " "))
 ipc.send(pid, "quit")
 sys.wait(gpud)
 say("done")
