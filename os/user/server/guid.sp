@@ -46,6 +46,8 @@ let lay_busy = false              # an animation is running (the frame tick stay
 let programs = {}                 # the openers of the programs by their menu label
 let lay_testwin = nil
 let lay_tick = 0
+let lay_t0 = 0                    # when the last layered picture was started
+let lay_prev = 0                  # and the one before (the pictures of an animation come this far apart)
 let lay_cycle = 0                 # the step of the animation test
 let lay_force = false             # a program's own picture changed: compose again
 let held = []                     # messages that came while the GPU server was asked something
@@ -1524,6 +1526,7 @@ func lay_frame():
     let h0 = desk.height
     # a window that is gone gives its layer back
     let now = psys.ms()
+    lay_t0 = now
     for id in lay_ids.filter(i => true):
         if not desk.wins.contains(lay_frames[id]):
             let lst = lay_last[id]
@@ -1648,7 +1651,7 @@ func lay_frame():
                 rect = [st[0], st[1], st[2], st[3]]
                 alpha = st[4] * alpha // 255
                 if settings.debug:
-                    log("animation " .. an.kind .. ": " .. to_string(rect[0]) .. "," .. to_string(rect[1]) .. " " .. to_string(rect[2]) .. "x" .. to_string(rect[3]) .. " alpha " .. to_string(alpha))
+                    log("animation " .. an.kind .. " (" .. to_string(now - lay_prev) .. " ms after the last picture, drawing took " .. to_string(psys.ms() - now) .. " ms): " .. to_string(rect[0]) .. "," .. to_string(rect[1]) .. " " .. to_string(rect[2]) .. "x" .. to_string(rect[3]) .. " alpha " .. to_string(alpha))
         if not f.visible and not anim:
             continue
         if lay_shadow and f.state != "max" and not anim:
@@ -1684,6 +1687,7 @@ func lay_frame():
                 log("animation close: " .. to_string(r[0] + dx) .. "," .. to_string(r[1] + dy) .. " " .. to_string(r[2] - 2 * dx) .. "x" .. to_string(r[3] - 2 * dy) .. " alpha " .. to_string(to_int(255 * (1.0 - e))))
     lay_ghosts = keep
     lay_busy = busy
+    lay_prev = now
     if busy:
         lay_force = true                               # (the next picture of the animation)
     es.append("L,2,0,0," .. to_string(w0 * S) .. "," .. to_string(h0 * S) .. ",255,1")

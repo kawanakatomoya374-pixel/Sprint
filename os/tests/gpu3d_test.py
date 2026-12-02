@@ -72,7 +72,7 @@ def tool2(*a): return subprocess.run([SP, "run", "--max-heap", "1000000000", "--
 tool2("mkfs", "8"); tool2("mkdir", "/etc"); tool2("put", os.path.join(OUT, "g3.json"), "/etc/sprintos.json")
 L = run_gl(DESK, 150, fsimg2, "animation test step 8")
 for kind in ("open", "minimise", "restore", "resize", "close"):
-    fr = re.findall(r"animation " + kind + r": (\d+),(\d+) (\d+)x(\d+) alpha (\d+)", L)
+    fr = re.findall(r"animation " + kind + r"(?: \([^)]*\))?: (\d+),(\d+) (\d+)x(\d+) alpha (\d+)", L)
     need = 3          # (a frame takes long on the host renderer: the short animations show one picture or two)
     check(len(set(fr)) >= need, "the %s animation shows %d or more pictures (%d, e.g. %s)" % (kind, need, len(set(fr)), fr[:2]))
 sys.exit(1 if fails else 0)
