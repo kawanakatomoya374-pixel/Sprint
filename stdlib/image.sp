@@ -6,6 +6,8 @@
 #   im.rgba                           # typed.u8, width * height * 4 bytes, row by row from the top: R, G, B, A
 #   image.format(bytes)               # "bmp" | "png" | "jpeg" | nil
 #
+# GIF: GIF87a / GIF89a, interlaced, transparency, animation (im.frames: a list of {rgba, delay_ms}, every frame the whole canvas with the disposal
+#      methods applied; im.rgba is the first frame; im.loops: 0 = for ever).
 # BMP: 1 / 4 / 8 bits with a palette (RLE4 / RLE8 too), 16 (555 or bit fields), 24, 32 bits (bit fields), top-down or bottom-up.
 # PNG: every colour type and bit depth (1 / 2 / 4 / 8 / 16), tRNS, Adam7 interlacing; zlib (inflate) is built in.
 # JPEG: baseline, extended sequential and progressive Huffman JPEG (8 bit), any sampling, restart intervals, gray / YCbCr / RGB / Adobe
@@ -23,6 +25,8 @@ export func format(d):
         return "jpeg"
     if len(d) >= 14 and d[0] == 0x42 and d[1] == 0x4d:
         return "bmp"
+    if len(d) >= 10 and d[0] == 0x47 and d[1] == 0x49 and d[2] == 0x46 and d[3] == 0x38:
+        return "gif"
     return nil
 
 export func decode(d):
@@ -33,6 +37,8 @@ export func decode(d):
         return decode_jpeg(d)
     if f == "bmp":
         return decode_bmp(d)
+    if f == "gif":
+        return decode_gif(d)
     fail("unrecognized image format")
 
 func u16le(d, o):
@@ -1213,3 +1219,207 @@ func decode_jpeg(d):
     else:
         fail("jpeg: unsupported number of components")
     return {width: width, height: height, rgba: rgba}
+
+
+# ====================================================================================================================
+# GIF
+# ====================================================================================================================
+# the LZW data of one image: `data` is the sub-block payload joined; returns the palette indexes (typed.u8, w * h)
+func gif_lzw(data, min_code, npix):
+    let out = typed.u8(npix)
+    let clear = 1 << min_code
+    let eoi = clear + 1
+    let size = min_code + 1
+    let next = clear + 2
+    # the string table: prefix code, last byte, length of the string
+    let prefix = []
+    let suffix = []
+    let slen = []
+    for i in range(4096):
+        prefix.append(0)
+        suffix.append(i & 255)
+        slen.append(1)
+    let stack = typed.u8(4097)
+    let prev = -1
+    let first = 0
+    let bits = 0
+    let nbits = 0
+    let pos = 0
+    let n = len(data)
+    let o = 0
+    while o < npix:
+        while nbits < size and pos < n:
+            bits = bits | (data[pos] << nbits)
+            nbits += 8
+            pos += 1
+        if nbits < size:
+            break
+        let code = bits & ((1 << size) - 1)
+        bits = bits >> size
+        nbits -= size
+        if code == clear:
+            size = min_code + 1
+            next = clear + 2
+            prev = -1
+            continue
+        if code == eoi:
+            break
+        let cur = code
+        let sp = 0
+        if prev == -1:
+            if code >= clear:
+                break
+            out[o] = code
+            o += 1
+            prev = code
+            first = code
+            continue
+        if code >= next:
+            if code > next:
+                break
+            stack[sp] = first             # KwKwK: the string of the previous code plus its own first byte
+            sp += 1
+            cur = prev
+        while cur >= clear:
+            stack[sp] = suffix[cur]
+            sp += 1
+            cur = prefix[cur]
+        first = cur
+        stack[sp] = cur
+        sp += 1
+        while sp > 0 and o < npix:
+            sp -= 1
+            out[o] = stack[sp]
+            o += 1
+        if next < 4096:
+            prefix[next] = prev
+            suffix[next] = first
+            next += 1
+            if next == (1 << size) and size < 12:
+                size += 1
+        prev = code
+    return out
+
+func decode_gif(d):
+    let n = len(d)
+    let w = u16le(d, 6)
+    let h = u16le(d, 8)
+    if w == 0 or h == 0:
+        fail("gif: empty canvas")
+    let flags = d[10]
+    let bg_index = d[11]
+    let pos = 13
+    let gct = nil
+    if flags & 0x80 != 0:
+        let cnt = 3 << ((flags & 7) + 1)
+        gct = pos
+        pos += cnt
+    let canvas = typed.u8(w * h * 4)               # transparent black to start with
+    let frames = []
+    let loops = 1
+    let gce_delay = 0
+    let gce_transp = -1
+    let gce_disposal = 0
+    while pos < n:
+        let b = d[pos]
+        pos += 1
+        if b == 0x3B:
+            break
+        if b == 0x21:
+            let label = d[pos]
+            pos += 1
+            if label == 0xF9 and d[pos] >= 4:
+                let pf = d[pos + 1]
+                gce_disposal = (pf >> 2) & 7
+                gce_delay = u16le(d, pos + 2) * 10
+                gce_transp = d[pos + 4] if pf & 1 != 0 else -1
+            elif label == 0xFF and d[pos] == 11 and d[pos + 1] == 0x4E:       # NETSCAPE2.0: the loop count
+                let q = pos + 1 + 11
+                if d[q] == 3 and d[q + 1] == 1:
+                    loops = u16le(d, q + 2)
+            while pos < n and d[pos] != 0:       # skip the sub-blocks
+                pos += d[pos] + 1
+            pos += 1
+            continue
+        if b != 0x2C:
+            fail("gif: bad block")
+        let ix = u16le(d, pos)
+        let iy = u16le(d, pos + 2)
+        let iw = u16le(d, pos + 4)
+        let ih = u16le(d, pos + 6)
+        let lf = d[pos + 8]
+        pos += 9
+        let pal = gct
+        if lf & 0x80 != 0:
+            pal = pos
+            pos += 3 << ((lf & 7) + 1)
+        if pal == nil:
+            fail("gif: no palette")
+        let min_code = d[pos]
+        pos += 1
+        let data = []
+        while pos < n and d[pos] != 0:
+            let ln = d[pos]
+            for i in range(ln):
+                data.append(d[pos + 1 + i])
+            pos += ln + 1
+        pos += 1
+        let idx = gif_lzw(data, min_code, iw * ih)
+        # what the canvas has to look like after this frame (disposal 2: the area goes back to transparent; 3: back to what it was)
+        let saved = nil
+        if gce_disposal == 3:
+            saved = typed.u8(w * h * 4)
+            for i in range(w * h * 4):
+                saved[i] = canvas[i]
+        let rows = []
+        if lf & 0x40 != 0:               # interlaced: passes of every 8th row from 0, every 8th from 4, every 4th from 2, every 2nd from 1
+            for ps in range(4):
+                let start = [0, 4, 2, 1][ps]
+                let step = [8, 8, 4, 2][ps]
+                let y = start
+                while y < ih:
+                    rows.append(y)
+                    y += step
+        else:
+            for y in range(ih):
+                rows.append(y)
+        for r in range(ih):
+            let y = iy + rows[r]
+            if y >= h:
+                continue
+            for x in range(iw):
+                let px = ix + x
+                if px >= w:
+                    continue
+                let c = idx[r * iw + x]
+                if c == gce_transp:
+                    continue
+                let o = (y * w + px) * 4
+                canvas[o] = d[pal + 3 * c]
+                canvas[o + 1] = d[pal + 3 * c + 1]
+                canvas[o + 2] = d[pal + 3 * c + 2]
+                canvas[o + 3] = 255
+        let shot = typed.u8(w * h * 4)
+        for i in range(w * h * 4):
+            shot[i] = canvas[i]
+        frames.append({rgba: shot, delay_ms: gce_delay})
+        if gce_disposal == 2:
+            for y in range(iy, imin_(iy + ih, h)):
+                for x in range(ix, imin_(ix + iw, w)):
+                    let o = (y * w + x) * 4
+                    canvas[o] = 0
+                    canvas[o + 1] = 0
+                    canvas[o + 2] = 0
+                    canvas[o + 3] = 0
+        elif gce_disposal == 3 and saved != nil:
+            for i in range(w * h * 4):
+                canvas[i] = saved[i]
+        gce_delay = 0
+        gce_transp = -1
+        gce_disposal = 0
+    if len(frames) == 0:
+        fail("gif: no image")
+    return {width: w, height: h, rgba: frames[0].rgba, frames: frames, loops: loops}
+
+func imin_(a, b):
+    return a if a < b else b
