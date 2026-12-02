@@ -1533,14 +1533,14 @@ func lay_frame():
     for f in desk.wins:
         if not f.visible or f.lid == 0:
             continue
-        for v in glwins:
-            if v.frame == f and v.res != 0 and v.sw > 0:
-                es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
         if lay_shadow and f.state != "max":
             # a soft shadow: a few translucent black rectangles, each a little bigger than the one before (the sum fades towards the outside)
             for i in range(1, 7):
                 let d = i * 2
                 es.append("L,3," .. to_string((f.x - d + 1) * S) .. "," .. to_string((f.y - d + 4) * S) .. "," .. to_string((f.w + 2 * d) * S) .. "," .. to_string((f.h + 2 * d) * S) .. "," .. ("14" if f.active else "9") .. ",0")
+        for v in glwins:
+            if v.frame == f and v.res != 0 and v.sw > 0:
+                es.append("R," .. to_string(v.res) .. "," .. to_string(v.abs_x() * S) .. "," .. to_string(v.abs_y() * S) .. "," .. to_string(v.sw * S) .. "," .. to_string(v.sh * S) .. ",255,0")
         for vv in vid_views:
             if vv.ow > 0 and desk.frame_of(vv) == f:
                 es.append("L," .. to_string(vv.lid) .. "," .. to_string((vv.abs_x() + (vv.w - vv.ow) // 2) * S) .. "," .. to_string((vv.abs_y() + (vv.h - vv.oh) // 2) * S) .. "," .. to_string(vv.ow * S) .. "," .. to_string(vv.oh * S) .. ",255,1")
