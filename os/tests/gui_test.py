@@ -78,6 +78,9 @@ def move(c, dx, dy):
     while dx != 0 or dy != 0:
         sx = max(-100, min(100, dx)); sy = max(-100, min(100, dy))
         c("mouse_move %d %d" % (sx, sy), 0.06); dx -= sx; dy -= sy
+def goto(c, x, y):
+    move(c, -3000, -3000)                    # the pointer stops at the corner of the screen
+    move(c, x, y)
 def click(c, b=1):
     c("mouse_button %d" % b, 0.1); c("mouse_button 0", 0.3)
 DARK_FIELD, LIGHT_FIELD = (24, 26, 32), (248, 249, 252)
@@ -90,36 +93,34 @@ def first(c, log, shot):
     c("sendkey down"); c("sendkey ret", 1.0)
     check("[guid] open Terminal" in log(), "the desktop menu's first entry opens a Terminal")
     S = 2 if shot("probe")[1] >= 1200 else 1          # the desktop's automatic scale
-    # a right click on the second desktop icon (Notes): its menu's first entry opens it
-    move(c, -548, -206)
+    # a right click on the second icon of the dock (Notes): its menu's first entry opens it
+    goto(c, 276, 768)
     click(c, 2)
     at, w, h = shot("iconmenu")
-    check(at(95, 204) == DARK_FIELD, "a right click on a desktop icon opens its menu (%s)" % (at(95, 204),))
+    check(at(280, 740) in (DARK_FIELD, (85, 91, 107)), "a right click on a dock icon opens its menu (%s)" % (at(280, 740),))
     c("sendkey down"); c("sendkey ret", 1.0)
-    check("[guid] open Notes" in log(), "the icon menu's Open opens the program")
-    # a right click on the Terminal's title bar: the window menu; Maximize covers the screen
-    move(c, 400 - 92, 120 - 194)
+    check("[guid] open Notes" in log(), "the dock menu's Open opens the program")
+    # a right click on the title bar of the window in front (the Notes): the window menu; Maximize covers the screen
+    goto(c, 800, 124)
     click(c, 2)
     at, w, h = shot("winmenu")
-    check(at(403, 130) == DARK_FIELD, "a right click on a window's title bar opens the window menu (%s)" % (at(403, 130),))
+    check(at(803, 134) == DARK_FIELD, "a right click on a window's title bar opens the window menu (%s)" % (at(803, 134),))
     c("sendkey down"); c("sendkey ret", 1.0)
     at, w, h = shot("maximized")
-    check(at(w - 40, h - 80) == (11, 15, 20), "Maximize makes the window cover the desktop (%s at the lower right)" % (at(w - 40, h - 80),))
+    check(at(w - 40, h - 90) == (44, 48, 58), "Maximize makes the window cover the desktop (%s at the lower right)" % (at(w - 40, h - 80),))
     # Files from the Start menu; a right click on the empty part of its list: New folder
-    move(c, -1500, 900)
-    move(c, 20, -10)
+    goto(c, 30, 12)                                   # the logo at the left end of the menu bar opens the Start menu
     click(c, 1)
     c("sendkey down", 0.15); c("sendkey right", 0.3)               # Accessories > (Terminal)
     c("sendkey down", 0.15); c("sendkey ret", 1.5)                 # Files
     check("[guid] open Files" in log(), "Files opens from the Start menu's Accessories submenu")
-    move(c, 368 - 20, 444 - (h - 11))
+    goto(c, 368, 444)
     click(c, 2)
     for _ in range(2): c("sendkey down", 0.15)          # New file, New folder
     c("sendkey ret", 1.5)
     check("[guid] created /home/user/New folder" in log(), "the Files list's menu creates a folder")
     def start_button():
-        move(c, -1500, 900)
-        move(c, 20, -10)
+        goto(c, 30, 12)
         click(c, 1)
     # the Recent submenu: the program just started is on top of it
     start_button()
@@ -160,12 +161,11 @@ def first(c, log, shot):
     sc = screen()
     for ch in ("s", "t", "t", "y", "spc", "s", "i", "z", "e", "ret"): c("sendkey " + ch, 0.2)
     check(sc is not None and wait_screen("|%s %s|" % (sc[1], sc[0]), 30), "stty size in the Shell reports the window's size, %s rows %s columns" % (sc[1] if sc else "?", sc[0] if sc else "?"))
-    # the Start button at the left end of the taskbar
-    move(c, -1500, 900)                       # (to the bottom left; the pointer stops at the edge)
-    move(c, 20, -10)
+    # the logo at the left end of the menu bar
+    goto(c, 30, 12)
     click(c, 1)
     at, w, h = shot("start")
-    check(at(3, h - 20 - 60) == DARK_FIELD, "the Start button opens the Start menu above the taskbar (%s)" % (at(3, h - 80),))
+    check(at(3, 24 + 60) == DARK_FIELD, "the logo in the menu bar opens the Start menu below it (%s)" % (at(3, 84),))
     c("sendkey down", 0.15); c("sendkey down", 0.15); c("sendkey right", 0.3)    # System >
     c("sendkey down", 0.15); c("sendkey ret", 1.5)                               # (System), Settings
     check("[guid] open Settings" in log(), "Settings opens from the Start menu's System submenu")
@@ -180,9 +180,8 @@ def first(c, log, shot):
     check(len(dots) > 5, "the Settings window shows the theme radio group (%d dot pixels)" % len(dots))
     if dots:
         cx = sum(x for x, y in dots) // len(dots); cy = sum(y for x, y in dots) // len(dots)
-        # the pointer is at the Start button now: move it to the "Light" item
-        px0, py0 = 20, h - 11
-        move(c, cx + 12 - px0, cy + 14 * S - py0)
+        # the pointer is at the logo now: move it to the "Light" item
+        goto(c, cx + 12, cy + 14 * S)
         click(c, 1)
     time.sleep(1)
     time.sleep(1)
@@ -194,8 +193,8 @@ check('"theme"' in cat and "light" in cat, "the host reads /etc/sprintos.json fr
 
 def second(c, log, shot):
     at, w, h = shot("after")
-    # the taskbar is the panel colour: white in the light theme
-    check(at(w // 2, h - 4) == (255, 255, 255), "the second boot loads the settings: the taskbar is light (%s)" % (at(w // 2, h - 4),))
+    # the menu bar is the panel colour: white in the light theme
+    check(at(w // 2, 6) == (255, 255, 255), "the second boot loads the settings: the menu bar is light (%s)" % (at(w // 2, 6),))
 # the settings file written on the host: light theme, UTC+9 and a 12-hour clock
 open(os.path.join(tmp, "cfg.json"), "w").write('{"theme":"light","wallpaper":2,"scale":0,"tz":9,"h24":false}\n')
 tool("rm", "/etc/sprintos.json"); tool("put", os.path.join(tmp, "cfg.json"), "/etc/sprintos.json")

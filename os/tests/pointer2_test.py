@@ -1,4 +1,4 @@
-"""The second pointer: F9 turns it on, the arrow keys move it, Alt (twice, fast) double-clicks at it. Boots the desktop on QEMU, moves the pointer onto the Terminal icon with the
+"""The second pointer: F9 turns it on, the arrow keys move it, Alt clicks at it. Boots the desktop on QEMU, moves the pointer onto the Terminal icon of the dock with the
 keyboard only and checks that the Terminal opens (guid logs "open Terminal")."""
 import os, socket, subprocess, sys, time
 IMG = sys.argv[1] if len(sys.argv) > 1 else "build/os/sprintos.img"
@@ -22,10 +22,10 @@ try:
     time.sleep(2)
     check("open Terminal" not in log(), "nothing is open yet")
     c("sendkey f9", 1)
-    for i in range(34): c("sendkey left", 0.12)
-    for i in range(21): c("sendkey up", 0.12)
-    c("sendkey alt", 0.1); c("sendkey alt", 1.5)
-    check("open Terminal" in log(), "arrow keys carried the second pointer onto the Terminal icon, Alt twice double-clicked it")
+    for i in range(26): c("sendkey left", 0.12)
+    for i in range(23): c("sendkey down", 0.12)
+    c("sendkey alt", 1.5)
+    check("open Terminal" in log(), "arrow keys carried the second pointer onto the Terminal icon of the dock, Alt clicked it")
 finally:
     q.kill()
 sys.exit(1 if fails else 0)
