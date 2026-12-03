@@ -1254,6 +1254,34 @@ ST fsqrt
     movq $T_FLOAT,H0(%r12)
     movsd %xmm0,H0+8(%r12)
 
+# math.abs / min / max of ints (the argument types are known to be int): inline, no helper call.
+# abs(INT64_MIN) is an error left to the interpreter.
+ST iabs
+    mov H1+8(%r12),%rax
+    mov %rax,%rcx
+    neg %rcx
+    jo JIT_X
+    test %rax,%rax
+    cmovs %rcx,%rax
+    movq $T_INT,H0(%r12)
+    mov %rax,H0+8(%r12)
+
+ST imin
+    mov H1+8(%r12),%rax
+    mov H2+8(%r12),%rcx
+    cmp %rcx,%rax
+    cmovg %rcx,%rax
+    movq $T_INT,H0(%r12)
+    mov %rax,H0+8(%r12)
+
+ST imax
+    mov H1+8(%r12),%rax
+    mov H2+8(%r12),%rcx
+    cmp %rcx,%rax
+    cmovl %rcx,%rax
+    movq $T_INT,H0(%r12)
+    mov %rax,H0+8(%r12)
+
 ST i2f                          # slot H0 <- float(int slot H1)
     xorps %xmm0,%xmm0
     cvtsi2sdq H1+8(%r12),%xmm0

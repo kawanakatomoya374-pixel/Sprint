@@ -1971,6 +1971,28 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     double (*lf)(double) = is_sqrt ? NULL : libm_fn(nd->name);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
         if (!(math_pure_native(nd) || gfx_pure_native(nd)) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
+#if SP_JIT_X86   /* (the AArch64 stencil header needs `make jit-regen-a64`, which needs zig) */
+        {   /* abs / min / max of ints that are known to be ints: three instructions inline instead of a helper call */
+            int ist = -1;
+            if (argc == 1 && !strcmp(nd->name, "abs")) ist = ST_iabs;
+            else if (argc == 2 && !strcmp(nd->name, "min")) ist = ST_imin;
+            else if (argc == 2 && !strcmp(nd->name, "max")) ist = ST_imax;
+            for (int i = 0; ist >= 0 && i < argc; i++) if (c->st[pm + 1 + i].ty != TY_INT) ist = -1;
+            if (ist >= 0) {
+                if (!flush_regs(c)) return 0;
+                if (!flush_from(c, pm, c->dep)) return 0;   /* every operand (and what lies below) in its stack slot */
+                c->xe = gexit(c);
+                if (c->xe < 0) FAIL("out of memory");
+                EM(ist, soff(c, pm), roff(c, &c->st[pm + 1], pm + 1), argc == 2 ? roff(c, &c->st[pm + 2], pm + 2) : 0, 0, 0, 0);
+                c->dep -= argc + 1;
+                Ent *r = push(c, EK_MEM, TY_INT, 0);
+                if (!r) return 0;
+                r->ppc = pc;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                return 1;
+            }
+        }
+#endif
         return emit_nat(c, pc, pm, argc, nd, nat_result_ty(nd, c, pm, argc));
     }
     if (is_sqrt && (o < 1.999 || o > 2.001)) FAIL("invoke: sqrt guard");
