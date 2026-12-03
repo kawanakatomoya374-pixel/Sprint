@@ -2610,6 +2610,128 @@ ST tr_leaf_call
     add $88,%rsp
     test %r10,%r10
 
+# table[int] read inside a trace, the probe inline (the caller pushed the table, then the key; r10 = the helper used for a table without an
+# index). The payload of an integer value lands in dst (HB0/HB1 as in tr_leaf_call); flags: non-zero when the key is absent or its value is not an
+# integer (the trace deoptimises). Pool registers are preserved.
+ST tr_tget_i
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r11
+    sub $8,%rsp
+    mov 80(%rsp),%rdi
+    mov 72(%rsp),%rdx
+    mov L_TAB_IDX(%rdi),%rsi
+    test %rsi,%rsi
+    jz 6f
+    movabs $0x9e3779b97f4a7c15,%rax
+    imul %rdx,%rax
+    mov %rax,%rcx
+    shr $32,%rcx
+    xor %rcx,%rax
+    mov L_TAB_IDXCAP(%rdi),%r9
+    dec %r9
+    and %r9,%rax
+    mov L_TAB_ENTS(%rdi),%r11
+1:  movslq (%rsi,%rax,4),%r8
+    cmp $-1,%r8
+    je 8f
+    jl 2f
+    mov %r8,%rcx
+    shl $5,%rcx
+    add %r11,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 2f
+    cmp %rdx,8(%rcx)
+    jne 2f
+    cmpq $T_INT,16(%rcx)
+    jne 8f
+    mov 24(%rcx),%rax
+    xor %r10d,%r10d
+    jmp 7f
+2:  inc %rax
+    and %r9,%rax
+    jmp 1b
+6:  mov %r10,%rax
+    mov %rdx,%rsi
+    call *%rax
+    mov %rdx,%r10
+    jmp 7f
+8:  xor %eax,%eax
+    mov $1,%r10d
+7:  mov %rax,(%rsp)
+    mov 8(%rsp),%r11
+    mov 16(%rsp),%r9
+    mov 24(%rsp),%r8
+    mov 32(%rsp),%rdi
+    mov 40(%rsp),%rsi
+    mov 48(%rsp),%rdx
+    mov 56(%rsp),%rcx
+    mov 64(%rsp),%rax
+    .byte HB0, 0x8b, HB1, 0x24  # mov dst, (%rsp)
+    add $88,%rsp
+    test %r10,%r10
+
+# table[int] = int inside a trace (the caller pushed the table, the key and the value): an existing integer entry is overwritten in place;
+# r10 = 0 when that was done, 1 when the caller has to go the long way (absent key, other value type, no index). Pool registers are preserved.
+ST tr_tset_i
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r11
+    mov 80(%rsp),%rdi
+    mov 72(%rsp),%rdx
+    mov $1,%r10d
+    mov L_TAB_IDX(%rdi),%rsi
+    test %rsi,%rsi
+    jz 8f
+    movabs $0x9e3779b97f4a7c15,%rax
+    imul %rdx,%rax
+    mov %rax,%rcx
+    shr $32,%rcx
+    xor %rcx,%rax
+    mov L_TAB_IDXCAP(%rdi),%r9
+    dec %r9
+    and %r9,%rax
+    mov L_TAB_ENTS(%rdi),%r11
+1:  movslq (%rsi,%rax,4),%r8
+    cmp $-1,%r8
+    je 8f
+    jl 2f
+    mov %r8,%rcx
+    shl $5,%rcx
+    add %r11,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 2f
+    cmp %rdx,8(%rcx)
+    jne 2f
+    cmpq $T_INT,16(%rcx)
+    jne 8f
+    mov 64(%rsp),%rax
+    mov %rax,24(%rcx)
+    xor %r10d,%r10d
+    jmp 8f
+2:  inc %rax
+    and %r9,%rax
+    jmp 1b
+8:  pop %r11
+    pop %r9
+    pop %r8
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rax
+    add $24,%rsp
+
 # a deopt continues in the loop's next path variant when there is one (HQ = the trace's runtime cells; deopt_entry at +24): the frame
 # already holds the iteration-start state and the budget is stored, exactly as for the host
 ST tr_deopt_link                # H0 = offset of VM.trace_hops from the budget cell (r13): each hop costs one

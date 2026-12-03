@@ -829,9 +829,19 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             continue;
         }
         if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
-            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U ||
-                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
+            size_t at;
+            TracePatch tp = ta_patch();
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U) return 0;
+            /* an existing integer entry is overwritten inline (r10 = 0); otherwise the helper inserts or converts */
+            if (!ta_push(a, regs[st->a]) || !ta_push(a, regs[st->b]) || !ta_push(a, regs[st->aux]) || !ta_stencil(a, ST_tr_tset_i, &tp) ||
+                !ta_reg_test(a, 10U) || a->len + 6U > sizeof a->bytes) return 0;
+            a->bytes[a->len] = 0x0fU; a->bytes[a->len + 1U] = 0x84U;   /* jz over the helper call */
+            at = a->len + 2U;
+            memset(&a->bytes[at], 0, 4U);
+            a->len += 6U;
+            if (!ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
                 !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
+            { const int32_t d = (int32_t)(a->len - (at + 4U)); memcpy(&a->bytes[at], &d, sizeof d); }
             continue;
         }
         if ((st->imm & 3U) == 1U) {   /* an append: the array and the payload go to two scratch slots, the helper does the rest */
@@ -1491,8 +1501,16 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             break;
         case SP_TIR_ALOAD:
             if (in->aux & 8U) {   /* a table read */
-                if (dst >= 16U || ra >= 16U || rb >= 16U ||
-                    !ta_leaf_call(a, dst, ra, rb, (in->aux & 16U) ? (uint64_t)(uintptr_t)&tr_tget_miss : (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
+                if (dst >= 16U || ra >= 16U || rb >= 16U) goto done;
+                if (in->aux & 16U) {   /* the key is expected to be absent: the helper */
+                    if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
+                } else {   /* inline probe; the helper only serves a table without an index */
+                    TracePatch tp = ta_patch();
+                    tp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));
+                    tp.b[1] = (uint8_t)(0x04U | ((dst & 7U) << 3));
+                    if (!ta_push(a, ra) || !ta_push(a, rb) || !ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&tr_tget_hit) ||
+                        !ta_stencil(a, ST_tr_tget_i, &tp) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
+                }
                 break;
             }
             if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || rb >= 16U || in->imm > 255U) goto done;
