@@ -3713,6 +3713,7 @@ walked:
         }
     }
 
+    if (sp_tir_forward_fields(ir) < 0) goto done;
     if (!sp_tir_emit_loop(ir) || !trace_finish_ir(ir, slot_total, &phi_local)) goto done;
     *phi_local_out = phi_local; phi_local = NULL;
     *nmod_out = nmod;

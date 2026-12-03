@@ -395,6 +395,127 @@ int sp_tir_mark_virtual(SpTraceIR *ir, SpTIRValue value, uint64_t cls) {
     }
     return 0;
 }
+/* Loop-carried fields of an invariant instance. `c.n += 1` in a loop loads the field, adds, and stores it back every trip: the load waits
+ * for the previous trip's store (store-to-load forwarding, ~5 cycles). When the loop's only stores go to that one object, the field
+ * is carried in a PHI instead: it starts as an entry PARAM that reads the field once (like a sunk object's field), the loads read the
+ * PHI, and the backedge value is the stored one. The stores stay, so memory is current on every exit. Returns the number of
+ * fields carried, or -1 on error. */
+int sp_tir_forward_fields(SpTraceIR *ir) {
+    enum { MAXJ = 8 };
+    struct Job { SpTIRValue obj, init, load_dst, stored; uint32_t slot; uint64_t cls; SpTIRType type; } jobs[MAXJ];
+    size_t n = ir->count, nj = 0U, lastp = 0U, lastphi = 0U, out = 0U;
+    SpTIRInst *copy = NULL;
+    SpTIRValue *remap = NULL;
+    int rc = -1;
+    const char *e = getenv("SPRINT_TRACE_FWD");
+    if (e && e[0] == '0') return 0;
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_LEAFCALL) return 0;
+        if (in->op == SP_TIR_PARAM) lastp = i;
+        if (in->op == SP_TIR_PHI) lastphi = i;
+    }
+    for (size_t pi = 0U; pi < n && nj < MAXJ; pi++) {
+        const SpTIRInst *ph = &ir->inst[pi];
+        uint64_t cls = 0U;
+        int have_cls = 0, stores_ok = 1;
+        if (ph->op != SP_TIR_PHI || ph->type != SP_TIR_T_REF || ph->b != ph->dst || ph->aux != 0U) continue;
+        for (size_t i = 0U; i < n; i++) {
+            const SpTIRInst *in = &ir->inst[i];
+            if (in->op == SP_TIR_FSTORE && in->a != ph->dst) stores_ok = 0;
+            if (in->op == SP_TIR_CGUARD && in->a == ph->dst && in->aux == 0U) { cls = in->imm; have_cls = 1; }
+        }
+        if (!stores_ok || !have_cls) continue;
+        for (size_t li = 0U; li < n && nj < MAXJ; li++) {
+            const SpTIRInst *l = &ir->inst[li];
+            size_t si = SIZE_MAX;
+            int nstores = 0, bad = 0, dup = 0;
+            if (l->op != SP_TIR_FLOAD || l->a != ph->dst) continue;
+            for (size_t k = 0U; k < nj; k++) if (jobs[k].obj == ph->dst && jobs[k].slot == l->aux) dup = 1;
+            if (dup) continue;   /* another load of a field already carried */
+            for (size_t i = 0U; i < n; i++) {
+                const SpTIRInst *in = &ir->inst[i];
+                if (in->op == SP_TIR_FSTORE && in->a == ph->dst && in->imm == l->aux) { nstores++; si = i; }
+            }
+            if (nstores != 1 || si == SIZE_MAX) continue;
+            for (size_t i = 0U; i < n; i++) {
+                const SpTIRInst *in = &ir->inst[i];
+                if (in->op == SP_TIR_FLOAD && in->a == ph->dst && in->aux == l->aux && (i > si || in->type != l->type)) bad = 1;
+            }
+            if (bad || ir->value_types[ir->inst[si].aux] != l->type || (l->type != SP_TIR_T_I64 && l->type != SP_TIR_T_F64 && l->type != SP_TIR_T_BOOL)) continue;
+            jobs[nj].obj = ph->dst; jobs[nj].init = ph->a; jobs[nj].load_dst = l->dst; jobs[nj].stored = ir->inst[si].aux;
+            jobs[nj].slot = l->aux; jobs[nj].cls = cls; jobs[nj].type = l->type;
+            nj++;
+        }
+    }
+    if (nj == 0U) return 0;
+    if (!tir_reserve(ir, nj * 2U)) return -1;
+    {
+        size_t need = (size_t)ir->nvalues + 2U + nj * 2U;
+        if (need > ir->type_capacity) {
+            SpTIRType *grown = (SpTIRType *)realloc(ir->value_types, need * sizeof *grown);
+            if (!grown) return -1;
+            ir->value_types = grown;
+            ir->type_capacity = need;
+        }
+    }
+    copy = (SpTIRInst *)malloc((n + nj * 2U) * sizeof *copy);
+    remap = (SpTIRValue *)calloc((size_t)ir->nvalues + 2U + nj * 2U, sizeof *remap);
+    if (!copy || !remap) goto done;
+    {
+        SpTIRValue pid[MAXJ], hid[MAXJ];
+        for (size_t k = 0U; k < nj; k++) {
+            pid[k] = ++ir->nvalues; ir->value_types[pid[k]] = jobs[k].type;
+            hid[k] = ++ir->nvalues; ir->value_types[hid[k]] = jobs[k].type;
+            remap[jobs[k].load_dst] = hid[k];
+        }
+        for (size_t i = 0U; i < n; i++) {
+            SpTIRInst in = ir->inst[i];
+            int dropped = 0;
+            for (size_t k = 0U; k < nj; k++) if (in.op == SP_TIR_FLOAD && in.dst == jobs[k].load_dst) dropped = 1;
+            if (!dropped) {
+                if (in.a != SP_TIR_NO_VALUE && remap[in.a]) in.a = remap[in.a];
+                if (in.b != SP_TIR_NO_VALUE && remap[in.b]) in.b = remap[in.b];
+                if ((in.op == SP_TIR_FSTORE || in.op == SP_TIR_ASTORE) && in.aux > 0U && remap[in.aux]) in.aux = remap[in.aux];
+                copy[out++] = in;
+            }
+            if (i == lastp)
+                for (size_t k = 0U; k < nj; k++) {
+                    SpTIRInst pi_ = {SP_TIR_PARAM, jobs[k].type, pid[k], jobs[k].init, SP_TIR_NO_VALUE, jobs[k].slot, jobs[k].cls};
+                    copy[out++] = pi_;
+                }
+            if (i == lastphi)
+                for (size_t k = 0U; k < nj; k++) {
+                    SpTIRInst hi_ = {SP_TIR_PHI, jobs[k].type, hid[k], pid[k], remap[jobs[k].stored] ? remap[jobs[k].stored] : jobs[k].stored, 0U, 0U};
+                    copy[out++] = hi_;
+                }
+        }
+    }
+    {   /* definitions must be numbered in instruction order: renumber */
+        SpTIRValue next = 0U;
+        SpTIRValue *ren = (SpTIRValue *)calloc((size_t)ir->nvalues + 2U, sizeof *ren);
+        SpTIRType *types = (SpTIRType *)calloc(ir->type_capacity, sizeof *types);
+        if (!ren || !types) { free(ren); free(types); goto done; }
+        for (size_t k = 0U; k < out; k++) if (copy[k].dst != SP_TIR_NO_VALUE) ren[copy[k].dst] = ++next;
+        for (size_t k = 0U; k < out; k++) {
+            SpTIRInst *in = &copy[k];
+            if (in->dst != SP_TIR_NO_VALUE) { types[ren[in->dst]] = ir->value_types[in->dst]; in->dst = ren[in->dst]; }
+            if (in->a != SP_TIR_NO_VALUE) in->a = ren[in->a];
+            if (in->b != SP_TIR_NO_VALUE) in->b = ren[in->b];
+            if ((in->op == SP_TIR_FSTORE || in->op == SP_TIR_ASTORE) && in->aux > 0U) in->aux = ren[in->aux];
+        }
+        memcpy(ir->value_types, types, ir->type_capacity * sizeof *types);
+        ir->nvalues = next;
+        free(ren); free(types);
+    }
+    memcpy(ir->inst, copy, out * sizeof *copy);
+    ir->count = out;
+    rc = (int)nj;
+done:
+    free(copy); free(remap);
+    return rc;
+}
+
 /* Loop-invariant array reads (`a[i]` where neither the array nor the index changes in the loop, and nothing in the trace stores into
  * an array) are moved to the entry, after the PHIs: they run once instead of every trip. Their constants move with them. The
  * instruction list is rebuilt in the new order and the values are renumbered. Returns the number of loads moved, or -1 on error. */
