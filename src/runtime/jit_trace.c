@@ -3050,7 +3050,15 @@ walked:
         case OP_JUMP: case OP_NOP: break;
         case OP_LOAD_LOCAL:
             if (blvl > 0U && !po->mod) {
-                if (depth >= stack_capacity || !fl[blvl][po->arg]) goto done;
+                if (depth >= stack_capacity) goto done;
+                if (!fl[blvl][po->arg]) {
+                    /* a callee's own local that nothing has set yet is nil: when only its truth is asked (`if flag:`, the constructor's
+                     * "super called twice" guard) it is a false constant */
+                    if (i + 1U >= np || (path[i + 1U].op != OP_JUMP_IF_FALSE && path[i + 1U].op != OP_JUMP_IF_TRUE) ||
+                        !sp_tir_emit_const_bool(ir, 0, &r)) goto done;
+                    stack[depth++] = r;
+                    break;
+                }
                 stack[depth++] = fl[blvl][po->arg];
                 break;
             }
