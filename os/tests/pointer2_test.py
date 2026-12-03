@@ -22,7 +22,7 @@ try:
     time.sleep(2)
     check("open Terminal" not in log(), "nothing is open yet")
     c("sendkey f9", 1)
-    for i in range(26): c("sendkey left", 0.12)
+    for i in range(26 + 4): c("sendkey left", 0.12)         # (the dock is centred: the Minecraft icon moved the first icon left by half an icon)
     for i in range(23): c("sendkey down", 0.12)
     c("sendkey alt", 3.0)
     check("open Terminal" in log(), "arrow keys carried the second pointer onto the Terminal icon of the dock, Alt clicked it")
