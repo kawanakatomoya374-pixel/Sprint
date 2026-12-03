@@ -12,6 +12,7 @@ import psys
 import uio
 import xhci
 import ehci
+import uhci
 import usb
 
 func log(t):
@@ -25,6 +26,8 @@ try:
     for h in xhci.probe():
         hcs.append(h)
     for h in ehci.probe():
+        hcs.append(h)
+    for h in uhci.probe():
         hcs.append(h)
     for h in hcs:
         h.sleep = psys.sleep_ms
