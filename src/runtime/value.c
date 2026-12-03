@@ -240,6 +240,23 @@ void intern_sweep(VM *vm) {
 /* Interning only pays when strings repeat (a slice used as a key again and again). A window of 1024 attempts with fewer than 40%
  * hits (a split() of distinct tokens) switches it off for the next 65536 strings, then it is sampled again. */
 enum { IQ_WINDOW = 1024, IQ_MIN_HITS = 410, IQ_PAUSE = 65536 };
+/* equal bytes of a short string (len <= INTERN_MAX): two overlapping word loads instead of a libc call */
+static inline int intern_eq(const char *a, const char *b, size_t n) {
+    if (n >= 8) {
+        uint64_t x1, x2, y1, y2;
+        memcpy(&x1, a, 8); memcpy(&y1, b, 8);
+        memcpy(&x2, a + n - 8, 8); memcpy(&y2, b + n - 8, 8);
+        return ((x1 ^ y1) | (x2 ^ y2)) == 0;
+    }
+    if (n >= 4) {
+        uint32_t x1, x2, y1, y2;
+        memcpy(&x1, a, 4); memcpy(&y1, b, 4);
+        memcpy(&x2, a + n - 4, 4); memcpy(&y2, b + n - 4, 4);
+        return ((x1 ^ y1) | (x2 ^ y2)) == 0;
+    }
+    for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
 SString *vm_new_string(VM *vm, const char *src, size_t len) {
     if (len <= INTERN_MAX && vm->iq_off == 0) {
         const uint32_t h = str_hash_calc(src, len);
@@ -253,7 +270,7 @@ SString *vm_new_string(VM *vm, const char *src, size_t len) {
             for (size_t i = intern_slot(h, mask);; i = (i + 1) & mask) {
                 SString *e = vm->itab[i];
                 if (!e) break;
-                if (e != IT_DEL && e->hash == h && e->len == len && memcmp(e->dp, src, len) == 0) { vm->iq_hit++; return e; }
+                if (e != IT_DEL && e->hash == h && e->len == len && intern_eq(e->dp, src, len)) { vm->iq_hit++; return e; }
             }
         }
         SString *s = vm_alloc_string(vm, len);
