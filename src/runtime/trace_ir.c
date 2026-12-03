@@ -1224,6 +1224,47 @@ static void tir_cse(SpTraceIR *ir, uint8_t *dup, SpTIRValue *rep) {
     }
 }
 
+/* Dead allocations: an object that is only written (FSTORE into it) and class-checked (CGUARD on it) is never read, stored anywhere, passed on
+ * or carried round the loop, so the allocation, its stores and its checks can go. Exits restore state from PHIs and parameters only (never from
+ * a plain instruction result), so no exit needs the object either. `dup` marks what is dropped. */
+static void tir_dead_alloc(SpTraceIR *ir, uint8_t *dup) {
+    uint32_t *other = (uint32_t *)calloc((size_t)ir->nvalues + 1U, sizeof *other);
+    uint64_t *fresh = (uint64_t *)calloc((size_t)ir->nvalues + 1U, sizeof *fresh);   /* the class of a value made by NEWINST */
+    if (other == NULL || fresh == NULL) { free(other); free(fresh); return; }
+    for (size_t i = 0U; i < ir->count; i++)
+        if (ir->inst[i].op == SP_TIR_NEWINST && ir->inst[i].dst != SP_TIR_NO_VALUE && ir->inst[i].dst <= ir->nvalues) fresh[ir->inst[i].dst] = ir->inst[i].imm;
+    /* "a and b have the same class" where b is a fresh instance: a check against that class (both fresh: always true) */
+    for (size_t i = 0U; i < ir->count; i++) {
+        SpTIRInst *in = &ir->inst[i];
+        if (in->op != SP_TIR_CGUARD || dup[i] != 0U || in->b == SP_TIR_NO_VALUE || in->aux != 5U || in->b > ir->nvalues || fresh[in->b] == 0U) continue;
+        if (in->a <= ir->nvalues && fresh[in->a] != 0U) {
+            if (fresh[in->a] == fresh[in->b]) dup[i] = 1U;
+            continue;
+        }
+        in->imm = fresh[in->b];
+        in->b = SP_TIR_NO_VALUE;
+        in->aux = 0U;
+    }
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (dup[i] != 0U) continue;
+        if (in->a != SP_TIR_NO_VALUE && in->a <= ir->nvalues && !((in->op == SP_TIR_FSTORE || in->op == SP_TIR_CGUARD))) other[in->a]++;
+        if (in->b != SP_TIR_NO_VALUE && in->b <= ir->nvalues) other[in->b]++;
+        if ((in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) && in->aux != SP_TIR_NO_VALUE && in->aux <= ir->nvalues) other[in->aux]++;
+    }
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (dup[i] != 0U || in->op != SP_TIR_NEWINST || in->dst == SP_TIR_NO_VALUE || other[in->dst] != 0U) continue;
+        dup[i] = 1U;
+        for (size_t j = 0U; j < ir->count; j++) {
+            const SpTIRInst *u = &ir->inst[j];
+            if ((u->op == SP_TIR_FSTORE || u->op == SP_TIR_CGUARD) && u->a == in->dst) dup[j] = 1U;
+        }
+    }
+    free(other);
+    free(fresh);
+}
+
 int sp_tir_optimize(SpTraceIR *ir, size_t *folded_count, size_t *removed_count) {
     SpTIRInst *backup = NULL;
     SpTIRInst *compact = NULL;
@@ -1268,6 +1309,7 @@ int sp_tir_optimize(SpTraceIR *ir, size_t *folded_count, size_t *removed_count) 
     memcpy(types_backup, ir->value_types, type_slots * sizeof *types_backup);
     if (!sp_tir_constant_fold(ir, &folded)) goto rollback;
     tir_cse(ir, dup, rep);
+    tir_dead_alloc(ir, dup);
 
     /* PHI back-edges can refer to definitions later in the instruction
      * stream. A single reverse walk can therefore miss transitive uses that
