@@ -1387,6 +1387,8 @@ let aud_off = 0
 let aud_q = []              # the sizes of the blocks audiod has not yet answered
 let aud_out = 0             # their sum
 
+# audiod plays whole 4 KiB buffers (a block that ends in the middle of one is padded with silence): only multiples of 4096 bytes go on, the rest waits for the next write
+let aud_carry = nil
 func audio_write(b):
     if aud_srv == nil:
         aud_srv = ipc.lookup("audio")
@@ -1397,19 +1399,26 @@ func audio_write(b):
         aud_seg = [sg[0], sg[1], sg[2]]
     if aud_out >= AUD_MAX:
         return -EAGAIN
-    let n = len(b)
     let data = b
+    if aud_carry != nil and len(aud_carry) > 0:
+        data = sslcore.concat([aud_carry, b])
+    let total = len(data)
+    let whole = total - total % 4096
+    if whole == 0:
+        aud_carry = data
+        return len(b)
+    let n = whole
     if n > AUD_CHUNK:
         n = AUD_CHUNK
-        data = b.slice(0, n)
+    aud_carry = data.slice(n, total) if n < total else nil
     if aud_off + n > AUD_RING:
         aud_off = 0
-    ipc.shm_put(aud_seg[1], aud_off, data)
+    ipc.shm_put(aud_seg[1], aud_off, data.slice(0, n) if n < total else data)
     ipc.send(aud_srv, "pcm\t" .. to_string(aud_seg[0]) .. "\t" .. to_string(aud_off) .. "\t" .. to_string(n))
     aud_q.append(n)
     aud_out += n
     aud_off += n
-    return n
+    return len(b)
 
 # audiod queued a block: room for another
 func audio_reply():

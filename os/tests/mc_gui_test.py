@@ -75,9 +75,16 @@ if ok:
     start = next((i for i, v in enumerate(d) if abs(v) > 500), None)
     check(start is not None, "the game's sound path carries sound (a test tone from its audio backend: /dev/sprintaudio, linuxd, audiod, the AC'97 card)")
     if start is not None:
-        seg = d[start + rate // 10: start + rate // 3]
+        seg = d[start + rate // 10: start + rate // 10 + rate // 4]
         cross = sum(1 for i in range(1, len(seg)) if (seg[i - 1] < 0) != (seg[i] < 0))
         f = cross / 2 / (len(seg) / rate)
+        gaps = 0; run = 0                                           # silence inside the tone: blocks that were padded would leave holes
+        for v in d[start:start + rate // 3]:
+            if abs(v) < 30: run += 1
+            else:
+                if run > 100: gaps += 1
+                run = 0
+        check(gaps == 0, "the tone has no holes (%d gaps)" % gaps)
         print("   pitch %.0f Hz" % f)
         check(abs(f - 440) < 25, "the tone is 440 Hz: the 44.1 to 48 kHz conversion and the card's clock agree")
 print("\n".join(l for l in log().splitlines() if "glshim: per" in l or "game window" in l or "prof:" in l or "xing:" in l or "gc:" in l or "verify3d" in l or "probe" in l)[-3500:])
