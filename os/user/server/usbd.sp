@@ -21,7 +21,12 @@ func log(t):
 let buses = []
 let devices = []
 try:
-    for h in xhci.probe() + ehci.probe():
+    let hcs = []
+    for h in xhci.probe():
+        hcs.append(h)
+    for h in ehci.probe():
+        hcs.append(h)
+    for h in hcs:
         h.sleep = psys.sleep_ms
         log(h.kind .. " " .. to_string(h.version() >> 8) .. "." .. to_string((h.version() >> 4) & 15) .. ": " .. to_string(h.port_count()) .. " ports")
         let b = usb.Bus(h)

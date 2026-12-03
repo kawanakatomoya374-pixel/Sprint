@@ -208,7 +208,7 @@ export class EHCI:
         uio.poke32(q[0] + 24, 0x40)                           # halted until a request is queued (the overlay holds no transfer)
         for i in range(28, 48, 4):
             uio.poke32(q[0] + i, 0)
-        return q
+        return [q[0], q[1], 0, mps, 3 if periodic else 2]
     func link_async(self, q):
         let h = self.head
         uio.poke32(q[0], uio.peek32(h[0]))
@@ -236,7 +236,7 @@ export class EHCI:
         d.mps0 = 64 if speed == 3 else 8
         d.hub_addr = hub_slot
         d.hub_port = hub_port
-        d.qh[1] = self.make_qh(d, 0, d.mps0, true, false) + [0, d.mps0, 2]
+        d.qh[1] = self.make_qh(d, 0, d.mps0, true, false)
         self.link_async(d.qh[1])
         let n = self.next_addr
         self.next_addr += 1
@@ -290,7 +290,7 @@ export class EHCI:
         for e in eps:
             let key = e.ep * 2 + (1 if e.inp else 0)
             let periodic = e.kind == 3
-            let q = self.make_qh(d, e.ep, e.mps, false, periodic) + [0, e.mps, e.kind]
+            let q = self.make_qh(d, e.ep, e.mps, false, periodic)
             d.qh[key] = q
             if periodic:
                 # all frames of the list point to a chain of the interrupt queue heads
