@@ -215,6 +215,8 @@ while running:
         if n <= 0:
             log("gcaps id " .. q[1] .. " ver " .. q[2] .. " -> " .. to_string(n))
         ipc.send(src, "ok\t" .. to_string(seg[0]) .. "\t" .. to_string(n) if n > 0 else "err\tEINVAL\tcapset " .. to_string(n))
+    elif (op == "probe" or op == "verify3d") and not gpu.on3d:
+        ipc.send(src, "err\tENOSYS\tthe desktop is not shown through 3D")       # (a 2D card has nothing to read back)
     elif op == "probe":
         # probe x y ... : pixels of the scanout surface read back (a test aid): ok<TAB>0xRRGGBB<TAB>...
         let px = gpu.probe(q.slice(1, len(q)))
