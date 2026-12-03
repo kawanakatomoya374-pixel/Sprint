@@ -175,7 +175,7 @@ export class UHCI:
     func attach(self, port, speed, route, hub_slot, hub_port):
         let d = Dev(0, port, speed)
         d.mps0 = 8
-        d.ep[1] = [8, 0, 2, 0, 0]
+        d.ep[0] = [8, 0, 2, 0, 0]
         let n = self.next_addr
         self.next_addr += 1
         self.control(d, 0x00, 5, n, 0, 0, nil)
@@ -184,7 +184,7 @@ export class UHCI:
         return d
     func set_mps0(self, d, mps):
         d.mps0 = mps
-        d.ep[1][0] = mps
+        d.ep[0][0] = mps
     func packets(self, d, key, pid, count, pa, tog):
         # the TDs for `count` bytes at physical address pa, one per max-packet piece, toggling from `tog`; returns the TDs
         let mps = d.ep[key][0]
@@ -239,7 +239,7 @@ export class UHCI:
         let status = self.new_td()
         let data = []
         if count > 0:
-            let r = self.chain(d, 2, PID_IN if inward else PID_OUT, count, self.bufpa(), 1)
+            let r = self.chain(d, 0, PID_IN if inward else PID_OUT, count, self.bufpa(), 1)
             data = r[0]
         let first_link = setup_td[1]
         let seq = []
