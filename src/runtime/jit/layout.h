@@ -41,6 +41,14 @@
 #define L_JU_NEED 32
 #define L_CLS_NF 40
 #define L_CLS_ID 88
+#define L_TAB_ENTS 40
+#define L_TAB_IDX 48
+#define L_TAB_IDXCAP 56
+#define L_TAB_VERSION 64
+#define L_VM_LKT 30744
+#define L_VM_LKE 30752
+#define L_VM_LKK 30760
+#define L_VM_LKVER 30768
 #define L_CLS_DFLT 80
 #define L_INST_NSLOTS 24
 #define L_VM_BYTES 12520

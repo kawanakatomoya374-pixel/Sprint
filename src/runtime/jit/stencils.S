@@ -20,6 +20,7 @@
 #define T_FLOAT 3
 #define T_ARRAY 5
 #define T_STRING 4
+#define T_TABLE 6
 #define T_CELL 15
 
 .macro ST name
@@ -1811,6 +1812,117 @@ ST hget                         # slot H0 <- HQ(vm, slot H1, slot H2): table / s
     call *%rax
     test %eax,%eax
     jz JIT_X
+
+# table[int] where the container was seen to be a table: the hash probe of table_find_int inline (the same hash, mask and linear
+# probe); a hit also records the lookup in vm->lk_* like jh_getidx does. A miss, a tombstone-only chain, a key that is not an int,
+# a table without an index, or any other container goes through the helper.
+ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $T_INT,H2(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    mov L_TAB_IDX(%rdi),%rsi
+    test %rsi,%rsi
+    jz 9f
+    mov H2+8(%r12),%rdx
+    movabs $0x9e3779b97f4a7c15,%rax
+    imul %rdx,%rax
+    mov %rax,%rcx
+    shr $32,%rcx
+    xor %rcx,%rax
+    mov L_TAB_IDXCAP(%rdi),%r9
+    dec %r9
+    and %r9,%rax
+    mov L_TAB_ENTS(%rdi),%r10
+1:  movslq (%rsi,%rax,4),%r8
+    cmp $-1,%r8
+    je 9f
+    jl 2f
+    mov %r8,%rcx
+    shl $5,%rcx
+    add %r10,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 2f
+    cmp %rdx,8(%rcx)
+    jne 2f
+    mov %rdi,L_VM_LKT(%rbx)
+    mov %r8,L_VM_LKE(%rbx)
+    mov %rdx,L_VM_LKK(%rbx)
+    mov L_TAB_VERSION(%rdi),%rax
+    mov %rax,L_VM_LKVER(%rbx)
+    mov 16(%rcx),%rax
+    mov 24(%rcx),%rdx
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp 3f
+2:  inc %rax
+    and %r9,%rax
+    jmp 1b
+9:  mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H0(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
+
+# table[int] = scalar where the container was seen to be a table: an existing key is overwritten in place (a nil/bool/int/float value
+# needs no write barrier and nil would delete); a new key, any other type or a table without an index goes through the helper.
+ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $T_INT,H2(%r12)
+    jne 9f
+    mov H3(%r12),%rax
+    dec %rax
+    cmp $2,%rax
+    ja 9f
+    mov H1+8(%r12),%rdi
+    mov L_TAB_IDX(%rdi),%rsi
+    test %rsi,%rsi
+    jz 9f
+    mov H2+8(%r12),%rdx
+    movabs $0x9e3779b97f4a7c15,%rax
+    imul %rdx,%rax
+    mov %rax,%rcx
+    shr $32,%rcx
+    xor %rcx,%rax
+    mov L_TAB_IDXCAP(%rdi),%r9
+    dec %r9
+    and %r9,%rax
+    mov L_TAB_ENTS(%rdi),%r10
+1:  movslq (%rsi,%rax,4),%r8
+    cmp $-1,%r8
+    je 9f
+    jl 2f
+    shl $5,%r8
+    add %r10,%r8
+    cmpq $T_INT,(%r8)
+    jne 2f
+    cmp %rdx,8(%r8)
+    jne 2f
+    mov H3(%r12),%rax
+    mov H3+8(%r12),%rdx
+    mov %rax,16(%r8)
+    mov %rdx,24(%r8)
+    jmp 3f
+2:  inc %rax
+    and %r9,%rax
+    jmp 1b
+9:  lea H0(%r12),%rax
+    mov %rax,L_VM_SP(%rbx)
+    mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H3(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
 
 ST hset                         # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
     lea H0(%r12),%rax

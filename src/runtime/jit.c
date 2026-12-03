@@ -3146,6 +3146,10 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     Ent *a = &c->st[pa], *b = &c->st[pb];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
+#if SP_JIT_X86
+    if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
+    else
+#endif
     EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     c->dep -= 2;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
@@ -3162,6 +3166,10 @@ static int do_set_index_h(JC *c) {
     Ent *a = &c->st[pa], *i = &c->st[pi], *v = &c->st[pv];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
+#if SP_JIT_X86
+    if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
+    else
+#endif
     EM(ST_hset, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     c->dep -= 3;
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;

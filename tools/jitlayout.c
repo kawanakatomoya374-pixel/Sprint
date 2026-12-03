@@ -50,6 +50,14 @@ int main(void) {
     P("L_JU_NEED", offsetof(JitUnit, need));
     P("L_CLS_NF", offsetof(SClass, nfields));
     P("L_CLS_ID", offsetof(SClass, cid));
+    P("L_TAB_ENTS", offsetof(STable, ents));
+    P("L_TAB_IDX", offsetof(STable, idx));
+    P("L_TAB_IDXCAP", offsetof(STable, idxcap));
+    P("L_TAB_VERSION", offsetof(STable, version));
+    P("L_VM_LKT", offsetof(VM, lk_t));
+    P("L_VM_LKE", offsetof(VM, lk_e));
+    P("L_VM_LKK", offsetof(VM, lk_k));
+    P("L_VM_LKVER", offsetof(VM, lk_ver));
     P("L_CLS_DFLT", offsetof(SClass, dflt));
     P("L_INST_NSLOTS", offsetof(SInstance, nslots));
     P("L_VM_BYTES", offsetof(VM, bytes));
