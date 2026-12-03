@@ -10,6 +10,7 @@ import io
 import ipc
 import uio
 import lx
+import vmr
 import psys
 import fsclient
 import sslcore
@@ -194,7 +195,7 @@ class Guest:
         self.zombies = {}
         self.tids = {}
         self.tids[pid] = true
-        self.vm = []
+        self.vm = vmr.new()
         self.lazy = []
         self.argv = []
         self.envp = []
@@ -431,40 +432,13 @@ func abspath_nf(g, p):
 
 # ---- the memory map of a program (for /proc/self/maps) ----
 func vm_remove(g, a, b):
-    let hit = false
-    for r in g.vm:
-        if r[1] > a and r[0] < b:
-            hit = true
-            break
-    if not hit:
-        return nil                       # (the usual case: a fresh mapping replaces nothing, so no list is rebuilt)
-    let out = []
-    for r in g.vm:
-        if r[1] <= a or r[0] >= b:
-            out.append(r)
-            continue
-        if r[0] < a:
-            out.append([r[0], a, r[2], r[3]])
-        if r[1] > b:
-            out.append([b, r[1], r[2], r[3]])
-    g.vm = out
+    vmr.remove(g.vm, a, b)
 
 func vm_add(g, a, b, prot, name):
-    vm_remove(g, a, b)
-    g.vm.append([a, b, prot, name])
+    vmr.add(g.vm, a, b, prot, name)
 
 func vm_protect(g, a, b, prot):
-    let out = []
-    for r in g.vm:
-        if r[1] <= a or r[0] >= b:
-            out.append(r)
-            continue
-        if r[0] < a:
-            out.append([r[0], a, r[2], r[3]])
-        out.append([imax(r[0], a), imin(r[1], b), prot, r[3]])
-        if r[1] > b:
-            out.append([b, r[1], r[2], r[3]])
-    g.vm = out
+    vmr.protect(g.vm, a, b, prot)
 
 func hexn(v):
     if v == 0:
@@ -689,7 +663,7 @@ func setup_image(pid, img, path, argv, envp, g):
     g.brk_end = g.brk
     g.heap_start = g.brk
     g.mmap_next = MMAP_BASE
-    g.vm = []
+    vmr.clear(g.vm)
     g.lazy = []
     g.argv = argv
     g.envp = envp
@@ -1736,11 +1710,7 @@ func sys_mmap(g, a):
     else:
         addr = g.mmap_next
         if not vm_free(g, addr, addr + n):         # something is already there (the loader, an earlier fixed mapping): go above everything
-            let top = addr
-            for r in g.vm:
-                if r[1] > top and r[0] < STACK_TOP - STACK_SIZE:
-                    top = r[1]
-            addr = align_up(top) + 4096
+            addr = align_up(vmr.top(g.vm, addr, STACK_TOP - STACK_SIZE)) + 4096
         g.mmap_next = addr + n + 4096
     let f = nil
     if (flags & 0x20) == 0:
@@ -1974,16 +1944,10 @@ func sys_mprotect(g, a):
 
 # is [a, b) free of mappings?
 func vm_free(g, a, b):
-    for r in g.vm:
-        if r[0] < b and r[1] > a:
-            return false
-    return true
+    return vmr.free(g.vm, a, b)
 
 func vm_find(g, addr):
-    for r in g.vm:
-        if addr >= r[0] and addr < r[1]:
-            return r
-    return nil
+    return vmr.find(g.vm, addr)
 
 func sys_mremap(g, a):
     let old = a[0]
@@ -2041,6 +2005,8 @@ func ended(g, status):
         clear_tids[t] = nil
     lx.kill(g.pid, 0)
     g.tids = {}
+    vmr.drop(g.vm)
+    g.vm = 0                                       # (a handle is reused: a stale use must fail, not reach another program's map)
     release_fds(g)
     for c in g.children:
         let ch = guests[c]
@@ -2524,8 +2490,8 @@ func do_fork(g, sp, tls):
     c.heap_start = g.heap_start
     c.argv = g.argv
     c.envp = g.envp
-    for r in g.vm:
-        c.vm.append(r)
+    vmr.drop(c.vm)
+    c.vm = vmr.clone(g.vm)
     for e in g.lazy:
         let d = {}
         for kx in keys(e[4]):
@@ -4591,10 +4557,7 @@ func eventfd_write(g, f, b):
 # ================= /proc and /dev (generated when opened) =================
 func maps_text(g):
     let lines = []
-    let regs = []
-    for r in g.vm:
-        regs.append(r)
-    regs.sort((x, y) => x[0] < y[0])
+    let regs = vmr.list(g.vm)
     for r in regs:
         let pr = ("r" if (r[2] & 4) != 0 else "-") .. ("w" if (r[2] & 2) != 0 else "-") .. ("x" if (r[2] & 1) != 0 else "-") .. "p"
         let line = padn(hexn(r[0]), 8) .. "-" .. padn(hexn(r[1]), 8) .. " " .. pr .. " 00000000 00:00 0"

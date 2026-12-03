@@ -11,7 +11,7 @@ OSKFLAGS := $(OSCOMMON) -static -fno-pie -fno-pic -mno-red-zone -DSP_OS
 OSUFLAGS := $(OSCOMMON) -fPIE -DSP_OS_USER
 CORE_SRC := $(FRONT_SRC) $(RUNTIME_SRC) $(LIB_SRC)
 OSKSRC   := $(CORE_SRC) os/kernel/kmain.c os/kernel/hw.c os/kernel/cpu.c os/kernel/smp.c os/kernel/shared.c
-OSUSRC   := $(CORE_SRC) os/user/umain.c os/user/udev.c os/user/umedia.c
+OSUSRC   := $(CORE_SRC) os/user/umain.c os/user/udev.c os/user/umedia.c os/user/uvmr.c
 # FFmpeg (tools/build_ffmpeg.sh builds it static against musl): with it the user processes get the `media` module (audio, video and still images of nearly every format)
 FFDIR    ?= $(abspath $(CURDIR)/../ff/ffmpeg-7.1)
 FFLIBS   := $(FFDIR)/libavformat/libavformat.a $(FFDIR)/libavcodec/libavcodec.a $(FFDIR)/libswscale/libswscale.a $(FFDIR)/libswresample/libswresample.a $(FFDIR)/libavutil/libavutil.a
