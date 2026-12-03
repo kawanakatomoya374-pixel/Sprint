@@ -377,7 +377,7 @@ export class XHCI:
             # interval: the exponent in 125 us units; low / full speed intervals are in ms
             let iv = 0
             if e.kind == 3:
-                let n = e.inpterval
+                let n = e.interval
                 if n < 1:
                     n = 1
                 if d.speed <= 2:

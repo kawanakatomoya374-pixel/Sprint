@@ -78,11 +78,15 @@ while running:
         if s == nil:
             ipc.send(src, "err\tno such device")
         else:
-            let data = s.read(to_int(q[2]), to_int(q[3]))
-            let seg = ipc.shm_create(len(data))
-            let mp = ipc.shm_open(seg)
-            uio.mem_put(mp[0], data)
-            ipc.send(src, "ok\t" .. to_string(seg) .. "\t" .. to_string(len(data)))
+            try:
+                let data = s.read(to_int(q[2]), to_int(q[3]))
+                let seg = ipc.shm_create(len(data))
+                let mp = ipc.shm_open(seg)
+                uio.mem_put(mp[0], data)
+                ipc.send(src, "ok\t" .. to_string(seg) .. "\t" .. to_string(len(data)))
+            catch e:
+                log("read: " .. e.message)
+                ipc.send(src, "err\t" .. e.message)
     elif q[0] == "quit":
         ipc.send(src, "ok")
         running = false
