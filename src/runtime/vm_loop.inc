@@ -612,34 +612,7 @@ extern void opstat_note(unsigned op);
         case OP_Q_INVOKE_STR_CHAR_COUNT: case OP_Q_INVOKE_STR_CHAR_AT: case OP_Q_INVOKE_STR_IS_BOUNDARY:
         case OP_Q_INVOKE_STR_CODEPOINTS:
         case OP_CALL_SPREAD: case OP_INVOKE_SPREAD:
-        case OP_INVOKE: {
-            /* module.native(...): look the member up in the export cache and call the native directly */
-            int fna = pc[2];
-            SpValue *fov = sp - fna - 1;
-            if (pc[-1] == OP_INVOKE && fov->type == T_MODULE) {
-                SpValue ffv;
-                if (mc_get(vm, AS_MODULE(*fov)->exports, AS_STR(proto->consts[rd16(pc)]), &ffv) && ffv.type == T_FUNCTION &&
-                    AS_FUNC(ffv)->nat) {
-                    const NativeDesc *fd = AS_FUNC(ffv)->nat;
-                    if (fna >= fd->min_args && (fd->max_args < 0 || fna <= fd->max_args) && !(fd >= math_fns && fd < math_fns + math_fns_count)) {
-                        pc += 3;
-                        TICK();
-                        SpValue fret = v_nil();
-                        GCP();
-                        SYNC();
-                        int fnr = fd->fn(vm, fna, fov + 1, &fret);
-                        left = vm->ileft;
-                        if (fnr == 1) RAISE();
-                        sp = fov;
-                        if (fnr == 2) goto do_resume;
-                        PUSH(fret);
-                        continue;
-                    }
-                }
-            }
-        }
-        /* fall through */
-        call_general: {
+        case OP_INVOKE: call_general: {
             int op = pc[-1];
             SString *mname = NULL;
             int qstr_id = op >= OP_Q_INVOKE_STR_FIRST && op <= OP_Q_INVOKE_STR_LAST ? op - OP_Q_INVOKE_STR_FIRST : -1;
