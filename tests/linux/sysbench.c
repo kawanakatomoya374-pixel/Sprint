@@ -20,6 +20,8 @@ int main(void){
   t=now();for(int i=0;i<2000;i++){volatile char c=*(volatile char*)"x";(void)c;}printf("sysbench user loop %.3f ms/2000\n",now()-t);
   { char*m=mmap(0,64<<20,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);t=now();for(int i=0;i<16384;i++)m[(long)i*4096]=1;printf("sysbench page faults %.4f ms/fault (16384 pages)\n",(now()-t)/16384);munmap(m,64<<20);}
   { t=now();for(int i=0;i<100;i++){pthread_t th2;pthread_create(&th2,0,echo2,0);pthread_join(th2,0);}printf("sysbench thread create+join %.3f ms/thread\n",(now()-t)/100);}
+  t=now();for(int i=0;i<500;i++)syscall(SYS_umask,022);printf("sysbench umask (linuxd round trip) %.3f ms/call\n",(now()-t)/500);
+  t=now();for(int i=0;i<500;i++)syscall(SYS_mprotect,(void*)0x1000,0,0);printf("sysbench mprotect(len 0) %.3f ms/call\n",(now()-t)/500);
   pipe(p1);pipe(p2);pthread_t th;pthread_create(&th,0,echo,0);char c='x';
   t=now();for(int i=0;i<300;i++){write(p1[1],&c,1);read(p2[0],&c,1);}printf("sysbench pipe ping-pong %.3f ms/rt\n",(now()-t)/300);
   fflush(stdout);return 0;}
