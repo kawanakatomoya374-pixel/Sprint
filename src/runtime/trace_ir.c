@@ -534,6 +534,112 @@ done:
     return rc;
 }
 
+/* A loop-carried array element: `a[i] = f(a[i - 1], ...)` in a range loop reads what the previous trip stored (the load waits for that
+ * store, ~5 cycles). When the loop's only store goes to a[cur] of a loop-invariant array a, the loads of a[cur - 1] read a PHI instead:
+ * it starts as an entry PARAM that reads a[start - 1] once (bounds and type checked there) and its back-edge value is the stored one. The
+ * store stays, so memory is current on every exit. Returns the number of loads carried, or -1 on error. */
+int sp_tir_forward_arrays(SpTraceIR *ir) {
+    size_t n = ir->count, si = SIZE_MAX, lastp = 0U, lastphi = 0U, out = 0U;
+    const SpTIRInst *st, *cur_phi = NULL, *arr_phi = NULL;
+    SpTIRValue loads[8], pid[8], hid[8];
+    unsigned nl = 0U, packed_flag = 0U;
+    uint8_t tag = 0U;
+    SpTIRInst *copy = NULL;
+    SpTIRValue *remap = NULL;
+    int rc = -1;
+    const char *e = getenv("SPRINT_TRACE_FWD");
+    if (e && e[0] == '0') return 0;
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_ASTORE) { if (si != SIZE_MAX || (in->imm & 3U) == 1U) return 0; si = i; }
+        if (in->op == SP_TIR_PARAM) lastp = i;
+        if (in->op == SP_TIR_PHI) lastphi = i;
+    }
+    if (si == SIZE_MAX) return 0;
+    st = &ir->inst[si];
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_PHI && in->dst == st->b) cur_phi = in;
+        if (in->op == SP_TIR_PHI && in->dst == st->a && in->b == in->dst && in->aux == 0U) arr_phi = in;
+    }
+    if (!cur_phi || !arr_phi || cur_phi->type != SP_TIR_T_I64 || ir->value_types[st->aux] == SP_TIR_T_REF) return 0;
+    {   /* the counter advances by one per trip */
+        const SpTIRInst *add = NULL;
+        for (size_t k = 0U; k < n; k++) if (ir->inst[k].dst == cur_phi->b) add = &ir->inst[k];
+        if (add == NULL || add->op != SP_TIR_IADD || add->a != cur_phi->dst) return 0;
+        for (size_t k = 0U; k < n; k++) if (ir->inst[k].dst == add->b && (ir->inst[k].op != SP_TIR_CONST_I64 || ir->inst[k].imm != 1U)) return 0;
+    }
+    for (size_t i = 0U; i < si && nl < 8U; i++) {
+        const SpTIRInst *l = &ir->inst[i], *ix = NULL, *kc = NULL;
+        if (l->op != SP_TIR_ALOAD || l->a != st->a || (l->aux & 8U) || l->type != ir->value_types[st->aux]) continue;
+        for (size_t k = 0U; k < i; k++) if (ir->inst[k].dst == l->b) ix = &ir->inst[k];
+        if (ix == NULL || ix->op != SP_TIR_ISUB || ix->a != cur_phi->dst) continue;
+        for (size_t k = 0U; k < i; k++) if (ir->inst[k].dst == ix->b) kc = &ir->inst[k];
+        if (kc == NULL || kc->op != SP_TIR_CONST_I64 || kc->imm != 1U) continue;
+        if (nl == 0U) { tag = (uint8_t)l->imm; packed_flag = (l->aux & 4U) ? 0x100U : 0U; }
+        else if ((uint8_t)l->imm != tag || ((l->aux & 4U) ? 0x100U : 0U) != packed_flag) continue;
+        loads[nl++] = l->dst;
+    }
+    if (nl == 0U) return 0;
+    if (nl > 1U) nl = 1U;   /* one carried element per array is all the pattern needs */
+    if (!tir_reserve(ir, 2U)) return -1;
+    {
+        size_t need = (size_t)ir->nvalues + 4U;
+        if (need > ir->type_capacity) {
+            SpTIRType *grown = (SpTIRType *)realloc(ir->value_types, need * sizeof *grown);
+            if (!grown) return -1;
+            ir->value_types = grown;
+            ir->type_capacity = need;
+        }
+    }
+    copy = (SpTIRInst *)malloc((n + 2U) * sizeof *copy);
+    remap = (SpTIRValue *)calloc((size_t)ir->nvalues + 4U, sizeof *remap);
+    if (!copy || !remap) goto done;
+    pid[0] = ++ir->nvalues; ir->value_types[pid[0]] = ir->value_types[st->aux];
+    hid[0] = ++ir->nvalues; ir->value_types[hid[0]] = ir->value_types[st->aux];
+    remap[loads[0]] = hid[0];
+    for (size_t i = 0U; i < n; i++) {
+        SpTIRInst in = ir->inst[i];
+        if (!(in.op == SP_TIR_ALOAD && in.dst == loads[0])) {
+            if (in.a != SP_TIR_NO_VALUE && remap[in.a]) in.a = remap[in.a];
+            if (in.b != SP_TIR_NO_VALUE && remap[in.b]) in.b = remap[in.b];
+            if (in.op == SP_TIR_ASTORE && in.aux > 0U && remap[in.aux]) in.aux = remap[in.aux];
+            copy[out++] = in;
+        }
+        if (i == lastp) {
+            SpTIRInst pi_ = {SP_TIR_PARAM, ir->value_types[pid[0]], pid[0], arr_phi->a, cur_phi->a, 0x40000000U | packed_flag | 1U, tag};
+            copy[out++] = pi_;
+        }
+        if (i == lastphi) {
+            SpTIRInst hi_ = {SP_TIR_PHI, ir->value_types[hid[0]], hid[0], pid[0], st->aux, 0U, 0U};
+            copy[out++] = hi_;
+        }
+    }
+    {   /* definitions must be numbered in instruction order: renumber */
+        SpTIRValue next = 0U;
+        SpTIRValue *ren = (SpTIRValue *)calloc((size_t)ir->nvalues + 2U, sizeof *ren);
+        SpTIRType *types = (SpTIRType *)calloc(ir->type_capacity, sizeof *types);
+        if (!ren || !types) { free(ren); free(types); goto done; }
+        for (size_t k = 0U; k < out; k++) if (copy[k].dst != SP_TIR_NO_VALUE) ren[copy[k].dst] = ++next;
+        for (size_t k = 0U; k < out; k++) {
+            SpTIRInst *in = &copy[k];
+            if (in->dst != SP_TIR_NO_VALUE) { types[ren[in->dst]] = ir->value_types[in->dst]; in->dst = ren[in->dst]; }
+            if (in->a != SP_TIR_NO_VALUE) in->a = ren[in->a];
+            if (in->b != SP_TIR_NO_VALUE) in->b = ren[in->b];
+            if (in->op == SP_TIR_ASTORE && in->aux > 0U) in->aux = ren[in->aux];
+        }
+        memcpy(ir->value_types, types, ir->type_capacity * sizeof *types);
+        ir->nvalues = next;
+        free(ren); free(types);
+    }
+    memcpy(ir->inst, copy, out * sizeof *copy);
+    ir->count = out;
+    rc = 1;
+done:
+    free(copy); free(remap);
+    return rc;
+}
+
 /* Loop-invariant array reads (`a[i]` where neither the array nor the index changes in the loop, and nothing in the trace stores into
  * an array) are moved to the entry, after the PHIs: they run once instead of every trip. Their constants move with them. The
  * instruction list is rebuilt in the new order and the values are renumbered. Returns the number of loads moved, or -1 on error. */
@@ -864,6 +970,8 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
         SpTIRType expected = in->type;
         switch (in->op) {
         case SP_TIR_PARAM:
+            if ((in->aux & 0x40000000U) != 0U && in->type != SP_TIR_T_REF && tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) &&
+                types[in->a] == SP_TIR_T_REF && tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) && types[in->b] == SP_TIR_T_I64) break;   /* a[b - 1] at entry */
             if (in->a != SP_TIR_NO_VALUE && in->type != SP_TIR_T_REF && in->b == SP_TIR_NO_VALUE &&
                 tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) && types[in->a] == SP_TIR_T_REF) break;   /* a field of a sunk object */
             if (in->a != SP_TIR_NO_VALUE || in->b != SP_TIR_NO_VALUE ||

@@ -1267,6 +1267,18 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         uint8_t rb = in->b > 0U && in->b <= ir->nvalues ? regs[in->b] : UINT8_MAX;
         switch (in->op) {
         case SP_TIR_PARAM:
+            if (in->a != 0U && (in->aux & 0x40000000U) != 0U) {   /* a[cur - 1] read once at entry (sp_tir_forward_arrays); the array is in ra, the counter in rb */
+                const int32_t off = (int32_t)(in->aux & 0xffU);
+                /* every check runs on r10 = counter - off and leaves the counter register alone, so a deopt sees the live counter */
+                if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || rb >= 16U) goto done;
+                if (in->aux & 0x100U) {
+                    if (!ta_xt_is(a, ra, (uint8_t)in->imm) || !ta_reg_mov(a, 10U, rb) || !ta_alu_imm(a, 10U, 5U, off) || !ta_ab_bounds(a, ra, 10U) ||
+                        !ta_jcc(a, 0x83U, TA_DEOPT) || !ta_alu_imm(a, rb, 5U, off) || !ta_pk_access(a, ra, rb, dst, 0) || !ta_alu_imm(a, rb, 0U, off)) goto done;
+                } else if (!ta_xt_notpacked(a, ra) || !ta_reg_mov(a, 10U, rb) || !ta_alu_imm(a, 10U, 5U, off) || !ta_ab_bounds(a, ra, 10U) ||
+                           !ta_jcc(a, 0x83U, TA_DEOPT) || !ta_ab_addr(a, ra, 10U) || !ta_ab_tag(a, (uint8_t)in->imm) || !ta_jcc(a, 0x85U, TA_DEOPT) ||
+                           !ta_ab_load(a, dst)) goto done;
+                break;
+            }
             if (in->a != 0U && (in->aux & 0x80000000U) != 0U) {   /* the value of upvalue cell idx of the closure in ra (sp_tir_forward_fields): leave unless it is the guarded closure */
                 const uint8_t want = in->type == SP_TIR_T_I64 ? (uint8_t)T_INT : in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_BOOL;
                 if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || !ta_reg_imm(a, 10U, in->imm) || !ta_reg_binop(a, ra, 10U, 0x39U) ||
@@ -3825,7 +3837,7 @@ walked:
         }
     }
 
-    if (sp_tir_forward_fields(ir) < 0) goto done;
+    if (sp_tir_forward_fields(ir) < 0 || sp_tir_forward_arrays(ir) < 0) goto done;
     if (!sp_tir_emit_loop(ir) || !trace_finish_ir(ir, slot_total, &phi_local)) goto done;
     *phi_local_out = phi_local; phi_local = NULL;
     *nmod_out = nmod;
