@@ -52,27 +52,31 @@ size_t sp_fmt_int(char *buf, int64_t v) {
         "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
         "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
         "8081828384858687888990919293949596979899";
-    char tmp[20];
     uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-    size_t pos = sizeof tmp;
+    size_t neg = v < 0 ? 1U : 0U, n = 1;
+    /* the digit count first, then the digits are written backwards straight into place (no temporary, no copy) */
+    if (u >= 10000000000000000000ull) n = 20;
+    else {
+        uint64_t p = 10;
+        while (n < 19 && u >= p) { n++; p *= 10; }
+    }
+    char *e = buf + neg + n, *d = e;
     while (u >= 100) {
         size_t r = (size_t)(u % 100);
         u /= 100;
-        pos -= 2;
-        tmp[pos] = dig2[2 * r];
-        tmp[pos + 1] = dig2[2 * r + 1];
+        d -= 2;
+        d[0] = dig2[2 * r];
+        d[1] = dig2[2 * r + 1];
     }
     if (u >= 10) {
-        pos -= 2;
-        tmp[pos] = dig2[2 * u];
-        tmp[pos + 1] = dig2[2 * u + 1];
+        d -= 2;
+        d[0] = dig2[2 * u];
+        d[1] = dig2[2 * u + 1];
     } else {
-        tmp[--pos] = (char)('0' + (int)u);
+        *--d = (char)('0' + (int)u);
     }
-    size_t k = 0, n = sizeof tmp - pos;
-    if (v < 0) buf[k++] = '-';
-    memcpy(buf + k, tmp + pos, n);
-    return k + n;
+    if (neg) buf[0] = '-';
+    return (size_t)(e - buf);
 }
 
 void fmt_value(VM *vm, SpValue v, int depth, int repr, Out *o) {
