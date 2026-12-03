@@ -154,7 +154,7 @@ $(OSB)/sprintos-usbtest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bio
 
 # the USB stack (xHCI controller, enumeration, HID keyboard / mouse, mass storage) driven from ring 3 by usbd
 os-usb-test: $(OSB)/sprintos-usbtest.img $(BUILD)/sprint
-	python3 os/tests/usb_test.py $(OSB)/sprintos-usbtest.img
+	for c in qemu-xhci usb-ehci piix3-usb-uhci pci-ohci; do python3 os/tests/usb_test.py $(OSB)/sprintos-usbtest.img $$c || exit 1; done
 
 $(OSB)/sprintos-audiotest.img: $(OSB)/kernel.elf os/boot/sprintboot.sp os/boot/bios_loader.sp os/boot/elf32.sp os/boot/boot_menu.sp stdlib/asm.sp $(BUILD)/sprint
 	$(BUILD)/sprint run --allow-read=$(OSB) --allow-write=$(OSB) os/boot/sprintboot.sp $(OSB)/kernel32.elf $@ "init=audiotest"
