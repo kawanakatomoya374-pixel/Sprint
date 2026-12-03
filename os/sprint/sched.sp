@@ -39,9 +39,9 @@ func log(s):
 
 # what a program may do beyond computing: the framebuffer and input (gui), and the I/O ports of a driver
 const GUI = ["guid"]
-const PORTS = {fsd: [0xCF8, 8, 0x1F0, 8, 0x3F6, 1, 0x170, 8, 0x376, 1, 0xC000, 0x1000], gpud: [0xCF8, 8], inputd: [0x60, 1, 0x64, 1], netd: [0xCF8, 8], audiod: [0xCF8, 8, 0xC000, 0x1000]}
+const PORTS = {fsd: [0xCF8, 8, 0x1F0, 8, 0x3F6, 1, 0x170, 8, 0x376, 1, 0xC000, 0x1000], gpud: [0xCF8, 8], inputd: [0x60, 1, 0x64, 1], netd: [0xCF8, 8], audiod: [0xCF8, 8, 0xC000, 0x1000], usbd: [0xCF8, 8]}
 const LX = ["linuxd"]                 # may create and drive Linux programs
-const DRIVERS = ["gpud", "netd", "fsd", "audiod"]       # may map device registers and allocate DMA memory
+const DRIVERS = ["gpud", "netd", "fsd", "audiod", "usbd"]       # may map device registers and allocate DMA memory
 let hb_ticks = 0
 let idle_picks = 0
 let io_open = {}      # cpu -> the port ranges currently open in its I/O permission bitmap
