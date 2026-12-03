@@ -127,10 +127,17 @@ static int g_jit_force_poly;   /* developer aid SPRINT_JIT_POLY=1: every loop re
 typedef struct JPic {
     const SClass *cls[4];            /* offset 0 */
     SFunc *fn[4];                    /* offset 32 */
+#if SP_JIT_X86
+    const SClass *dcls[64];          /* offset 64: x86-64 only, direct-mapped by the class's number (SClass.cid & 63): a site that sees up to 64 classes never misses */
+    SFunc *dfn[64];                  /* offset 576 */
+#endif
     const SString *name;
     uint32_t pc;                     /* the INVOKE this cache belongs to */
     int n, rr;
 } JPic;
+#if SP_JIT_X86
+_Static_assert(offsetof(struct JPic, dcls) == 64 && offsetof(struct JPic, dfn) == 576, "pinvoke stencil: JPic layout");
+#endif
 
 typedef struct JRegion {
     uint32_t hdr;
@@ -275,6 +282,13 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) {
                 if (r->pics[q]->cls[j]) mark(vm, v_obj(T_CLASS, (Obj *)(uintptr_t)r->pics[q]->cls[j]));
                 if (r->pics[q]->fn[j]) mark(vm, v_obj(T_FUNCTION, r->pics[q]->fn[j]));
             }
+#if SP_JIT_X86
+        for (int q = 0; q < r->npics; q++)
+            for (int j = 0; j < 64; j++) {
+                if (r->pics[q]->dcls[j]) mark(vm, v_obj(T_CLASS, (Obj *)(uintptr_t)r->pics[q]->dcls[j]));
+                if (r->pics[q]->dfn[j]) mark(vm, v_obj(T_FUNCTION, r->pics[q]->dfn[j]));
+            }
+#endif
     }
 }
 
@@ -1740,6 +1754,10 @@ static SFunc *jh_pic(VM *vm, JPic *pic, const SClass *k) {
     int slot = pic->n < 4 ? pic->n++ : (pic->rr++ & 3);
     pic->cls[slot] = k;
     pic->fn[slot] = AS_FUNC(fv);
+#if SP_JIT_X86
+    pic->dcls[k->cid & 63U] = k;
+    pic->dfn[k->cid & 63U] = AS_FUNC(fv);
+#endif
     return AS_FUNC(fv);
 }
 
@@ -1769,7 +1787,12 @@ static int do_invoke_poly(JC *c, uint32_t pc, int len, const SClass *k, const SS
     if (c->st[pm].kind == EK_K || c->st[pm].kind == EK_MOD) FAIL("method receiver");
     JPic *pic = pic_for(c, pc, name);
     if (!pic) FAIL("out of memory");
-    if (pic->n == 0) { pic->cls[0] = k; pic->fn[0] = AS_FUNC(fv); pic->n = 1; }
+    if (pic->n == 0) {
+        pic->cls[0] = k; pic->fn[0] = AS_FUNC(fv); pic->n = 1;
+#if SP_JIT_X86
+        pic->dcls[k->cid & 63U] = k; pic->dfn[k->cid & 63U] = AS_FUNC(fv);
+#endif
+    }
     int pk = kadd(c, v_int((int64_t)(intptr_t)pic));
     if (pk < 0) FAIL("too many constants");
     if (!flush_from(c, c->d0, c->dep)) return 0;

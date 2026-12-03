@@ -49,6 +49,7 @@ int main(void) {
     P("L_PROTO_CODE", offsetof(Proto, code));
     P("L_JU_NEED", offsetof(JitUnit, need));
     P("L_CLS_NF", offsetof(SClass, nfields));
+    P("L_CLS_ID", offsetof(SClass, cid));
     P("L_CLS_DFLT", offsetof(SClass, dflt));
     P("L_INST_NSLOTS", offsetof(SInstance, nslots));
     P("L_VM_BYTES", offsetof(VM, bytes));

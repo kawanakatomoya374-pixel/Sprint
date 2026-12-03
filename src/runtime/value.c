@@ -436,6 +436,8 @@ SModule *vm_new_module(VM *vm, const char *name) {
 
 SClass *vm_new_class(VM *vm, SString *name, SClass *parent) {
     SClass *c = new_obj(vm, sizeof *c, T_CLASS, 1);
+    static uint32_t next_cid;
+    c->cid = next_cid++;
     c->name = name;
     c->parent = parent;
     c->fields = vm_new_table(vm, 4);

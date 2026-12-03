@@ -40,6 +40,7 @@
 #define L_PROTO_CODE 72
 #define L_JU_NEED 32
 #define L_CLS_NF 40
+#define L_CLS_ID 88
 #define L_CLS_DFLT 80
 #define L_INST_NSLOTS 24
 #define L_VM_BYTES 12520

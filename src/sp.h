@@ -329,6 +329,7 @@ typedef struct SClass {
     int fast;        /* 0 = not analysed, 1 = usable, 2 = not applicable */
     SFunc *init;     /* the init method run by the fast path (NULL = none) */
     SpValue *dflt;   /* initial slot values (constant field initialisers); NULL = all nil */
+    uint32_t cid;    /* a number unique to the class in this process (the JIT's method caches index by it) */
 } SClass;
 
 typedef struct SInstance {

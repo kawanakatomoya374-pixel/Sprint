@@ -3556,7 +3556,8 @@ walked:
             sh = arr < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? vhint[arr] : NULL;
             ci = SLOTV(po->arg + 1U).as.i;
             if (sh == NULL || ci >= sh->len) { why = "for-in: no element to sample"; goto done; }
-            e0 = array_get(sh, ci);
+            /* the locals are those at the end of the recorded iteration: the element it read is the one before the next index */
+            e0 = array_get(sh, ci > 0 ? ci - 1 : ci);
             switch (e0.type) {
             case T_INT: ety = SP_TIR_T_I64; break;
             case T_FLOAT: ety = SP_TIR_T_F64; break;

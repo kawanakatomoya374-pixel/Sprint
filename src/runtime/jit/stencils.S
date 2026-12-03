@@ -484,21 +484,11 @@ ST pinvoke
     mov H0+8(%r12),%rax
     mov L_INST_CLS(%rax),%rax               # the receiver's class
     mov H2+8(%r13),%rdx                     # the cache
-    cmp (%rdx),%rax
-    jne 5f
-    mov 32(%rdx),%rax
-    jmp 9f
-5:  cmp 8(%rdx),%rax
-    jne 6f
-    mov 40(%rdx),%rax
-    jmp 9f
-6:  cmp 16(%rdx),%rax
-    jne 7f
-    mov 48(%rdx),%rax
-    jmp 9f
-7:  cmp 24(%rdx),%rax
+    mov L_CLS_ID(%rax),%ecx                 # direct-mapped by the class number: slot (id & 63), classes at 64, methods at 576
+    and $63,%ecx
+    cmp 64(%rdx,%rcx,8),%rax
     jne 8f
-    mov 56(%rdx),%rax
+    mov 576(%rdx,%rcx,8),%rax
     jmp 9f
 8:  mov %rbx,%rdi                           # miss: resolve and remember
     mov %rdx,%rsi
