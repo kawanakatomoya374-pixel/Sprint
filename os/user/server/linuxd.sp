@@ -2578,6 +2578,22 @@ func sys_clone(g, a):
     lx.resume(tid)
     return tid
 
+# clone3 (glibc 2.34+ tries it first for every thread): the arguments are in a struct; the same work as clone
+func sys_clone3(g, a):
+    if a[1] < 64:
+        return -EINVAL
+    let b = rd(g, a[0], 64)
+    func q(o):
+        let v = 0
+        for i in range(8):
+            v = v | (b[o + i] << (8 * i))
+        return v
+    let flags = q(0)
+    let stack = q(40)
+    let size = q(48)
+    let top = stack + size if stack != 0 else 0
+    return sys_clone(g, [flags | (q(32) & 255), top, q(24), q(16), q(56), 0])
+
 func sys_gettid(g, a):
     return cur_tid
 
@@ -6130,6 +6146,7 @@ func setup():
     table[327] = sys_preadv
     table[328] = sys_pwritev
     table[332] = sys_statx
+    table[435] = sys_clone3
     table[436] = sys_close_range
     table[439] = sys_faccessat2
     table[452] = sys_noop_ok
