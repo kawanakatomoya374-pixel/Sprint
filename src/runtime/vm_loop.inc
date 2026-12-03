@@ -302,6 +302,9 @@ extern void opstat_note(unsigned op);
             } else if (a.type == T_FLOAT && b.type == T_FLOAT) {
                 sp--; sp[-1] = v_float(a.as.f + b.as.f); NEXT();
             }
+            if ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT)) {
+                sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) + (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
+            }
             SpValue r;
             if (arith(vm, OP_ADD, a, b, &r)) RAISE();
             sp--;
@@ -316,6 +319,9 @@ extern void opstat_note(unsigned op);
             } else if (a.type == T_FLOAT && b.type == T_FLOAT) {
                 sp--; sp[-1] = v_float(a.as.f - b.as.f); NEXT();
             }
+            if ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT)) {
+                sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) - (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
+            }
             SpValue r;
             if (arith(vm, OP_SUB, a, b, &r)) RAISE();
             sp--;
@@ -329,6 +335,9 @@ extern void opstat_note(unsigned op);
                 if (!mul_ovf(a.as.i, b.as.i, &r)) { sp--; sp[-1] = v_int(r); NEXT(); }
             } else if (a.type == T_FLOAT && b.type == T_FLOAT) {
                 sp--; sp[-1] = v_float(a.as.f * b.as.f); NEXT();
+            }
+            if ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT)) {
+                sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) * (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
             if (arith(vm, OP_MUL, a, b, &r)) RAISE();
