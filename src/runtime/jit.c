@@ -4256,6 +4256,7 @@ static int walk(JC *c) {
             break;
         }
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
+        case OP_RAISE_ERR: ok = do_exit_here(c); reach = 0; break;   /* an error path (a constructor's `super` called twice): the interpreter raises it */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
             uint32_t tpc;
@@ -4317,7 +4318,7 @@ static int op_allowed(int op, int unit) {
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
-    case OP_LOAD_LINK: case OP_CALL: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER:
+    case OP_LOAD_LINK: case OP_CALL: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL:
         return 1;
