@@ -104,6 +104,8 @@ export class XHCI:
     let cmd_result = nil
     let devs = {}
     let ver = 0
+    let sleep = nil
+    let kind = "xHCI"
     func init(self, bdf):
         self.bdf = bdf
         self.results = {}

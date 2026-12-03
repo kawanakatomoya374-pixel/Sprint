@@ -11,6 +11,7 @@ import ipc
 import psys
 import uio
 import xhci
+import ehci
 import usb
 
 func log(t):
@@ -18,8 +19,9 @@ func log(t):
     io.flush()
 
 let buses = []
-for h in xhci.probe():
-    log("xHCI " .. to_string(h.version() >> 8) .. "." .. to_string((h.version() >> 4) & 15) .. ": " .. to_string(h.port_count()) .. " ports")
+for h in xhci.probe() + ehci.probe():
+    h.sleep = psys.sleep_ms
+    log(h.kind .. " " .. to_string(h.version() >> 8) .. "." .. to_string((h.version() >> 4) & 15) .. ": " .. to_string(h.port_count()) .. " ports")
     let b = usb.Bus(h)
     b.scan()
     buses.append(b)
