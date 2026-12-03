@@ -70,6 +70,7 @@ struct TraceRegion {
     uint8_t dead;                 /* demoted: the loop is left to the region JIT */
     uint8_t nmod;                 /* module variables the trace keeps in scratch slots (mod_slot0 + k) of the frame */
     uint16_t mod_idx[8];          /* ... and their indices in vm->slots */
+    uint8_t mod_w;                /* bit k: this trace (or one below it in the tree) stores to module variable k: only those are copied back */
     uint32_t mod_slot0;
     uint8_t slot;
     uint8_t is_side;
@@ -2619,6 +2620,7 @@ static int walk_dir(const TraceStep *steps, unsigned count, unsigned *cur, const
 
 /* a callee with branches that is a leaf predicate (jit_pure.c) is called natively from a trace; straight-line callees are walked */
 static _Thread_local VM *g_tvm;   /* the VM of the compilation under way (builtins are read from its link table) */
+static _Thread_local uint8_t g_mod_w;   /* module variables the path just built stores to (bit k) */
 static _Thread_local int g_leaf_mode;   /* 0: branchy callees are walked (guards on the recorded path); 1: they are called as native leaf predicates */
 static int sink_leaf_ok(Proto *cp, unsigned nargs) {
     if (!g_leaf_mode) return 0;
@@ -3842,6 +3844,9 @@ walked:
     *phi_local_out = phi_local; phi_local = NULL;
     *nmod_out = nmod;
     for (unsigned k = 0U; k < nmod; k++) mod_idx_out[k] = mod_idx[k];
+    g_mod_w = 0U;
+    for (unsigned i = 0U; i < np; i++)
+        if (path[i].mod && path[i].op == OP_STORE_LOCAL && path[i].arg >= slot_count && path[i].arg - slot_count < 8U) g_mod_w = (uint8_t)(g_mod_w | (1U << (path[i].arg - slot_count)));
     *exit_pc_out = exit_pc;
     *backedge_pc_out = backedge;
     ok = 1;
@@ -3917,6 +3922,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
     if (vm->nframes <= 0 || vm->frames[vm->nframes - 1].fn == NULL ||
         vm->frames[vm->nframes - 1].fn->proto != p) { fail_reason = "invalid active frame"; goto done; }
     trace_base = vm->frames[vm->nframes - 1].base;
+    g_mod_w = 0U;
     if (!trace_build_ir(p, trace_base, stack_depth,
                         header, steps, count,
                         &ir, &phi_local, &exit_pc, &backedge_pc)) {
@@ -3934,6 +3940,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
     tr->nmod = (uint8_t)nmod;
     for (unsigned k = 0U; k < nmod; k++) tr->mod_idx[k] = mod_idx[k];
     tr->mod_slot0 = (uint32_t)p->nlocals + stack_depth;
+    tr->mod_w = g_mod_w;
     tr->is_side = (uint8_t)(is_side != 0);
     tr->parent = parent;
     tr->depth = parent != NULL ? (uint8_t)(parent->depth + 1U) : 0U;
@@ -4005,6 +4012,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
         trace_update_incoming_links(jp, parent, (TraceEntry)NULL);
         /* module variables this side trace added to the shared scratch list must also be in the lists of its ancestors: the host
          * copies in what the trace it enters (an ancestor) lists */
+        for (TraceRegion *anc = parent; anc != NULL; anc = anc->parent) anc->mod_w = (uint8_t)(anc->mod_w | tr->mod_w);
         if (tr->nmod > parent->nmod)
             for (TraceRegion *anc = parent; anc != NULL; anc = anc->parent)
                 if (anc->nmod < tr->nmod) {
@@ -4166,8 +4174,10 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
             root->entry_iters = 0U;
         }
     }
-    if (first->nmod != 0U)
-        for (unsigned k = 0U; k < first->nmod; k++) vm->slots[first->mod_idx[k]] = base[first->mod_slot0 + k];
+    if (first->nmod != 0U) {
+        const uint8_t w = trace_root_region(first)->mod_w;
+        for (unsigned k = 0U; k < first->nmod; k++) if (w & (1U << k)) vm->slots[first->mod_idx[k]] = base[first->mod_slot0 + k];
+    }
     if (result == UINT32_MAX ||
         !sp_jit_snapshot_decode_token(result, &snapshot_slot, &snapshot_kind)) return 0;
     TraceRegion *owner = jp->trace_slots[snapshot_slot];
