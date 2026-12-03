@@ -185,7 +185,7 @@ export class Bus:
             return ""
         try:
             let b = self.hc.control(dev, 0x80, 6, (3 << 8) | idx, 0x0409, 64, nil)
-            let o = typed.u8((len(b) - 2) // 2)
+            let o = typed.u8((b[0] - 2) // 2)
             for i in range(len(o)):
                 o[i] = b[2 + 2 * i] if b[3 + 2 * i] == 0 else 63
             return str.from_bytes(o)

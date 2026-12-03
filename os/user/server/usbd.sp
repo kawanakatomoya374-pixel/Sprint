@@ -81,9 +81,8 @@ while running:
             try:
                 let data = s.read(to_int(q[2]), to_int(q[3]))
                 let seg = ipc.shm_create(len(data))
-                let mp = ipc.shm_open(seg)
-                uio.mem_put(mp[0], data)
-                ipc.send(src, "ok\t" .. to_string(seg) .. "\t" .. to_string(len(data)))
+                ipc.shm_put(seg[1], 0, data)
+                ipc.send(src, "ok\t" .. to_string(seg[0]) .. "\t" .. to_string(len(data)))
             catch e:
                 log("read: " .. e.message)
                 ipc.send(src, "err\t" .. e.message)
