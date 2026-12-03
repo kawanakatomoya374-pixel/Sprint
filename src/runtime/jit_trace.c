@@ -3256,12 +3256,17 @@ walked:
                     case T_INT: fty = SP_TIR_T_I64; break;
                     case T_FLOAT: fty = SP_TIR_T_F64; break;
                     case T_BOOL: fty = SP_TIR_T_BOOL; break;
+                    case T_INSTANCE:   /* an object held in a field (composition): loaded as a reference, its class is checked where it is used */
+                        if (ksl == NULL) { why = "member read: unknown field type"; goto done; }
+                        fty = SP_TIR_T_REF;
+                        break;
                     default: why = "member read: field type"; goto done;
                     }
                 }
                 if (!trace_field_access(ir, &fs, 0, a, foff, 0U, fty, ksl != NULL ? (uint8_t)ksl[sv.as.i].type : (uint8_t)T_INT, &r)) {
                     why = "member read may alias a pending write"; goto done;
                 }
+                if (fty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ihint[r] = AS_INSTANCE(ksl[sv.as.i]);
                 stack[depth++] = r;
             }
             break;
