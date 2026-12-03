@@ -600,3 +600,7 @@ Per call, QEMU TCG, guest clock (`SMP=2` / `SMP=1`): getpid 0.045 ms (kernel); f
 mprotect with length 0 1.39 / 0.57 ms; mmap+munmap pair 3.4 / 2.7 ms; mmap(PROT_NONE)+mprotect+munmap 5.1 / 3.9 ms; page fault 0.012 ms; thread create+join 13.5 / 8.1 ms; pipe ping-pong 4.1 / 1.7 ms.
 Reading: a linuxd round trip is ~0.35 ms, the second CPU adds ~0.15 ms per hop (the lx_* calls go to the CPU that owns the program: ~0.8 ms extra on mprotect), and an mmap/munmap costs
 ~1.3 ms of work beyond the round trips, so the next step is a kernel-side fast path (anonymous private mmap/munmap/mprotect in C, region bookkeeping shared with linuxd), not a faster linuxd.
+
+Profile of one mmap / munmap pair inside linuxd (`SMP=1`, 6 regions, µs averaged over 1300 calls; temporary timing code, reverted): mmap = lx.map 217 + lazy_remove 90 + vm_add 92;
+munmap = lx.unmap 180–390 + vm_remove/lazy_remove 134. The kernel-side `nojit` run changed nothing (2.66 vs 2.69 ms per pair), so the kernel's JIT is not the limit. About 0.4 ms of the pair is Sprint code in linuxd walking a six-entry
+list (rebuilding lists and arrays: allocation-bound, not loop-bound), ~0.4 ms are the two lx_* calls, the rest is the round trips and the guest side.
