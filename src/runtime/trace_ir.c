@@ -624,7 +624,7 @@ int sp_tir_elide_bounds(SpTraceIR *ir) {
         SpTIRInst *in = &ir->inst[i];
         int invariant = 0;
         const int is_st = in->op == SP_TIR_ASTORE && (in->imm & 3U) == 2U && !(in->imm & TIR_ST_RANGE);   /* a store into a packed array (same proof) */
-        if (!((in->op == SP_TIR_ALOAD && !(in->aux & 1U)) || is_st) || in->b != cur) continue;
+        if (!((in->op == SP_TIR_ALOAD && !(in->aux & 9U)) || is_st) || in->b != cur) continue;
         for (size_t k = 0U; k < fc && !invariant; k++) {
             const SpTIRInst *d = &ir->inst[k];
             if (d->dst != in->a) continue;
@@ -695,7 +695,7 @@ int sp_tir_elide_tags(SpTraceIR *ir) {
             found++;
             continue;
         }
-        if (in->op != SP_TIR_ALOAD || (in->aux & 2U)) continue;
+        if (in->op != SP_TIR_ALOAD || (in->aux & 10U)) continue;
         for (size_t k = 0U; k < fc && !invariant; k++) {
             const SpTIRInst *d = &ir->inst[k];
             if (d->dst != in->a) continue;

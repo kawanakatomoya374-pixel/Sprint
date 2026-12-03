@@ -64,6 +64,7 @@ struct TraceRegion {
     uint64_t side_attempts[TRACE_SIDE_ATTEMPT_MAX];
     uint64_t ticks;               /* loop iterations run in this trace over its life (region-vs-trace policy) */
     uint64_t entries, entry_iters; /* entries into the trace and loop iterations they ran, over the current window (a loop that runs only a few iterations per entry is faster in the region JIT) */
+    uint8_t hop_bad;              /* consecutive windows of 4096 hops that ran too few iterations each */
     uint64_t hops, hop_iters;     /* hops between path variants taken, and loop iterations run (a chain that is switched at every other iteration costs more than the region JIT) */
     uint64_t deopts, deopt_iters; /* deopt exits taken, and loop iterations completed between them (demotion policy) */
     uint8_t dead;                 /* demoted: the loop is left to the region JIT */
@@ -781,6 +782,26 @@ static unsigned trace_arr_append(VM *vm, SpValue *argv, unsigned tag) {
     (void)array_push(vm, (SArray *)argv[0].as.o, v);
     return 1U;
 }
+/* integer-keyed reads and writes of a table from a trace. The reads are leaf calls (rax = the payload, rdx != 0 deoptimises): `hit` expects an
+ * integer value under the key, `miss` expects the key to be absent (the insert path of `if t[k] == nil`). */
+typedef struct { int64_t v; uint64_t fail; } TrTGet;
+static TrTGet tr_tget_hit(const STable *t, int64_t key) {
+    TrTGet r = {0, 1U};
+    const int64_t ix = table_find_int(t, key);
+    if (ix >= 0 && t->ents[ix].val.type == T_INT) { r.v = t->ents[ix].val.as.i; r.fail = 0U; }
+    return r;
+}
+static TrTGet tr_tget_miss(const STable *t, int64_t key) {
+    TrTGet r = {0, 0U};
+    if (table_find_int(t, key) >= 0) r.fail = 1U;
+    return r;
+}
+/* argv[0] = the table, argv[1] = the key, argv[2] = the value (integers); table_set grows the table but never collects */
+static unsigned trace_tset(VM *vm, SpValue *argv, unsigned tag) {
+    (void)tag;
+    (void)table_set(vm, (STable *)argv[0].as.o, v_int(argv[1].as.i), v_int(argv[2].as.i));
+    return 1U;
+}
 static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(slot * 16U);
@@ -792,7 +813,7 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
         uint8_t tg;
-        if (st->op == SP_TIR_FSTORE || (st->imm & 3U) == 1U) continue;
+        if (st->op == SP_TIR_FSTORE || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U) continue;
         if (regs[st->a] >= 16U || regs[st->b] >= 16U) return 0;
         if (!(st->imm & TIR_ST_RANGE) && (!ta_ab_bounds(a, regs[st->a], regs[st->b]) || !ta_jcc(a, 0x83U, TA_DEOPT))) return 0;
         /* the layout checks also precede every store: a deoptimisation after one of them would apply it twice */
@@ -805,6 +826,12 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
         if (st->op == SP_TIR_FSTORE) {
             if (regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_store_tag(ir, st, &tag) ||
                 !ta_field_store(a, regs[st->aux], regs[st->a], (uint32_t)st->imm, tag)) return 0;
+            continue;
+        }
+        if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U ||
+                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
+                !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
             continue;
         }
         if ((st->imm & 3U) == 1U) {   /* an append: the array and the payload go to two scratch slots, the helper does the rest */
@@ -1356,7 +1383,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             break;
         }
         case SP_TIR_LOOP:
-            if (!ta_emit_pending_stores(ir, regs, pending, npending, snapshot_set->loop_map.slot_count + nmod, a)) goto done;
+            if (!ta_emit_pending_stores(ir, regs, pending, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
             if (!ta_emit_phi_moves(ir, regs, a)) goto done;
             {
                 TracePatch patch = ta_patch();
@@ -1463,6 +1490,11 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             }
             break;
         case SP_TIR_ALOAD:
+            if (in->aux & 8U) {   /* a table read */
+                if (dst >= 16U || ra >= 16U || rb >= 16U ||
+                    !ta_leaf_call(a, dst, ra, rb, (in->aux & 16U) ? (uint64_t)(uintptr_t)&tr_tget_miss : (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
+                break;
+            }
             if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || rb >= 16U || in->imm > 255U) goto done;
             if (!(in->aux & 1U) && (!ta_ab_bounds(a, ra, rb) || !ta_jcc(a, 0x83U, TA_DEOPT))) goto done;   /* aux bit 0: range proven at entry */
             if (in->aux & 4U) {   /* a packed array: the note is the element type (bit 1: settled on entry), the payload is all there is */
@@ -2720,6 +2752,9 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     GuardSet gs;
     VObj vobj[8];
     unsigned nvobj = 0U;
+    SpTIRValue nil_v[8], tg_v[8];     /* nil placeholders; results of table reads (tg_k: 1 = expected present, 2 = expected absent) */
+    uint8_t tg_k[8];
+    unsigned nnil = 0U, ntg = 0U;
     SpTIRValue known_v[16];           /* values a guard has settled ... */
     uint8_t known_t[16];              /* ... to true (1) or false (2) */
     unsigned nknown = 0U;
@@ -2898,7 +2933,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
             case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: case OP_NEG:
             case OP_BAND: case OP_BOR: case OP_BXOR: case OP_BNOT: case OP_SHL: case OP_SHR:
             case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
-            case OP_GET_INDEX: case OP_SET_INDEX: case OP_TRUE: case OP_FALSE:
+            case OP_GET_INDEX: case OP_SET_INDEX: case OP_TRUE: case OP_FALSE: case OP_NIL:
                 break;
             default:
                 { static _Thread_local char opwhy[40]; (void)snprintf(opwhy, sizeof opwhy, "unsupported bytecode 0x%02x", (unsigned)op); why = opwhy; }
@@ -3097,6 +3132,12 @@ walked:
                                                            : !sp_tir_emit_const_i64(ir, po->proto->consts[po->arg].as.i, &r)) goto done;
             stack[depth++] = r;
             break;
+        case OP_NIL:   /* a nil placeholder: only a comparison with the result of a table read looks at it */
+            if (i + 1U >= np || (path[i + 1U].op != OP_EQ && path[i + 1U].op != OP_NE)) { why = "nil outside a comparison"; goto done; }   /* the placeholder is an integer 0: it must not reach anything else */
+            if (depth >= stack_capacity || nnil >= 8U || !sp_tir_emit_const_i64(ir, 0, &r)) goto done;
+            nil_v[nnil++] = r;
+            stack[depth++] = r;
+            break;
         case OP_LOAD_LINK:   /* a builtin function: a placeholder value that remembers which one */
             if (depth >= stack_capacity || !sp_tir_emit_const_i64(ir, 0, &r) || r >= (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) goto done;
             fhint[r] = AS_FUNC(g_tvm->links[po->arg]);
@@ -3173,6 +3214,23 @@ walked:
             if (depth < 2U) goto done;
             b = stack[--depth]; a = stack[--depth];
             ta = ir->value_types[a]; tb = ir->value_types[b];
+            if (po->op == OP_EQ || po->op == OP_NE) {   /* `v == nil` where v came from a table read: settled by what the recording saw */
+                int an = 0, bn = 0, tk = 0;
+                for (unsigned k = 0U; k < nnil; k++) { if (nil_v[k] == a) an = 1; if (nil_v[k] == b) bn = 1; }
+                if (an != bn) {
+                    const SpTIRValue o = an ? b : a;
+                    for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == o) tk = tg_k[k];
+                    if (tk == 0) { why = "nil comparison of an unknown value"; goto done; }
+                    {
+                        const int isnil = tk == 2;
+                        const int truth = po->op == OP_EQ ? isnil : !isnil;
+                        if (!sp_tir_emit_const_bool(ir, truth, &r)) goto done;
+                        if (nknown < 16U) { known_v[nknown] = r; known_t[nknown] = (uint8_t)(truth ? 1 : 2); nknown++; }
+                        stack[depth++] = r;
+                        break;
+                    }
+                }
+            }
             if (ta == SP_TIR_T_F64 && (i + 1U >= np || (path[i + 1U].op != OP_JUMP_IF_FALSE && path[i + 1U].op != OP_JUMP_IF_TRUE &&
                 path[i + 1U].op != OP_JUMP_IF_FALSE_OR_POP && path[i + 1U].op != OP_JUMP_IF_TRUE_OR_POP))) { why = "float comparison not feeding a branch"; goto done; }
             if (ta != tb || (ta != SP_TIR_T_I64 && ta != SP_TIR_T_F64) ||
@@ -3189,6 +3247,24 @@ walked:
             b = stack[--depth]; a = stack[--depth];
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_STRING && ir->value_types[b] == SP_TIR_T_I64) {
                 if (!sp_tir_emit_sload(ir, a, b, &r)) goto done;   /* s[i]: the byte, a bounds check, strings are immutable */
+                stack[depth++] = r;
+                break;
+            }
+            if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE && ir->value_types[b] == SP_TIR_T_I64) {
+                int hit = 1;
+                if (array_stored) { why = "table read after a write in the same iteration"; goto done; }
+                if (ntg >= 8U) goto done;
+                for (unsigned j = i + 1U; j + 2U < np && j < i + 12U; j++) {   /* `v == nil` / `v != nil` tested next: the recorded branch says which way it went */
+                    if (path[j].op == OP_NIL && (path[j + 1U].op == OP_EQ || path[j + 1U].op == OP_NE) &&
+                        (path[j + 2U].op == OP_JUMP_IF_FALSE || path[j + 2U].op == OP_JUMP_IF_TRUE)) {
+                        const int cond = path[j + 2U].op == OP_JUMP_IF_FALSE ? !path[j + 2U].taken : path[j + 2U].taken != 0U;
+                        hit = path[j + 1U].op == OP_EQ ? !cond : cond;
+                        break;
+                    }
+                }
+                if (!sp_tir_emit_aload(ir, SP_TIR_T_I64, (uint8_t)T_INT, a, b, &r)) goto done;
+                ir->inst[ir->count - 1U].aux = hit ? 8U : 24U;
+                tg_v[ntg] = r; tg_k[ntg] = hit ? 1U : 2U; ntg++;
                 stack[depth++] = r;
                 break;
             }
@@ -3518,6 +3594,14 @@ walked:
             SpTIRValue v;
             if (depth < 3U) goto done;
             v = stack[--depth]; b = stack[--depth]; a = stack[--depth];
+            if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE) {
+                if (ir->value_types[b] != SP_TIR_T_I64 || ir->value_types[v] != SP_TIR_T_I64) { why = "table write: key or value type"; goto done; }
+                for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == v && tg_k[k] == 2U) { why = "table write of an absent value"; goto done; }
+                if (!sp_tir_emit_astore(ir, a, b, v)) goto done;
+                ir->inst[ir->count - 1U].imm = 3U;
+                array_stored = 1;
+                break;
+            }
             if (ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_ARRAY ||
                 ir->value_types[b] != SP_TIR_T_I64) { why = "array write: array or index type"; goto done; }
             if (ir->value_types[v] == SP_TIR_T_REF && trace_ir_runtime_type(ir, v) == UINT8_MAX) goto done;
@@ -4031,10 +4115,8 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
      * with the exact bytecode PC and the VM budget already materialized. */
     const uint64_t budget_before = vm->ileft;
     /* module variables travel through scratch slots above the operand stack: copied in here, written back right after the run */
-    if (first->nmod != 0U) {
-        if (base + first->mod_slot0 + first->nmod + 8U > vm->stack_end) return 0;
-        for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
-    }
+    if (base + first->mod_slot0 + 16U > vm->stack_end) return 0;   /* the module variables (up to 8), then the scratch slots of table writes */
+    for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
     vm->trace_hops = 256U;
     result = first->entry(base, &vm->ileft);
     if (budget_before >= vm->ileft) first->ticks += budget_before - vm->ileft;
@@ -4064,6 +4146,8 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
         if (hr != NULL && budget_before >= vm->ileft) {
             hr->hops += 256U - vm->trace_hops;
             hr->hop_iters += budget_before - vm->ileft;
+            if (hr->hops >= 4096U && hr->hop_iters >= hr->hops * 6U) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
+            else if (hr->hops >= 4096U && !hr->dead && ++hr->hop_bad < 3U) { hr->hops = 0U; hr->hop_iters = 0U; }   /* a warm-up (paths still being recorded) is not a verdict */
             if (hr->hops >= 4096U && hr->hop_iters < hr->hops * 6U && !hr->dead) {
                 hr->dead = 1;
                 if (trace_debug_env())
