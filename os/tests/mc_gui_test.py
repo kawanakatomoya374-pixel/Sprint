@@ -2,7 +2,7 @@
 """mc-classic-c in a desktop window, drawn by the GPU (virgl) through Mesa, with the keyboard and mouse of the desktop: the desktop (autostart "Minecraft") starts the game in the Linux layer, the game
 shares a window with guid (/dev/shm/glwin0), QEMU's monitor types a key and moves/clicks the mouse and the program's own log shows what it received. Needs the disk of os-egl-test (Mesa) and a clone of
 github.com/degradka/mc-classic-c ($MC_SRC, version folder c0.30). usage: mc_gui_test.py sprintos.img"""
-import os, socket, struct, subprocess, sys, tempfile, time, wave
+import os, re, socket, struct, subprocess, sys, tempfile, time, wave
 IMG = sys.argv[1]
 SP = os.environ.get("SPRINT", "build/sprint")
 OUT = os.path.join(os.path.dirname(IMG), "shots"); os.makedirs(OUT, exist_ok=True)
@@ -43,6 +43,8 @@ try:
     c("sendkey w 600", 1.5)
     c("mouse_move 60 0", 0.3); c("mouse_move -30 10", 1.0)
     time.sleep(2 + int(os.environ.get("MC_WAIT", "0")))
+    t1 = time.time()
+    while time.time() - t1 < 120 and not (re.search(r"holes [1-9]\d* of", log()) and "[gpud] probe" in log()): time.sleep(2)       # (the desktop checks its picture every five seconds)
     L = log()
     import re
     m = re.findall(r"game window: frame (\d+), (\d+) colours in the samples, (mouse \w+)", L)
