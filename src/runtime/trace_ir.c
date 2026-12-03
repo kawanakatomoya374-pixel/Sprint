@@ -402,7 +402,7 @@ int sp_tir_mark_virtual(SpTraceIR *ir, SpTIRValue value, uint64_t cls) {
  * fields carried, or -1 on error. */
 int sp_tir_forward_fields(SpTraceIR *ir) {
     enum { MAXJ = 8 };
-    struct Job { SpTIRValue obj, init, load_dst, stored; uint32_t slot; uint64_t cls; SpTIRType type; } jobs[MAXJ];
+    struct Job { SpTIRValue obj, init, load_dst, stored; uint32_t slot, pflag; uint64_t cls; SpTIRType type; } jobs[MAXJ];
     size_t n = ir->count, nj = 0U, lastp = 0U, lastphi = 0U, out = 0U;
     SpTIRInst *copy = NULL;
     SpTIRValue *remap = NULL;
@@ -418,12 +418,29 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
     for (size_t pi = 0U; pi < n && nj < MAXJ; pi++) {
         const SpTIRInst *ph = &ir->inst[pi];
         uint64_t cls = 0U;
+        uint32_t pflag = 0U;
+        SpTIRValue init = SP_TIR_NO_VALUE;
         int have_cls = 0, stores_ok = 1;
-        if (ph->op != SP_TIR_PHI || ph->type != SP_TIR_T_REF || ph->b != ph->dst || ph->aux != 0U) continue;
+        if (ph->op == SP_TIR_PHI && ph->type == SP_TIR_T_REF && ph->b == ph->dst && ph->aux == 0U) {
+            for (size_t i = 0U; i < n; i++) {
+                const SpTIRInst *in = &ir->inst[i];
+                if (in->op == SP_TIR_CGUARD && in->a == ph->dst && in->aux == 0U) { cls = in->imm; have_cls = 1; }
+            }
+            init = ph->a;
+        } else if (ph->op == SP_TIR_UCELL) {   /* an upvalue cell of a loop-invariant closure that the loop identity-guards */
+            const SpTIRInst *cl = NULL;
+            for (size_t i = 0U; i < n; i++) if (ir->inst[i].dst == ph->a && ir->inst[i].op == SP_TIR_PHI) cl = &ir->inst[i];
+            if (!cl || cl->type != SP_TIR_T_REF || cl->b != cl->dst || cl->aux != 0U || ph->aux > 0xffffU) continue;
+            for (size_t i = 0U; i < n; i++) {
+                const SpTIRInst *in = &ir->inst[i];
+                if (in->op == SP_TIR_CGUARD && in->a == cl->dst && in->aux == 1U) { cls = in->imm; have_cls = 1; }
+            }
+            init = cl->a;
+            pflag = 0x80000000U | ph->aux;
+        } else continue;
         for (size_t i = 0U; i < n; i++) {
             const SpTIRInst *in = &ir->inst[i];
             if (in->op == SP_TIR_FSTORE && in->a != ph->dst) stores_ok = 0;
-            if (in->op == SP_TIR_CGUARD && in->a == ph->dst && in->aux == 0U) { cls = in->imm; have_cls = 1; }
         }
         if (!stores_ok || !have_cls) continue;
         for (size_t li = 0U; li < n && nj < MAXJ; li++) {
@@ -431,6 +448,7 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
             size_t si = SIZE_MAX;
             int nstores = 0, bad = 0, dup = 0;
             if (l->op != SP_TIR_FLOAD || l->a != ph->dst) continue;
+            if (pflag && l->aux != 16U) continue;   /* a cell's value is at offsetof(SCell, v) */
             for (size_t k = 0U; k < nj; k++) if (jobs[k].obj == ph->dst && jobs[k].slot == l->aux) dup = 1;
             if (dup) continue;   /* another load of a field already carried */
             for (size_t i = 0U; i < n; i++) {
@@ -443,8 +461,8 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
                 if (in->op == SP_TIR_FLOAD && in->a == ph->dst && in->aux == l->aux && (i > si || in->type != l->type)) bad = 1;
             }
             if (bad || ir->value_types[ir->inst[si].aux] != l->type || (l->type != SP_TIR_T_I64 && l->type != SP_TIR_T_F64 && l->type != SP_TIR_T_BOOL)) continue;
-            jobs[nj].obj = ph->dst; jobs[nj].init = ph->a; jobs[nj].load_dst = l->dst; jobs[nj].stored = ir->inst[si].aux;
-            jobs[nj].slot = l->aux; jobs[nj].cls = cls; jobs[nj].type = l->type;
+            jobs[nj].obj = ph->dst; jobs[nj].init = init; jobs[nj].load_dst = l->dst; jobs[nj].stored = ir->inst[si].aux;
+            jobs[nj].slot = l->aux; jobs[nj].pflag = pflag; jobs[nj].cls = cls; jobs[nj].type = l->type;
             nj++;
         }
     }
@@ -481,7 +499,7 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
             }
             if (i == lastp)
                 for (size_t k = 0U; k < nj; k++) {
-                    SpTIRInst pi_ = {SP_TIR_PARAM, jobs[k].type, pid[k], jobs[k].init, SP_TIR_NO_VALUE, jobs[k].slot, jobs[k].cls};
+                    SpTIRInst pi_ = {SP_TIR_PARAM, jobs[k].type, pid[k], jobs[k].init, SP_TIR_NO_VALUE, jobs[k].pflag ? jobs[k].pflag : jobs[k].slot, jobs[k].cls};
                     copy[out++] = pi_;
                 }
             if (i == lastphi)

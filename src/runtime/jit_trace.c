@@ -519,6 +519,7 @@ static int ta_is_folded(const SpTraceIR *ir, SpTIRValue v) {
  * changed). */
 static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i);
 /* is v the entry value of a sunk object's field (a PARAM that loads from the object)? */
+_Static_assert(offsetof(SCell, v) == 16, "sp_tir_forward_fields assumes a cell's value at offset 16");
 static int ta_is_fparam(const SpTraceIR *ir, SpTIRValue v) {
     for (size_t i = 0U; i < ir->count; i++)
         if (ir->inst[i].dst == v) return ir->inst[i].op == SP_TIR_PARAM && ir->inst[i].a != 0U;
@@ -1229,6 +1230,15 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         uint8_t rb = in->b > 0U && in->b <= ir->nvalues ? regs[in->b] : UINT8_MAX;
         switch (in->op) {
         case SP_TIR_PARAM:
+            if (in->a != 0U && (in->aux & 0x80000000U) != 0U) {   /* the value of upvalue cell idx of the closure in ra (sp_tir_forward_fields): leave unless it is the guarded closure */
+                const uint8_t want = in->type == SP_TIR_T_I64 ? (uint8_t)T_INT : in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_BOOL;
+                if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || !ta_reg_imm(a, 10U, in->imm) || !ta_reg_binop(a, ra, 10U, 0x39U) ||
+                    !ta_jcc(a, 0x85U, TA_MISS) || !ta_mem_load(a, 10U, ra, (uint32_t)offsetof(SFunc, up)) ||
+                    !ta_mem_load(a, 10U, 10U, (in->aux & 0xffffU) * 8U) ||
+                    !ta_field_tagcmp(a, 10U, (uint32_t)offsetof(SCell, v), want) || !ta_jcc(a, 0x85U, TA_MISS) ||
+                    !ta_field_load(a, dst, 10U, (uint32_t)offsetof(SCell, v))) goto done;
+                break;
+            }
             if (in->a != 0U) {   /* a field of a sunk object, read once at entry: a wrong class or field type leaves with no side effect */
                 const uint8_t want = in->type == SP_TIR_T_I64 ? (uint8_t)T_INT : in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_BOOL;
                 if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || !ta_class_guard_to(a, ra, in->imm, TA_MISS) ||
