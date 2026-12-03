@@ -34,7 +34,7 @@ check(r.returncode == 0, "jlink builds a java.base runtime")
 fsimg = os.path.join(tmp, "fs.img")
 def tool(*a):
     return subprocess.run([SP, "run", "--allow-read=" + tmp, "--allow-read=/", "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
-tool("mkfs", "160")
+tool("mkfs", "100")
 made = set()
 def mkdirs(guest):
     parent = ""
