@@ -9,3 +9,5 @@
 - **試して捨てた案(再試行しない):**
   `pc`/`sp` のレジスタ固定、`LOAD_LOCAL` 2 連の融合、`module.native()` の直接 invoke、`OP_YIELD` の JIT 出口化、
   `exec_save/exec_load` の構造体コピー化(0.09% で基準未満)。
+
+- `SPRINT_TRACE_MIN_ITERS` を 16 から 0/4/8 に下げる案（却下）: sparse 214→160 ms、unionfind 234→141 ms と速くなるが、bst 281→421、bsearch 668→814、nbody_obj 51→84、hof 46→94 などが遅くなる（幾何平均 +1〜3%）。回転数の閾値では入口コストの差を判別できないので、全体には採用しない。
