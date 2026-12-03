@@ -194,10 +194,11 @@ export class Input:
         # the self-test answer 0xAA only comes after a reset, which this driver does not send.)
         if b == 0xE1 or b == 0xFA or b == 0xFE:
             return nil
-        let up = b & 0x80 != 0
-        let code = b & 0x7F
         let ext = self.ext
         self.ext = false
+        self.feed_scan(b & 0x7F, ext, b & 0x80 != 0, out)
+    # one key transition (a scancode of set 1, whether it is an extended one, whether it is a release): from the 8042 or from another keyboard driver (USB)
+    func feed_scan(self, code, ext, up, out):
         out.append(ev_scan(code, ext, not up))              # (every key transition, for programs that want the keys held: games)
         if code == 0x1D:
             self.ctrl = not up
@@ -285,6 +286,9 @@ export class Input:
             wheel = p[3] & 15
             if wheel > 7:
                 wheel -= 16
+        self.feed_mouse(dx, dy, p[0] & 7, wheel, out)
+    # one mouse report: movement (dy up is positive), the buttons (1 left, 2 right, 4 middle) and the wheel
+    func feed_mouse(self, dx, dy, nb, wheel, out):
         if self.speed != 2:
             self.rem_x += dx * self.speed
             self.rem_y += dy * self.speed
@@ -298,7 +302,6 @@ export class Input:
             self.my -= dy
             self.clamp_pos()
             out.append(ev_move(self.mx, self.my))
-        let nb = p[0] & 7
         let changed = nb ^ self.buttons
         for bit in [1, 2, 4]:
             if changed & bit != 0:

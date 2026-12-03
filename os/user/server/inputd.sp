@@ -37,6 +37,19 @@ while running:
             for e in evs:
                 lines.append(ps2.encode(e))
             ipc.send(subscriber, "in\t" .. lines.join("\n"))
+    elif q[0] == "usb":                        # events of USB keyboards and mice (usbd): "scan<TAB>code<TAB>ext<TAB>down" and "mouse<TAB>dx<TAB>dy<TAB>buttons<TAB>wheel" lines
+        let evs = []
+        for l in m[1].slice(4, len(m[1])).split("\n"):
+            let f = l.split("\t")
+            if f[0] == "scan":
+                dev.feed_scan(to_int(f[1]), f[2] == "1", f[3] != "1", evs)
+            elif f[0] == "mouse":
+                dev.feed_mouse(to_int(f[1]), to_int(f[2]), to_int(f[3]), to_int(f[4]), evs)
+        if subscriber != 0 and len(evs) > 0:
+            let lines = []
+            for e in evs:
+                lines.append(ps2.encode(e))
+            ipc.send(subscriber, "in\t" .. lines.join("\n"))
     elif q[0] == "sub":
         subscriber = src
         dev.set_size(to_int(q[1]), to_int(q[2]))

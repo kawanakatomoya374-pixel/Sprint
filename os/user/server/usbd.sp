@@ -51,8 +51,17 @@ catch e:
 ipc.register("usb")
 
 let events = []
+let input_pid = nil
+let last_mods = 0
+func send_input(lines):
+    if input_pid == nil:
+        input_pid = ipc.lookup("input")
+    if input_pid != nil and len(lines) > 0:
+        ipc.send(input_pid, "usb\t" .. lines.join("\n"))
+
 func collect():
     let n = 0
+    let lines = []
     for d in devices:
         for i in range(len(d.drivers)):
             if d.kinds[i] == "keyboard" or d.kinds[i] == "mouse":
@@ -61,8 +70,21 @@ func collect():
                     n += 1
                     if e[0] == "key":
                         log("key " .. to_string(e[1]) .. (" down" if e[2] else " up"))
+                        let sc = usb.usage_scan(e[1])
+                        if sc != nil:
+                            lines.append("scan\t" .. to_string(sc[0]) .. "\t" .. ("1" if sc[1] else "0") .. "\t" .. ("1" if e[2] else "0"))
+                    elif e[0] == "mods":
+                        for bit in range(8):
+                            let was = (last_mods >> bit) & 1
+                            let now = (e[1] >> bit) & 1
+                            if was != now:
+                                let sc = usb.MOD_SCAN[bit]
+                                lines.append("scan\t" .. to_string(sc[0]) .. "\t" .. ("1" if sc[1] else "0") .. "\t" .. ("1" if now == 1 else "0"))
+                        last_mods = e[1]
                     elif e[0] == "rel":
                         log("mouse " .. to_string(e[1]) .. " " .. to_string(e[2]) .. " " .. to_string(e[3]) .. " buttons " .. to_string(e[4]))
+                        lines.append("mouse\t" .. to_string(e[1]) .. "\t" .. to_string(-e[2]) .. "\t" .. to_string(e[4]) .. "\t" .. to_string(-e[3]))
+    send_input(lines)
     return n
 
 func storage_of(n):
@@ -81,7 +103,7 @@ while running:
     let m = ipc.recv_from(false)
     if m == nil:
         if collect() == 0:
-            psys.sleep_ms(4)
+            psys.sleep_ms(4 if len(devices) > 0 else 50)
         continue
     let src = m[0]
     let q = m[1].split("\t")
