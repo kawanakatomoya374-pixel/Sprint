@@ -25,8 +25,54 @@ open(os.path.join(src, "Hello.java"), "w").write('''public class Hello {
     }
 }
 ''')
+open(os.path.join(src, "Stress.java"), "w").write('''import java.util.*;
+import java.util.concurrent.*;
+import java.nio.file.*;
+public class Stress {
+    static int depth(int n) { return depth(n + 1) + 1; }
+    public static void main(String[] a) throws Exception {
+        // garbage collection: churn through more memory than the heap holds
+        long keep = 0;
+        for (int i = 0; i < 400; i++) { byte[] b = new byte[256 * 1024]; b[i] = 1; keep += b.length; }
+        System.out.println("gc ok " + keep);
+        // threads that fight for a lock, and a concurrent map
+        final int[] counter = {0};
+        ConcurrentHashMap<Integer, Integer> map = new ConcurrentHashMap<>();
+        Thread[] ts = new Thread[8];
+        for (int t = 0; t < ts.length; t++) {
+            final int id = t;
+            ts[t] = new Thread(() -> { for (int i = 0; i < 2000; i++) { synchronized (counter) { counter[0]++; } map.merge(i % 50, 1, Integer::sum); } });
+            ts[t].start();
+        }
+        for (Thread t : ts) t.join();
+        System.out.println("threads ok " + counter[0] + " " + map.size());
+        // wait / notify
+        final Object lock = new Object();
+        final boolean[] flag = {false};
+        Thread w = new Thread(() -> { synchronized (lock) { while (!flag[0]) { try { lock.wait(); } catch (InterruptedException e) {} } } });
+        w.start();
+        Thread.sleep(50);
+        synchronized (lock) { flag[0] = true; lock.notifyAll(); }
+        w.join();
+        System.out.println("wait ok");
+        // a null pointer (the JIT turns the check into a SIGSEGV) and a stack overflow (the guard page)
+        String s = null;
+        int caught = 0;
+        for (int i = 0; i < 3000; i++) { try { s.length(); } catch (NullPointerException e) { caught++; } }
+        System.out.println("npe ok " + caught);
+        try { depth(0); } catch (StackOverflowError e) { System.out.println("stack overflow ok"); }
+        // files and time
+        Path p = Paths.get("/tmp/jvm-stress.txt");
+        Files.writeString(p, "line one\\nline two\\n");
+        System.out.println("file ok " + Files.readAllLines(p).size());
+        long t0 = System.nanoTime(); Thread.sleep(20); long dt = System.nanoTime() - t0;
+        System.out.println("time ok " + (dt >= 15_000_000L));
+        System.out.println("stress done");
+    }
+}
+''')
 env = dict(os.environ); env.pop("JAVA_TOOL_OPTIONS", None); env.pop("_JAVA_OPTIONS", None)
-r = subprocess.run(["javac", "-d", os.path.join(tmp, "classes"), os.path.join(src, "Hello.java")], capture_output=True, text=True, env=env)
+r = subprocess.run(["javac", "-d", os.path.join(tmp, "classes"), os.path.join(src, "Hello.java"), os.path.join(src, "Stress.java")], capture_output=True, text=True, env=env)
 check(r.returncode == 0, "javac compiles the test class")
 jre = os.path.join(tmp, "jre")
 r = subprocess.run(["jlink", "--add-modules", "java.base", "--output", jre, "--strip-debug", "--no-man-pages", "--no-header-files", "--compress=2"], capture_output=True, text=True, env=env)
@@ -64,6 +110,8 @@ for root, dirs, files in os.walk(jre):
 for d in sorted(deps):
     put(d, d)
 put(os.path.join(tmp, "classes", "Hello.class"), "/jvm/Hello.class")
+for f in os.listdir(os.path.join(tmp, "classes")):
+    if f.startswith("Stress"): put(os.path.join(tmp, "classes", f), "/jvm/" + f)
 ser = os.path.join(OUT, "jvm.log")
 if os.path.exists(ser): os.remove(ser)
 q = subprocess.Popen(["qemu-system-x86_64", "-m", "1024", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=ide,index=1",
@@ -80,5 +128,9 @@ check("jvmtest: java is pid" in L, "linuxd starts /jre/bin/java")
 check("hello from a JVM on SprintOS" in L, "the JVM boots and runs main()")
 check("sum=4999950000" in L, "the interpreter computes")
 check("thread ran" in L, "a Java thread starts and joins")
-check("jvmtest: java exited with 0" in L, "the JVM exits cleanly")
+check("exited with 0 (interpreter)" in L, "the JVM exits cleanly")
+check("exited with 0 (c1)" in L, "the JIT run exits cleanly")
+for tag, what in (("gc ok", "C1 JIT: garbage collection"), ("threads ok 16000 50", "C1 JIT: 8 threads, a lock, a concurrent map"), ("wait ok", "C1 JIT: wait / notify"), ("npe ok 3000", "C1 JIT: null pointers (SIGSEGV)"),
+                  ("stack overflow ok", "C1 JIT: stack overflow (guard page)"), ("file ok 2", "C1 JIT: a file"), ("time ok true", "C1 JIT: nanoTime and sleep"), ("stress done", "C1 JIT: the stress program finishes")):
+    check(tag in L, what)
 sys.exit(1 if fails else 0)

@@ -22,22 +22,27 @@ print("jvmtest: linuxd is pid", srv)
 io.flush()
 ipc.send(srv, "verbose")
 ipc.recv_from()
-let java = "/jre/bin/java"
-let args = ["java", "-Xint", "-Xshare:off", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-Xmx64m", "-Xss512k", "-XX:ReservedCodeCacheSize=16m", "-XX:+DisableAttachMechanism", "-cp", "/jvm", "Hello"]
-ipc.send(srv, "run\t" .. java .. "\t" .. args.join("\x1f") .. "\tPATH=/jre/bin\x1fHOME=/root\x1fJAVA_HOME=/jre")
-while true:
-    let m = ipc.recv_from()
-    let q = m[1].split("\t")
-    if q[0] == "ok":
-        print("jvmtest: java is pid " .. q[1])
-        io.flush()
-    elif q[0] == "err":
-        print("jvmtest: java: " .. q[1])
-        io.flush()
-        break
-    elif q[0] == "exit":
-        print("jvmtest: java exited with " .. q[2])
-        io.flush()
-        break
+func run(tag, jargs):
+    let args = ["java", "-Xshare:off", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-Xss512k", "-XX:ReservedCodeCacheSize=24m", "-XX:+DisableAttachMechanism"]
+    for x in jargs:
+        args.append(x)
+    ipc.send(srv, "run\t/jre/bin/java\t" .. args.join("\x1f") .. "\tPATH=/jre/bin\x1fHOME=/root\x1fJAVA_HOME=/jre")
+    while true:
+        let m = ipc.recv_from()
+        let q = m[1].split("\t")
+        if q[0] == "ok":
+            print("jvmtest: java is pid " .. q[1] .. " (" .. tag .. ")")
+            io.flush()
+        elif q[0] == "err":
+            print("jvmtest: java: " .. q[1])
+            io.flush()
+            return -1
+        elif q[0] == "exit":
+            print("jvmtest: java exited with " .. q[2] .. " (" .. tag .. ")")
+            io.flush()
+            return to_int(q[2])
+
+run("interpreter", ["-Xint", "-Xmx64m", "-cp", "/jvm", "Hello"])
+run("c1", ["-XX:TieredStopAtLevel=1", "-Xmx96m", "-cp", "/jvm", "Stress"])
 print("jvmtest: done")
 io.flush()
