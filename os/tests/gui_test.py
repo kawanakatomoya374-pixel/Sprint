@@ -164,19 +164,25 @@ def first(c, log, shot):
     # the logo at the left end of the menu bar
     goto(c, 30, 12)
     click(c, 1)
-    at, w, h = shot("start")
+    for _ in range(20):                      # (after the Shell the desktop can take a while to answer: look until the menu is there)
+        at, w, h = shot("start")
+        if at(3, 24 + 60) == DARK_FIELD: break
+        time.sleep(0.5)
     check(at(3, 24 + 60) == DARK_FIELD, "the logo in the menu bar opens the Start menu below it (%s)" % (at(3, 84),))
     c("sendkey down", 0.15); c("sendkey down", 0.15); c("sendkey right", 0.3)    # System >
     c("sendkey down", 0.15); c("sendkey ret", 1.5)                               # (System), Settings
-    check("[guid] open Settings" in log(), "Settings opens from the Start menu's System submenu")
+    check(wait_log("[guid] open Settings", 30), "Settings opens from the Start menu's System submenu")
     # the theme is a radio group: its selected item has a green dot (THEME.ok); the item below it is "Light": click there
     time.sleep(1)
-    px = shot("settings")
-    at, w, h = px
-    S = 2 if w >= 1200 else 1                # the desktop's automatic scale
-    dots = [(x, y) for y in range(100, h - 40) for x in range(100, w - 100) if at(x, y) == (76, 195, 138)]
-    top = min(y for x, y in dots) if dots else 0
-    dots = [(x, y) for x, y in dots if y < top + 12 * S]      # the first radio group (the theme); the size group is below it
+    for _ in range(20):                      # (the window may still be drawn: look until the radio group is there)
+        px = shot("settings")
+        at, w, h = px
+        S = 2 if w >= 1200 else 1                # the desktop's automatic scale
+        dots = [(x, y) for y in range(100, h - 40) for x in range(100, w - 100) if at(x, y) == (76, 195, 138)]
+        top = min(y for x, y in dots) if dots else 0
+        dots = [(x, y) for x, y in dots if y < top + 12 * S]      # the first radio group (the theme); the size group is below it
+        if len(dots) > 5: break
+        time.sleep(0.5)
     check(len(dots) > 5, "the Settings window shows the theme radio group (%d dot pixels)" % len(dots))
     if dots:
         cx = sum(x for x, y in dots) // len(dots); cy = sum(y for x, y in dots) // len(dots)
