@@ -1022,7 +1022,7 @@ func open_minecraft(ic = nil):
     if svc == nil:
         log("open Minecraft: the Linux layer did not start")
         return nil
-    ipc.send(svc, "run\t/mc\t\tHOME=/root\x1fGLSHIM_WIN=/dev/shm/glwin0\x1fPATH=/usr/bin:/bin" .. ("\x1fGLSHIM_DEBUG=1" if settings.debug else ""))
+    ipc.send(svc, "run\t/mc\t\tHOME=/root\x1fGLSHIM_WIN=/dev/shm/glwin0\x1fPATH=/usr/bin:/bin" .. ("\x1fGLSHIM_DEBUG=1\x1fGLSHIM_BEEP=1" if settings.debug else ""))
     log("starting Minecraft")
 
 func open_xdisplay(ic = nil):
@@ -1656,10 +1656,9 @@ func lay_frame():
         if not f.visible and not anim:
             continue
         if lay_shadow and f.state != "max" and not anim:
-            # a soft shadow: a few translucent black rectangles, each a little bigger than the one before (the sum fades towards the outside)
-            for i in range(1, 7):
-                let dd = i * 2
-                es.append("L,3," .. to_string((f.x - dd + 1) * S) .. "," .. to_string((f.y - dd + 4) * S) .. "," .. to_string((f.w + 2 * dd) * S) .. "," .. to_string((f.h + 2 * dd) * S) .. "," .. ("14" if f.active else "9") .. ",0")
+            # a soft shadow: twelve translucent black rectangles, each a pixel bigger than the one before (the sum fades smoothly towards the outside)
+            for i in range(1, 13):
+                es.append("L,3," .. to_string((f.x - i + 1) * S) .. "," .. to_string((f.y - i + 4) * S) .. "," .. to_string((f.w + 2 * i) * S) .. "," .. to_string((f.h + 2 * i) * S) .. "," .. ("6" if f.active else "4") .. ",0")
         if not anim:
             for v in glwins:
                 if v.frame == f and v.res != 0 and v.sw > 0:

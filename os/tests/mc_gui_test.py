@@ -2,7 +2,7 @@
 """mc-classic-c in a desktop window, drawn by the GPU (virgl) through Mesa, with the keyboard and mouse of the desktop: the desktop (autostart "Minecraft") starts the game in the Linux layer, the game
 shares a window with guid (/dev/shm/glwin0), QEMU's monitor types a key and moves/clicks the mouse and the program's own log shows what it received. Needs the disk of os-egl-test (Mesa) and a clone of
 github.com/degradka/mc-classic-c ($MC_SRC, version folder c0.30). usage: mc_gui_test.py sprintos.img"""
-import os, socket, subprocess, sys, tempfile, time
+import os, socket, struct, subprocess, sys, tempfile, time, wave
 IMG = sys.argv[1]
 SP = os.environ.get("SPRINT", "build/sprint")
 OUT = os.path.join(os.path.dirname(IMG), "shots"); os.makedirs(OUT, exist_ok=True)
@@ -22,11 +22,11 @@ DBG = os.environ.get("MC_DEBUG", "true")        # "beat": linuxd's heartbeat wit
 open(os.path.join(tmp, "s.json"), "w").write('{"debug":%s,"autostart":"Minecraft"}\n' % (DBG if DBG == "true" else '"' + DBG + '"')); tool("put", os.path.join(tmp, "s.json"), "/etc/sprintos.json")
 subprocess.run(["pkill", "-f", "Xvfb :77"]); time.sleep(0.5)
 xv = subprocess.Popen(["Xvfb", ":77", "-screen", "0", "1400x900x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
-ser = os.path.join(OUT, "mcgui.log"); mon = os.path.join(OUT, "mcgui.sock")
-for f in (ser, mon):
+ser = os.path.join(OUT, "mcgui.log"); mon = os.path.join(OUT, "mcgui.sock"); wav = os.path.join(OUT, "mcgui.wav")
+for f in (ser, mon, wav):
     if os.path.exists(f): os.remove(f)
 q = subprocess.Popen(["qemu-system-x86_64", "-m", "2048", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=none,id=d1,cache=unsafe", "-device", "virtio-blk-pci,drive=d1",
-                      "-vga", "none", "-device", "virtio-vga-gl", "-display", "gtk,gl=on", "-no-reboot", "-serial", "file:" + ser, "-monitor", "unix:" + mon + ",server,nowait"], env=dict(os.environ, DISPLAY=":77"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      "-vga", "none", "-device", "virtio-vga-gl", "-display", "gtk,gl=on", "-no-reboot", "-serial", "file:" + ser, "-monitor", "unix:" + mon + ",server,nowait", "-audiodev", "wav,id=snd0,path=" + wav, "-device", "AC97,audiodev=snd0"], env=dict(os.environ, DISPLAY=":77"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def log(): return open(ser, errors="replace").read() if os.path.exists(ser) else ""
 def wait(text, secs):
     t0 = time.time()
@@ -61,7 +61,24 @@ try:
     check("glshim: event 1 17 1" in L and "glshim: event 1 17 0" in L, "a key goes down and up in the game (scan code 17 = W)")
     check("glshim: event 3 0 1" in L and "glshim: event 3 0 0" in L, "the left button goes down and up in the game")
     check("glshim: event 2 60 0" in L or "glshim: event 2 " in L, "relative mouse movement reaches the game")
+    time.sleep(1)
 finally:
-    q.kill(); xv.kill()
+    q.terminate()
+    try: q.wait(10)
+    except Exception: q.kill()
+    xv.kill()
+ok = os.path.exists(wav) and os.path.getsize(wav) > 44
+check(ok, "the sound card wrote a wav file")
+if ok:
+    w = wave.open(wav); n = w.getnframes(); ch = w.getnchannels(); rate = w.getframerate()
+    d = struct.unpack("<%dh" % (n * ch), w.readframes(n))[0::ch]
+    start = next((i for i, v in enumerate(d) if abs(v) > 500), None)
+    check(start is not None, "the game's sound path carries sound (a test tone from its audio backend: /dev/sprintaudio, linuxd, audiod, the AC'97 card)")
+    if start is not None:
+        seg = d[start + rate // 10: start + rate // 3]
+        cross = sum(1 for i in range(1, len(seg)) if (seg[i - 1] < 0) != (seg[i] < 0))
+        f = cross / 2 / (len(seg) / rate)
+        print("   pitch %.0f Hz" % f)
+        check(abs(f - 440) < 25, "the tone is 440 Hz: the 44.1 to 48 kHz conversion and the card's clock agree")
 print("\n".join(l for l in log().splitlines() if "glshim: per" in l or "game window" in l or "prof:" in l or "xing:" in l or "gc:" in l or "verify3d" in l or "probe" in l)[-3500:])
 sys.exit(1 if fails else 0)

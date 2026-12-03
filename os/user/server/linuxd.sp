@@ -783,6 +783,8 @@ func do_write(g, f, b):
         return len(b)
     if f.kind == "null":
         return len(b)
+    if f.kind == "audio":
+        return audio_write(b)
     if f.kind == "sock":
         return sock_send(g, f, b, 0, nil)
     if f.kind == "ptm":
@@ -959,6 +961,10 @@ func do_open(g, path, flags, mode):
         return g.alloc_fd({kind: "null"})
     if p == "/dev/zero":
         return g.alloc_fd({kind: "zero"})
+    if p == "/dev/sprintaudio":
+        if ipc.lookup("audio") == nil:
+            return -ENODEV
+        return g.alloc_fd({kind: "audio"})
     if p == "/dev/urandom" or p == "/dev/random":
         return g.alloc_fd({kind: "random"})
     if p == "/dev/tty" or p == "/dev/console":
@@ -1369,6 +1375,47 @@ func sys_fcntl(g, a):
 # After C-OS's design (docs/GPU_FOR_LINUX.md there): the node answers as the Linux virtio_gpu driver; every open file has one VirGL context (made by gpud when the program first needs it),
 # buffer objects are resources in gpud whose memory (a DMA segment) is attached to the program on mmap; EXECBUFFER copies the command buffer to gpud, which runs it on the host.
 let gpu_srv = nil
+
+# ---- sound: /dev/sprintaudio takes 48 kHz stereo 16 bit PCM and hands it to audiod (the AC'97 driver) through a shared ring. A write takes what audiod has room for and answers EAGAIN
+# when more than AUD_MAX bytes are waiting there: the program's sound thread sleeps a little and tries again (linuxd itself never waits for the card) ----
+const AUD_CHUNK = 16384
+const AUD_RING = 262144
+const AUD_MAX = 98304
+let aud_srv = nil
+let aud_seg = nil
+let aud_off = 0
+let aud_q = []              # the sizes of the blocks audiod has not yet answered
+let aud_out = 0             # their sum
+
+func audio_write(b):
+    if aud_srv == nil:
+        aud_srv = ipc.lookup("audio")
+        if aud_srv == nil:
+            return len(b)                          # no sound server: the sound is dropped
+    if aud_seg == nil:
+        let sg = ipc.shm_create(AUD_RING)
+        aud_seg = [sg[0], sg[1], sg[2]]
+    if aud_out >= AUD_MAX:
+        return -EAGAIN
+    let n = len(b)
+    let data = b
+    if n > AUD_CHUNK:
+        n = AUD_CHUNK
+        data = b.slice(0, n)
+    if aud_off + n > AUD_RING:
+        aud_off = 0
+    ipc.shm_put(aud_seg[1], aud_off, data)
+    ipc.send(aud_srv, "pcm\t" .. to_string(aud_seg[0]) .. "\t" .. to_string(aud_off) .. "\t" .. to_string(n))
+    aud_q.append(n)
+    aud_out += n
+    aud_off += n
+    return n
+
+# audiod queued a block: room for another
+func audio_reply():
+    if len(aud_q) > 0:
+        aud_out -= aud_q[0]
+        aud_q = aud_q.slice(1, len(aud_q))
 let gpu_scratch = nil          # a shared segment for command buffers on their way to gpud
 func gpu_call(text):
     if gpu_srv == nil:
@@ -6140,6 +6187,9 @@ func measure_fs():
     log("fs.read_bytes 4 KiB: " .. to_string((psys.ms() - tr3) * 1000 // 10) .. " us")
 
 func serve_request(src, text):
+    if aud_srv != nil and src == aud_srv:
+        audio_reply()
+        return true
     let q = text.split("\t")
     if q[0] == "run":
         let argv = q[2].split("\x1f") if len(q) > 2 and q[2] != "" else [q[1]]
