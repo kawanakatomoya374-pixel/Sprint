@@ -13,7 +13,7 @@ r = subprocess.run(["musl-gcc", "-static-pie", "-O1", "-pthread", "-o", os.path.
 check(r.returncode == 0, "musl-gcc builds guard")
 fsimg = os.path.join(tmp, "fs.img")
 def tool(*a): return subprocess.run([SP, "run", "--allow-read=" + tmp, "--allow-write=" + tmp, "tools/sprintfs.sp", fsimg] + list(a), capture_output=True, text=True)
-tool("mkfs", "16"); tool("mkdir", "/bin"); tool("put", os.path.join(tmp, "guard"), "/bin/guard")
+tool("mkfs", "16"); tool("mkdir", "/bin"); tool("put", os.path.join(tmp, "guard"), "/bin/prog")
 ser = os.path.join(OUT, "guard.log")
 if os.path.exists(ser): os.remove(ser)
 q = subprocess.Popen(["qemu-system-x86_64", "-m", "512", "-smp", "2", "-drive", "format=raw,file=" + IMG + ",if=ide,index=0", "-drive", "format=raw,file=" + fsimg + ",if=ide,index=1",

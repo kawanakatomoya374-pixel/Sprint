@@ -19,7 +19,7 @@ for i in range(500):
     sys.sleep_ms(10)
 ipc.send(srv, "verbose")
 ipc.recv_from()
-let path = "/bin/guard"
+let path = "/bin/prog"
 ipc.send(srv, "run\t" .. path .. "\t" .. path .. "\tHOME=/root")
 while true:
     let m = ipc.recv_from()
