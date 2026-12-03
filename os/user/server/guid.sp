@@ -297,6 +297,7 @@ func mc_filter(e, out):
         for pair in [[settings.mc_left, 1], [settings.mc_right, 3]]:
             if pair[0] != "None" and mc_matches(e.name, pair[0]):
                 if e.down and not (pair[1] in mc.held):
+                    log("second pointer: button " .. to_string(pair[1]) .. " at " .. to_string(mc.x) .. "," .. to_string(mc.y))
                     mc.held[pair[1]] = true
                     mc.nheld += 1
                     mc.dirty = true
