@@ -654,6 +654,18 @@ extern void opstat_note(unsigned op);
                     PUSH(v_nil());
                     break;
                 }
+                if (recv.type == T_ARRAY && ((vm->hof_bloom >> (str_hash(mname) & 31U)) & 1U) != 0U) {
+                    /* array.map(f) and friends run as Sprint code (_hof): [fn, array, f] is called like a method */
+                    int hi = hof_find(mname, nargs);
+                    if (hi >= 0 && (ov[1].type == T_FUNCTION || ov[1].type == T_CLASS) && vm->slots[vm->hof_slot[hi]].type == T_FUNCTION) {
+                        if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); }
+                        for (int mi = nargs; mi >= 0; mi--) ov[mi + 1] = ov[mi];
+                        ov[0] = vm->slots[vm->hof_slot[hi]];
+                        sp++;
+                        nargs++;
+                        goto do_call;
+                    }
+                }
                 if (recv.type == T_ARRAY || recv.type == T_STRING || recv.type == T_NATIVE) {
                     SpValue ret = v_nil();
                     int found = 0;

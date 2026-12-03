@@ -326,6 +326,19 @@ static void load_dep(Loader *L, const char *importer, const Node *n) {
     load_module(L, m, src, len);
 }
 
+/* Array.map/filter/... are run by the Sprint module `_hof` (see stdlib/_hof.sp): a module whose source calls one of them loads it. */
+static int uses_hof(const char *src, size_t len) {
+    static const char *const pat[] = {".each(", ".map(", ".filter(", ".any(", ".all(", ".find(", ".reduce("};
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] != '.') continue;
+        for (size_t k = 0; k < sizeof pat / sizeof *pat; k++) {
+            size_t pl = strlen(pat[k]);
+            if (len - i >= pl && memcmp(src + i, pat[k], pl) == 0) return 1;
+        }
+    }
+    return 0;
+}
+
 static void load_module(Loader *L, LMod *self, char *src, size_t len) {
     size_t idx = (size_t)(self - L->mods);
     ModRes *R = xalloc(sizeof *R);
@@ -365,6 +378,15 @@ static void load_module(Loader *L, LMod *self, char *src, size_t len) {
     for (int i = 0; i < root->n; i++) {
         const Node *s = root->list[i];
         if (s->kind == S_IMPORT || s->kind == S_FROM) load_dep(L, path, s);
+    }
+    if (strcmp(name, "_hof") != 0 && !find_mod(L, "_hof") && uses_hof(src, len)) {
+        Node hn;
+        memset(&hn, 0, sizeof hn);
+        hn.kind = S_IMPORT;
+        char hname[] = "_hof";
+        hn.str = hname;
+        hn.slen = 4;
+        load_dep(L, path, &hn);
     }
     L->F->file = path;
     if (L->rs && (int)idx == L->chunk_idx) {

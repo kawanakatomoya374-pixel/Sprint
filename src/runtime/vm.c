@@ -473,6 +473,33 @@ static uint64_t tick_refill(VM *vm) {
  * the recording one logs every executed instruction. A loop recording starts and ends at a back edge, between two
  * instructions; there the running variant saves its state into the VM frame and returns RS_SW_RECORD / RS_SW_NORMAL, and this
  * wrapper continues the same frame in the other variant. */
+/* Array each/map/filter/any/all/find/reduce run as Sprint code (stdlib/_hof.sp) so the JIT can compile them; this finds the module slots
+ * of the __hof_* functions once the program is loaded. A program that does not call them has no _hof module and keeps the natives. */
+static const char *const hof_names[7] = {"each", "map", "filter", "any", "all", "find", "reduce"};
+void vm_hof_init(VM *vm) {
+    int slot[7];
+    uint32_t bloom = 0;
+    if (!vm->prog) return;
+    for (int k = 0; k < 7; k++) {
+        char want[24];
+        (void)snprintf(want, sizeof want, "__hof_%s", hof_names[k]);
+        slot[k] = -1;
+        for (int i = 0; i < vm->prog->nslots; i++)
+            if (vm->prog->slot_names[i] && strcmp(vm->prog->slot_names[i], want) == 0) { slot[k] = i; break; }
+        if (slot[k] < 0) { vm->hof_bloom = 0; return; }
+        bloom |= 1U << (str_hash_calc(hof_names[k], strlen(hof_names[k])) & 31U);
+    }
+    for (int k = 0; k < 7; k++) vm->hof_slot[k] = slot[k];
+    vm->hof_bloom = bloom;
+}
+/* the index of the redirected method `mname` called with nargs arguments, or -1 */
+static int hof_find(const SString *mname, int nargs) {
+    for (int k = 0; k < 7; k++)
+        if (mname->len == strlen(hof_names[k]) && memcmp(mname->dp, hof_names[k], mname->len) == 0)
+            return nargs == (k == 6 ? 2 : 1) ? k : -1;
+    return -1;
+}
+
 /* the rarely used interpreter state that must survive a switch between the two variants */
 typedef struct RunCold { int nargs, call_kind, defer_mode; SpValue call_uev, ev, defer_ev; } RunCold;
 
@@ -735,6 +762,7 @@ static RunStatus run_module(VM *vm, Program *prog, int mi) {
 RunStatus vm_run_program(VM *vm, Program *prog, int argc, char **argv) {
     unsigned trace_depth_base = vm_trace_capture_mark();
     vm->prog = prog;
+    vm_hof_init(vm);
     vm->prog_argc = argc;
     vm->prog_argv = argv;
     vm->slots = malloc(sizeof(SpValue) * (size_t)(prog->nslots ? prog->nslots : 1));
@@ -765,6 +793,7 @@ RunStatus vm_run_program(VM *vm, Program *prog, int argc, char **argv) {
 RunStatus vm_run_chunk(VM *vm, Program *prog) {
     unsigned trace_depth_base = vm_trace_capture_mark();
     vm->prog = prog;
+    vm_hof_init(vm);
     if (prog->nslots > vm->slots_have || !vm->slots) {
         SpValue *ns = realloc(vm->slots, sizeof(SpValue) * (size_t)(prog->nslots ? prog->nslots : 1));
         if (!ns) return RS_MEMORY;

@@ -789,6 +789,8 @@ struct VM {
     int64_t lk_e;
     int64_t lk_k;       /* with lk_e == -1: the integer key that was not found, and the table's version then (lk_ver; UINT64_MAX = not an integer-key lookup) */
     uint64_t lk_ver;
+    uint32_t hof_bloom;         /* bit (hash & 31) per redirected array method name (each, map, ...): 0 until the Sprint module _hof is loaded */
+    int hof_slot[7];            /* module slots of the __hof_* functions */
 };
 
 
@@ -938,6 +940,7 @@ void gc_mark(VM *vm, SpValue v); /* for NativeClass.trace */
 #define GC_POINT(vm) do { if ((vm)->bytes >= (vm)->gc_next) vm_gc(vm); } while (0)
 
 /* running */
+void vm_hof_init(VM *vm);
 RunStatus vm_run_program(VM *vm, Program *prog, int argc, char **argv);
 int vm_call(VM *vm, SpValue fn, int argc, const SpValue *argv, SpValue *ret); /* 0 ok, 1 error pending */
 typedef struct VmCallPrep { SpValue fn; int ok; } VmCallPrep;
