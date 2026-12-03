@@ -70,6 +70,7 @@ struct TraceRegion {
     uint8_t dead;                 /* demoted: the loop is left to the region JIT */
     uint8_t nmod;                 /* module variables the trace keeps in scratch slots (mod_slot0 + k) of the frame */
     uint16_t mod_idx[8];          /* ... and their indices in vm->slots */
+    uint32_t link_gen;            /* jp->trace_gen + 1 when `link` was last computed */
     uint8_t mod_w;                /* bit k: this trace (or one below it in the tree) stores to module variable k: only those are copied back */
     uint32_t mod_slot0;
     uint8_t slot;
@@ -2076,6 +2077,7 @@ static int trace_cache_evict_slot(struct JitProto *jp, uint8_t slot) {
         else jp->trace_bytes = 0U;
     } else jp->trace_bytes = 0U;
     if (jp->trace_count > 0U) jp->trace_count--;
+    jp->trace_gen++;
     jit_code_unmap(victim->mem, victim->msize);
     sp_jit_snapshot_set_destroy(&victim->snapshot_set);
     free(victim);
@@ -4005,6 +4007,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
             jp->traces = tr->next;
             jp->trace_slots[slot] = NULL;
             if (jp->trace_count > 0U) jp->trace_count--;
+            jp->trace_gen++;
             if (jp->trace_bytes >= cache_bytes) jp->trace_bytes -= cache_bytes;
             fail_reason = "side trace attachment rejected";
             goto done;
@@ -4031,6 +4034,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
         jp->trace_index = NULL;
     }
     jp->trace_count++;
+    jp->trace_gen++;
     jp->trace_bytes += cache_bytes;
     trace_mark_used(jp, tr);
     debug = trace_debug_env();
@@ -4123,7 +4127,11 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     if (!fr->fn || fr->fn->proto != p || fr->base != base) return 0;
     jp = p->jit;
     header = (uint32_t)(hdr - p->code);
-    root = trace_find(jp, header);
+    if (jp->tf_gen == jp->trace_gen + 1U && jp->tf_hdr == header) root = (TraceRegion *)jp->tf_root;
+    else {
+        root = trace_find(jp, header);
+        jp->tf_hdr = header; jp->tf_root = root; jp->tf_gen = jp->trace_gen + 1U;
+    }
     if (!root || !root->entry || root->dead) return 0;
     debug = trace_debug_env();
     if (debug && debug[0] && debug[0] != '0') {
@@ -4165,7 +4173,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
         if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
         if (root->entries >= 4096U) {
             if (min_iters > 0 && root->entry_iters < root->entries * (uint64_t)min_iters && !root->dead) {
-                root->dead = 1;
+                root->dead = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu entries ran %llu iterations)\n",
                                   p->name ? p->name : "?", root->header, (unsigned long long)root->entries, (unsigned long long)root->entry_iters);
@@ -4189,7 +4197,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
             if (hr->hops >= 4096U && hr->hop_iters >= hr->hops * 6U) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
             else if (hr->hops >= 4096U && !hr->dead && ++hr->hop_bad < 3U) { hr->hops = 0U; hr->hop_iters = 0U; }   /* a warm-up (paths still being recorded) is not a verdict */
             if (hr->hops >= 4096U && hr->hop_iters < hr->hops * 6U && !hr->dead) {
-                hr->dead = 1;
+                hr->dead = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu variant hops over %llu iterations)\n",
                                   p->name ? p->name : "?", hr->header, (unsigned long long)hr->hops, (unsigned long long)hr->hop_iters);
@@ -4209,7 +4217,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
             rt->deopts++;
             rt->deopt_iters += budget_before >= vm->ileft ? budget_before - vm->ileft : 0U;
             if (rt->deopts >= (uint64_t)TRACE_DEOPT_MIN && rt->deopt_iters < rt->deopts * (uint64_t)TRACE_DEOPT_ITERS) {
-                rt->dead = 1;
+                rt->dead = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu deopts, %llu iterations)\n",
                                   p->name ? p->name : "?", rt->header, (unsigned long long)rt->deopts,
@@ -4230,6 +4238,8 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
 
     /* Publish the edge after the source trace has executed at least once.
      * Its Copy-and-Patch exit stencil reads this cell on subsequent runs. */
+    if (first->link_gen != jp->trace_gen + 1U) {
+    first->link_gen = jp->trace_gen + 1U;
     next = trace_find(jp, first->exit_pc);
     if (next == first || (next && (!next->entry || next->dead))) next = NULL;
     TraceEntry link_target = next && next->side_count == 0U && first->nmod == 0U && next->nmod == 0U &&
@@ -4244,6 +4254,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
         if (link_target != NULL && debug && debug[0] && debug[0] != '0')
             (void)fprintf(stderr, "trace-jit: native-link %s@%u -> @%u\n",
                           p->name ? p->name : "?", first->header, next->header);
+    }
     }
 
     fr->pc = restored_pc;

@@ -14,6 +14,9 @@ struct JitProto {
     JRegion *unit;
     TraceRegion *traces;
     size_t trace_bytes;
+    uint32_t tf_hdr, tf_gen;  /* the last root found by jit_trace_site (valid while tf_gen == trace_gen + 1) */
+    void *tf_root;
+    uint32_t trace_gen;      /* bumped whenever a trace is added, removed or demoted: caches keyed on it (the exit link of a trace) are then recomputed */
     unsigned trace_count;
     uint64_t trace_clock;
     struct TraceIndexSlot *trace_index;

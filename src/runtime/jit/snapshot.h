@@ -65,10 +65,33 @@ int sp_jit_snapshot_set_init(SpJitSnapshotSet *set, const SpTraceIR *ir,
                              uint32_t backedge_pc);
 void sp_jit_snapshot_set_destroy(SpJitSnapshotSet *set);
 int sp_jit_snapshot_make_token(uint8_t slot, uint8_t kind, uint32_t *token_out);
-int sp_jit_snapshot_decode_token(uint32_t token, uint8_t *slot_out, uint8_t *kind_out);
+static inline int sp_jit_snapshot_decode_token(uint32_t token, uint8_t *slot_out, uint8_t *kind_out) {
+    uint32_t payload;
+    if ((token & SP_JIT_SNAPSHOT_TAG) == 0U || slot_out == NULL || kind_out == NULL) return 0;
+    payload = token & ~SP_JIT_SNAPSHOT_TAG;
+    if ((payload & ~(SP_JIT_SNAPSHOT_SLOT_MASK | SP_JIT_SNAPSHOT_KIND_MASK)) != 0U) return 0;
+    *slot_out = (uint8_t)((payload & SP_JIT_SNAPSHOT_SLOT_MASK) >> SP_JIT_SNAPSHOT_SLOT_SHIFT);
+    *kind_out = (uint8_t)(payload & SP_JIT_SNAPSHOT_KIND_MASK);
+    return *slot_out < SP_JIT_SNAPSHOT_SLOT_COUNT && *kind_out < SP_JIT_SNAPSHOT_KIND_COUNT;
+}
 int sp_jit_snapshot_validate(const SpJitSnapshot *snapshot, const Proto *proto);
-int sp_jit_snapshot_restore(const SpJitSnapshot *snapshot, const Proto *proto,
+static inline int sp_jit_snapshot_restore(const SpJitSnapshot *snapshot, const Proto *proto,
                             Frame *frame, SpValue *base,
-                            SpValue **sp_out, const uint8_t **pc_out);
+                            SpValue **sp_out, const uint8_t **pc_out) {
+    if (frame == NULL || base == NULL || sp_out == NULL || pc_out == NULL ||
+        frame->fn == NULL || frame->fn->proto != proto || frame->base != base ||
+        proto == NULL || proto->code == NULL || snapshot == NULL || snapshot->map == NULL ||
+        snapshot->resume_pc > proto->code_len) return 0;   /* the shape was validated when the trace was compiled */
+#ifndef NDEBUG_SP   /* audit: the exit code stored every mapped slot's tag (the release build trusts it, this loop was most of an exit's cost) */
+    for (uint16_t i = 0U; i < snapshot->map->entry_count; i++) {
+        const SpJitSnapshotEntry *entry = &snapshot->map->entries[i];
+        if (entry->source == (uint8_t)SP_JIT_SNAPSHOT_FROM_IR &&
+            base[entry->slot].type != entry->runtime_type) return 0;
+    }
+#endif
+    *pc_out = proto->code + snapshot->resume_pc;
+    *sp_out = base + snapshot->map->slot_count;
+    return 1;
+}
 
 #endif
