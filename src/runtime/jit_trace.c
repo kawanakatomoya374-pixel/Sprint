@@ -4152,7 +4152,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     if (budget_before >= vm->ileft) first->ticks += budget_before - vm->ileft;
     if (!root->is_side) {   /* region-vs-trace policy: entering and leaving a trace costs a snapshot restore, which a loop that runs only a few iterations per entry does not earn back */
         static int min_iters = -1;
-        if (min_iters < 0) { const char *e = getenv("SPRINT_TRACE_MIN_ITERS"); min_iters = e && e[0] ? atoi(e) : 16; }
+        if (min_iters < 0) { const char *e = getenv("SPRINT_TRACE_MIN_ITERS"); min_iters = e && e[0] ? atoi(e) : 10; }
         root->entries++;
         if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
         if (root->entries >= 4096U) {
