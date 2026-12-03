@@ -19,20 +19,24 @@ func log(t):
     io.flush()
 
 let buses = []
-for h in xhci.probe() + ehci.probe():
-    h.sleep = psys.sleep_ms
-    log(h.kind .. " " .. to_string(h.version() >> 8) .. "." .. to_string((h.version() >> 4) & 15) .. ": " .. to_string(h.port_count()) .. " ports")
-    let b = usb.Bus(h)
-    b.scan()
-    buses.append(b)
 let devices = []
-for b in buses:
-    for d in b.devices:
-        devices.append(d)
-        log("device: port " .. to_string(d.port + 1) .. ", " .. usb.speed_name(d.speed) .. ", " .. to_string(d.vendor) .. ":" .. to_string(d.product) .. " [" .. d.kinds.join(",") .. "] " .. d.name)
-        for k in d.drivers:
-            if d.kinds[d.drivers.index_of(k)] == "storage":
-                log("storage: " .. to_string(k.blocks) .. " blocks of " .. to_string(k.bsize) .. " bytes (" .. k.vendor .. ")")
+try:
+    for h in xhci.probe() + ehci.probe():
+        h.sleep = psys.sleep_ms
+        log(h.kind .. " " .. to_string(h.version() >> 8) .. "." .. to_string((h.version() >> 4) & 15) .. ": " .. to_string(h.port_count()) .. " ports")
+        let b = usb.Bus(h)
+        b.scan()
+        buses.append(b)
+    for b in buses:
+        for d in b.devices:
+            devices.append(d)
+            log("device: port " .. to_string(d.port + 1) .. ", " .. usb.speed_name(d.speed) .. ", " .. to_string(d.vendor) .. ":" .. to_string(d.product) .. " [" .. d.kinds.join(",") .. "] " .. d.name)
+            for k in d.drivers:
+                if d.kinds[d.drivers.index_of(k)] == "storage":
+                    log("storage: " .. to_string(k.blocks) .. " blocks of " .. to_string(k.bsize) .. " bytes (" .. k.vendor .. ")")
+
+catch e:
+    log("start: " .. e.message)
 ipc.register("usb")
 
 let events = []
