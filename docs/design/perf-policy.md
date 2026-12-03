@@ -33,3 +33,10 @@ PHI に置換する。入口の PARAM (aux 0x40000000) が a[start-1] を一度�
 桁数をループでなく比較3回で求める。tbl: 命令数 -2.5%、wall 112.4 → 108.6 ms (best-of-15)。
 残り6本 (coro/hashint/sparse/hanoi/tokenize/knuc) の実装難度の見立て: sparse=内側ループ12回の入口コスト(ネストしたトレース結合が必要=大)、
 hanoi/coro=フレーム/コルーチン再設計(測定で棄却済み=大)、hashint=可変キー表の再設計(棄却済み=大)、tokenize/knuc=調査要。
+
+## 棄却: 文字列ハッシュの語単位化 (FNV-1a → 8バイト乗算混合)
+命令数は knuc で同等 (1208M vs 1209M)、wall は tbl +17%、str +12%、strfind +7% と悪化 (バケット衝突の増加と見られる)。方針により不採用。
+
+## 調査結果: tokenize / knuc
+- tokenize: 文字クラス分岐が多く、内側ループが短い (識別子 ~3文字) ため side trace への入出が支配的。入口コスト起因で sparse と同根。
+- knuc: slice → 短文字列 intern (vm_new_string ~125命令) と表検索 2回 (t_find_sstr ~65命令) が支配。両者とも調整済みで小さな近道は残っていない。
