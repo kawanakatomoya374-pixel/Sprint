@@ -23,7 +23,6 @@ def check(c, what):
 args = ["qemu-system-x86_64", "-m", "256", "-smp", "2", "-drive", "format=raw,file=" + IMG, "-display", "none", "-no-reboot", "-serial", "file:" + ser,
         "-monitor", "unix:" + mon + ",server,nowait", "-device", CTRL + ",id=hc",
         "-drive", "if=none,id=usbdisk,format=raw,file=" + disk, "-device", "usb-kbd,bus=hc.0", "-device", "usb-mouse,bus=hc.0", "-device", "usb-storage,bus=hc.0,drive=usbdisk"]
-if "xhci" not in CTRL: args[args.index("hc.0")] = "hc.0"
 q = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def log(): return open(ser, errors="replace").read() if os.path.exists(ser) else ""
 def hmp(c):
