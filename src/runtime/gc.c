@@ -474,6 +474,7 @@ void vm_gc(VM *vm) {
     /* stress mode collects at every allocation: mostly minor ones, a major one now and then so that both get exercised */
     if (vm->gc_stress && vm->gc_gen && !vm->gc_force_major) major = vm->bytes >= vm->gc_major_next || (vm->gc_runs & 15) == 15;
     vm->gc_force_major = 0;
+    vm->lk_t = NULL;   /* the JIT table helpers' last-lookup cache must not outlive a table that this collection frees */
     gc_collect(vm, major);
 }
 

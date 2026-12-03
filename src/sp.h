@@ -787,6 +787,8 @@ struct VM {
     double gc_trace_ms;
     const struct STable *lk_t;  /* the last string-key lookup of the JIT's table helper (a following store to the same key skips the search) */
     int64_t lk_e;
+    int64_t lk_k;       /* with lk_e == -1: the integer key that was not found, and the table's version then (lk_ver; UINT64_MAX = not an integer-key lookup) */
+    uint64_t lk_ver;
 };
 
 
@@ -855,6 +857,7 @@ SpValue vm_perm_string(VM *vm, const char *s, size_t len);
 int table_get(VM *vm, STable *t, SpValue key, SpValue *out, int *found);
 SString *vm_concat_fast(VM *vm, const SpValue *ops, unsigned n); /* strings and ints only, NULL otherwise */
 int table_set(VM *vm, STable *t, SpValue key, SpValue val); /* nil val deletes */
+void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val); /* val is not nil and the integer key is known not to be in t */
 int table_init_small(STable *t, const SpValue *kv, unsigned n); /* table literal fast path; returns 1 if the general path is needed */
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out);
 SNativeObj *vm_new_native_obj(VM *vm, const NativeClass *cls, size_t size);

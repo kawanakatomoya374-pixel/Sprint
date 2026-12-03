@@ -309,6 +309,22 @@ int table_set(VM *vm, STable *t, SpValue key, SpValue val) {
     return 0;
 }
 
+/* the tail of table_set for a new integer key: the JIT's helper has just searched for it and found nothing */
+void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val) {
+    const SpValue k = v_int(key);
+    gc_wb(vm, &t->h, val);
+    if (t->nent == t->cap) {
+        int64_t nc = t->count * 2 > t->cap ? (t->cap ? t->cap * 2 : 4) : (t->cap ? t->cap : 4);
+        t_rebuild(vm, t, nc);
+    }
+    t->ents[t->nent].key = k;
+    t->ents[t->nent].val = val;
+    if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, hash_int(key));
+    t->nent++;
+    t->count++;
+    t->version++;
+}
+
 /* the pairs of a table literal (n <= TABLE_SMALL, a fresh table of capacity n): entries are appended directly, a repeated key overwrites
  * the earlier value. Returns 1 when a key needs the general path (nil, a float), 0 when done. */
 int table_init_small(STable *t, const SpValue *kv, unsigned n) {
