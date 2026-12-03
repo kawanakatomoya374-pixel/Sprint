@@ -343,6 +343,10 @@ extern void opstat_note(unsigned op);
             if (op == OP_DIV && a.type == T_FLOAT && b.type == T_FLOAT && !sp_feq(b.as.f, 0.0)) {
                 sp--; sp[-1] = v_float(a.as.f / b.as.f); NEXT();
             }
+            if (op == OP_DIV && ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT))) {
+                double fx = a.type == T_FLOAT ? a.as.f : (double)a.as.i, fy = b.type == T_FLOAT ? b.as.f : (double)b.as.i;
+                if (!sp_feq(fy, 0.0)) { sp--; sp[-1] = v_float(fx / fy); NEXT(); }
+            }
             if (a.type == T_INT && b.type == T_INT && a.as.i >= 0 && b.as.i > 0 && op != OP_POW) {
                 /* common non-negative case inline: floor division and modulo agree with C here */
                 uint64_t ux = (uint64_t)a.as.i, uy = (uint64_t)b.as.i;
