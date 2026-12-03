@@ -237,7 +237,13 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
 #else
 #define TRACE_STEP(IP) ((void)0)  /* the plain interpreter never records: see run_loop() */
 #endif
-#define NEXT() do { ipc = pc; TRACE_STEP(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
+#ifdef SP_OPSTAT
+extern void opstat_note(unsigned op);
+#define OPSTAT(IP) opstat_note(*(IP))
+#else
+#define OPSTAT(IP) ((void)0)
+#endif
+#define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
     for (;;) {
         ipc = pc;
         TRACE_STEP(ipc);
