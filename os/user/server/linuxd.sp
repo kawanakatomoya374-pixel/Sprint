@@ -1719,6 +1719,7 @@ let QUIET = {9: true, 10: true, 11: true, 25: true, 5: true, 4: true, 6: true, 2
              27: true, 39: true, 110: true, 102: true, 104: true, 107: true, 108: true, 35: true, 230: true, 273: true}
 let quiet_call = false          # set by a futex wait: nothing else changes
 
+let PROF = [0, 0, 0, 0, 0, 0, 0]
 func sys_mmap(g, a):
     let addr = a[0]
     let length = a[1]
@@ -1786,10 +1787,20 @@ func sys_mmap(g, a):
         vm_add(g, addr, addr + n, prot & 7, f.path)
         g.lazy.append([addr, addr + n, f.path, off, {}, {kind: "file", path: f.path, readable: true, pos: 0}])
         return addr
+    let T0 = now_us()
     if lx.map(g.pid, addr, n, 3 if f != nil else (3 if (prot & 2) != 0 else (1 if (prot & 5) != 0 else 0))) != 0:
         return -ENOMEM
-    lazy_remove(g, addr, addr + n)              # a MAP_FIXED over part of a lazy file mapping (a library's data segment): those pages are not lazy any more
+    let T1 = now_us()
+    lazy_remove(g, addr, addr + n)
+    let T2 = now_us()
     vm_add(g, addr, addr + n, prot & 7, f.path if f != nil and f.kind == "file" else "")
+    let T3 = now_us()
+    PROF[0] += T1 - T0
+    PROF[1] += T2 - T1
+    PROF[2] += T3 - T2
+    PROF[5] += 1
+    if PROF[5] % 50 == 0:
+        log("PROF mmap n=" .. to_string(PROF[5]) .. " lx.map=" .. to_string(PROF[0] // PROF[5]) .. " lazy_remove=" .. to_string(PROF[1] // PROF[5]) .. " vm_add=" .. to_string(PROF[2] // PROF[5]) .. " munmap lx=" .. to_string(PROF[3] // imax(1, PROF[6])) .. " rest=" .. to_string(PROF[4] // imax(1, PROF[6])) .. " regions=" .. to_string(len(g.vm)))
     if f != nil:
         let data = do_read(g, f, length, off)
         if type(data) == "int":
@@ -1962,9 +1973,14 @@ func serve_lazy(g, tid, q):
 func sys_munmap(g, a):
     if (a[0] & 4095) != 0:
         return -EINVAL
+    let U0 = now_us()
     lx.unmap(g.pid, a[0], a[1])
+    let U1 = now_us()
     vm_remove(g, a[0], a[0] + align_up(a[1]))
     lazy_remove(g, a[0], a[0] + align_up(a[1]))
+    PROF[3] += U1 - U0
+    PROF[4] += now_us() - U1
+    PROF[6] += 1
     return 0
 
 func sys_mprotect(g, a):
