@@ -198,12 +198,12 @@ export class Bus:
                 try:
                     let sp = self.hc.port_reset(p)
                     if sp != nil:
-                        self.enumerate(p, sp)
+                        self.enumerate(p, sp, 0, 0, 0, 0)
                 catch e:
                     print("[usbd] port " .. to_string(p + 1) .. ": " .. e.message)
         return self.devices
-    func enumerate(self, port, speed):
-        let dev = self.hc.attach(port + 1, speed, 0, 0, 0)
+    func enumerate(self, port, speed, route, hub_id, hub_port, depth):
+        let dev = self.hc.attach(port + 1, speed, route, hub_id, hub_port)
         let d8 = self.get_desc(dev, 1, 0, 8)
         let mps = d8[7]
         if speed >= 4:
@@ -287,4 +287,46 @@ export class Bus:
                 catch e:
                     print("[usbd] storage: " .. e.message)
         self.devices.append(d)
+        if dd[4] == 9:
+            d.kinds.append("hub")
+            try:
+                self.scan_hub(d, route, depth)
+            catch e:
+                print("[usbd] hub: " .. e.message)
         return d
+    # a hub: power its ports, reset the ones with a device and enumerate what answers
+    func scan_hub(self, d, route, depth):
+        let dev = d.dev
+        let hd = self.hc.control(dev, 0xA0, 6, (0x2A00 if d.speed >= 4 else 0x2900), 0, 12, nil)
+        let n = hd[2]
+        let delay = hd[5] * 2
+        self.hc.set_hub(dev, n)
+        if d.speed >= 4:
+            self.hc.control(dev, 0x20, 12, depth, 0, 0, nil)           # SET_HUB_DEPTH
+        for p in range(1, n + 1):
+            self.hc.control(dev, 0x23, 3, 8, p, 0, nil)                # SET_FEATURE PORT_POWER
+        self.hc.sleep_ms(delay + 100)
+        for p in range(1, n + 1):
+            let st = self.hc.control(dev, 0xA3, 0, 0, p, 4, nil)
+            if (st[0] & 1) == 0:
+                continue
+            self.hc.control(dev, 0x23, 3, 4, p, 0, nil)                # SET_FEATURE PORT_RESET
+            let ok = false
+            for k in range(50):
+                self.hc.sleep_ms(20)
+                st = self.hc.control(dev, 0xA3, 0, 0, p, 4, nil)
+                if (st[2] & 0x10) != 0:                                # C_PORT_RESET
+                    ok = true
+                    break
+            self.hc.control(dev, 0x23, 1, 20, p, 0, nil)               # CLEAR_FEATURE C_PORT_RESET
+            self.hc.control(dev, 0x23, 1, 16, p, 0, nil)               # C_PORT_CONNECTION
+            if not ok or (st[0] & 2) == 0:
+                continue
+            let speed = 3 if (st[1] & 4) != 0 else (1 if (st[1] & 2) != 0 else 2)
+            if d.speed >= 4:
+                speed = d.speed
+            self.hc.sleep_ms(20)
+            try:
+                self.enumerate(d.port, speed, route | (p << (4 * depth)), self.hc.ident(dev), p, depth + 1)
+            catch e:
+                print("[usbd] hub port " .. to_string(p) .. ": " .. e.message)

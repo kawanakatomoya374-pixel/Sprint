@@ -359,6 +359,12 @@ export class UHCI:
             e[1] = 1 - e[1]
         self.intr_start(d, ep)
         return out
+    func ident(self, d):
+        return d.addr
+    func sleep_ms(self, ms):
+        self.delay(ms)
+    func set_hub(self, d, n):
+        return nil
     func close(self, d):
         return nil
 

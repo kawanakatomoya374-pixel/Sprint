@@ -481,6 +481,25 @@ export class XHCI:
             out = uio.mem_get(b[0][1], b[1] - r[1])
         self.intr_start(d, ep)
         return out
+    func ident(self, d):
+        return d.slot
+    func sleep_ms(self, ms):
+        self.delay(ms)
+    # mark the slot as a hub with n ports (the controller then routes the transfers of the devices behind it)
+    func set_hub(self, d, n):
+        let c = d.ctx_in[1]
+        for i in range(0, 4096, 8):
+            uio.poke64(c + i, 0)
+        uio.poke32(c + 4, 1)
+        let so = d.ctx_out[1]
+        let sc = self.ctx_at(c, 1)
+        for i in range(0, self.cs, 4):
+            uio.poke32(sc + i, uio.peek32(so + i))
+        uio.poke32(sc, uio.peek32(so) | (1 << 26))
+        uio.poke32(sc + 4, (uio.peek32(so + 4) & 0x00FFFFFF) | (n << 24))
+        let r = self.command(d.ctx_in[2] & 0xFFFFFFFF, d.ctx_in[2] >> 32, 0, (TRB_CONFIGURE << 10) | (d.slot << 24))
+        if r[0] != 1:
+            fail("hub configuration failed (code " .. to_string(r[0]) .. ")")
     func close(self, d):
         self.command(0, 0, 0, (TRB_DISABLE_SLOT << 10) | (d.slot << 24))
         self.devs[d.slot] = nil
