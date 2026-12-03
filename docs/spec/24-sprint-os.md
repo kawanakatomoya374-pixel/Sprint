@@ -570,3 +570,11 @@ An animation is `ANIM_STEPS` (8) pictures eased out, one per layered picture, no
 drawn with alpha 226/255 (a little translucent); the colour key holes stay transparent. While an animation runs the frame tick stays at 20 ms; guid's picture check (`verify3d`) switches the effects off for a moment (no shadows, no translucency, no
 animations) so that it can compare with the old way of drawing. `make os-gpu3d-test` has a run with `"animtest": true`: the desktop minimises, restores, maximises, restores, closes and opens a window by itself, each step after the animation before it
 is over, and the test counts the pictures of each animation (16, 8, 8, 16, 8 in the last run).
+
+### Sound for Linux programs (and mc-classic-c)
+
+`/dev/sprintaudio` takes 48 kHz stereo 16 bit PCM. linuxd (`audio_write`) puts it into a shared ring and sends audiod `pcm seg off n`, only in multiples of 4096 bytes (audiod plays whole DMA buffers and would pad a short block with silence; the remainder waits
+for the next write); audiod answers "ok" when a block is queued and linuxd counts the bytes in flight: above 96 KiB a write answers EAGAIN, so the program's sound thread sleeps and keeps the pace of the card without linuxd ever waiting. mc-classic-c's audio backend
+(tests/linux/mcgl/audio_sprint.c) asks the game's mixer for 44.1 kHz blocks and converts them to 48 kHz with linear interpolation; `GLSHIM_BEEP=1` (set by the desktop's debug mode) makes it play half a second of 440 Hz first, which `make os-mc-gui-test` records
+from QEMU's AC'97 card into a wav file and checks (438 Hz measured, no holes). fsd may use the I/O ports 0xC000..0xCFFF: with the sound card present, QEMU gives the virtio-blk disk ports above 0xC0FF, which fsd could not touch before (a general protection fault at boot).
+The window shadow is twelve translucent rectangles now (alpha 6/255 for the active window, 4 for the others), a pixel bigger each.
