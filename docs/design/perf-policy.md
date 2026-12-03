@@ -28,3 +28,8 @@ PHI に置換する。入口の PARAM (aux 0x40000000) が a[start-1] を一度�
 (最初の実装は deopt 時に counter を減らしたまま戻し、誤結果になった)。
 結果: sor 40.5 → 26.5 ms (-34%)、他ベンチは有意差なし (knuc/dijkstra の差はノイズ、n=20 で同値)。
 テスト: tests/cases/jit/jit_array_forward.sp (float/int/混在/start=0)。
+
+## 採用: sp_fmt_int の4桁以下の近道
+桁数をループでなく比較3回で求める。tbl: 命令数 -2.5%、wall 112.4 → 108.6 ms (best-of-15)。
+残り6本 (coro/hashint/sparse/hanoi/tokenize/knuc) の実装難度の見立て: sparse=内側ループ12回の入口コスト(ネストしたトレース結合が必要=大)、
+hanoi/coro=フレーム/コルーチン再設計(測定で棄却済み=大)、hashint=可変キー表の再設計(棄却済み=大)、tokenize/knuc=調査要。
