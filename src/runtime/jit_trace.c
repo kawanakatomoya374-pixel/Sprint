@@ -3231,6 +3231,18 @@ walked:
                     break;
                 }
             }
+            if (!is_set && a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && chint[a] != NULL && ir->value_types[a] == SP_TIR_T_REF &&
+                trace_ir_runtime_type(ir, a) == (uint8_t)T_CLASS) {
+                /* `super.method` / `Class.method`: a method of a class the loop holds (its methods never change). The function is a constant:
+                 * a placeholder I64 value that only the CALL looks at (fhint says which function), after the class itself is identity-checked. */
+                SpValue mfv;
+                if (!table_get_sstr(chint[a]->methods, AS_STR(po->proto->consts[po->arg]), &mfv) || mfv.type != T_FUNCTION) { why = "member access: not a class method"; goto done; }
+                if (!trace_guard_once(ir, &gs, 1, a, (uint64_t)(uintptr_t)chint[a]) || !sp_tir_emit_const_i64(ir, 0, &r)) goto done;
+                if (r >= (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) goto done;
+                fhint[r] = AS_FUNC(mfv);
+                stack[depth++] = r;
+                break;
+            }
             h = a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? ihint[a] : NULL;
             kc = h != NULL ? h->cls : (a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? khint[a] : NULL);
             ksl = h != NULL ? h->slots : (kc != NULL ? kc->dflt : NULL);
@@ -3378,6 +3390,14 @@ walked:
                 break;
             }
             fh = fv < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? fhint[fv] : NULL;
+            if (fh != NULL && ir->value_types[fv] == SP_TIR_T_I64) {   /* a class method (see GET_MEMBER): nothing to guard, the class was */
+                if (fh->proto != po->callee) { why = "call: callee is not the class method"; goto done; }
+                blvl++;
+                ffn[blvl] = 0U; ffh[blvl] = fh; fbase[blvl] = depth; fctor[blvl] = 0U;
+                memset(fl[blvl], 0, sizeof fl[blvl]);
+                for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
+                break;
+            }
             if (fh == NULL || ir->value_types[fv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, fv) != (uint8_t)T_FUNCTION ||
                 fh->proto != po->callee) { why = "call: callee is not a known closure"; goto done; }
             if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)fh)) goto done;
