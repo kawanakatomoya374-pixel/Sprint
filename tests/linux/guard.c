@@ -28,6 +28,9 @@ static int deep(int n, char *p) {
 
 static void *thread_main(void *arg) {
     (void)arg;
+    static char talt[65536];
+    stack_t ts = {.ss_sp = talt, .ss_size = sizeof talt, .ss_flags = 0};
+    sigaltstack(&ts, 0);          /* (a signal is delivered on the faulting stack unless the thread has an alternate one: the JVM gives each thread one) */
     if (sigsetjmp(jb, 1) == 0) deep(0, "x");
     printf("guard: stack overflow on a thread stack raised SIGSEGV hits=%ld\n", hits);
     fflush(stdout);
@@ -35,6 +38,7 @@ static void *thread_main(void *arg) {
 }
 
 int main(void) {
+    setvbuf(stdout, 0, _IONBF, 0);
     static char altstack[65536];
     stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
     sigaltstack(&ss, 0);
