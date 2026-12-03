@@ -15,6 +15,8 @@ can use these files unchanged. `make check-deps` fails the build if a file here 
 | `vgpu.sp` | VirtIO-GPU, 2D path and hardware cursor | `gpud` |
 | `e1000.sp` | Intel E1000 / E1000E network cards | `netd` |
 | `ps2.sp` | the 8042 keyboard and mouse controller | `inputd` |
+| `xhci.sp` `ehci.sp` `uhci.sp` `ohci.sp` | USB host controllers: xHCI (USB 3.0 / 3.1 Gen 2 / 3.2 and the lower speeds), EHCI (USB 2.0), UHCI and OHCI (USB 1.x). The same contract (see `usb.sp`) | `usbd` |
+| `usb.sp` | the USB core: enumeration, hubs, HID boot keyboard / mouse, mass storage (bulk-only, SCSI) | `usbd` |
 
 The servers (`os/user/server/`) are the SprintOS side: the message protocol, interrupt registration (`ipc.irq_register`), shared segments. A driver
 never imports `ipc` or `psys`; what it needs from outside (a clock, for instance) is passed in.
