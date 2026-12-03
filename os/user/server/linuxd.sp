@@ -1786,7 +1786,7 @@ func sys_mmap(g, a):
         vm_add(g, addr, addr + n, prot & 7, f.path)
         g.lazy.append([addr, addr + n, f.path, off, {}, {kind: "file", path: f.path, readable: true, pos: 0}])
         return addr
-    if lx.map(g.pid, addr, n, 3 if f != nil else (3 if (prot & 2) != 0 else 1)) != 0:
+    if lx.map(g.pid, addr, n, 3 if f != nil else (3 if (prot & 2) != 0 else (1 if (prot & 5) != 0 else 0))) != 0:
         return -ENOMEM
     lazy_remove(g, addr, addr + n)              # a MAP_FIXED over part of a lazy file mapping (a library's data segment): those pages are not lazy any more
     vm_add(g, addr, addr + n, prot & 7, f.path if f != nil and f.kind == "file" else "")

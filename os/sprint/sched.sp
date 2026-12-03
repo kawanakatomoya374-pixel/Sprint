@@ -443,7 +443,7 @@ func lx_syscall(p, nr):
         return true
     let m = q.owner()          # (the memory of a thread is its process's)
     if nr == 1041:   # lx_map(pid, addr, len, prot): a zero-filled region (pages appear when touched); prot bit 2 = writable
-        let flags = vmm.U | (vmm.W if (a3 & 2) != 0 else 0)
+        let flags = (vmm.U | (vmm.W if (a3 & 2) != 0 else 0)) if (a3 & 3) != 0 else 0          # prot 0: PROT_NONE
         if (a1 & 4095) != 0 or a2 <= 0 or a1 < vmm.USER_BASE:
             set_ret(p, -22)
             return true
@@ -458,7 +458,7 @@ func lx_syscall(p, nr):
         set_ret(p, 0)
         return true
     if nr == 1043:   # lx_protect(pid, addr, len, prot)
-        m.mprotect(a1, a2, vmm.U | (vmm.W if (a3 & 2) != 0 else 0))
+        m.mprotect(a1, a2, (vmm.U | (vmm.W if (a3 & 2) != 0 else 0)) if (a3 & 7) != 0 else 0)
         set_ret(p, 0)
         return true
     if nr == 1044:   # lx_write(pid, addr, buf, n): copy n bytes from our buf into the program
@@ -829,8 +829,8 @@ func timed_pf(p):
             p.exit_code = 139
             finish(p)
         r = true
-    elif p.fault(cr2):
-        r = true
+    elif (hw.peek64(p.ctx + kproc.CTX_ERR) & 1) == 0 and p.fault(cr2):
+        r = true                              # (a fault on a present page is a protection violation: a write to a read-only page is a real fault)
     pf_us += hw.ticks_us() - t0
     return r
 

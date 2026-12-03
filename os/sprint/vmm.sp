@@ -9,6 +9,7 @@ export const P = 1
 export const W = 2
 export const U = 4
 export const NX = 1 << 63
+export const NONE = 1 << 11    # software bit: a page of a PROT_NONE range: its frame is kept, the present bit is cleared (mprotect brings the page back)
 export const COW = 1 << 10     # software bit: a page shared by fork, read-only until one side writes
 export const DEVICE = 1 << 9   # software bit: a device page (framebuffer); never returned to the allocator
 export const USER_BASE = 0x8000000000
@@ -159,7 +160,7 @@ export class Space:
             let e = self.entry(a, false)
             if e != 0:
                 let x = hw.peek64(e)
-                if x & P != 0:
+                if x & P != 0 or x & NONE != 0:
                     if x & DEVICE == 0:
                         kmem.release(x & ADDR_MASK)
                     hw.poke64(e, 0)
@@ -175,7 +176,7 @@ export class Space:
 func free_tree(t, level, first):
     for i in range(first, 512):
         let x = hw.peek64(t + i * 8)
-        if x & P == 0:
+        if x & P == 0 and not (level == 0 and x & NONE != 0):
             continue
         let a = x & ADDR_MASK
         if level > 0:

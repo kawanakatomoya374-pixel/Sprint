@@ -118,8 +118,8 @@ export class Process:
     # handle a user page fault: back the page when it lies in a region. false = a real fault
     func fault(self, addr):
         let r = self.find_region(addr)
-        if r == nil:
-            return false
+        if r == nil or r.flags & vmm.U == 0:
+            return false                               # nothing there, or PROT_NONE: a real fault (SIGSEGV)
         self.faults += 1
         if r.lazy or not FAULT_AROUND:
             self.space.map_range(addr & ~4095, 4096, r.flags)      # (a file page: the server fills exactly this page)
@@ -290,9 +290,17 @@ export class Process:
             let e = self.space.entry(v, false)
             if e != 0:
                 let x = hw.peek64(e)
-                if x & vmm.P != 0:
-                    hw.poke64(e, (x & ~(vmm.W | vmm.NX)) | (flags & vmm.W if x & vmm.COW == 0 else 0))
-                    hw.invlpg(v)
+                if flags & vmm.U == 0:
+                    if x & vmm.P != 0:                 # PROT_NONE: the frame stays, the page is not present
+                        hw.poke64(e, (x & ~vmm.P) | vmm.NONE)
+                        hw.invlpg(v)
+                else:
+                    if x & vmm.NONE != 0:              # back from PROT_NONE
+                        x = (x & ~vmm.NONE) | vmm.P
+                        hw.poke64(e, x)
+                    if x & vmm.P != 0:
+                        hw.poke64(e, (x & ~(vmm.W | vmm.NX)) | (flags & vmm.W if x & vmm.COW == 0 else 0))
+                        hw.invlpg(v)
             v += 4096
     # mremap(old, oldlen, newlen, may_move): grow by moving the pages (no copying); returns the address or -ENOMEM
     func mremap(self, old, oldlen, newlen, may_move):
