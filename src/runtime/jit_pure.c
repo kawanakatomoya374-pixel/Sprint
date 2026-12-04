@@ -302,6 +302,33 @@ JitPure *jit_pure_compile(VM *vm, Proto *p) {
                 if (a.k == E_IMM) mov_ri(&c, R_DI, a.v);
                 else if (a.k == E_LOCAL) mov_rr(&c, R_DI, LREG[a.v]);
                 else mov_rr(&c, R_DI, SREG[m + 1]);
+            } else if (nargs <= 3) {
+                /* a parallel move into rdi/rsi/rdx: a move goes out once no other pending move still reads its destination; a cycle
+                 * (two arguments swapped) falls back to push / pop */
+                int src[3], isimm[3], done[3] = {0, 0, 0}, left = nargs, progress = 1, ok_imm = 1;
+                int64_t iv[3] = {0, 0, 0};
+                for (int i = 0; i < nargs; i++) {
+                    Ent a = st[m + 1 + i];
+                    isimm[i] = a.k == E_IMM; iv[i] = a.v;
+                    src[i] = a.k == E_IMM ? -1 : a.k == E_LOCAL ? LREG[a.v] : SREG[m + 1 + i];
+                    if (a.k == E_IMM && !fits32(a.v)) ok_imm = 0;
+                }
+                if (!ok_imm) goto fail;
+                while (left > 0 && progress) {
+                    progress = 0;
+                    for (int i = 0; i < nargs; i++) {
+                        int blocked = 0;
+                        if (done[i]) continue;
+                        for (int j = 0; j < nargs; j++) if (!done[j] && j != i && src[j] == AREG[i]) blocked = 1;
+                        if (blocked) continue;
+                        if (isimm[i]) mov_ri(&c, AREG[i], iv[i]); else mov_rr(&c, AREG[i], src[i]);
+                        done[i] = 1; left--; progress = 1;
+                    }
+                }
+                if (left > 0) {   /* a cycle: the rest through the stack (the moves already made only wrote destinations nobody reads) */
+                    for (int i = 0; i < nargs; i++) if (!done[i]) { if (isimm[i]) push_i(&c, (int32_t)iv[i]); else push_r(&c, src[i]); }
+                    for (int i = nargs - 1; i >= 0; i--) if (!done[i]) pop_r(&c, AREG[i]);
+                }
             } else {
                 for (int i = 0; i < nargs; i++) {
                     Ent a = st[m + 1 + i];

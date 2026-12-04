@@ -129,3 +129,8 @@ comparison register already holds 0/1). Max-scan micro benchmark (random data, 5
 ### Recursive-frame guard consolidation (not adopted)
 ILEFT is an unsigned countdown, so a decrement-then-test form would wrap on exit; merging frame-count/stack checks needs a new
 VM limit field. Saves at most 1-2 of ~40 instructions per call and an earlier experiment on ILEFT showed no wall gain: skipped.
+
+### 純粋再帰関数: 引数を push/pop でなく並列 mov で渡す (採用)
+jit_pure の自己呼び出しで引数 2〜3 個を rdi/rsi/rdx へ並列 move (循環時のみ push/pop)。ackermann best-of-15 0.052 → 0.048 s (-8%)、fib/tak 差なし。
+全ベンチ比較 (LuaJIT 比) の最遅: coro 2.81 / hanoi 2.74 / ackermann 2.39 / hashint 1.77 / counters 1.74 / strrev 1.59 / fft 1.57 / base64 1.56。
+hanoi は 1 呼び出し 106 命令 (フレーム push 22 + 引数コピー 20 + ガード 10 + 配列 += の二重検査 16)。LuaJIT 並みには遅延フレームが要る。
