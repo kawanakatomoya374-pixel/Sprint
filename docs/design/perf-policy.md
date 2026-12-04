@@ -111,3 +111,7 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 - hget_ti: 探索が空きスロット (-1) に当たったら不在が確定。vm->lk_* に (table, e=-1, key, version) を記録して nil を書き、C ヘルパー (jh_getidx) を呼ばない。
 - hset_ti: 同じく空きスロットで lk_* に不在を記録してからヘルパーへ。jh_setidx は lk の不在記録で table_insert_int_absent に直行する (再帰などで lk が無効な場合の jh_setidx も、探索後に不在なら table_set を呼ばず直接挿入)。
 - memo 命令数 300.2M → 218.5M (-27%)、壁時計 64.2 → 55.9 ms (LuaJIT 46.5)。hashint -6.9%、unionfind -4.6%。tbl / wordfreq / knuc は不変。テスト jit_table_int_absent.sp 追加。
+
+## 採用: 呼び出しスタンシルの局所 nil 初期化を展開 (ucall_s_f1..8 / ucall_k_f1..8)
+- UCK_BODY の局所変数ゼロ詰めループ (1個あたり約7命令) を、個数別 (1..8) の movups 直書きにし、フレームの UEV も同じゼロレジスタで1命令に。H4 = 引数分のバイトオフセット。
+- perm 命令数 254.3M → 221.8M (-12.8%)、壁時計 交互40回: 最小 18.9 → 17.4 ms、中央値 21.9 → 18.8 ms。memo 命令 -4%。fib 不変。

@@ -276,7 +276,7 @@ ST ret_nil
 # Calls whose callee proto the compiler knew when it compiled (the guard compares frame->fn->proto): everything about the
 # callee is an immediate. H0 = callee slot, H1 = arguments, H2 = callee locals, H3 = bytes of stack the callee needs, HQ =
 # pc to resume the caller at, HQ2 = the callee's JitUnit (ucall_k) or Proto (ucall_s, a function calling itself).
-.macro UCK_BODY self
+.macro UCK_BODY self, nf=-1
     cmpq $0,L_VM_ILEFT(%rbx)
     je JIT_X
     mov L_VM_NFRAMES(%rbx),%ecx
@@ -287,6 +287,7 @@ ST ret_nil
     cmp L_VM_STACK_END(%rbx),%r9
     ja JIT_X
     decq L_VM_ILEFT(%rbx)
+    .if \nf < 0
     mov $H1,%r10d                           # locals beyond the arguments start out nil
     cmp $H2,%r10d
     jge 2f
@@ -297,7 +298,16 @@ ST ret_nil
     inc %r10d
     cmp $H2,%r10d
     jl 1b
-2:  movabs $HQ,%r9
+2:
+    .else                                   # nf locals beyond the arguments (H4 = their byte offset): straight-line stores
+    pxor %xmm0,%xmm0
+    .set fi, 0
+    .rept \nf
+    movups %xmm0,H4+fi*16(%r8)
+    .set fi, fi+1
+    .endr
+    .endif
+    movabs $HQ,%r9
     mov %r9,L_FR_PC(%r15)
     add $L_FRAME,%r15
     inc %ecx
@@ -307,8 +317,12 @@ ST ret_nil
     movl $0,L_FR_KIND(%r15)
     mov L_VM_NDR(%rbx),%r9d
     mov %r9d,L_FR_DBASE(%r15)
+    .if \nf < 0
     movq $0,L_FR_UEV(%r15)
     movq $0,L_FR_UEV+8(%r15)
+    .else
+    movups %xmm0,L_FR_UEV(%r15)
+    .endif
 .if \self
     mov L_PROTO_CODE(%rdx),%r9
 .else
@@ -347,6 +361,166 @@ ST ucall_s
     cmp %rdx,%rcx
     jne JIT_X
     UCK_BODY 1
+
+ST ucall_s_f1
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 1
+
+ST ucall_k_f1
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 1
+
+ST ucall_s_f2
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 2
+
+ST ucall_k_f2
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 2
+
+ST ucall_s_f3
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 3
+
+ST ucall_k_f3
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 3
+
+ST ucall_s_f4
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 4
+
+ST ucall_k_f4
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 4
+
+ST ucall_s_f5
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 5
+
+ST ucall_k_f5
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 5
+
+ST ucall_s_f6
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 6
+
+ST ucall_k_f6
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 6
+
+ST ucall_s_f7
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 7
+
+ST ucall_k_f7
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 7
+
+ST ucall_s_f8
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp %rdx,%rcx
+    jne JIT_X
+    UCK_BODY 1, 8
+
+ST ucall_k_f8
+    cmpq $T_FUNCTION,H0(%r12)
+    jne JIT_X
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    movabs $HQ2,%rdx
+    cmp L_JU_PROTO(%rdx),%rcx
+    jne JIT_X
+    UCK_BODY 0, 8
 
 # a function calling itself with no locals beyond its parameters (fib): no nil fill, and no register juggling -- the callee
 # runs with the same constant table, and returns with r12 at its own base, from which the caller's base is recomputed

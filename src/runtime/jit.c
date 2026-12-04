@@ -1739,6 +1739,12 @@ static int em_ginl(JC *c, int32_t so, int64_t need, const Proto *kp) {
     if (so + 16 + need > c->inl_extent) c->inl_extent = so + 16 + need;
     return em(c, ST_ginln, so, 0, 0, 0, 0, (uint64_t)(uintptr_t)kp);
 }
+/* the call stencil that clears exactly n (1..8) locals beyond the arguments: self = 0 for a call of the function itself, 1 for a unit */
+static int ucall_f_tab(int unit, int n) {
+    static const int s[8] = {ST_ucall_s_f1, ST_ucall_s_f2, ST_ucall_s_f3, ST_ucall_s_f4, ST_ucall_s_f5, ST_ucall_s_f6, ST_ucall_s_f7, ST_ucall_s_f8};
+    static const int k[8] = {ST_ucall_k_f1, ST_ucall_k_f2, ST_ucall_k_f3, ST_ucall_k_f4, ST_ucall_k_f5, ST_ucall_k_f6, ST_ucall_k_f7, ST_ucall_k_f8};
+    return unit ? k[n - 1] : s[n - 1];
+}
 static int inl_candidate(const Proto *kp, const uint8_t *code, int calls);
 static int ictx_add(JC *c, Proto *kp, uint32_t retpc, int base_slots);
 static int inl_body(JC *c, const Proto *kp, const uint8_t *kcode, int argc, int pf, uint32_t pc0, int ic, SFunc *cf, const SClass *ctor);
@@ -2651,6 +2657,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             c->tk = 3;
             c->tt = 0;
             if (kp->nlocals == argc) EM(ST_ucall_s0, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
+            else if (kp->nlocals - argc <= 8) EM(ucall_f_tab(0, kp->nlocals - argc), soff(c, pf), argc, kp->nlocals, (int32_t)need, argc * 16, retpc);
             else EM(ST_ucall_s, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
             goto called;
         }
@@ -2695,7 +2702,8 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         }
         if (kp->junit) {
             c->hq2 = (uint64_t)(uintptr_t)kp->junit;
-            EM(ST_ucall_k, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
+            if (kp->nlocals > argc && kp->nlocals - argc <= 8) EM(ucall_f_tab(1, kp->nlocals - argc), soff(c, pf), argc, kp->nlocals, (int32_t)need, argc * 16, retpc);
+            else EM(ST_ucall_k, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
             goto called;
         }
     }
