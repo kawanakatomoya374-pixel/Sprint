@@ -192,3 +192,8 @@ for kind != 0. Instructions: hanoi -2.0%, ackermann/coro flat. Wall time (altern
 (no Frame push for self-recursion, rebuilt on exit) remains the only route to a large gain and needs the exit paths
 (errors, GC roots, backtraces, coroutines) to reconstruct frames from the native stack. Not started: its risk exceeds the ~20%
 expected on hanoi/ackermann. Reverted.
+
+### Rejected: libc-free small copies in concat_fast (put_parts)
+Overlapping word moves instead of memcpy for runs <= 16 bytes: instructions strcat -1.2%, lzw -1.1%, roman -1.4%, str -0.5%; wall time (alternating
+min of 15) strcat 35->34, roman 24->23, lzw 30->30, str 92->95 ms: inside the noise and not confirmed. The remaining concat cost is the
+allocation (new_obj_z ~50 instructions per string) and the per-call length pass, not the copy. Reverted.
