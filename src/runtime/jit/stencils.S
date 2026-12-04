@@ -1059,8 +1059,7 @@ ST imod_m_np
     sub %rdx,%rax
     shr $1,%rax
     add %rdx,%rax
-    mov $H3,%ecx
-    shr %cl,%rax
+    .byte 0x48, 0xc1, 0xe8, HB3
     imul $H2,%rax,%rax
     sub %rax,%r8
     movq $T_INT,H0(%r12)
@@ -1077,8 +1076,7 @@ ST imod_m
     sub %rdx,%rax
     shr $1,%rax
     add %rdx,%rax
-    mov $H3,%ecx
-    shr %cl,%rax
+    .byte 0x48, 0xc1, 0xe8, HB3
     imul $H2,%rax,%rax
     sub %rax,%r8
     jmp 3f
@@ -1104,8 +1102,7 @@ ST ifdiv_m
     sub %rdx,%rax
     shr $1,%rax
     add %rdx,%rax
-    mov $H3,%ecx
-    shr %cl,%rax
+    .byte 0x48, 0xc1, 0xe8, HB3
     jmp 3f
 2:  mov %r8,%rax
     mov $H2,%ecx

@@ -83,3 +83,9 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 - concat_fast の結果は string_finish (FNV 〜3サイクル/バイト) をやめ hash=0 (キー利用時に str_hash が計算)。strrev で命令数 -23%。
 - vm_new_string の len==1: VM.ch1[256] (intern 済み、GC の intern_sweep で死んだものを消去) で hash と探索を省く。strrev さらに -10%。
 結果: strrev 51.6 → 37.3 ms (-28%)。tbl/knuc/str/csv は同値〜微改善。
+
+## 採用: 定数除算/剰余の可変シフトを即値シフトに (imod_m / imod_m_np / ifdiv_m)
+- `mov $H3,%ecx; shr %cl,%rax` を `shr $imm8,%rax` (HB3 バイト穴) に。counters で命令数 -1.1%、壁時計 20.1 → 19.8 ms。
+## 不採用 / 調査結果: counters (LuaJIT 比 約1.8倍)
+- 領域 JIT で inner は ginln でインライン化済み (ホットループ約85命令)。インライン時の ILEFT 減算を外しても 19.77 → 19.58 ms で、律速ではない。
+- 残る差は for-in の要素種別分岐、スロット経由の値コピー/タグ書き込み、モジュール変数の毎回書き戻し。解消にはトレース JIT 側で upvalue と関数要素の for-in を扱う必要がある (トレースは "unsupported bytecode" / "for-in: element type" で拒否)。
