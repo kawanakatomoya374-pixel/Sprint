@@ -2684,6 +2684,7 @@ static int walk_dir(const TraceStep *steps, unsigned count, unsigned *cur, const
 /* a callee with branches that is a leaf predicate (jit_pure.c) is called natively from a trace; straight-line callees are walked */
 static _Thread_local VM *g_tvm;   /* the VM of the compilation under way (builtins are read from its link table) */
 static _Thread_local uint8_t g_mod_w;   /* module variables the path just built stores to (bit k) */
+static _Thread_local int g_nopred;      /* 1: `if cond: <stores>` blocks are walked as ordinary branches (the predicated form could not be built) */
 static _Thread_local int g_leaf_mode;   /* 0: branchy callees are walked (guards on the recorded path); 1: they are called as native leaf predicates */
 static int sink_leaf_ok(Proto *cp, unsigned nargs) {
     if (!g_leaf_mode) return 0;
@@ -2923,7 +2924,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 int64_t t = (int64_t)pc + 5 + off;
                 int dir;
                 if (off <= 0 || t >= (int64_t)wp->code_len) goto done;
-                if (lvl == 0U && op == OP_JUMP_IF_FALSE) {   /* `if cond: a[i] = v` and nothing else: one trace for both directions */
+                if (lvl == 0U && op == OP_JUMP_IF_FALSE && !g_nopred) {   /* `if cond: a[i] = v` and nothing else: one trace for both directions */
                     uint32_t bq = pc + 5U, jq = 0U;
                     int nst = 0, nsl = 0, shape = 1;
                     while (bq < (uint32_t)t) {
@@ -4007,10 +4008,10 @@ done:
 }
 
 /* Sunk allocations are tried first; a loop that cannot be built that way is built with real allocations. */
-static int trace_build_ir_path(Proto *p, const SpValue *locals, const SpValue *mslots, uint32_t stack_depth, uint32_t header,
-                               const TraceStep *steps, unsigned count, SpTraceIR *ir,
-                               int32_t **phi_local_out, uint32_t *exit_pc_out, uint32_t *backedge_pc_out,
-                               unsigned *nmod_out, uint16_t *mod_idx_out, unsigned nmod_seed, const uint16_t *mod_seed) {
+static int trace_build_ir_path_modes(Proto *p, const SpValue *locals, const SpValue *mslots, uint32_t stack_depth, uint32_t header,
+                                     const TraceStep *steps, unsigned count, SpTraceIR *ir,
+                                     int32_t **phi_local_out, uint32_t *exit_pc_out, uint32_t *backedge_pc_out,
+                                     unsigned *nmod_out, uint16_t *mod_idx_out, unsigned nmod_seed, const uint16_t *mod_seed) {
     static int sink_on = -1;
     if (sink_on < 0) { const char *e = getenv("SPRINT_TRACE_SINK"); sink_on = !(e && e[0] == '0'); }
     g_leaf_mode = 0;
@@ -4027,6 +4028,24 @@ static int trace_build_ir_path(Proto *p, const SpValue *locals, const SpValue *m
         g_leaf_mode = 0;
         return ok;
     }
+}
+
+static int trace_build_ir_path(Proto *p, const SpValue *locals, const SpValue *mslots, uint32_t stack_depth, uint32_t header,
+                               const TraceStep *steps, unsigned count, SpTraceIR *ir,
+                               int32_t **phi_local_out, uint32_t *exit_pc_out, uint32_t *backedge_pc_out,
+                               unsigned *nmod_out, uint16_t *mod_idx_out, unsigned nmod_seed, const uint16_t *mod_seed) {
+    int ok;
+    g_nopred = 0;
+    ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
+                                   nmod_out, mod_idx_out, nmod_seed, mod_seed);
+    if (!ok) {   /* the predicated form of `if cond: <stores>` could not be built: walk it as a branch, as before */
+        sp_tir_init(ir);
+        g_nopred = 1;
+        ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
+                                       nmod_out, mod_idx_out, nmod_seed, mod_seed);
+        g_nopred = 0;
+    }
+    return ok;
 }
 
 /* a recorded path the chain of variants of `parent` already has (the same pcs in the same order) */
