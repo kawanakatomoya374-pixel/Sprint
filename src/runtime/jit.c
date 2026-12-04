@@ -3952,14 +3952,23 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
  * (where the interpreter calls jit_trace_site too, so the state is the one the trace expects) the stencil htrace runs the trace: when it
  * ran to the loop's exit the region goes on at the label after the loop; when it left anywhere but the header the frame is already set and
  * the region leaves (the "frame set" exit). When no trace ran, or it left at the header, the loop's own native code goes on. */
-static int jh_trace(VM *vm, SpValue *base, uint32_t hdr_pc, uint32_t depth, uint32_t exit_pc) {
+static int jh_trace(VM *vm, SpValue *base, uint32_t hdr_pc, uint32_t depth, uint32_t exit_pc, BridgeCell *cell) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     Proto *p = fr->fn->proto;
     SpValue *sp = base + p->nlocals + depth;
+    int ran = 0;
+    if (cell->gen) {   /* re-entry of a trace that left at its own exit last time: no checks */
+        const int br = jit_trace_bridge(vm, base, cell, NULL);
+        if (br == 1) return 1;
+        if (br >= 0) { if (!(br & 15)) return 0; ran = 1; }
+    }
     vm->sp = sp;
-    if (!jit_trace_site(vm, p, p->code + hdr_pc, base, sp, NULL)) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return 0; }
+    if (!ran && !jit_trace_site(vm, p, p->code + hdr_pc, base, sp, NULL)) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return 0; }
     if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace left at %u (want %u)\n", hdr_pc, (unsigned)(fr->pc - p->code), exit_pc);
-    if ((uint32_t)(fr->pc - p->code) == exit_pc) return 1;
+    if ((uint32_t)(fr->pc - p->code) == exit_pc) {
+        if (!ran) jit_trace_bridge_arm(vm, p, hdr_pc, depth, exit_pc, cell);
+        return 1;
+    }
     return (uint32_t)(fr->pc - p->code) == hdr_pc ? 0 : 2;   /* at the header the frame is the start of an iteration: the loop's own code goes on from there */
 }
 
@@ -3994,6 +4003,7 @@ static int do_jump(JC *c, uint32_t pc) {
             int bx = exit_for(c, UINT32_MAX, c->dep);
             if (bx < 0 || !set_target(c, c->bridge[bi].exit, pc, 0)) FAIL("traced inner loop");
             c->xe = bx;
+            { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
             EM(ST_htrace, (int32_t)tpc, c->dep, (int32_t)c->bridge[bi].exit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             break;
@@ -4242,6 +4252,7 @@ static int walk(JC *c) {
                 int bx = exit_for(c, UINT32_MAX, c->dep);
                 if (bx < 0 || !set_target(c, bexit, pc, 0)) FAIL("traced inner loop");
                 c->xe = bx;
+                { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
                 EM(ST_htrace, (int32_t)pc, c->dep, (int32_t)bexit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
                 c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
                 if (!do_exit_here(c)) return 0;

@@ -62,6 +62,7 @@ struct TraceRegion {
     size_t meta_size;
     uint64_t signature_hash;
     uint64_t side_attempts[TRACE_SIDE_ATTEMPT_MAX];
+    BridgeCell sbc;               /* the re-entry cell of jit_trace_site: armed once the trace has left at its own exit */
     uint64_t ticks;               /* loop iterations run in this trace over its life (region-vs-trace policy) */
     uint64_t entries, entry_iters; /* entries into the trace and loop iterations they ran, over the current window (a loop that runs only a few iterations per entry is faster in the region JIT) */
     uint8_t hop_bad;              /* consecutive windows of 4096 hops that ran too few iterations each */
@@ -4311,89 +4312,24 @@ static TraceRegion *trace_variant_tail(TraceRegion *t) {
     }
 }
 
-int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp,
-                   uint8_t *side_parent_slot_out) {
-    struct JitProto *jp;
-    TraceRegion *root, *first, *next, *miss_parent;
-    uint32_t header, result;
-    uint32_t stack_depth;
+/* what happens after a trace has run: the completion token tells where it left. Shared by jit_trace_site and the bridge fast path. */
+static int jit_trace_after(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp, uint8_t *side_parent_slot_out,
+                           struct JitProto *jp, TraceRegion *root, TraceRegion *first, uint32_t result, uint64_t budget_before,
+                           Frame *fr, uint32_t stack_depth) {
+    (void)sp;
+    TraceRegion *next, *miss_parent;
     uint64_t requested_signature;
     uint8_t snapshot_slot, snapshot_kind;
-    const char *debug;
-    Frame *fr;
-    if (side_parent_slot_out != NULL) *side_parent_slot_out = 0U;
-    if (!vm || !p || !vm->jit_on || !p->jit || !hdr || !base || !sp ||
-        vm->nframes <= 0 || sp < base + p->nlocals ||
-        (size_t)(sp - (base + p->nlocals)) > UINT16_MAX) return 0;
-    stack_depth = (uint32_t)(sp - (base + p->nlocals));
-    fr = &vm->frames[vm->nframes - 1];
-    if (!fr->fn || fr->fn->proto != p || fr->base != base) return 0;
-    jp = p->jit;
-    header = (uint32_t)(hdr - p->code);
-    if (jp->tf_gen == jp->trace_gen + 1U && jp->tf_hdr == header) root = (TraceRegion *)jp->tf_root;
-    else {
-        root = trace_find(jp, header);
-        jp->tf_hdr = header; jp->tf_root = root; jp->tf_gen = jp->trace_gen + 1U;
-    }
-    if (!root || !root->entry || root->dead) return 0;
-    debug = trace_debug_env();
-    if (debug && debug[0] && debug[0] != '0') {
-        (void)fprintf(stderr, "trace-jit: site %s@%u locals=", p->name ? p->name : "?", header);
-        for (uint16_t i = 0U; i < root->snapshot_set.loop_map.entry_count; i++) {
-            const SpJitSnapshotEntry *entry = &root->snapshot_set.loop_map.entries[i];
-            (void)fprintf(stderr, "%s%u:%u/%u", i ? "," : "", (unsigned)entry->slot,
-                          (unsigned)entry->type, (unsigned)base[entry->slot].type);
-        }
-        (void)fputc('\n', stderr);
-    }
-
-    /* Prefer an exact known signature. For a new signature, run the deepest
-     * compatible trace's entry guards once; its MISS snapshot then becomes
-     * the parent of a Side-of-Side. The total descendant budget remains four
-     * per root, with a maximum nesting depth of three. */
-    /* a root without side traces is simply entered: its own entry guards leave through MISS on a wrong shape */
-    first = root->side_count == 0U && root->snapshot_set.loop_map.stack_depth == stack_depth ? root : trace_find_signature(root, base, stack_depth);
-    if (first == NULL) {
-        if (trace_side_total(root) >= TRACE_SIDE_MAX) return 0;
-        first = trace_choose_miss_parent(root, stack_depth);
-        if (first == NULL) return 0;
-    }
-    trace_mark_used(jp, first);
-
-    /* A linked exit is a native tail jump.  The final side exit returns here
-     * with the exact bytecode PC and the VM budget already materialized. */
-    const uint64_t budget_before = vm->ileft;
-    /* module variables travel through scratch slots above the operand stack: copied in here, written back right after the run */
-    if (base + first->mod_slot0 + 16U > vm->stack_end) return 0;   /* the module variables (up to 8), then the scratch slots of table writes */
-    for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
-    vm->trace_hops = TRACE_HOPS_MAX;
-    result = first->entry(base, &vm->ileft);
-    if (budget_before >= vm->ileft) first->ticks += budget_before - vm->ileft;
-    if (!root->is_side) {   /* region-vs-trace policy: entering and leaving a trace costs a snapshot restore, which a loop that runs only a few iterations per entry does not earn back */
-        static int min_iters = -1;
-        if (min_iters < 0) { const char *e = getenv("SPRINT_TRACE_MIN_ITERS"); min_iters = e && e[0] ? atoi(e) : 10; }
-        root->entries++;
-        if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
-        if (root->entries >= 4096U) {
-            if (min_iters > 0 && root->entry_iters < root->entries * (uint64_t)min_iters && !root->dead) {
-                root->dead = 1; jp->trace_gen++;
-                if (trace_debug_env())
-                    (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu entries ran %llu iterations)\n",
-                                  p->name ? p->name : "?", root->header, (unsigned long long)root->entries, (unsigned long long)root->entry_iters);
-            }
-            root->entries = 0U;
-            root->entry_iters = 0U;
-        }
-    }
-    if (first->nmod != 0U) {
-        const uint8_t w = trace_root_region(first)->mod_w;
-        for (unsigned k = 0U; k < first->nmod; k++) if (w & (1U << k)) vm->slots[first->mod_idx[k]] = base[first->mod_slot0 + k];
-    }
+    const char *debug = trace_debug_env();
     if (result == first->fast_tok && result != 0U && vm->trace_hops == TRACE_HOPS_MAX && first->link_gen == jp->trace_gen + 1U &&
         !(debug && debug[0] && debug[0] != '0')) {   /* the usual end of a run: the loop's own exit, nothing else to account */
         fr->pc = p->code + first->fast_pc;
         vm->sp = base + first->fast_sp;
         if (vm->bytes >= vm->gc_next) vm_gc(vm);
+        if (first == root && !root->is_side && root->side_count == 0U && root->entries < 4000U && !vm->jit_dbg && root->snapshot_set.loop_map.stack_depth == stack_depth) {
+            root->sbc.jp = jp; root->sbc.tr = root; root->sbc.hdr_pc = (uint32_t)(hdr - p->code); root->sbc.depth = stack_depth; root->sbc.exit_pc = first->fast_pc;
+            root->sbc.gen = jp->trace_gen + 1U;
+        }
         return 1;
     }
     if (result == UINT32_MAX ||
@@ -4514,6 +4450,137 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     return 1;
 }
 
+/* Re-entry of a traced inner loop from region code (htrace). Returns -1 when the full path must run instead (nothing has been done),
+ * 1 when the trace ran and left at the loop's own exit, or 0x10 | (the result jit_trace_after would give) otherwise. */
+int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *side_parent_slot_out) {
+    struct JitProto *jp = c->jp;
+    if (!vm->jit_on) return -1;
+    if (c->gen != jp->trace_gen + 1U) return -1;
+    TraceRegion *first = c->tr;
+    if (first->entries >= 4090U || base + first->mod_slot0 + 16U > vm->stack_end) return -1;   /* near a demotion check: the full path does it */
+    Frame *fr = &vm->frames[vm->nframes - 1];
+    Proto *p = fr->fn->proto;
+    SpValue *sp = base + p->nlocals + c->depth;
+    vm->sp = sp;
+    {   uint64_t used = __atomic_load_n(&jp->trace_clock, __ATOMIC_RELAXED) + UINT64_C(1);
+        __atomic_store_n(&jp->trace_clock, used, __ATOMIC_RELAXED);
+        __atomic_store_n(&first->runtime.last_used, used, __ATOMIC_RELAXED); }
+    const uint64_t budget_before = vm->ileft;
+    for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
+    vm->trace_hops = TRACE_HOPS_MAX;
+    const uint32_t result = first->entry(base, &vm->ileft);
+    if (budget_before >= vm->ileft) { const uint64_t d = budget_before - vm->ileft; first->ticks += d; first->entry_iters += d; }
+    first->entries++;
+    if (first->nmod != 0U) {
+        const uint8_t w = first->mod_w;   /* the root: the tree below it is folded in */
+        for (unsigned k = 0U; k < first->nmod; k++) if (w & (1U << k)) vm->slots[first->mod_idx[k]] = base[first->mod_slot0 + k];
+    }
+    if (result == first->fast_tok && vm->trace_hops == TRACE_HOPS_MAX) {
+        fr->pc = p->code + first->fast_pc;
+        vm->sp = base + first->fast_sp;
+        if (vm->bytes >= vm->gc_next) vm_gc(vm);
+        return 1;
+    }
+    return 0x10 | jit_trace_after(vm, p, p->code + c->hdr_pc, base, sp, side_parent_slot_out, jp, first, first, result, budget_before, fr, c->depth);
+}
+
+/* arm a bridge cell after the full path ran the root trace and it left at its own exit (the exit the bridge expects) */
+void jit_trace_bridge_arm(VM *vm, Proto *p, uint32_t hdr_pc, uint32_t depth, uint32_t exit_pc, BridgeCell *c) {
+    c->gen = 0U;
+    const char *dbg = trace_debug_env();
+    if (!p->jit || (dbg && dbg[0] && dbg[0] != '0') || vm->jit_dbg) return;
+    struct JitProto *jp = p->jit;
+    TraceRegion *root = trace_find(jp, hdr_pc);
+    if (!root || !root->entry || root->dead || root->is_side || root->side_count != 0U || root->snapshot_set.loop_map.stack_depth != depth ||
+        root->fast_tok == 0U || root->link_gen != jp->trace_gen + 1U || root->fast_pc != exit_pc || root->entries >= 4000U) return;
+    c->jp = jp; c->tr = root; c->hdr_pc = hdr_pc; c->depth = depth; c->exit_pc = exit_pc;
+    c->gen = jp->trace_gen + 1U;
+}
+
+int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp,
+                   uint8_t *side_parent_slot_out) {
+    struct JitProto *jp;
+    TraceRegion *root, *first;
+    uint32_t header, result;
+    uint32_t stack_depth;
+    const char *debug;
+    Frame *fr;
+    if (side_parent_slot_out != NULL) *side_parent_slot_out = 0U;
+    if (!vm || !p || !vm->jit_on || !p->jit || !hdr || !base || !sp ||
+        vm->nframes <= 0 || sp < base + p->nlocals ||
+        (size_t)(sp - (base + p->nlocals)) > UINT16_MAX) return 0;
+    stack_depth = (uint32_t)(sp - (base + p->nlocals));
+    fr = &vm->frames[vm->nframes - 1];
+    if (!fr->fn || fr->fn->proto != p || fr->base != base) return 0;
+    jp = p->jit;
+    header = (uint32_t)(hdr - p->code);
+    if (jp->tf_gen == jp->trace_gen + 1U && jp->tf_hdr == header) root = (TraceRegion *)jp->tf_root;
+    else {
+        root = trace_find(jp, header);
+        jp->tf_hdr = header; jp->tf_root = root; jp->tf_gen = jp->trace_gen + 1U;
+    }
+    if (!root || !root->entry || root->dead) return 0;
+    if (root->sbc.gen == jp->trace_gen + 1U && root->sbc.depth == stack_depth) {   /* re-entry of a trace that left at its own exit last time */
+        const int br = jit_trace_bridge(vm, base, &root->sbc, side_parent_slot_out);
+        if (br == 1) return 1;
+        if (br >= 0) return br & 15;
+    }
+    debug = trace_debug_env();
+    if (debug && debug[0] && debug[0] != '0') {
+        (void)fprintf(stderr, "trace-jit: site %s@%u locals=", p->name ? p->name : "?", header);
+        for (uint16_t i = 0U; i < root->snapshot_set.loop_map.entry_count; i++) {
+            const SpJitSnapshotEntry *entry = &root->snapshot_set.loop_map.entries[i];
+            (void)fprintf(stderr, "%s%u:%u/%u", i ? "," : "", (unsigned)entry->slot,
+                          (unsigned)entry->type, (unsigned)base[entry->slot].type);
+        }
+        (void)fputc('\n', stderr);
+    }
+
+    /* Prefer an exact known signature. For a new signature, run the deepest
+     * compatible trace's entry guards once; its MISS snapshot then becomes
+     * the parent of a Side-of-Side. The total descendant budget remains four
+     * per root, with a maximum nesting depth of three. */
+    /* a root without side traces is simply entered: its own entry guards leave through MISS on a wrong shape */
+    first = root->side_count == 0U && root->snapshot_set.loop_map.stack_depth == stack_depth ? root : trace_find_signature(root, base, stack_depth);
+    if (first == NULL) {
+        if (trace_side_total(root) >= TRACE_SIDE_MAX) return 0;
+        first = trace_choose_miss_parent(root, stack_depth);
+        if (first == NULL) return 0;
+    }
+    trace_mark_used(jp, first);
+
+    /* A linked exit is a native tail jump.  The final side exit returns here
+     * with the exact bytecode PC and the VM budget already materialized. */
+    const uint64_t budget_before = vm->ileft;
+    /* module variables travel through scratch slots above the operand stack: copied in here, written back right after the run */
+    if (base + first->mod_slot0 + 16U > vm->stack_end) return 0;   /* the module variables (up to 8), then the scratch slots of table writes */
+    for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
+    vm->trace_hops = TRACE_HOPS_MAX;
+    result = first->entry(base, &vm->ileft);
+    if (budget_before >= vm->ileft) first->ticks += budget_before - vm->ileft;
+    if (!root->is_side) {   /* region-vs-trace policy: entering and leaving a trace costs a snapshot restore, which a loop that runs only a few iterations per entry does not earn back */
+        static int min_iters = -1;
+        if (min_iters < 0) { const char *e = getenv("SPRINT_TRACE_MIN_ITERS"); min_iters = e && e[0] ? atoi(e) : 10; }
+        root->entries++;
+        if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
+        if (root->entries >= 4096U) {
+            if (min_iters > 0 && root->entry_iters < root->entries * (uint64_t)min_iters && !root->dead) {
+                root->dead = 1; jp->trace_gen++;
+                if (trace_debug_env())
+                    (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu entries ran %llu iterations)\n",
+                                  p->name ? p->name : "?", root->header, (unsigned long long)root->entries, (unsigned long long)root->entry_iters);
+            }
+            root->entries = 0U;
+            root->entry_iters = 0U;
+        }
+    }
+    if (first->nmod != 0U) {
+        const uint8_t w = trace_root_region(first)->mod_w;
+        for (unsigned k = 0U; k < first->nmod; k++) if (w & (1U << k)) vm->slots[first->mod_idx[k]] = base[first->mod_slot0 + k];
+    }
+    return jit_trace_after(vm, p, hdr, base, sp, side_parent_slot_out, jp, root, first, result, budget_before, fr, stack_depth);
+}
+
 void jit_trace_free_all(struct JitProto *jp) {
     TraceRegion *tr;
     if (!jp) return;
@@ -4544,6 +4611,8 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     (void)vm; (void)p; (void)hdr; (void)base; (void)sp; (void)side_parent_slot_out;
     return 0;
 }
+int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *s) { (void)vm; (void)base; (void)c; (void)s; return -1; }
+void jit_trace_bridge_arm(VM *vm, Proto *p, uint32_t h, uint32_t d, uint32_t e, BridgeCell *c) { (void)vm; (void)p; (void)h; (void)d; (void)e; c->gen = 0U; }
 int jit_trace_has(const Proto *p, uint32_t header) { (void)p; (void)header; return 0; }
 int jit_trace_revive(const Proto *p, uint32_t header) { (void)p; (void)header; return 0; }
 uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here) { (void)p; (void)header; (void)here; return 0; }

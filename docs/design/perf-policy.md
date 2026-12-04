@@ -197,3 +197,12 @@ expected on hanoi/ackermann. Reverted.
 Overlapping word moves instead of memcpy for runs <= 16 bytes: instructions strcat -1.2%, lzw -1.1%, roman -1.4%, str -0.5%; wall time (alternating
 min of 15) strcat 35->34, roman 24->23, lzw 30->30, str 92->95 ms: inside the noise and not confirmed. The remaining concat cost is the
 allocation (new_obj_z ~50 instructions per string) and the per-call length pass, not the copy. Reverted.
+
+### Adopted: re-entry cells for traced loops (BridgeCell)
+After a trace has run once through the full `jit_trace_site` path and left at its own loop exit, a per-site cell (valid while
+`cell.gen == trace_gen + 1`) lets the next entries skip the lookups and checks: module copy-in/write-back, accounting and the
+fast completion are done in `jit_trace_bridge`; anything unusual (other exit token, hops, entries near the 4096 demotion window)
+falls back to the shared `jit_trace_after`. Two cells: one per `htrace` bridge in region code (stencil passes it in r9), one embedded in
+each TraceRegion for the interpreter hook path. Gain (instructions / alternating wall, min): conv 5969M -> 5456M, 0.465 -> 0.342 s (-26%);
+sparse 2442M -> 2134M, 0.177 -> 0.146 s (-17%). mandel/counters/perm unchanged (mandel's inner loop is demoted: ~4.4 iterations per entry).
+Tests: 616 passed / 3 known failures, also with SPRINT_JIT_THRESHOLD=1.

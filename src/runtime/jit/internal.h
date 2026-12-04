@@ -24,6 +24,16 @@ struct JitProto {
     uint8_t *rfb;            /* type feedback: rfb[pc] = type (T_INT / T_FLOAT / T_BOOL) of the value a call left on the stack when compiled code left at pc */
 };
 
+/* one per traced inner loop a region JIT code entered through htrace: once the trace has been run through the full path and left
+ * at its own loop exit, the next entries skip the checks (valid while gen == jp->trace_gen + 1; 0 = not armed) */
+typedef struct BridgeCell {
+    struct JitProto *jp;
+    TraceRegion *tr;
+    uint32_t gen, hdr_pc, depth, sp_off, exit_pc;
+} BridgeCell;
+int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *side_parent_slot_out);
+void jit_trace_bridge_arm(VM *vm, Proto *p, uint32_t hdr_pc, uint32_t depth, uint32_t exit_pc, BridgeCell *c);
+
 typedef struct {
     const uint8_t *pool;
     size_t count;

@@ -2158,6 +2158,7 @@ ST htrace
     mov $H0,%edx
     mov $H1,%ecx
     mov $H2,%r8d
+    movabs $HQ2,%r9
     movabs $HQ,%rax
     call *%rax
     cmp $1,%eax
