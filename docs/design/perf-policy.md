@@ -206,3 +206,9 @@ falls back to the shared `jit_trace_after`. Two cells: one per `htrace` bridge i
 each TraceRegion for the interpreter hook path. Gain (instructions / alternating wall, min): conv 5969M -> 5456M, 0.465 -> 0.342 s (-26%);
 sparse 2442M -> 2134M, 0.177 -> 0.146 s (-17%). mandel/counters/perm unchanged (mandel's inner loop is demoted: ~4.4 iterations per entry).
 Tests: 616 passed / 3 known failures, also with SPRINT_JIT_THRESHOLD=1.
+
+### Adopted: the htrace stencil calls the bridge directly
+The stencil tests `BridgeCell.gen` and calls `jit_trace_bridge` itself (r9 = cell); only a non-fast result goes through `jh_trace`
+(via `cell.pending`). Saves the jh_trace call (~46 instructions per entry). conv 5486M -> 5193M instructions (-5.3%),
+wall 0.334 -> 0.311 s; sparse 0.145 -> 0.133 s. Tests unchanged (616 / 3 known failures, also with SPRINT_JIT_THRESHOLD=1).
+Remaining entry cost on conv: ~130 instructions in the bridge (module copy-in 26, accounting, frame/proto lookups), vs ~660 for the loop body.

@@ -2153,7 +2153,21 @@ ST hconcat                      # slot H0 <- HQ(vm, the H2 slots from slot H1): 
 # runs jit_trace_site. 0: no trace ran (fall into the loop's own code); 1: the trace ran and left at the loop's exit (JIT_T, the label after
 # the loop); 2: it ran and the frame is already set for the interpreter (JIT_X, the exit whose pc is the "frame is set" mark)
 ST htrace
+    movabs $HQ2,%r9
+    cmpl $0,16(%r9)                         # BridgeCell.gen: armed, the trace left at its own exit last time
+    je 1f
     mov %rbx,%rdi
+    mov %r12,%rsi
+    mov %r9,%rdx
+    xor %ecx,%ecx
+    call *24(%r9)                           # BridgeCell.fast = jit_trace_bridge: 1 = ran and left at the exit, -1 = not run
+    cmp $1,%eax
+    je JIT_T
+    movabs $HQ2,%r9
+    cmp $-1,%eax
+    je 1f
+    mov %eax,20(%r9)                        # BridgeCell.pending: jh_trace finishes it
+1:  mov %rbx,%rdi
     mov %r12,%rsi
     mov $H0,%edx
     mov $H1,%ecx

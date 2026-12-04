@@ -4454,7 +4454,6 @@ static int jit_trace_after(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, 
  * 1 when the trace ran and left at the loop's own exit, or 0x10 | (the result jit_trace_after would give) otherwise. */
 int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *side_parent_slot_out) {
     struct JitProto *jp = c->jp;
-    if (!vm->jit_on) return -1;
     if (c->gen != jp->trace_gen + 1U) return -1;
     TraceRegion *first = c->tr;
     if (first->entries >= 4090U || base + first->mod_slot0 + 16U > vm->stack_end) return -1;   /* near a demotion check: the full path does it */

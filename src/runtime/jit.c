@@ -3957,10 +3957,11 @@ static int jh_trace(VM *vm, SpValue *base, uint32_t hdr_pc, uint32_t depth, uint
     Proto *p = fr->fn->proto;
     SpValue *sp = base + p->nlocals + depth;
     int ran = 0;
-    if (cell->gen) {   /* re-entry of a trace that left at its own exit last time: no checks */
-        const int br = jit_trace_bridge(vm, base, cell, NULL);
-        if (br == 1) return 1;
-        if (br >= 0) { if (!(br & 15)) return 0; ran = 1; }
+    if (cell->pending != UINT32_MAX) {   /* the stencil already ran the trace through the bridge: finish what it left */
+        const uint32_t br = cell->pending;
+        cell->pending = UINT32_MAX;
+        if (!(br & 15U)) return 0;
+        ran = 1;
     }
     vm->sp = sp;
     if (!ran && !jit_trace_site(vm, p, p->code + hdr_pc, base, sp, NULL)) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return 0; }
@@ -4003,7 +4004,7 @@ static int do_jump(JC *c, uint32_t pc) {
             int bx = exit_for(c, UINT32_MAX, c->dep);
             if (bx < 0 || !set_target(c, c->bridge[bi].exit, pc, 0)) FAIL("traced inner loop");
             c->xe = bx;
-            { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
+            { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); bc->pending = UINT32_MAX; bc->fast = jit_trace_bridge; c->hq2 = (uint64_t)(uintptr_t)bc; }
             EM(ST_htrace, (int32_t)tpc, c->dep, (int32_t)c->bridge[bi].exit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             break;
@@ -4252,7 +4253,7 @@ static int walk(JC *c) {
                 int bx = exit_for(c, UINT32_MAX, c->dep);
                 if (bx < 0 || !set_target(c, bexit, pc, 0)) FAIL("traced inner loop");
                 c->xe = bx;
-                { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
+                { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); bc->pending = UINT32_MAX; bc->fast = jit_trace_bridge; c->hq2 = (uint64_t)(uintptr_t)bc; }
                 EM(ST_htrace, (int32_t)pc, c->dep, (int32_t)bexit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
                 c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
                 if (!do_exit_here(c)) return 0;
