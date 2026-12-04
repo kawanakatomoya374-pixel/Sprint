@@ -421,6 +421,8 @@ struct Proto {
      * produced a trace, so the loop is never recorded again (see proto_trace_blocked). NULL until the first loop settles. */
     uint8_t *trace_settled;
     uint32_t trace_settled_bytes;
+    uint8_t *jit_off;      /* bit set of loop headers neither JIT can take (trace rejected, region failed): the back edge skips the JIT hook */
+    uint32_t jit_off_bytes;
     uint8_t trace_any;     /* at least one TraceJIT trace was compiled for this function */
 };
 
@@ -844,6 +846,10 @@ SFunc *vm_new_native(VM *vm, const NativeDesc *d);
 static inline int proto_trace_blocked(const Proto *p, uint32_t header) {
     return (header >> 3) < p->trace_settled_bytes && ((unsigned)(p->trace_settled[header >> 3] >> (header & 7U)) & 1U) != 0U;
 }
+static inline int proto_jit_off(const Proto *p, uint32_t header) {
+    return (header >> 3) < p->jit_off_bytes && ((unsigned)(p->jit_off[header >> 3] >> (header & 7U)) & 1U) != 0U;
+}
+void proto_jit_off_set(Proto *p, uint32_t header);
 void proto_trace_reject(Proto *p, uint32_t header);           /* the loop at header is settled: see proto_trace_blocked */
 SModule *vm_new_module(VM *vm, const char *name);
 SClass *vm_new_class(VM *vm, SString *name, SClass *parent);

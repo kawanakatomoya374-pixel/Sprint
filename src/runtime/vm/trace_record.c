@@ -116,3 +116,17 @@ void proto_trace_reject(Proto *p, uint32_t header) {
     }
     p->trace_settled[header >> 3] = (uint8_t)(p->trace_settled[header >> 3] | (1U << (header & 7U)));
 }
+
+void proto_jit_off_set(Proto *p, uint32_t header) {
+    const uint32_t need = (header >> 3) + 1U;
+    if (need > p->jit_off_bytes) {
+        uint32_t cap = (p->code_len >> 3) + 1U;
+        if (cap < need) cap = need;
+        uint8_t *nb = realloc(p->jit_off, cap);
+        if (!nb) return;
+        memset(nb + p->jit_off_bytes, 0, cap - p->jit_off_bytes);
+        p->jit_off = nb;
+        p->jit_off_bytes = cap;
+    }
+    p->jit_off[header >> 3] = (uint8_t)(p->jit_off[header >> 3] | (1U << (header & 7U)));
+}

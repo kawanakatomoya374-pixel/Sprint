@@ -4874,6 +4874,8 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
         if (r->state == JS_OK) jp->nok++;
     }
     if (r->state != JS_OK) {
+        /* a loop neither JIT can take (no trace, region failed for good): the back edge stops calling in */
+        if (r->state == JS_FAIL && proto_trace_blocked(p, h) && !jit_trace_has(p, h)) { proto_jit_off_set(p, h); return 0; }
         /* a loop the JIT cannot take: consult it only now and then (the interpreter keeps its full speed) */
         if (!jp->nok) p->jhot = 1500;
         return 0;

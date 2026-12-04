@@ -42,7 +42,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
 #define JIT_HOOK(HDR, JR, RESUME) do { \
         /* The interpreter-only configuration should pay one strongly predicted \
          * not-taken branch at a backedge, not the recorder/cache bookkeeping. */ \
-        if (__builtin_expect(jit_enabled, 0)) { \
+        if (__builtin_expect(jit_enabled, 0) && !proto_jit_off(proto, (uint32_t)((HDR) - proto->code))) { \
             if (__builtin_expect(trace_cap == NULL, 0) && (trace_jit_enabled || trace_record_enabled)) { \
                 trace_cap = *capp = vm_trace_capture_begin(trace_record_enabled); \
                 if (!trace_cap && trace_record_enabled) \

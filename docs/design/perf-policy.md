@@ -59,3 +59,8 @@ sparse の入口1回あたり: jit_trace_site 本体 ~290命令 + jh_trace 49 + 
 - 世代カウンタ trace_gen (トレース追加/削除/降格で増加): 直近 root の検索結果と、各トレースの出口リンク計算を世代が同じ間はキャッシュ。
 - sp_jit_snapshot_restore / decode_token を static inline 化 (ヘッダへ移動)。
 結果 (sparse, 命令数): 3054M → 2669M (-12.6%)、wall 162 → 141 ms (-14%)。全ベンチ n=7〜20 で退行なし (dijkstra/sort はノイズ)。
+
+## 採用: JIT が取れないループは back edge でフックを呼ばない (jit_off ビット)
+トレースが棄却され region も JS_FAIL (確定) のループヘッダを proto->jit_off に記録し、JIT_HOOK を丸ごと飛ばす。
+従来は他のループの region が成功している (jp->nok > 0) と jhot=1500 の間引きが効かず、毎反復 jit_trace_site + jit_site (~140命令) を呼んでいた。
+pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 → 47。命令数: unionfind 同値 (他は退行なし)。

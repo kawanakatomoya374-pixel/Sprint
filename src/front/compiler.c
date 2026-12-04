@@ -123,6 +123,7 @@ static void proto_free(Proto *p) {
     free(p->default_pcs);
     jit_free_proto(p);
     free(p->trace_settled);
+    free(p->jit_off);
     free(p->ocode);
     free(p->code);
     free(p->lines);
