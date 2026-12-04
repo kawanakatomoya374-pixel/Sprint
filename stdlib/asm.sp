@@ -2052,6 +2052,139 @@ func setup_x87():
     MNEM["xrstor64"] = (c, o) => build(c, {opc: [0x0f, 0xae], regf: 5, rm: o[0], opsz: 64})
 setup_x87()
 
+# ---- more system / OS instructions ---------------------------------------------------------------------
+const SIMPLE2 = {vmcall: [0x0f, 0x01, 0xc1], vmlaunch: [0x0f, 0x01, 0xc2], vmresume: [0x0f, 0x01, 0xc3], vmxoff: [0x0f, 0x01, 0xc4], vmfunc: [0x0f, 0x01, 0xd4],
+                  xend: [0x0f, 0x01, 0xd5], xtest: [0x0f, 0x01, 0xd6], clac: [0x0f, 0x01, 0xca], stac: [0x0f, 0x01, 0xcb], xsetbv: [0x0f, 0x01, 0xd1],
+                  rdpkru: [0x0f, 0x01, 0xee], wrpkru: [0x0f, 0x01, 0xef], serialize: [0x0f, 0x01, 0xe8], endbr64: [0xf3, 0x0f, 0x1e, 0xfa], endbr32: [0xf3, 0x0f, 0x1e, 0xfb],
+                  vmmcall: [0x0f, 0x01, 0xd9], vmrun: [0x0f, 0x01, 0xd8], vmload: [0x0f, 0x01, 0xda], vmsave: [0x0f, 0x01, 0xdb], stgi: [0x0f, 0x01, 0xdc], clgi: [0x0f, 0x01, 0xdd],
+                  skinit: [0x0f, 0x01, 0xde], invlpga: [0x0f, 0x01, 0xdf], clzero: [0x0f, 0x01, 0xfc], wbnoinvd: [0xf3, 0x0f, 0x09], aaa: [0x37], aas: [0x3f], daa: [0x27], das: [0x2f],
+                  salc: [0xd6], getsec: [0x0f, 0x37], ud2a: [0x0f, 0x0b], lret: [0xcb]}
+# name: [prefix (0 none), opcode, extension, form]; forms: m = memory only, r = register only (r/m size from the register)
+const GRP_MEM = {prefetchnta: [0, [0x0f, 0x18], 0], prefetcht0: [0, [0x0f, 0x18], 1], prefetcht1: [0, [0x0f, 0x18], 2], prefetcht2: [0, [0x0f, 0x18], 3],
+                 prefetch: [0, [0x0f, 0x0d], 0], prefetchw: [0, [0x0f, 0x0d], 1], prefetchwt1: [0, [0x0f, 0x0d], 2],
+                 clflushopt: [0x66, [0x0f, 0xae], 7], clwb: [0x66, [0x0f, 0xae], 6], cldemote: [0, [0x0f, 0x1c], 0],
+                 vmxon: [0xf3, [0x0f, 0xc7], 6], vmclear: [0x66, [0x0f, 0xc7], 6], vmptrld: [0, [0x0f, 0xc7], 6], vmptrst: [0, [0x0f, 0xc7], 7],
+                 xsavec: [0, [0x0f, 0xc7], 4], xsaves: [0, [0x0f, 0xc7], 5], xrstors: [0, [0x0f, 0xc7], 3]}
+const GRP_REG = {rdrand: [0, [0x0f, 0xc7], 6], rdseed: [0, [0x0f, 0xc7], 7], rdpid: [0xf3, [0x0f, 0xc7], 7],
+                 rdfsbase: [0xf3, [0x0f, 0xae], 0], rdgsbase: [0xf3, [0x0f, 0xae], 1], wrfsbase: [0xf3, [0x0f, 0xae], 2], wrgsbase: [0xf3, [0x0f, 0xae], 3]}
+# r, r/m of the same size
+const RRM = {lar: [0, [0x0f, 0x02]], lsl: [0, [0x0f, 0x03]], adcx: [0x66, [0x0f, 0x38, 0xf6]], adox: [0xf3, [0x0f, 0x38, 0xf6]], bound: [0, [0x62]],
+             lfs: [0, [0x0f, 0xb4]], lgs: [0, [0x0f, 0xb5]], lss: [0, [0x0f, 0xb2]], ud0: [0, [0x0f, 0xff]], ud1: [0, [0x0f, 0xb9]],
+             invpcid: [0x66, [0x0f, 0x38, 0x82]], vmwrite: [0, [0x0f, 0x79]]}
+
+func h_grp_mem(c, mn, o):
+    need_ops(c, mn, o, 1)
+    let e = GRP_MEM[mn]
+    if o[0].k != "mem":
+        fail("memory operand expected for " .. mn, c.line)
+    return build(c, {opc: e[1], regf: e[2], rm: o[0], opsz: 0, extra: e[0] if e[0] != 0 else nil})
+
+func h_grp_reg(c, mn, o):
+    need_ops(c, mn, o, 1)
+    let e = GRP_REG[mn]
+    if not is_gpr(o[0]) or o[0].reg.bits < 16:
+        fail("invalid operands for " .. mn, c.line)
+    let sz = o[0].reg.bits
+    if mn == "rdpid":
+        sz = 0
+    return build(c, {opc: e[1], regf: e[2], rm: o[0], opsz: sz, extra: e[0] if e[0] != 0 else nil})
+
+func h_rrm(c, mn, o):
+    need_ops(c, mn, o, 2)
+    let e = RRM[mn]
+    if not is_gpr(o[0]):
+        fail("invalid operands for " .. mn, c.line)
+    if mn == "vmwrite":
+        return build(c, {opc: e[1], regf: o[0].reg.num, rm: o[1], opsz: 0})
+    if mn == "invpcid":
+        return build(c, {opc: e[1], regf: o[0].reg.num, rm: o[1], opsz: 64 if o[0].reg.bits == 64 else 0, extra: 0x66})
+    return build(c, {opc: e[1], regf: o[0].reg.num, rm: o[1], opsz: o[0].reg.bits, extra: e[0] if e[0] != 0 else nil})
+
+func h_crc32(c, mn, o):
+    need_ops(c, mn, o, 2)
+    if not is_gpr(o[0]) or (o[0].reg.bits != 32 and o[0].reg.bits != 64):
+        fail("invalid operands for crc32", c.line)
+    let sz = o[1].reg.bits if o[1].k == "reg" else o[1].size
+    if sz != 8 and sz != 16 and sz != 32 and sz != 64:
+        fail("operation size not specified", c.line)
+    let opsz = o[0].reg.bits
+    if sz == 16:
+        return build(c, {opc: [0x0f, 0x38, 0xf1], regf: o[0].reg.num, rm: o[1], opsz: 16, extra: 0xf2, p66: true, norexw: true})
+    return build(c, {opc: [0x0f, 0x38, 0xf0 if sz == 8 else 0xf1], regf: o[0].reg.num, rm: o[1], opsz: opsz, extra: 0xf2, bregs: bregs_of(o)})
+
+func h_movbe(c, mn, o):
+    need_ops(c, mn, o, 2)
+    if is_gpr(o[0]) and o[1].k == "mem":
+        return build(c, {opc: [0x0f, 0x38, 0xf0], regf: o[0].reg.num, rm: o[1], opsz: o[0].reg.bits})
+    if o[0].k == "mem" and is_gpr(o[1]):
+        return build(c, {opc: [0x0f, 0x38, 0xf1], regf: o[1].reg.num, rm: o[0], opsz: o[1].reg.bits})
+    fail("invalid operands for movbe", c.line)
+
+func h_movnti(c, mn, o):
+    need_ops(c, mn, o, 2)
+    if o[0].k != "mem" or not is_gpr(o[1]) or o[1].reg.bits < 32:
+        fail("invalid operands for movnti", c.line)
+    return build(c, {opc: [0x0f, 0xc3], regf: o[1].reg.num, rm: o[0], opsz: o[1].reg.bits})
+
+func h_vmread(c, mn, o):
+    need_ops(c, mn, o, 2)
+    if not is_gpr(o[1]):
+        fail("invalid operands for vmread", c.line)
+    return build(c, {opc: [0x0f, 0x78], regf: o[1].reg.num, rm: o[0], opsz: 0})
+
+func h_arpl(c, mn, o):
+    need_ops(c, mn, o, 2)
+    if c.bits == 64:
+        fail("arpl is not available in 64-bit mode", c.line)
+    if not (is_gpr(o[1]) and o[1].reg.bits == 16):
+        fail("invalid operands for arpl", c.line)
+    return build(c, {opc: [0x63], regf: o[1].reg.num, rm: o[0], opsz: 0, p66: false})
+
+func h_movdir(c, mn, o):
+    need_ops(c, mn, o, 2)
+    if mn == "movdiri":
+        return build(c, {opc: [0x0f, 0x38, 0xf9], regf: o[1].reg.num, rm: o[0], opsz: o[1].reg.bits})
+    return build(c, {opc: [0x0f, 0x38, 0xf8], regf: o[0].reg.num, rm: o[1], opsz: 0, extra: 0x66})
+
+func h_ad(c, mn, o):
+    need_ops(c, mn, o, 0, 1)
+    if c.bits == 64:
+        fail("'" .. mn .. "' is not available in 64-bit mode", c.line)
+    return [0xd4 if mn == "aam" else 0xd5, o[0].v if len(o) == 1 else 10]
+
+func h_xbegin(c, mn, o):
+    need_ops(c, mn, o, 1)
+    let n = 2 if c.bits == 16 else 4
+    let start = c.here
+    let rel = o[0].v - (start + 2 + n)
+    return cat([0xc7, 0xf8], le(rel, n))
+
+func h_xabort(c, mn, o):
+    need_ops(c, mn, o, 1)
+    return [0xc6, 0xf8, o[0].v & 255]
+
+func setup_sys():
+    for nm in SIMPLE2:
+        MNEM[nm] = (c, o) => SIMPLE2[nm]
+    for nm in GRP_MEM:
+        MNEM[nm] = (c, o) => h_grp_mem(c, nm, o)
+    for nm in GRP_REG:
+        MNEM[nm] = (c, o) => h_grp_reg(c, nm, o)
+    for nm in RRM:
+        MNEM[nm] = (c, o) => h_rrm(c, nm, o)
+    MNEM["crc32"] = (c, o) => h_crc32(c, "crc32", o)
+    MNEM["movbe"] = (c, o) => h_movbe(c, "movbe", o)
+    MNEM["movnti"] = (c, o) => h_movnti(c, "movnti", o)
+    MNEM["vmread"] = (c, o) => h_vmread(c, "vmread", o)
+    MNEM["arpl"] = (c, o) => h_arpl(c, "arpl", o)
+    MNEM["movdiri"] = (c, o) => h_movdir(c, "movdiri", o)
+    MNEM["movdir64b"] = (c, o) => h_movdir(c, "movdir64b", o)
+    MNEM["aam"] = (c, o) => h_ad(c, "aam", o)
+    MNEM["aad"] = (c, o) => h_ad(c, "aad", o)
+    MNEM["xbegin"] = (c, o) => h_xbegin(c, "xbegin", o)
+    MNEM["xabort"] = (c, o) => h_xabort(c, "xabort", o)
+setup_sys()
+
 # ---- statements ---------------------------------------------------------------------------------------
 func is_kw(w):
     return REG_OR_KW(w)
@@ -2557,3 +2690,111 @@ export func function(src, decl):
     if ffi.abi() != "x86_64":
         throw error("RuntimeError", "asm.function needs an x86-64 host; assemble for the target and pass the bytes to ffi.asm")
     return ffi.asm(assemble(src, {bits: 64}).bytes, decl)
+
+
+# ---- executable images ---------------------------------------------------------------------------------
+func u16(v):
+    return le(v, 2)
+func u32(v):
+    return le(v, 4)
+func u64(v):
+    return le(v, 8)
+func pad_to(out, n):
+    while len(out) < n:
+        out.append(0)
+
+func entry_of(r, opts, dflt):
+    if has(opts, "entry"):
+        let e = opts.entry
+        if e == to_int(e) if false else false:
+            return e
+        if has(r.symbols, e):
+            return r.symbols[e]
+        fail("entry symbol '" .. to_string(e) .. "' is not defined")
+    if has(r.symbols, "_start"):
+        return r.symbols["_start"]
+    return dflt
+
+# elf_exec(src, opts) -> {bytes, symbols, entry}: a statically linked Linux ELF executable with one PT_LOAD segment (R+X, +W with
+# opts.writable) holding the code at opts.base (default 0x400000 / 0x08048000 in 32-bit). The entry point is the label `_start`, or opts.entry.
+# opts.bits is 64 (default) or 32; opts.bss adds zero-filled memory after the file image; opts.defines is passed to the assembler.
+export func elf_exec(src, opts = {}):
+    let bits = opts.bits if has(opts, "bits") else 64
+    if bits != 64 and bits != 32:
+        fail("elf_exec: bits must be 32 or 64")
+    let base = opts.base if has(opts, "base") else (0x400000 if bits == 64 else 0x08048000)
+    let hdr = 64 + 56 if bits == 64 else 52 + 32
+    let ao = {bits: bits, org: base + hdr}
+    if has(opts, "defines"):
+        ao.defines = opts.defines
+    if has(opts, "includes"):
+        ao.includes = opts.includes
+    if has(opts, "files"):
+        ao.files = opts.files
+    let r = assemble(src, ao)
+    let entry = entry_of(r, opts, base + hdr)
+    let filesz = hdr + len(r.bytes)
+    let memsz = filesz + (opts.bss if has(opts, "bss") else 0)
+    let flags = 7 if (has(opts, "writable") and opts.writable) else 5
+    let out = []
+    # e_ident
+    out = cat(out, [0x7f, 0x45, 0x4c, 0x46, 2 if bits == 64 else 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    if bits == 64:
+        out = cat(out, u16(2), u16(0x3e), u32(1), u64(entry), u64(64), u64(0), u32(0), u16(64), u16(56), u16(1), u16(64), u16(0), u16(0))
+        out = cat(out, u32(1), u32(flags), u64(0), u64(base), u64(base), u64(filesz), u64(memsz), u64(0x1000))
+    else:
+        out = cat(out, u16(2), u16(3), u32(1), u32(entry), u32(52), u32(0), u32(0), u16(52), u16(32), u16(1), u16(40), u16(0), u16(0))
+        out = cat(out, u32(1), u32(0), u32(base), u32(base), u32(filesz), u32(memsz), u32(flags), u32(0x1000))
+    out = cat(out, r.bytes)
+    return {bytes: out, symbols: r.symbols, entry: entry, size: len(out)}
+
+# pe_exec(src, opts) -> {bytes, symbols, entry}: a PE32+ (bits 64, default) or PE32 image with one RWX section `.text` at RVA 0x1000.
+# opts.subsystem: 3 console (default), 2 GUI, 10 EFI application (then the machine is x86-64 / i386 as usual); opts.base: image base
+# (default 0x140000000 / 0x400000); the entry point is `_start` or opts.entry. There is no import table: code talks to the system through
+# raw syscalls, or (EFI) through the firmware tables.
+export func pe_exec(src, opts = {}):
+    let bits = opts.bits if has(opts, "bits") else 64
+    if bits != 64 and bits != 32:
+        fail("pe_exec: bits must be 32 or 64")
+    let base = opts.base if has(opts, "base") else (0x140000000 if bits == 64 else 0x400000)
+    let ao = {bits: bits, org: base + 0x1000}
+    if has(opts, "defines"):
+        ao.defines = opts.defines
+    if has(opts, "includes"):
+        ao.includes = opts.includes
+    if has(opts, "files"):
+        ao.files = opts.files
+    let r = assemble(src, ao)
+    let entry = entry_of(r, opts, base + 0x1000)
+    let subsystem = opts.subsystem if has(opts, "subsystem") else 3
+    let raw = (len(r.bytes) + 0x1ff) // 0x200 * 0x200
+    if raw == 0:
+        raw = 0x200
+    let vsize = len(r.bytes) + (opts.bss if has(opts, "bss") else 0)
+    let simg = (0x1000 + vsize + 0xfff) // 0x1000 * 0x1000
+    let out = [0x4d, 0x5a]
+    pad_to(out, 0x3c)
+    out = cat(out, u32(0x40))                                   # e_lfanew
+    out = cat(out, [0x50, 0x45, 0, 0])                          # "PE\0\0"
+    let optsz = 240 if bits == 64 else 224
+    out = cat(out, u16(0x8664 if bits == 64 else 0x14c), u16(1), u32(0), u32(0), u32(0), u16(optsz), u16(0x22 if bits == 64 else 0x102))
+    # optional header
+    out = cat(out, u16(0x20b if bits == 64 else 0x10b), [14, 0], u32(raw), u32(0), u32(0), u32(entry - base), u32(0x1000))
+    if bits == 64:
+        out = cat(out, u64(base))
+    else:
+        out = cat(out, u32(0x2000), u32(base))
+    out = cat(out, u32(0x1000), u32(0x200), u16(6), u16(0), u16(0), u16(0), u16(6), u16(0), u32(0), u32(simg), u32(0x200), u32(0), u16(subsystem), u16(0x8160 if subsystem != 10 else 0x0140))
+    if bits == 64:
+        out = cat(out, u64(0x100000), u64(0x1000), u64(0x100000), u64(0x1000))
+    else:
+        out = cat(out, u32(0x100000), u32(0x1000), u32(0x100000), u32(0x1000))
+    out = cat(out, u32(0), u32(16))
+    for i in range(16):
+        out = cat(out, u32(0), u32(0))
+    # section header
+    out = cat(out, [0x2e, 0x74, 0x65, 0x78, 0x74, 0, 0, 0], u32(vsize), u32(0x1000), u32(raw), u32(0x200), u32(0), u32(0), u16(0), u16(0), u32(0xe0000060))
+    pad_to(out, 0x200)
+    out = cat(out, r.bytes)
+    pad_to(out, 0x200 + raw)
+    return {bytes: out, symbols: r.symbols, entry: entry, size: len(out)}

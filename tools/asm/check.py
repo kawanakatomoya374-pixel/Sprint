@@ -169,7 +169,7 @@ def corpus(bits):
             L += [f"movq xmm1, {r}", f"movq {r}, xmm1"]
     L += ["movq xmm1, xmm2", "movq xmm1, [" + ("bx" if bits == 16 else "eax") + "]", "movq [" + ("bx" if bits == 16 else "eax") + "], xmm1",
           "movd xmm1, [" + ("bx" if bits == 16 else "eax") + "]", "cvtsi2sd xmm1, dword [" + ("bx" if bits == 16 else "eax") + "]"]
-    L += simd_corpus(bits) + x87_corpus(bits)
+    L += simd_corpus(bits) + x87_corpus(bits) + sys_corpus(bits)
     return L
 
 
@@ -300,6 +300,28 @@ def x87_corpus(bits):
     L += ["fnstsw ax", "fstsw ax", "fxsave " + m, "fxrstor " + m, "ldmxcsr " + m, "stmxcsr " + m, "xsave " + m, "xrstor " + m, "xsaveopt " + m, "clflush " + m]
     if bits == 64:
         L += ["fxsave64 [rax]", "xsave64 [rax]", "fld tword [rip+8]", "fadd qword [r9+rax*8]"]
+    return L
+
+def sys_corpus(bits):
+    m = "[" + ("bx" if bits == 16 else "eax") + "]"
+    L = "vmcall vmlaunch vmresume vmxoff vmfunc xend xtest clac stac xsetbv rdpkru wrpkru serialize endbr64 endbr32 vmmcall vmrun vmload vmsave stgi clgi skinit invlpga clzero wbnoinvd getsec salc".split()
+    if bits != 64:
+        L += ["aaa", "aas", "daa", "das", "aam", "aad", "aam 5", "aad 3", "arpl ax, bx", "arpl [bx], cx" if bits == 16 else "arpl [eax], cx", "bound ax, " + m, "bound eax, " + m]
+    for op in "prefetchnta prefetcht0 prefetcht1 prefetcht2 prefetchw clflushopt clwb cldemote vmxon vmclear vmptrld vmptrst xsavec xsaves xrstors".split():
+        L += [f"{op} {m}"]
+    rs = ["ax", "bx", "eax", "ecx"] + (["rax", "r9", "r9d", "r10w"] if bits == 64 else [])
+    for r in rs:
+        L += [f"rdrand {r}", f"rdseed {r}", f"lar {r}, bx", f"lsl {r}, {m}", f"lar {r}, word {m}"]
+        if r[0] != "r" or True:
+            L += [f"movbe {r}, {m}", f"movbe {m}, {r}"]
+    for r in ["eax", "ebx"] + (["rax", "r9"] if bits == 64 else []):
+        L += [f"adcx {r}, ecx" if r[0] == "e" else f"adcx {r}, rcx", f"adox {r}, {m}", f"movnti {m}, {r}", f"invpcid {r}, {m}" if bits != 16 else "nop"]
+        for s in ["bl", "cx", "ecx", m, "byte " + m, "word " + m, "dword " + m]:
+            L += [f"crc32 {r}, {s}"]
+        if r[0] == "r":
+            L += [f"crc32 {r}, rcx", f"crc32 {r}, qword {m}", f"rdfsbase {r}", f"wrgsbase {r}", f"rdgsbase {r}", f"wrfsbase {r}"]
+        L += [f"vmread {r}, {r}", f"vmwrite {r}, {r}", f"vmread {m}, {r}", f"vmwrite {r}, {m}"]
+    L += ["rdpid eax" if bits != 64 else "rdpid rax", "lfs eax, " + m, "lgs ax, " + m, "lss eax, " + m, "ud0 eax, " + m, "ud1 eax, ebx", "xabort 5", "movdiri " + m + ", eax", "movdir64b eax, " + m if bits != 16 else "nop"]
     return L
 
 def label_corpus(bits):
