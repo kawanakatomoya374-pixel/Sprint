@@ -1545,33 +1545,276 @@ func parse_stmt(toks, ln, id):
     st.ops = split_commas(rest.slice(1))
     return st
 
-func parse_source(src, defs):
-    let stmts = []
-    let lines = src.split("\n")
-    let id = 0
-    for k in range(len(lines)):
-        let ln = k + 1
-        let raw = lines[k]
-        let trimmed = raw.trim()
-        if trimmed.starts_with("%"):
-            let parts = trimmed.split(" ").filter(w => len(w) > 0)
-            if parts[0] == "%define" and len(parts) >= 2:
-                defs[parts[1]] = tokenize(parts.slice(2).join(" "), ln)
-            elif parts[0] == "%assign" and len(parts) >= 3:
-                let c0 = {syms: {}, prev: {}, cn: {}, undef: [], last: "", here: 0, org0: 0, line: ln, bits: 16}
-                let v = eval_toks(c0, subst_defs(tokenize(parts.slice(2).join(" "), ln), defs))
-                defs[parts[1]] = [["n", v.v]]
-            else:
-                fail("unsupported preprocessor directive '" .. parts[0] .. "'", ln)
+# split macro arguments at top-level commas (not inside brackets, parentheses or quotes)
+func split_macro_args(text):
+    let args = []
+    let cur = ""
+    let depth = 0
+    let q = ""
+    for k in range(len(text)):
+        let ch = text.slice(k, k + 1)
+        if q != "":
+            cur = cur .. ch
+            if ch == q:
+                q = ""
+        elif ch == "'" or ch == "\"":
+            q = ch
+            cur = cur .. ch
+        elif ch == "[" or ch == "(":
+            depth += 1
+            cur = cur .. ch
+        elif ch == "]" or ch == ")":
+            depth -= 1
+            cur = cur .. ch
+        elif ch == "," and depth == 0:
+            args.append(cur.trim())
+            cur = ""
+        else:
+            cur = cur .. ch
+    if cur.trim() != "" or len(args) > 0:
+        args.append(cur.trim())
+    return args
+
+func pp_val(st, text, ln):
+    let c0 = {syms: {}, prev: {}, cn: {}, undef: [], last: "", here: 0, org0: 0, line: ln, bits: 16}
+    return eval_toks(c0, subst_defs(tokenize(text.trim(), ln), st.defs)).v
+
+# find `op` in text outside of << >> pairs; -1 if absent
+func pp_find_op(text, op):
+    let n = len(text)
+    let k = 0
+    while k + len(op) <= n:
+        let two = text.slice(k, k + 2) if k + 2 <= n else ""
+        if two == "<<" or two == ">>":
+            k += 2
             continue
-        let toks = subst_defs(tokenize(raw, ln), defs)
+        if text.slice(k, k + len(op)) == op:
+            return k
+        k += 1
+    return -1
+
+func pp_cond(st, text, ln):
+    let t = text.trim()
+    let i = pp_find_op(t, "||")
+    if i >= 0:
+        return pp_cond(st, t.slice(0, i), ln) or pp_cond(st, t.slice(i + 2), ln)
+    i = pp_find_op(t, "&&")
+    if i >= 0:
+        return pp_cond(st, t.slice(0, i), ln) and pp_cond(st, t.slice(i + 2), ln)
+    for op in ["==", "!=", "<=", ">=", "<", ">", "="]:
+        i = pp_find_op(t, op)
+        if i >= 0:
+            let l = pp_val(st, t.slice(0, i), ln)
+            let r = pp_val(st, t.slice(i + len(op)), ln)
+            if op == "==" or op == "=":
+                return l == r
+            if op == "!=":
+                return l != r
+            if op == "<=":
+                return l <= r
+            if op == ">=":
+                return l >= r
+            if op == "<":
+                return l < r
+            return l > r
+    if t.starts_with("!"):
+        return not pp_cond(st, t.slice(1), ln)
+    return pp_val(st, t, ln) != 0
+
+# Preprocess `items` (a list of [line, text]) into statements. Handles %define %undef %assign %if/%elif/%else/%endif
+# %ifdef/%ifndef %macro/%endmacro %rep/%endrep %include (opts.includes: name -> source text).
+func pp_run(st, items, depth):
+    if depth > 64:
+        fail("preprocessor nesting too deep", items[0][0] if len(items) > 0 else 0)
+    let n = len(items)
+    let k = 0
+    # conditional stack: each entry {on: bool, taken: bool, parent: bool}
+    let cs = []
+    let active = true
+    while k < n:
+        let ln = items[k][0]
+        let raw = items[k][1]
+        k += 1
+        let trimmed = raw.trim()
+        let w0 = ""
+        let rest = ""
+        if trimmed.starts_with("%"):
+            let sp = trimmed.find(" ")
+            let sp2 = trimmed.find("\t")
+            if sp < 0 or (sp2 >= 0 and sp2 < sp):
+                sp = sp2
+            w0 = trimmed if sp < 0 else trimmed.slice(0, sp)
+            rest = "" if sp < 0 else trimmed.slice(sp + 1).trim()
+            w0 = w0.lower()
+        # ---- conditionals (always tracked, even when inactive) ----
+        if w0 == "%if" or w0 == "%ifdef" or w0 == "%ifndef":
+            let v = false
+            if active:
+                if w0 == "%if":
+                    v = pp_cond(st, rest, ln)
+                elif w0 == "%ifdef":
+                    v = has(st.defs, rest)
+                else:
+                    v = not has(st.defs, rest)
+            cs.append({parent: active, taken: v})
+            active = active and v
+            continue
+        if w0 == "%elif" or w0 == "%elifdef" or w0 == "%elifndef":
+            if len(cs) == 0:
+                fail(w0 .. " without %if", ln)
+            let top = cs[len(cs) - 1]
+            if top.parent and not top.taken:
+                let v = false
+                if w0 == "%elif":
+                    v = pp_cond(st, rest, ln)
+                elif w0 == "%elifdef":
+                    v = has(st.defs, rest)
+                else:
+                    v = not has(st.defs, rest)
+                top.taken = v
+                active = v
+            else:
+                active = false
+            continue
+        if w0 == "%else":
+            if len(cs) == 0:
+                fail("%else without %if", ln)
+            let top = cs[len(cs) - 1]
+            active = top.parent and not top.taken
+            top.taken = true
+            continue
+        if w0 == "%endif":
+            if len(cs) == 0:
+                fail("%endif without %if", ln)
+            active = cs[len(cs) - 1].parent
+            cs.pop()
+            continue
+        if not active:
+            # still need to skip nested macro/rep bodies safely: they only matter when active
+            continue
+        # ---- %macro ... %endmacro ----
+        if w0 == "%macro":
+            let hp = rest.split(" ").filter(x => len(x) > 0)
+            if len(hp) < 1:
+                fail("%macro needs a name", ln)
+            let body = []
+            let closed = false
+            while k < n:
+                let bt = items[k][1].trim().lower()
+                if bt == "%endmacro" or bt.starts_with("%endmacro "):
+                    closed = true
+                    k += 1
+                    break
+                body.append(items[k])
+                k += 1
+            if not closed:
+                fail("%macro without %endmacro", ln)
+            let lo = 0
+            let hi = 0
+            if len(hp) >= 2:
+                let rng = hp[1].split("-")
+                lo = to_int(rng[0])
+                hi = lo if len(rng) == 1 else (99 if rng[1] == "*" else to_int(rng[1]))
+            st.macros[hp[0].lower()] = {lo: lo, hi: hi, body: body}
+            continue
+        if w0 == "%rep":
+            let cnt = pp_val(st, rest, ln)
+            let body = []
+            let nest = 1
+            while k < n:
+                let bt = items[k][1].trim().lower()
+                if bt == "%rep" or bt.starts_with("%rep "):
+                    nest += 1
+                elif bt == "%endrep":
+                    nest -= 1
+                    if nest == 0:
+                        k += 1
+                        break
+                body.append(items[k])
+                k += 1
+            if nest != 0:
+                fail("%rep without %endrep", ln)
+            for r in range(cnt):
+                pp_run(st, body, depth + 1)
+            continue
+        if w0 == "%include":
+            let nm = rest
+            if len(nm) >= 2 and (nm.slice(0, 1) == "\"" or nm.slice(0, 1) == "'"):
+                nm = nm.slice(1, len(nm) - 1)
+            if not has(st.includes, nm):
+                fail("%include '" .. nm .. "': not found (pass it in opts.includes)", ln)
+            let sub = []
+            let ls = st.includes[nm].split("\n")
+            for q in range(len(ls)):
+                sub.append([ln, ls[q]])
+            pp_run(st, sub, depth + 1)
+            continue
+        if w0 == "%define":
+            let hp = rest.split(" ").filter(x => len(x) > 0)
+            if len(hp) < 1:
+                fail("%define needs a name", ln)
+            st.defs[hp[0]] = tokenize(hp.slice(1).join(" "), ln)
+            continue
+        if w0 == "%undef":
+            if has(st.defs, rest):
+                st.defs.remove(rest)
+            continue
+        if w0 == "%assign":
+            let hp = rest.split(" ").filter(x => len(x) > 0)
+            if len(hp) < 2:
+                fail("%assign needs a name and a value", ln)
+            let c0 = {syms: {}, prev: {}, cn: {}, undef: [], last: "", here: 0, org0: 0, line: ln, bits: 16}
+            let v = eval_toks(c0, subst_defs(tokenize(hp.slice(1).join(" "), ln), st.defs))
+            st.defs[hp[0]] = [["n", v.v]]
+            continue
+        if w0 != "":
+            fail("unsupported preprocessor directive '" .. w0 .. "'", ln)
+        # ---- macro invocation ----
+        let mt = trimmed
+        let label = ""
+        let colon = mt.find(":")
+        if colon > 0 and not mt.slice(0, colon).contains(" "):
+            label = mt.slice(0, colon + 1)
+            mt = mt.slice(colon + 1).trim()
+        let nm_end = mt.find(" ")
+        let mname = (mt if nm_end < 0 else mt.slice(0, nm_end)).lower()
+        if mname != "" and has(st.macros, mname):
+            let m = st.macros[mname]
+            let args = split_macro_args("" if nm_end < 0 else mt.slice(nm_end + 1))
+            if len(args) < m.lo or len(args) > m.hi:
+                fail("macro '" .. mname .. "' takes " .. to_string(m.lo) .. " argument(s), got " .. to_string(len(args)), ln)
+            st.mid += 1
+            let sub = []
+            if label != "":
+                sub.append([ln, label])
+            for it in m.body:
+                let t = it[1]
+                t = t.replace("%%", "@@M@@" .. to_string(st.mid) .. "_")
+                for ai in range(len(args)):
+                    t = t.replace("%" .. to_string(len(args) - ai), args[len(args) - ai - 1])
+                t = t.replace("%0", to_string(len(args)))
+                t = t.replace("@@M@@", "__m")
+                sub.append([ln, t])
+            pp_run(st, sub, depth + 1)
+            continue
+        let toks = subst_defs(tokenize(raw, ln), st.defs)
         if len(toks) >= 3 and toks[0][0] == "o" and toks[0][1] == "[" and toks[len(toks) - 1][0] == "o" and toks[len(toks) - 1][1] == "]" and toks[1][0] == "i" and DIRECTIVES.contains(toks[1][1]):
             toks = toks.slice(1, len(toks) - 1)
         if len(toks) == 0:
             continue
-        stmts.append(parse_stmt(toks, ln, id))
-        id += 1
-    return stmts
+        st.stmts.append(parse_stmt(toks, ln, st.id))
+        st.id += 1
+    if len(cs) > 0:
+        fail("%if without %endif", items[n - 1][0] if n > 0 else 0)
+
+func parse_source(src, defs, includes):
+    let lines = src.split("\n")
+    let items = []
+    for k in range(len(lines)):
+        items.append([k + 1, lines[k]])
+    let st = {defs: defs, macros: {}, includes: includes, stmts: [], id: 0, mid: 0}
+    pp_run(st, items, 0)
+    return st.stmts
 
 # ---- passes --------------------------------------------------------------------------------------------
 func data_bytes(c, st, unit):
@@ -1709,7 +1952,7 @@ export func assemble(src, opts = {}):
     if has(opts, "defines"):
         for k, v in opts.defines:
             defs[k] = [["n", v]]
-    let stmts = parse_source(src, defs)
+    let stmts = parse_source(src, defs, opts.includes if has(opts, "includes") else {})
     let c = {bits0: opts.bits if has(opts, "bits") else 16, org_init: opts.org if has(opts, "org") else 0, prev: {}, syms: {}, cn: {},
              jsz: {}, out: [], undef: [], last: "", line: 0, here: 0, org: 0, org0: 0, bits: 16, sid: 0, titer: 0, default_rel: false}
     let done = false

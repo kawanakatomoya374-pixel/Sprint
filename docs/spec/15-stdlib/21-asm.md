@@ -21,4 +21,6 @@
 
 **検証**: `make asm-check`（`nasm`が必要）が、16/32/64ビットで約4万通りの命令エンコードとラベルを含むプログラムをNASMの出力とバイト単位で比較する（全件一致）。`make boot-test`（`qemu-system-x86_64`が必要）は、`examples/boot/boot.sp`が作る起動イメージをQEMUで起動し、ロングモードに入って64ビット演算の結果をシリアルに出すことまで確認する。
 
-**未対応**: AVX以降、x87、`%macro`/`%if`/`%include`、`incbin`、ELF/PEなどのオブジェクト形式（フラットバイナリのみ）、AArch64のアセンブラ。
+**プリプロセッサ**: `%define` `%undef` `%assign`、`%if/%elif/%else/%endif`（式は`== != < > <= >= && || !`も可）、`%ifdef/%ifndef`（`%elifdef`系も可）、`%macro 名 引数数[-最大]` … `%endmacro`（`%1`..、`%0`、`%%label`でマクロごとに一意なローカルラベル）、`%rep 回数` … `%endrep`、`%include "名前"`（ファイルは読まず、`opts.includes`の`{名前: ソース}`から取る＝capability不要）。
+
+**未対応**: AVX以降、x87、`incbin`、ELF/PEなどのオブジェクト形式（フラットバイナリのみ）、AArch64のアセンブラ。

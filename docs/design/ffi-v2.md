@@ -88,4 +88,4 @@
 - `stdlib/asm.sp`: Sprint 製の x86 / x86-64 アセンブラ（Intel 構文、NASM 互換のサブセット、16/32/64 ビット、SSE/SSE2）。フラットバイナリを `array` で返し、`fs.write_bytes` でファイルへ、`asm.function(src, decl)` で（x86-64 ホストなら）関数として実行できる。複数パスでラベルを解き、短い分岐は短い形から始めて必要なら伸ばす（NASM `-Ox` と同じ）。
 - 検証: `make asm-check` が NASM と約 4 万通りのエンコードを比較し、全件一致する。`make boot-test` は `examples/boot/boot.sp`（ブートセクタ → A20 → GDT → 保護モード → PAE・ロングモード → 64 ビットカーネル）が作るイメージを QEMU で起動し、シリアルに出る 64 ビット演算の結果を確認する。GDT・ページテーブル・文字列はスクリプト側（Sprint）で生成してアセンブリへ差し込む。
 - `fs.read_bytes` / `fs.write_bytes`: 生バイト列の読み書き（UTF-8 でない機械語・ディスクイメージ用）。
-- 未対応: AArch64 のアセンブラ、AVX 以降・x87、マクロ（`%macro`）、オブジェクト形式（ELF など）の出力、`incbin`。
+- 未対応: AArch64 のアセンブラ、AVX 以降・x87、オブジェクト形式（ELF など）の出力、`incbin`。
