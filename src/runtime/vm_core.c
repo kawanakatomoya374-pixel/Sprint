@@ -43,6 +43,7 @@ VM *vm_new(const Limits *lim, int caps) {
     vm->gray = NULL;
     vm->capgray = 0U;
     vm->h_append = str_hash_calc("append", 6);
+    vm->h_pop = str_hash_calc("pop", 3);
     vm->stack = malloc(sizeof(SpValue) * (size_t)vm->lim.max_operand_stack);
     vm->frames = malloc(sizeof(Frame) * (size_t)vm->lim.max_call_depth);
     vm->handlers = malloc(sizeof(Handler) * (size_t)vm->lim.max_handlers);

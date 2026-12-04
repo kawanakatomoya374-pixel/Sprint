@@ -659,12 +659,22 @@ extern void opstat_note(unsigned op);
                     break;
                 }
                 if (recv.type == T_ARRAY && nargs == 1 && str_hash(mname) == vm->h_append && mname->len == 6 &&
-                    memcmp(mname->dp, "append", 6) == 0 && AS_ARRAY(recv)->len < AS_ARRAY(recv)->cap) {
+                    (mname->dp[0] == 'a' && mname->dp[1] == 'p' && mname->dp[2] == 'p' && mname->dp[3] == 'e' && mname->dp[4] == 'n' && mname->dp[5] == 'd') && AS_ARRAY(recv)->len < AS_ARRAY(recv)->cap) {
                     /* array.append without growth: no allocation, no GC point */
                     SArray *aa = AS_ARRAY(recv);
                     (void)array_push(vm, aa, ov[1]);
                     sp = ov;
                     PUSH(v_nil());
+                    break;
+                }
+                if (recv.type == T_ARRAY && nargs == 0 && mname->len == 3 && str_hash(mname) == vm->h_pop && AS_ARRAY(recv)->len > 0 &&
+                    (mname->dp[0] == 'p' && mname->dp[1] == 'o' && mname->dp[2] == 'p')) {
+                    /* array.pop on a non-empty array: no allocation, no GC point */
+                    SArray *pa = AS_ARRAY(recv);
+                    SpValue pv = array_get(pa, pa->len - 1);
+                    pa->len--;
+                    sp = ov;
+                    PUSH(pv);
                     break;
                 }
                 if (recv.type == T_ARRAY && ((vm->hof_bloom >> (str_hash(mname) & 31U)) & 1U) != 0U) {

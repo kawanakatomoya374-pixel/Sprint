@@ -854,6 +854,7 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
                 size_t at;
                 fp.h[0] = (int32_t)((scratch + 1U) * 16U);
                 fp.h[1] = (int32_t)tag;
+                fp.b[0] = tag;
                 if (!ta_reg_mov(a, 10U, regs[st->a]) || !ta_stencil(a, (tag >= (uint8_t)T_BOOL && tag <= (uint8_t)T_FLOAT) ? ST_tr_append_fast_pk : ST_tr_append_fast, &fp) || !ta_reg_test(a, 10U) ||
                     a->len + 6U > sizeof a->bytes) return 0;
                 a->bytes[a->len] = 0x0fU; a->bytes[a->len + 1U] = 0x85U;   /* jnz over the helper call */

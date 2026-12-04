@@ -64,3 +64,9 @@ sparse の入口1回あたり: jit_trace_site 本体 ~290命令 + jh_trace 49 + 
 トレースが棄却され region も JS_FAIL (確定) のループヘッダを proto->jit_off に記録し、JIT_HOOK を丸ごと飛ばす。
 従来は他のループの region が成功している (jp->nok > 0) と jhot=1500 の間引きが効かず、毎反復 jit_trace_site + jit_site (~140命令) を呼んでいた。
 pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 → 47。命令数: unionfind 同値 (他は退行なし)。
+
+## 採用: トレース内 append の修正 + INVOKE の pop 近道
+- tr_append_fast / tr_append_fast_pk は `cmpb $H1` (8bit即値に32bit穴) で ta_stencil が必ず失敗し、`a.append(x)` を含むループはトレースが一切コンパイルされなかった。HB0 (バイト穴) に変更。
+- INVOKE の append/pop 判定が memcmp 呼び出し (38命令/回) だったのを文字比較に、array.pop() にインライン近道を追加 (h_pop)。
+結果: pop+append マイクロ 94 → 79 ms、stack 200 → 180 ms、sieve/strfind/strrev/matmul 等 -10〜-28%、richards/tblit は命令数同値 (差はノイズ)。
+テスト: tests/cases/jit/jit_append_trace.sp (成長・型混在・条件付き append)。

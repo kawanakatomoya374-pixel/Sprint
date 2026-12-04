@@ -698,6 +698,7 @@ struct VM {
     int slots_have, links_have, mods_run, protos_quick; /* incremental (REPL) execution progress */
 
     /* direct-mapped cache of builtin method lookups, keyed by (method-name constant, receiver kind) */
+    uint32_t h_pop;    /* hash of "pop" (inline fast path for array.pop) */
     uint32_t h_append; /* hash of "append" (inline fast path for array.append) */
     struct MCacheEnt {
         const SString *name;

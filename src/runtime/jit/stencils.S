@@ -2326,7 +2326,7 @@ ST tr_append_fast_pk
     mov L_SARRAY_LEN(%r10),%rcx
     cmp L_SARRAY_CAP(%r10),%rcx
     jge 9f
-    cmpb $H1,L_OBJ_XT(%r10)
+    cmpb $HB0,L_OBJ_XT(%r10)
     jne 9f
     mov L_SARRAY_ITEMS(%r10),%rax
     lea (%rax,%rcx,8),%rax
@@ -2350,7 +2350,7 @@ ST tr_append_fast
     mov L_SARRAY_LEN(%r10),%rcx
     cmp L_SARRAY_CAP(%r10),%rcx
     jge 9f
-    cmpb $H1,L_OBJ_XT(%r10)             # only an array already noted as holding this type (the note then stays)
+    cmpb $HB0,L_OBJ_XT(%r10)            # only an array already noted as holding this type (the note then stays)
     jne 9f
     mov L_SARRAY_ITEMS(%r10),%rax
     shl $4,%rcx
