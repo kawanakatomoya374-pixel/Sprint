@@ -71,6 +71,7 @@ struct TraceRegion {
     uint8_t nmod;                 /* module variables the trace keeps in scratch slots (mod_slot0 + k) of the frame */
     uint16_t mod_idx[8];          /* ... and their indices in vm->slots */
     uint32_t link_gen;            /* jp->trace_gen + 1 when `link` was last computed */
+    uint32_t fast_tok, fast_pc, fast_sp;   /* the result token of this trace's own loop exit, and the pc / stack depth it resumes with (0: not seen yet) */
     uint8_t mod_w;                /* bit k: this trace (or one below it in the tree) stores to module variable k: only those are copied back */
     uint32_t mod_slot0;
     uint8_t slot;
@@ -4280,6 +4281,13 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
         const uint8_t w = trace_root_region(first)->mod_w;
         for (unsigned k = 0U; k < first->nmod; k++) if (w & (1U << k)) vm->slots[first->mod_idx[k]] = base[first->mod_slot0 + k];
     }
+    if (result == first->fast_tok && result != 0U && vm->trace_hops == TRACE_HOPS_MAX && first->link_gen == jp->trace_gen + 1U &&
+        !(debug && debug[0] && debug[0] != '0')) {   /* the usual end of a run: the loop's own exit, nothing else to account */
+        fr->pc = p->code + first->fast_pc;
+        vm->sp = base + first->fast_sp;
+        if (vm->bytes >= vm->gc_next) vm_gc(vm);
+        return 1;
+    }
     if (result == UINT32_MAX ||
         !sp_jit_snapshot_decode_token(result, &snapshot_slot, &snapshot_kind)) return 0;
     TraceRegion *owner = jp->trace_slots[snapshot_slot];
@@ -4352,6 +4360,11 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     }
     }
 
+    if (owner == first && snapshot_kind == SP_JIT_SNAPSHOT_EXIT && !first->is_side && vm->trace_hops == TRACE_HOPS_MAX) {
+        first->fast_tok = result;
+        first->fast_pc = (uint32_t)(restored_pc - p->code);
+        first->fast_sp = (uint32_t)(restored_sp - base);
+    }
     fr->pc = restored_pc;
     vm->sp = restored_sp;
     if (vm->bytes >= vm->gc_next) vm_gc(vm);   /* a trace that allocates left at its back edge: the frame is consistent again */

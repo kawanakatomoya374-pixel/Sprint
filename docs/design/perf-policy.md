@@ -100,3 +100,9 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 ## 採用: モジュール変数が配列のとき、タグガード + ポインタをレジスタへ (region JIT の LOAD_MODULE)
 - 従来は LOAD_MODULE が 16B をスロットへコピーし、GET/SET_INDEX が毎回 未初期化/配列タグ検査 + 要素種別分岐をしていた。配列値なら cmp tag; jne exit; mov payload,reg の EK_REG(TY_ARR) にして、レジスタ上配列用の特化パス (範囲検査 + 型付き要素アクセス) を使わせる。
 - perm 24.7 → 18.9 ms (-23%)。tmatmul / unionfind / dijkstra も改善。他ベンチの命令数は不変 (memo, lzw, csv, heapsort, fannkuch, bintrees 確認)。テスト jit_module_array.sp 追加。
+
+## 採用: トレース入場の近道 (jit_trace_site)
+- トレース自身のループ出口 (EXIT スナップショット) で返ってきた通常ケースは、結果トークン・再開 pc・sp を TraceRegion に覚えておき (fast_tok/fast_pc/fast_sp)、hop 会計・スナップショット検証・リンク再計算・デバッグ分岐を飛ばして戻る。
+- counters (トレースを残した場合) の命令数 -8%、sparse -8.5% (186 → 180 ms)。他のネストトレース系 (tmatmul, floyd, fannkuch, lzw, nbody_obj, particles) は不変。
+## 不採用: 降格しきい値 (min_iters) を下げる
+- 10 → 6/4/0: counters は -4% 程度だが、mandel +2〜13%、rle +40%、fannkuch(0) +11% で悪化。10 のまま。残る入場コストは jit_trace_site 約200命令 + jh_trace 約50 + トレース prologue。領域から直接トレースを呼ぶ設計にしない限りこれ以上は小さい。
