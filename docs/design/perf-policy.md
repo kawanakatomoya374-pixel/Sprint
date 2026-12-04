@@ -96,3 +96,7 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 ## 調査結果: counters (8 closure) はトレースでも伸びない
 - 内側ループは 1 入場あたり 8 反復で、入場コスト (jit_trace_site 約265命令 + トレース prologue) が支配的 (min_iters=10 で region に降格; 降格させなくても 19.56 vs 20.39 ms)。
 - 外側ループのトレースに内側 8 反復をアンロールする案は、(1) walk_dir / pc 単調増加の前提と FOR_PREP 未対応でパス構築の作り直しが要る、(2) 配列由来の 8 個のセルは互いに alias し得るため、遅延書き込みの neguard が 50 個超 (上限 16) 要る、ので見送り。
+
+## 採用: モジュール変数が配列のとき、タグガード + ポインタをレジスタへ (region JIT の LOAD_MODULE)
+- 従来は LOAD_MODULE が 16B をスロットへコピーし、GET/SET_INDEX が毎回 未初期化/配列タグ検査 + 要素種別分岐をしていた。配列値なら cmp tag; jne exit; mov payload,reg の EK_REG(TY_ARR) にして、レジスタ上配列用の特化パス (範囲検査 + 型付き要素アクセス) を使わせる。
+- perm 24.7 → 18.9 ms (-23%)。tmatmul / unionfind / dijkstra も改善。他ベンチの命令数は不変 (memo, lzw, csv, heapsort, fannkuch, bintrees 確認)。テスト jit_module_array.sp 追加。

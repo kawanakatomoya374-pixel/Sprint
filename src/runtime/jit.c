@@ -3625,6 +3625,17 @@ static int do_load_module(JC *c, uint32_t pc) {
         if (ty == TY_INST) e->cls = c->vk[v];
         return 1;
     }
+    if (c->reg_on && ty == TY_UNK && c->vm->slots[slot].type == T_ARRAY) {   /* an array in a module variable: guard its tag, the pointer straight into a register */
+        int xa = gexit(c);
+        if (xa < 0) FAIL("out of memory");
+        int r = reg_alloc(c, 0, c->dep, -1);
+        if (r < 0) FAIL("no register");
+        if (!x_cmpi(c, R_R14, slot * 16, (int32_t)T_ARRAY) || !x_jx(c, 5, xa) || !x_ld(c, r, R_R14, slot * 16 + 8)) return 0;
+        Ent *e = push(c, EK_REG, TY_ARR, r);
+        if (!e) return 0;
+        e->hint = &c->vm->slots[slot];
+        return 1;
+    }
     int x = ty == TY_UNK ? gexit(c) : 0;
     if (x < 0) FAIL("out of memory");
     Ent *e = push(c, EK_MEM, ty, 0);
