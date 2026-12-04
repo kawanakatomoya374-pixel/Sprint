@@ -154,3 +154,5 @@ DUP2 / GET_INDEX / 単純な算術 / SET_INDEX の並びで、読みが確認し
 hanoi: 命令数 5336M → 5135M (-3.8%)、wall best-of-11 0.358 → 0.326 s (-9%)。テスト jit_index_update (範囲外・float・型変更)。
 棄却: ST_mov / ST_movk を movups (16B) にする案。hanoi -14%・tak -25% だが richards が 2 倍遅い (8B 2 本で書いた直後の 16B ロードが store-forwarding 失敗)。
 棄却: 型既知のローカルを引数へコピーするとき tag を即値にする (ST_movt)。hanoi 命令数 -3% (5135M → 4984M) だが wall は 0.325 → 0.333 s で差なし (律速は命令数でなく依存連鎖/ストア)。
+棄却: 引数コピーだけ 16B (movups) にする (materialize 経由 / ucall 引数直コピー両方)。hanoi 差なし (0.336 → 0.328 / 0.319 → 0.318 s)、ray は悪化傾向。全 ST_mov を movups にした場合の hanoi -14% は他のコピー経路の寄与で、richards 2 倍悪化の原因 (store-forwarding) と不可分だった。
+hanoi の 1 呼び出しは 6.5 ns ≈ 100 命令 / ストア ~25 本 (IPC 4〜5 でストアポート律速)。LuaJIT (3.7 ns) に並ぶにはフレーム書き込みの総量 (fn/base/kind/dbase/uev/pc/nframes) を減らす遅延フレームが必要で、命令単位の削り (movt -3%, 二重検査 -4%) は wall に出にくい。
