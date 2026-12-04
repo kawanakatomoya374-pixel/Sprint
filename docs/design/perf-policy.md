@@ -153,3 +153,4 @@ coro 2.81 / hanoi 2.74 / ackermann 2.39 / hashint 1.77 / counters 1.74 / strrev 
 DUP2 / GET_INDEX / 単純な算術 / SET_INDEX の並びで、読みが確認した境界と要素型を書きで再検査しない (同じローカルの配列・添字、要素型一致)。
 hanoi: 命令数 5336M → 5135M (-3.8%)、wall best-of-11 0.358 → 0.326 s (-9%)。テスト jit_index_update (範囲外・float・型変更)。
 棄却: ST_mov / ST_movk を movups (16B) にする案。hanoi -14%・tak -25% だが richards が 2 倍遅い (8B 2 本で書いた直後の 16B ロードが store-forwarding 失敗)。
+棄却: 型既知のローカルを引数へコピーするとき tag を即値にする (ST_movt)。hanoi 命令数 -3% (5135M → 4984M) だが wall は 0.325 → 0.333 s で差なし (律速は命令数でなく依存連鎖/ストア)。
