@@ -3075,6 +3075,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
                 t->ents[e].val = *v;
                 return 1;
             }
+            if (k->type == T_INT) { table_insert_int_absent(vm, t, k->as.i, *v); return 1; }   /* searched just now and absent: no second search */
         }
         return table_set(vm, t, *k, *v) == 0;
     }

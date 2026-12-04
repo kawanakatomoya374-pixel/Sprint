@@ -106,3 +106,8 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 - counters (トレースを残した場合) の命令数 -8%、sparse -8.5% (186 → 180 ms)。他のネストトレース系 (tmatmul, floyd, fannkuch, lzw, nbody_obj, particles) は不変。
 ## 不採用: 降格しきい値 (min_iters) を下げる
 - 10 → 6/4/0: counters は -4% 程度だが、mandel +2〜13%、rle +40%、fannkuch(0) +11% で悪化。10 のまま。残る入場コストは jit_trace_site 約200命令 + jh_trace 約50 + トレース prologue。領域から直接トレースを呼ぶ設計にしない限りこれ以上は小さい。
+
+## 採用: 整数キーのテーブルで「不在」を二度探さない (memo)
+- hget_ti: 探索が空きスロット (-1) に当たったら不在が確定。vm->lk_* に (table, e=-1, key, version) を記録して nil を書き、C ヘルパー (jh_getidx) を呼ばない。
+- hset_ti: 同じく空きスロットで lk_* に不在を記録してからヘルパーへ。jh_setidx は lk の不在記録で table_insert_int_absent に直行する (再帰などで lk が無効な場合の jh_setidx も、探索後に不在なら table_set を呼ばず直接挿入)。
+- memo 命令数 300.2M → 218.5M (-27%)、壁時計 64.2 → 55.9 ms (LuaJIT 46.5)。hashint -6.9%、unionfind -4.6%。tbl / wordfreq / knuc は不変。テスト jit_table_int_absent.sp 追加。

@@ -1834,7 +1834,7 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     mov L_TAB_ENTS(%rdi),%r10
 1:  movslq (%rsi,%rax,4),%r8
     cmp $-1,%r8
-    je 9f
+    je 4f
     jl 2f
     mov %r8,%rcx
     shl $5,%rcx
@@ -1856,6 +1856,14 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
 2:  inc %rax
     and %r9,%rax
     jmp 1b
+4:  mov %rdi,L_VM_LKT(%rbx)
+    movq $-1,L_VM_LKE(%rbx)
+    mov %rdx,L_VM_LKK(%rbx)
+    mov L_TAB_VERSION(%rdi),%rax
+    mov %rax,L_VM_LKVER(%rbx)
+    movq $0,H0(%r12)   # T_NIL
+    movq $0,H0+8(%r12)
+    jmp 3f
 9:  mov %rbx,%rdi
     lea H1(%r12),%rsi
     lea H2(%r12),%rdx
@@ -1893,7 +1901,7 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     mov L_TAB_ENTS(%rdi),%r10
 1:  movslq (%rsi,%rax,4),%r8
     cmp $-1,%r8
-    je 9f
+    je 4f
     jl 2f
     shl $5,%r8
     add %r10,%r8
@@ -1909,6 +1917,11 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
 2:  inc %rax
     and %r9,%rax
     jmp 1b
+4:  mov %rdi,L_VM_LKT(%rbx)   # the chain ended: the key is absent; the helper inserts it without searching again
+    movq $-1,L_VM_LKE(%rbx)
+    mov %rdx,L_VM_LKK(%rbx)
+    mov L_TAB_VERSION(%rdi),%rax
+    mov %rax,L_VM_LKVER(%rbx)
 9:  lea H0(%r12),%rax
     mov %rax,L_VM_SP(%rbx)
     mov %rbx,%rdi
