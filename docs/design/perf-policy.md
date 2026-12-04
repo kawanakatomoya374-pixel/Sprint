@@ -228,3 +228,6 @@ Full-suite check (min and median both >= 4%): item 3 (skipping the whole-functio
 msort +53%, bsearch +40%, ray +8% slower: function regions beat traces whenever the loops are short or call-heavy. It is now opt-in
 (`SPRINT_UNIT_TRACE_SKIP=1`), off by default. Without it sha256 is 0.115 -> 0.082 s (items 1 and 2 alone); the rest of the gap is the quality
 of the function-region code with `rotr` inlined. Everything else in the suite is unchanged. A narrower rule (loops that run many iterations per call) is open.
+
+### Narrowed rule (pending full-suite check): skip the whole-function region only when the traced loops ran >= 64 iterations per call
+`jit_trace_inner_ticks >= 64 * jit_thresh` at function compile time. sha256 0.113 -> 0.034 s; sudoku, nbody_obj, msort, bsearch, ray unchanged in spot checks. Tests 616 / 3 known.
