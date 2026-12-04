@@ -169,6 +169,137 @@ def corpus(bits):
             L += [f"movq xmm1, {r}", f"movq {r}, xmm1"]
     L += ["movq xmm1, xmm2", "movq xmm1, [" + ("bx" if bits == 16 else "eax") + "]", "movq [" + ("bx" if bits == 16 else "eax") + "], xmm1",
           "movd xmm1, [" + ("bx" if bits == 16 else "eax") + "]", "cvtsi2sd xmm1, dword [" + ("bx" if bits == 16 else "eax") + "]"]
+    L += simd_corpus(bits) + x87_corpus(bits)
+    return L
+
+
+def simd_corpus(bits):
+    """SSE3..SSE4, AES, AVX/AVX2/FMA/BMI forms (names read from the SIMD_TABLE in stdlib/asm.sp)"""
+    src = open(os.path.join(ROOT, "stdlib", "asm.sp")).read()
+    ents = re.findall(r'"([a-z0-9]+) (-|66|f2|f3) (0f|0f38|0f3a) ([0-9a-f]{2}) (x|X|xi|Xi|xc)"', src)
+    L = []
+    m = "[" + ("bx" if bits == 16 else "eax") + "]"
+    xs = ["xmm0", "xmm3", "xmm7"] + (["xmm9", "xmm15"] if bits == 64 else [])
+    ys = ["ymm0", "ymm3", "ymm7"] + (["ymm9", "ymm15"] if bits == 64 else [])
+    two = set(["movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "ucomiss", "ucomisd", "comiss", "comisd", "cvtps2pd", "sqrtps", "sqrtpd", "pshufd", "pshuflw", "pshufhw"])
+    for name, pre, mp, opc, kind in ents:
+        k = kind.lower()
+        if k == "xc":
+            for r in ["eax", "ecx"] + (["r9d"] if bits == 64 else []):
+                L.append(f"{name} {r}, xmm1")
+            if bits != 64 or True:
+                L.append(f"v{name} eax, xmm1")
+            if name == "pmovmskb":
+                L.append("vpmovmskb eax, ymm2")
+            continue
+        imm = ", 5" if k == "xi" else ""
+        two_op = kind.startswith("X") or name in two
+        for a in xs[:4]:
+            L.append(f"{name} {a}, xmm1{imm}")
+        L.append(f"{name} xmm2, {m}{imm}")
+        if name.startswith("sha"):
+            continue
+        # VEX
+        if two_op:
+            for a, b in zip(xs, xs[::-1]):
+                L.append(f"v{name} {a}, {b}{imm}")
+            for a, b in zip(ys, ys[::-1]):
+                L.append(f"v{name} {a}, {b}{imm}")
+            L.append(f"v{name} xmm2, {m}{imm}")
+            L.append(f"v{name} ymm2, yword {m}{imm}")
+        else:
+            for a, b, c in zip(xs, xs[::-1], xs[1:] + xs[:1]):
+                L.append(f"v{name} {a}, {b}, {c}{imm}")
+            for a, b, c in zip(ys, ys[::-1], ys[1:] + ys[:1]):
+                L.append(f"v{name} {a}, {b}, {c}{imm}")
+            L.append(f"v{name} xmm2, xmm3, {m}{imm}")
+            L.append(f"v{name} ymm2, ymm3, yword {m}{imm}")
+    # the base SSE table in VEX form
+    for name in ["movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "andps", "andpd", "andnps", "orps", "xorps", "xorpd", "ucomiss", "ucomisd", "comiss", "comisd",
+                 "pxor", "por", "pand", "pandn", "paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq", "pcmpeqb", "pcmpeqw", "pcmpeqd", "pmuludq", "pmullw", "pmaddwd",
+                 "punpcklbw", "punpcklwd", "punpckldq", "punpcklqdq", "cvtps2pd", "pshufd", "pshuflw", "pshufhw", "shufps", "shufpd"] + [a + b for a in ("add", "sub", "mul", "div", "min", "max", "sqrt") for b in ("ps", "pd", "ss", "sd")]:
+        imm = ", 3" if name in ("pshufd", "pshuflw", "pshufhw", "shufps", "shufpd") else ""
+        two_op = name in two
+        scalar = name.endswith("ss") or name.endswith("sd")
+        if two_op:
+            L += [f"v{name} xmm1, xmm2{imm}", f"v{name} ymm1, ymm2{imm}", f"v{name} xmm9, {m}{imm}" if bits == 64 else f"v{name} xmm1, {m}{imm}"]
+        elif name in ("sqrtss", "sqrtsd"):
+            L += [f"v{name} xmm1, xmm2, xmm3", f"v{name} xmm1, xmm2, {m}"]
+        else:
+            L += [f"v{name} xmm1, xmm2, xmm3{imm}", f"v{name} xmm1, xmm2, {m}{imm}"]
+            if not scalar:
+                L += [f"v{name} ymm1, ymm2, ymm3{imm}", f"v{name} ymm1, ymm2, yword {m}{imm}"]
+        if name.startswith("mov") and name != "movss" and name != "movsd":
+            L += [f"v{name} {m}, xmm1", f"v{name} yword {m}, ymm1"]
+    L += ["vmovss xmm1, xmm2, xmm3", "vmovss xmm1, " + m, "vmovss " + m + ", xmm1", "vmovsd xmm1, xmm2, xmm3", "vmovsd xmm1, " + m, "vmovsd " + m + ", xmm1",
+          "vzeroupper", "vzeroall", "vmovd xmm1, eax", "vmovd eax, xmm1", "vmovd xmm1, " + m, "vmovq xmm1, xmm2", "vmovq xmm1, " + m, "vmovq " + m + ", xmm1",
+          "vbroadcastss ymm1, " + m, "vbroadcastss xmm1, xmm2", "vbroadcastsd ymm1, xmm2", "vpbroadcastb ymm1, xmm2", "vpbroadcastd xmm1, " + m, "vpbroadcastq ymm3, xmm4",
+          "vpermq ymm1, ymm2, 0x1b", "vpermd ymm1, ymm2, ymm3", "vperm2f128 ymm1, ymm2, ymm3, 0x20", "vperm2i128 ymm1, ymm2, ymm3, 0x31", "vpermilps xmm1, xmm2, xmm3", "vpermps ymm1, ymm2, ymm3",
+          "vinsertf128 ymm1, ymm2, xmm3, 1", "vinserti128 ymm1, ymm2, " + m + ", 0", "vextractf128 xmm1, ymm2, 1", "vextracti128 " + m + ", ymm2, 1",
+          "vpblendd ymm1, ymm2, ymm3, 0x55", "vblendvps ymm1, ymm2, ymm3, ymm4", "vpblendvb xmm1, xmm2, xmm3, xmm4", "vpsllvd ymm1, ymm2, ymm3", "vpsrlvq ymm1, ymm2, ymm3",
+          "vpsllw ymm1, ymm2, xmm3", "vpslld xmm1, xmm2, 5", "vpsrlq ymm1, ymm2, 7", "vpsrldq ymm1, ymm2, 3", "vpsrad xmm1, xmm2, xmm3", "vpmaskmovd ymm1, ymm2, " + m, "vpmaskmovd " + m + ", ymm2, ymm3",
+          "vmaskmovps ymm1, ymm2, " + m, "vtestps ymm1, ymm2", "vpmovmskb eax, xmm1", "vmovmskps eax, ymm1", "vcvtps2ph xmm1, ymm2, 4", "vcvtph2ps ymm1, xmm2",
+          "vldmxcsr " + m, "vstmxcsr " + m, "vmovntps " + m + ", xmm1", "vmovntdq " + m + ", ymm1",
+          "pextrb eax, xmm1, 3", "pextrw eax, xmm1, 3", "pextrd eax, xmm1, 1", "pextrb " + m + ", xmm1, 3", "pinsrb xmm1, eax, 2", "pinsrw xmm1, eax, 2", "pinsrd xmm1, eax, 1", "extractps eax, xmm1, 2",
+          "psllw xmm1, 3", "pslld xmm1, 3", "psllq xmm1, 3", "psrlq xmm1, 3", "psrad xmm1, 3", "psrldq xmm1, 3", "pslldq xmm1, 3", "psllw xmm1, xmm2",
+          "blendvps xmm1, xmm2, xmm0", "blendvpd xmm1, xmm2", "pblendvb xmm1, " + m + ", xmm0", "sha256rnds2 xmm1, xmm2, xmm0", "sha1rnds4 xmm1, xmm2, 2",
+          "movntps " + m + ", xmm1", "movntdq " + m + ", xmm1", "cmpeqps xmm1, xmm2", "cmpltsd xmm1, xmm2", "cmpnlepd xmm1, " + m, "vcmpeqps ymm1, ymm2, ymm3", "vcmpltsd xmm1, xmm2, xmm3",
+          "cmpps xmm1, xmm2, 5", "vcmpps xmm1, xmm2, xmm3, 5"]
+    for r in (["eax", "ecx"] + (["rax", "r9"] if bits == 64 else [])):
+        w = r.startswith("r") and not r.endswith("d") and len(r) <= 3 and r[1:2] != "c" or r in ("rax", "r9")
+        L += [f"vcvtsi2sd xmm1, xmm2, {r}", f"vcvtsi2ss xmm1, xmm2, {r}", f"vcvttsd2si {r}, xmm1", f"vcvtss2si {r}, xmm2"]
+    for op in ["fmadd", "fmsub", "fnmadd", "fnmsub"]:
+        for o3 in ["132", "213", "231"]:
+            for sf in ["ps", "pd", "ss", "sd"]:
+                n = f"v{op}{o3}{sf}"
+                L += [f"{n} xmm1, xmm2, xmm3", f"{n} xmm1, xmm2, {m}"]
+                if sf in ("ps", "pd"):
+                    L += [f"{n} ymm1, ymm2, ymm3"]
+    for o3 in ["132", "213", "231"]:
+        for sf in ["ps", "pd"]:
+            L += [f"vfmaddsub{o3}{sf} ymm1, ymm2, ymm3", f"vfmsubadd{o3}{sf} xmm1, xmm2, {m}"]
+    for r in ["eax", "ecx", "ebx"] + (["rax", "r9", "r15"] if bits == 64 else []):
+        for r2 in ["ecx", "edx"] if r.startswith("e") else ["rcx", "r10"]:
+            if bits != 64 and r2.startswith("r"):
+                continue
+            L += [f"andn {r}, {r2}, {r}", f"bextr {r}, {r2}, {r}", f"bzhi {r}, {r2}, {r}", f"pdep {r}, {r2}, {r}", f"pext {r}, {r2}, {r}", f"mulx {r}, {r2}, {r}",
+                  f"sarx {r}, {r2}, {r}", f"shlx {r}, {r2}, {r}", f"shrx {r}, {r2}, {r}", f"rorx {r}, {r2}, 5", f"blsr {r}, {r2}", f"blsmsk {r}, {r2}", f"blsi {r}, {r2}"]
+        L += [f"andn {r}, {r}, " + ("q" if r[0] == "r" and len(r) <= 3 and not r.endswith("d") else "d") + "word " + m, f"blsr {r}, " + ("q" if r[0] == "r" and len(r) <= 3 and not r.endswith("d") else "d") + "word " + m]
+    if bits == 64:
+        L += ["vaddps ymm1, ymm2, [rip+0x10]", "vpxor ymm1, ymm2, [r8+r9*4+0x40]", "vmovups ymm8, [rsp+0x100]", "vaddpd ymm1, ymm2, [fs:rax]", "vaddps xmm1, xmm2, [eax]",
+              "vpshufb ymm14, ymm15, [r13+8]"]
+    return L
+
+def x87_corpus(bits):
+    m = "[" + ("bx" if bits == 16 else "eax") + "]"
+    L = []
+    for n in "fld1 fldl2t fldl2e fldpi fldlg2 fldln2 fldz fchs fabs ftst fxam f2xm1 fyl2x fptan fpatan fxtract fprem1 fdecstp fincstp fprem fyl2xp1 fsqrt fsincos frndint fscale fsin fcos fnop fcompp fucompp fninit finit fnclex fclex fxch fwait".split():
+        L.append(n)
+    for sz in ("dword", "qword", "tword"):
+        L += [f"fld {sz} {m}", f"fstp {sz} {m}"]
+    for sz in ("dword", "qword"):
+        L += [f"fst {sz} {m}"]
+    for sz in ("word", "dword", "qword"):
+        L += [f"fild {sz} {m}", f"fistp {sz} {m}", f"fisttp {sz} {m}"]
+    for sz in ("word", "dword"):
+        L += [f"fist {sz} {m}"]
+    for op in ["fadd", "fmul", "fcom", "fcomp", "fsub", "fsubr", "fdiv", "fdivr"]:
+        L += [f"{op} dword {m}", f"{op} qword {m}", f"{op} st1", f"{op} st0, st3", f"{op} st(2)"]
+        if op not in ("fcom", "fcomp"):
+            L += [f"{op} st2, st0", f"{op}p st3, st0", f"{op}p st1", f"{op}p", f"{op}p st(4), st0"]
+        else:
+            L += [op]
+    for op in ["fiadd", "fimul", "ficom", "ficomp", "fisub", "fisubr", "fidiv", "fidivr"]:
+        L += [f"{op} word {m}", f"{op} dword {m}"]
+    for op in ["fld", "fst", "fstp", "fxch", "fucom", "fucomp", "ffree"]:
+        L += [f"{op} st3", f"{op} st(5)"]
+    for op in ["fcmovb", "fcmove", "fcmovbe", "fcmovu", "fcmovnb", "fcmovne", "fcmovnbe", "fcmovnu", "fcomi", "fucomi", "fcomip", "fucomip"]:
+        L += [f"{op} st0, st2", f"{op} st3"]
+    for op in ["fldcw", "fnstcw", "fstcw", "fnstsw", "fstsw", "fldenv", "fnstenv", "fstenv", "frstor", "fnsave", "fsave", "fbld", "fbstp"]:
+        L += [f"{op} {m}"]
+    L += ["fnstsw ax", "fstsw ax", "fxsave " + m, "fxrstor " + m, "ldmxcsr " + m, "stmxcsr " + m, "xsave " + m, "xrstor " + m, "xsaveopt " + m, "clflush " + m]
+    if bits == 64:
+        L += ["fxsave64 [rax]", "xsave64 [rax]", "fld tword [rip+8]", "fadd qword [r9+rax*8]"]
     return L
 
 def label_corpus(bits):

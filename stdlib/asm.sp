@@ -28,6 +28,9 @@ def_regs(["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", 
 def_regs(["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"], "gpr", 64)
 def_regs(["es", "cs", "ss", "ds", "fs", "gs"], "seg", 16)
 def_regs(["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"], "xmm", 128)
+def_regs(["ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15"], "ymm", 256)
+def_regs(["st0", "st1", "st2", "st3", "st4", "st5", "st6", "st7"], "st", 80)
+REG["st"] = REG["st0"]
 def_regs(["cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7", "cr8", "cr9", "cr10", "cr11", "cr12", "cr13", "cr14", "cr15"], "cr", 64)
 def_regs(["dr0", "dr1", "dr2", "dr3", "dr4", "dr5", "dr6", "dr7"], "dr", 64)
 for nm in ["spl", "bpl", "sil", "dil"]:
@@ -47,7 +50,7 @@ REG["r14l"] = REG["r14b"]
 REG["r15l"] = REG["r15b"]
 const SEGNUM = {es: 0, cs: 1, ss: 2, ds: 3, fs: 4, gs: 5}
 const SEGPFX = {es: 0x26, cs: 0x2e, ss: 0x36, ds: 0x3e, fs: 0x64, gs: 0x65}
-const SIZEKW = {byte: 8, word: 16, dword: 32, qword: 64, tword: 80, oword: 128}
+const SIZEKW = {byte: 8, word: 16, dword: 32, qword: 64, tword: 80, oword: 128, xmmword: 128, yword: 256, ymmword: 256}
 
 const ALU = {add: 0, or: 1, adc: 2, sbb: 3, and: 4, sub: 5, xor: 6, cmp: 7}
 const SHIFT = {rol: 0, ror: 1, rcl: 2, rcr: 3, shl: 4, sal: 4, shr: 5, sar: 7}
@@ -581,6 +584,10 @@ func parse_operand(c, toks):
         if not (last[0] == "o" and last[1] == "]"):
             fail("']' expected", c.line)
         return parse_mem(c, o, rest.slice(1, len(rest) - 1))
+    if len(rest) == 4 and rest[0][0] == "i" and rest[0][1] == "st" and rest[1][1] == "(" and rest[2][0] == "n" and rest[3][1] == ")" and rest[2][1] >= 0 and rest[2][1] < 8:
+        o.k = "reg"
+        o.reg = REG["st" .. to_string(rest[2][1])]
+        return o
     if len(rest) == 1 and is_reg_tok(rest[0]):
         o.k = "reg"
         o.reg = REG[rest[0][1]]
@@ -1489,6 +1496,562 @@ func setup_sse_mnem():
     MNEM["movsd"] = (c, o) => (h_str_ops(c, "movsd") if len(o) == 0 else sse_movsd(c, o))
 setup_sse_mnem()
 
+# ---- SSE3 / SSSE3 / SSE4 / AES / PCLMUL and the rest of SSE2: table-driven -----------------------------
+# "name prefix map opcode kind": prefix 66 f2 f3 or -; map 0f / 0f38 / 0f3a; kinds as for SSE (x, xi, cx, xc) -- a capital X / XI
+# marks an instruction whose VEX form has no second source (vmovaps xmm1, xmm2)
+const SIMD_TABLE = [
+    "paddsb 66 0f ec x", "paddsw 66 0f ed x", "paddusb 66 0f dc x", "paddusw 66 0f dd x", "psubsb 66 0f e8 x", "psubsw 66 0f e9 x", "psubusb 66 0f d8 x", "psubusw 66 0f d9 x",
+    "pcmpgtb 66 0f 64 x", "pcmpgtw 66 0f 65 x", "pcmpgtd 66 0f 66 x", "packsswb 66 0f 63 x", "packssdw 66 0f 6b x", "packuswb 66 0f 67 x",
+    "punpckhbw 66 0f 68 x", "punpckhwd 66 0f 69 x", "punpckhdq 66 0f 6a x", "punpckhqdq 66 0f 6d x",
+    "pmulhw 66 0f e5 x", "pmulhuw 66 0f e4 x", "pavgb 66 0f e0 x", "pavgw 66 0f e3 x", "pmaxub 66 0f de x", "pmaxsw 66 0f ee x", "pminub 66 0f da x", "pminsw 66 0f ea x", "psadbw 66 0f f6 x",
+    "psllw 66 0f f1 x", "pslld 66 0f f2 x", "psllq 66 0f f3 x", "psrlw 66 0f d1 x", "psrld 66 0f d2 x", "psrlq 66 0f d3 x", "psraw 66 0f e1 x", "psrad 66 0f e2 x",
+    "movmskps - 0f 50 xc", "movmskpd 66 0f 50 xc", "pmovmskb 66 0f d7 xc",
+    "cmpps - 0f c2 xi", "cmppd 66 0f c2 xi", "cmpss f3 0f c2 xi", "cmpsd f2 0f c2 xi",
+    "unpcklps - 0f 14 x", "unpckhps - 0f 15 x", "unpcklpd 66 0f 14 x", "unpckhpd 66 0f 15 x", "movhlps - 0f 12 x", "movlhps - 0f 16 x",
+    "cvtdq2ps - 0f 5b X", "cvtps2dq 66 0f 5b X", "cvttps2dq f3 0f 5b X", "cvtdq2pd f3 0f e6 X", "cvttpd2dq 66 0f e6 X", "cvtpd2dq f2 0f e6 X",
+    "rcpps - 0f 53 X", "rcpss f3 0f 53 x", "rsqrtps - 0f 52 X", "rsqrtss f3 0f 52 x",
+    "movddup f2 0f 12 X", "movshdup f3 0f 16 X", "movsldup f3 0f 12 X", "lddqu f2 0f f0 X",
+    "addsubps f2 0f d0 x", "addsubpd 66 0f d0 x", "haddps f2 0f 7c x", "haddpd 66 0f 7c x", "hsubps f2 0f 7d x", "hsubpd 66 0f 7d x",
+    "pshufb 66 0f38 00 x", "phaddw 66 0f38 01 x", "phaddd 66 0f38 02 x", "phaddsw 66 0f38 03 x", "pmaddubsw 66 0f38 04 x", "phsubw 66 0f38 05 x", "phsubd 66 0f38 06 x", "phsubsw 66 0f38 07 x",
+    "psignb 66 0f38 08 x", "psignw 66 0f38 09 x", "psignd 66 0f38 0a x", "pmulhrsw 66 0f38 0b x", "pabsb 66 0f38 1c X", "pabsw 66 0f38 1d X", "pabsd 66 0f38 1e X",
+    "palignr 66 0f3a 0f xi",
+    "pmuldq 66 0f38 28 x", "pcmpeqq 66 0f38 29 x", "packusdw 66 0f38 2b x", "pcmpgtq 66 0f38 37 x",
+    "pmovsxbw 66 0f38 20 X", "pmovsxbd 66 0f38 21 X", "pmovsxbq 66 0f38 22 X", "pmovsxwd 66 0f38 23 X", "pmovsxwq 66 0f38 24 X", "pmovsxdq 66 0f38 25 X",
+    "pmovzxbw 66 0f38 30 X", "pmovzxbd 66 0f38 31 X", "pmovzxbq 66 0f38 32 X", "pmovzxwd 66 0f38 33 X", "pmovzxwq 66 0f38 34 X", "pmovzxdq 66 0f38 35 X",
+    "pmulld 66 0f38 40 x", "phminposuw 66 0f38 41 X", "pminsb 66 0f38 38 x", "pminsd 66 0f38 39 x", "pminuw 66 0f38 3a x", "pminud 66 0f38 3b x",
+    "pmaxsb 66 0f38 3c x", "pmaxsd 66 0f38 3d x", "pmaxuw 66 0f38 3e x", "pmaxud 66 0f38 3f x", "ptest 66 0f38 17 X", "movntdqa 66 0f38 2a X",
+    "roundps 66 0f3a 08 Xi", "roundpd 66 0f3a 09 Xi", "roundss 66 0f3a 0a xi", "roundsd 66 0f3a 0b xi", "blendps 66 0f3a 0c xi", "blendpd 66 0f3a 0d xi", "pblendw 66 0f3a 0e xi",
+    "dpps 66 0f3a 40 xi", "dppd 66 0f3a 41 xi", "mpsadbw 66 0f3a 42 xi", "pclmulqdq 66 0f3a 44 xi", "insertps 66 0f3a 21 xi",
+    "pcmpestrm 66 0f3a 60 Xi", "pcmpestri 66 0f3a 61 Xi", "pcmpistrm 66 0f3a 62 Xi", "pcmpistri 66 0f3a 63 Xi",
+    "aesenc 66 0f38 dc x", "aesenclast 66 0f38 dd x", "aesdec 66 0f38 de x", "aesdeclast 66 0f38 df x", "aesimc 66 0f38 db X", "aeskeygenassist 66 0f3a df Xi",
+    "sha1rnds4 - 0f3a cc Xi", "sha1nexte - 0f38 c8 X", "sha1msg1 - 0f38 c9 X", "sha1msg2 - 0f38 ca X", "sha256msg1 - 0f38 cc X", "sha256msg2 - 0f38 cd X"]
+# the instructions of the base SSE table whose VEX form takes no second source
+const VEX_TWO = ["movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "ucomiss", "ucomisd", "comiss", "comisd", "cvtps2pd", "sqrtps", "sqrtpd", "pshufd", "pshuflw", "pshufhw"]
+# instructions without a VEX form
+const NO_VEX = ["sha1rnds4", "sha1nexte", "sha1msg1", "sha1msg2", "sha256msg1", "sha256msg2", "cvtpd2ps"]
+let VEX_TWO_SET = {}
+for nm in VEX_TWO:
+    VEX_TWO_SET[nm] = true
+func setup_simd():
+    for line in SIMD_TABLE:
+        let p = line.split(" ")
+        let pre = 0 if p[1] == "-" else parse_num("0x" .. p[1])
+        let opc = [0x0f] if p[2] == "0f" else [0x0f, 0x38 if p[2] == "0f38" else 0x3a]
+        opc.append(parse_num("0x" .. p[3]))
+        let kind = p[4].lower()
+        SSE[p[0]] = [pre, opc, kind, nil]
+        if p[4].starts_with("X"):
+            VEX_TWO_SET[p[0]] = true
+    # movntps / movntdq are stores only
+    SSE["movntps"] = [0, [0x0f, 0x2b], "x", nil]
+    SSE["movntdq"] = [0x66, [0x0f, 0xe7], "x", nil]
+    SSE["movntpd"] = [0x66, [0x0f, 0x2b], "x", nil]
+    # cmpeqps ...: the comparison predicates
+    let preds = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"]
+    for pi in range(8):
+        for sfx in ["ps", "pd", "ss", "sd"]:
+            SSE["cmp" .. preds[pi] .. sfx] = [0 if sfx == "ps" else (0x66 if sfx == "pd" else (0xf3 if sfx == "ss" else 0xf2)), [0x0f, 0xc2], "x", nil, pi]
+setup_simd()
+
+func is_vec(o):
+    return o.k == "reg" and (o.reg.cls == "xmm" or o.reg.cls == "ymm")
+func is_ymm(o):
+    return o.k == "reg" and o.reg.cls == "ymm"
+
+# legacy: store-only moves, predicate compares, immediate shifts, extract / insert, blendv and the implicit-xmm0 forms
+func h_sse2(c, mn, o):
+    let e = SSE[mn]
+    if len(e) > 4:
+        # cmpeqps xmm1, xmm2 == cmpps xmm1, xmm2, 0
+        need_ops(c, mn, o, 2)
+        if is_xmm(o[0]) and (is_xmm(o[1]) or o[1].k == "mem"):
+            return build(c, {opc: e[1], regf: o[0].reg.num, rm: o[1], opsz: 0, extra: e[0] if e[0] != 0 else nil, imm: [e[4]]})
+        fail("invalid operands for " .. mn, c.line)
+    if mn == "movntps" or mn == "movntpd" or mn == "movntdq":
+        need_ops(c, mn, o, 2)
+        if o[0].k == "mem" and is_xmm(o[1]):
+            return build(c, {opc: e[1], regf: o[1].reg.num, rm: o[0], opsz: 0, extra: e[0] if e[0] != 0 else nil})
+        fail("invalid operands for " .. mn, c.line)
+    return h_sse(c, mn, o)
+
+const PSHIFT = {psllw: [0xf1, 0x71, 6], pslld: [0xf2, 0x72, 6], psllq: [0xf3, 0x73, 6], psrlw: [0xd1, 0x71, 2], psrld: [0xd2, 0x72, 2], psrlq: [0xd3, 0x73, 2],
+                psraw: [0xe1, 0x71, 4], psrad: [0xe2, 0x72, 4], psrldq: [0, 0x73, 3], pslldq: [0, 0x73, 7]}
+func h_pshift(c, mn, o):
+    need_ops(c, mn, o, 2)
+    let e = PSHIFT[mn]
+    if o[1].k == "imm":
+        if not is_xmm(o[0]):
+            fail("invalid operands for " .. mn, c.line)
+        return build(c, {opc: [0x0f, e[1]], regf: e[2], rm: o[0], opsz: 0, extra: 0x66, imm: le(o[1].v, 1)})
+    if e[0] == 0:
+        fail("invalid operands for " .. mn, c.line)
+    return h_sse(c, mn, o)
+
+# pextrb/w/d/q, pinsrb/w/d/q, extractps
+func h_pextr(c, mn, o):
+    need_ops(c, mn, o, 3)
+    let sz = {pextrb: 8, pextrw: 16, pextrd: 32, pextrq: 64, extractps: 32}[mn]
+    if not is_xmm(o[1]) or o[2].k != "imm":
+        fail("invalid operands for " .. mn, c.line)
+    let opc = {pextrb: [0x0f, 0x3a, 0x14], pextrw: [0x0f, 0x3a, 0x15], pextrd: [0x0f, 0x3a, 0x16], pextrq: [0x0f, 0x3a, 0x16], extractps: [0x0f, 0x3a, 0x17]}[mn]
+    if mn == "pextrw" and is_gpr(o[0]):
+        return build(c, {opc: [0x0f, 0xc5], regf: o[0].reg.num, rm: o[1], opsz: 0, extra: 0x66, imm: le(o[2].v, 1)})
+    return build(c, {opc: opc, regf: o[1].reg.num, rm: o[0], opsz: 64 if sz == 64 else 0, extra: 0x66, imm: le(o[2].v, 1)})
+
+func h_pinsr(c, mn, o):
+    need_ops(c, mn, o, 3)
+    if not is_xmm(o[0]) or o[2].k != "imm":
+        fail("invalid operands for " .. mn, c.line)
+    let opc = {pinsrb: [0x0f, 0x3a, 0x20], pinsrw: [0x0f, 0xc4], pinsrd: [0x0f, 0x3a, 0x22], pinsrq: [0x0f, 0x3a, 0x22]}[mn]
+    return build(c, {opc: opc, regf: o[0].reg.num, rm: o[1], opsz: 64 if mn == "pinsrq" else 0, extra: 0x66, imm: le(o[2].v, 1)})
+
+# blendvps / blendvpd / pblendvb xmm1, xmm2/m128, xmm0  and  sha256rnds2 xmm1, xmm2/m128, xmm0
+func h_blendv(c, mn, o):
+    need_ops(c, mn, o, 2, 3)
+    if len(o) == 3 and not (o[2].k == "reg" and o[2].reg.name == "xmm0"):
+        fail("the third operand of " .. mn .. " must be xmm0", c.line)
+    if not (is_xmm(o[0]) and (is_xmm(o[1]) or o[1].k == "mem")):
+        fail("invalid operands for " .. mn, c.line)
+    let e = {blendvps: [0x66, [0x0f, 0x38, 0x14]], blendvpd: [0x66, [0x0f, 0x38, 0x15]], pblendvb: [0x66, [0x0f, 0x38, 0x10]], sha256rnds2: [0, [0x0f, 0x38, 0xcb]]}[mn]
+    return build(c, {opc: e[1], regf: o[0].reg.num, rm: o[1], opsz: 0, extra: e[0] if e[0] != 0 else nil})
+
+func h_sha1rnds4(c, o):
+    need_ops(c, "sha1rnds4", o, 3)
+    return build(c, {opc: [0x0f, 0x3a, 0xcc], regf: o[0].reg.num, rm: o[1], opsz: 0, imm: le(o[2].v, 1)})
+
+func setup_simd_mnem():
+    for nm in SSE:
+        if not has(MNEM, nm):
+            MNEM[nm] = (c, o) => h_sse2(c, nm, o)
+    MNEM["movntps"] = (c, o) => h_sse2(c, "movntps", o)
+    MNEM["movntpd"] = (c, o) => h_sse2(c, "movntpd", o)
+    MNEM["movntdq"] = (c, o) => h_sse2(c, "movntdq", o)
+    for nm in PSHIFT:
+        MNEM[nm] = (c, o) => h_pshift(c, nm, o)
+    for nm in ["pextrb", "pextrw", "pextrd", "pextrq", "extractps"]:
+        MNEM[nm] = (c, o) => h_pextr(c, nm, o)
+    for nm in ["pinsrb", "pinsrw", "pinsrd", "pinsrq"]:
+        MNEM[nm] = (c, o) => h_pinsr(c, nm, o)
+    for nm in ["blendvps", "blendvpd", "pblendvb", "sha256rnds2"]:
+        MNEM[nm] = (c, o) => h_blendv(c, nm, o)
+    MNEM["sha1rnds4"] = (c, o) => h_sha1rnds4(c, o)
+    let sse_cmpsd = MNEM["cmpsd"]
+    MNEM["cmpsd"] = (c, o) => (h_str_ops(c, "cmpsd") if len(o) == 0 else sse_cmpsd(c, o))
+setup_simd_mnem()
+
+# ---- VEX (AVX / AVX2 / FMA / BMI) ---------------------------------------------------------------------
+# sp: map (1: 0f, 2: 0f38, 3: 0f3a), pp (0 none, 1 66, 2 f3, 3 f2), w, l, vvvv (register number, 0 unused), opc (one byte),
+#     regf, rm, imm (bytes)
+func build_vex(c, sp):
+    let regf = sp.regf if sp.regf != nil else 0
+    let m = modrm(c, regf, sp.rm) if sp.rm != nil else nil
+    let vv = sp.vvvv if sp.vvvv != nil else 0
+    let w = sp.w if sp.w != nil else 0
+    let l = sp.l if sp.l != nil else 0
+    if c.bits != 64 and (vv >= 8 or regf >= 8):
+        fail("registers 8-15 need 64-bit mode", c.line)
+    let r = (regf >> 3) & 1
+    let x = m.x if m != nil else 0
+    let b = m.bb if m != nil else 0
+    let out = []
+    let sg = sp.rm.seg if sp.rm != nil and sp.rm.k == "mem" else nil
+    if sg != nil:
+        out.append(SEGPFX[sg])
+    if m != nil and m.ad != 0 and m.ad != c.bits:
+        out.append(0x67)
+    let nv = (~vv) & 15
+    if x == 0 and b == 0 and w == 0 and sp.map == 1:
+        out.append(0xc5)
+        out.append(((1 - r) << 7) | (nv << 3) | (l << 2) | sp.pp)
+    else:
+        out.append(0xc4)
+        out.append(((1 - r) << 7) | ((1 - x) << 6) | ((1 - b) << 5) | sp.map)
+        out.append((w << 7) | (nv << 3) | (l << 2) | sp.pp)
+    out.append(sp.opc)
+    let mpos = len(out)
+    if m != nil:
+        for q in m.b:
+            out.append(q)
+    for q in (sp.imm if sp.imm != nil else []):
+        out.append(q)
+    if m != nil and m.rip >= 0:
+        let end = c.here + len(out)
+        let rel = m.target - end
+        for k in range(4):
+            out[mpos + 1 + k] = (rel >> (8 * k)) & 255
+    return out
+
+const PPNUM = {0: 0, 0x66: 1, 0xf3: 2, 0xf2: 3}
+func vl(o):
+    for q in o:
+        if is_ymm(q):
+            return 1
+    return 0
+
+# AVX forms derived from the SSE tables: v + name
+func h_vex_sse(c, base, o):
+    let e = SSE[base]
+    let kind = e[2]
+    let two = has(VEX_TWO_SET, base)
+    let pp = PPNUM[e[0]]
+    let opc = e[1]
+    let map = 1 if len(opc) == 2 else (2 if opc[1] == 0x38 else 3)
+    let last = opc[len(opc) - 1]
+    let imm = []
+    let scalar = (not base.starts_with("p")) and (base.ends_with("ss") or base.ends_with("sd"))
+    if len(e) > 4:
+        # vcmpeqps: predicate in the name
+        need_ops(c, "v" .. base, o, 3)
+        return build_vex(c, {map: 1, pp: pp, opc: 0xc2, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: vl(o), imm: [e[4]]})
+    if kind == "xc":
+        need_ops(c, "v" .. base, o, 2)
+        return build_vex(c, {map: map, pp: pp, opc: last, regf: o[0].reg.num, rm: o[1], l: vl(o), w: 1 if (o[0].reg.bits == 64 and base.starts_with("cvt")) else 0})
+    if kind == "cx":
+        need_ops(c, "v" .. base, o, 3)
+        let sz = o[2].reg.bits if o[2].k == "reg" else o[2].size
+        if sz != 32 and sz != 64:
+            fail("operation size not specified", c.line)
+        return build_vex(c, {map: map, pp: pp, opc: last, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], w: 1 if sz == 64 else 0})
+    let has_imm = kind == "xi"
+    let n = 2 if two else 3
+    if has_imm:
+        n += 1
+    # stores of the move family
+    if e[3] != nil and o[0].k == "mem" and len(o) == 2:
+        return build_vex(c, {map: 1, pp: pp, opc: e[3][1], regf: o[1].reg.num, rm: o[0], l: vl(o)})
+    if base == "movss" or base == "movsd":
+        if len(o) == 2:
+            return build_vex(c, {map: 1, pp: pp, opc: 0x10 if o[1].k == "mem" else 0x10, regf: o[0].reg.num, rm: o[1], l: 0}) if o[0].k == "reg" else build_vex(c, {map: 1, pp: pp, opc: 0x11, regf: o[1].reg.num, rm: o[0], l: 0})
+    if base == "movlps" or base == "movhps" or base == "movlpd" or base == "movhpd":
+        if len(o) == 2:
+            return build_vex(c, {map: 1, pp: pp, opc: e[3][1], regf: o[1].reg.num, rm: o[0]})
+    need_ops(c, "v" .. base, o, n)
+    if has_imm:
+        imm = le(o[n - 1].v, 1)
+    if not is_vec(o[0]):
+        fail("invalid operands for v" .. base, c.line)
+    if two:
+        return build_vex(c, {map: map, pp: pp, opc: last, regf: o[0].reg.num, rm: o[1], l: vl(o), imm: imm})
+    if not is_vec(o[1]):
+        fail("invalid operands for v" .. base, c.line)
+    return build_vex(c, {map: map, pp: pp, opc: last, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: 0 if scalar else vl(o), imm: imm})
+
+# explicit VEX instructions: name -> [pp, map, opcode, W, form]
+# forms: rvm (reg, vvvv, r/m), rm (reg, r/m), rvmi, rmi, mr (store: r/m, reg), vmi (vvvv=dest, r/m, imm: shifts), rvmr (blend with is4 register),
+#        rvmx (rvm, r/m is xmm/m128: shifts by xmm count), rmx (reg, xmm/m: broadcast), rvmi_x (insert 128), mri_x (extract 128), rvm_mask, mvr (masked store)
+const VEXT = {
+    vpermilps: [1, 2, 0x0c, 0, "rvm"], vpermilpd: [1, 2, 0x0d, 0, "rvm"], vpermd: [1, 2, 0x36, 0, "rvm"], vpermps: [1, 2, 0x16, 0, "rvm"],
+    vpermq: [1, 3, 0x00, 1, "rmi"], vpermpd: [1, 3, 0x01, 1, "rmi"], vperm2f128: [1, 3, 0x06, 0, "rvmi"], vperm2i128: [1, 3, 0x46, 0, "rvmi"],
+    vpblendd: [1, 3, 0x02, 0, "rvmi"], vblendvps: [1, 3, 0x4a, 0, "rvmr"], vblendvpd: [1, 3, 0x4b, 0, "rvmr"], vpblendvb: [1, 3, 0x4c, 0, "rvmr"],
+    vpsllvd: [1, 2, 0x47, 0, "rvm"], vpsllvq: [1, 2, 0x47, 1, "rvm"], vpsrlvd: [1, 2, 0x45, 0, "rvm"], vpsrlvq: [1, 2, 0x45, 1, "rvm"], vpsravd: [1, 2, 0x46, 0, "rvm"],
+    vtestps: [1, 2, 0x0e, 0, "rm"], vtestpd: [1, 2, 0x0f, 0, "rm"],
+    vbroadcastss: [1, 2, 0x18, 0, "rmx"], vbroadcastsd: [1, 2, 0x19, 0, "rmx"], vbroadcastf128: [1, 2, 0x1a, 0, "rm"], vbroadcasti128: [1, 2, 0x5a, 0, "rm"],
+    vpbroadcastb: [1, 2, 0x78, 0, "rmx"], vpbroadcastw: [1, 2, 0x79, 0, "rmx"], vpbroadcastd: [1, 2, 0x58, 0, "rmx"], vpbroadcastq: [1, 2, 0x59, 0, "rmx"],
+    vinsertf128: [1, 3, 0x18, 0, "rvmi_x"], vinserti128: [1, 3, 0x38, 0, "rvmi_x"], vextractf128: [1, 3, 0x19, 0, "mri_x"], vextracti128: [1, 3, 0x39, 0, "mri_x"],
+    vmaskmovps: [1, 2, 0x2c, 0, "rvm_mask"], vmaskmovpd: [1, 2, 0x2d, 0, "rvm_mask"], vpmaskmovd: [1, 2, 0x8c, 0, "rvm_mask"], vpmaskmovq: [1, 2, 0x8c, 1, "rvm_mask"],
+    vcvtph2ps: [1, 2, 0x13, 0, "rmx"], vcvtps2ph: [1, 3, 0x1d, 0, "mri_x"],
+    vpsllw: [1, 1, 0xf1, 0, "shift"], vpslld: [1, 1, 0xf2, 0, "shift"], vpsllq: [1, 1, 0xf3, 0, "shift"], vpsrlw: [1, 1, 0xd1, 0, "shift"], vpsrld: [1, 1, 0xd2, 0, "shift"],
+    vpsrlq: [1, 1, 0xd3, 0, "shift"], vpsraw: [1, 1, 0xe1, 0, "shift"], vpsrad: [1, 1, 0xe2, 0, "shift"], vpsrldq: [1, 1, 0x73, 0, "shiftimm"], vpslldq: [1, 1, 0x73, 0, "shiftimm"],
+    vpmovmskb: [1, 1, 0xd7, 0, "gx"], vmovmskps: [0, 1, 0x50, 0, "gx"], vmovmskpd: [1, 1, 0x50, 0, "gx"],
+    vcvtpd2ps: [1, 1, 0x5a, 0, "rmcvt"], vcvttpd2dq: [1, 1, 0xe6, 0, "rmcvt"], vcvtpd2dq: [3, 1, 0xe6, 0, "rmcvt"]}
+const SHIFT_IMM = {vpsllw: [0x71, 6], vpslld: [0x72, 6], vpsllq: [0x73, 6], vpsrlw: [0x71, 2], vpsrld: [0x72, 2], vpsrlq: [0x73, 2], vpsraw: [0x71, 4], vpsrad: [0x72, 4], vpsrldq: [0x73, 3], vpslldq: [0x73, 7]}
+
+func h_vex_x(c, mn, o):
+    let e = VEXT[mn]
+    let pp = e[0]
+    let f = e[4]
+    let w = e[3]
+    let mk = e[1]
+    let opc = e[2]
+    if f == "rvm" or f == "rvmi":
+        need_ops(c, mn, o, 3 if f == "rvm" else 4)
+        let imm = le(o[3].v, 1) if f == "rvmi" else []
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: vl(o), imm: imm})
+    if f == "rm" or f == "rmx":
+        need_ops(c, mn, o, 2)
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, rm: o[1], l: 1 if is_ymm(o[0]) else 0})
+    if f == "rmi":
+        need_ops(c, mn, o, 3)
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, rm: o[1], l: vl(o), imm: le(o[2].v, 1)})
+    if f == "rmcvt":
+        need_ops(c, mn, o, 2)
+        # the source size picks the form: vcvtpd2ps xmm1, ymm2/m256 (L=1) or xmm2/m128 (L=0)
+        let l = 1 if (is_ymm(o[1]) or (o[1].k == "mem" and o[1].size == 256)) else 0
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, rm: o[1], l: l})
+    if f == "rvmr":
+        need_ops(c, mn, o, 4)
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: vl(o), imm: [o[3].reg.num << 4]})
+    if f == "rvmi_x":
+        need_ops(c, mn, o, 4)
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: 1, imm: le(o[3].v, 1)})
+    if f == "mri_x":
+        need_ops(c, mn, o, 3)
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[1].reg.num, rm: o[0], l: 1 if is_ymm(o[1]) else 0, imm: le(o[2].v, 1)})
+    if f == "rvm_mask":
+        need_ops(c, mn, o, 3)
+        if o[0].k == "mem":
+            return build_vex(c, {map: mk, pp: pp, opc: opc + 2, w: w, regf: o[2].reg.num, vvvv: o[1].reg.num, rm: o[0], l: vl(o)})
+        return build_vex(c, {map: mk, pp: pp, opc: opc, w: w, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: vl(o)})
+    if f == "shift":
+        need_ops(c, mn, o, 3)
+        if o[2].k == "imm":
+            let si = SHIFT_IMM[mn]
+            return build_vex(c, {map: 1, pp: 1, opc: si[0], regf: si[1], vvvv: o[0].reg.num, rm: o[1], l: vl(o), imm: le(o[2].v, 1)})
+        return build_vex(c, {map: 1, pp: 1, opc: opc, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: vl(o)})
+    if f == "shiftimm":
+        need_ops(c, mn, o, 3)
+        let si = SHIFT_IMM[mn]
+        return build_vex(c, {map: 1, pp: 1, opc: si[0], regf: si[1], vvvv: o[0].reg.num, rm: o[1], l: vl(o), imm: le(o[2].v, 1)})
+    if f == "gx":
+        need_ops(c, mn, o, 2)
+        return build_vex(c, {map: 1, pp: pp, opc: opc, regf: o[0].reg.num, rm: o[1], l: vl(o)})
+    fail("internal: bad VEX form", c.line)
+
+# vfmadd132ps ... : name = vf + {madd, msub, nmadd, nmsub} + {132, 213, 231} + {ps, pd, ss, sd}; maddsub / msubadd have no scalar form
+func h_fma(c, mn, o, opc, w, scalar):
+    need_ops(c, mn, o, 3)
+    return build_vex(c, {map: 2, pp: 1, opc: opc, w: w, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: 0 if scalar else vl(o)})
+
+func h_vmov_dq(c, mn, o):
+    need_ops(c, mn, o, 2)
+    let a = o[0]
+    let b = o[1]
+    let wide = mn == "vmovq"
+    if is_vec(a) and is_gpr(b):
+        return build_vex(c, {map: 1, pp: 1, opc: 0x6e, w: 1 if wide else 0, regf: a.reg.num, rm: b})
+    if is_gpr(a) and is_vec(b):
+        return build_vex(c, {map: 1, pp: 1, opc: 0x7e, w: 1 if wide else 0, regf: b.reg.num, rm: a})
+    if is_vec(a) and is_vec(b) and wide:
+        return build_vex(c, {map: 1, pp: 2, opc: 0x7e, regf: a.reg.num, rm: b})
+    if is_vec(a) and b.k == "mem":
+        return build_vex(c, {map: 1, pp: 2 if wide else 1, opc: 0x7e if wide else 0x6e, regf: a.reg.num, rm: b})
+    if a.k == "mem" and is_vec(b):
+        return build_vex(c, {map: 1, pp: 1, opc: 0xd6 if wide else 0x7e, regf: b.reg.num, rm: a})
+    fail("invalid operands for " .. mn, c.line)
+
+# BMI1 / BMI2: GPR forms
+func h_bmi(c, mn, o, pp, map, opc, form):
+    let sz = 0
+    for q in o:
+        if is_gpr(q):
+            sz = q.reg.bits
+            break
+    if sz != 32 and sz != 64:
+        fail("invalid operands for " .. mn, c.line)
+    let w = 1 if sz == 64 else 0
+    if form == "rvm":
+        need_ops(c, mn, o, 3)
+        return build_vex(c, {map: map, pp: pp, opc: opc, w: w, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2]})
+    if form == "rmv":
+        need_ops(c, mn, o, 3)
+        return build_vex(c, {map: map, pp: pp, opc: opc, w: w, regf: o[0].reg.num, rm: o[1], vvvv: o[2].reg.num})
+    if form == "rmi":
+        need_ops(c, mn, o, 3)
+        return build_vex(c, {map: map, pp: pp, opc: opc, w: w, regf: o[0].reg.num, rm: o[1], imm: le(o[2].v, 1)})
+    # vm: blsr / blsmsk / blsi (opcode extension in `form`)
+    need_ops(c, mn, o, 2)
+    return build_vex(c, {map: map, pp: pp, opc: opc, w: w, regf: form, vvvv: o[0].reg.num, rm: o[1]})
+
+func setup_vex_mnem():
+    for nm in SSE:
+        let base = nm
+        if NO_VEX.contains(base):
+            continue
+        if base == "movd" or base == "movq":
+            continue
+        MNEM["v" .. base] = (c, o) => h_vex_sse(c, base, o)
+    MNEM["vmovd"] = (c, o) => h_vmov_dq(c, "vmovd", o)
+    MNEM["vmovq"] = (c, o) => h_vmov_dq(c, "vmovq", o)
+    for nm in VEXT:
+        MNEM[nm] = (c, o) => h_vex_x(c, nm, o)
+    MNEM["vzeroupper"] = (c, o) => [0xc5, 0xf8, 0x77]
+    MNEM["vzeroall"] = (c, o) => [0xc5, 0xfc, 0x77]
+    MNEM["vmovntps"] = (c, o) => build_vex(c, {map: 1, pp: 0, opc: 0x2b, regf: o[1].reg.num, rm: o[0], l: vl(o)})
+    MNEM["vmovntpd"] = (c, o) => build_vex(c, {map: 1, pp: 1, opc: 0x2b, regf: o[1].reg.num, rm: o[0], l: vl(o)})
+    MNEM["vmovntdq"] = (c, o) => build_vex(c, {map: 1, pp: 1, opc: 0xe7, regf: o[1].reg.num, rm: o[0], l: vl(o)})
+    MNEM["vldmxcsr"] = (c, o) => build_vex(c, {map: 1, pp: 0, opc: 0xae, regf: 2, rm: o[0]})
+    MNEM["vstmxcsr"] = (c, o) => build_vex(c, {map: 1, pp: 0, opc: 0xae, regf: 3, rm: o[0]})
+    let ords = {"132": 0x90, "213": 0xa0, "231": 0xb0}
+    let ops = {madd: 8, msub: 10, nmadd: 12, nmsub: 14}
+    for fo in ops:
+        for ord in ords:
+            for sfx in ["ps", "pd", "ss", "sd"]:
+                let scalar = sfx == "ss" or sfx == "sd"
+                MNEM["vf" .. fo .. ord .. sfx] = (c, o) => h_fma(c, "vf" .. fo .. ord .. sfx, o, ords[ord] + ops[fo] + (1 if scalar else 0), 1 if sfx == "pd" or sfx == "sd" else 0, scalar)
+    for ord in ords:
+        for sfx in ["ps", "pd"]:
+            MNEM["vfmaddsub" .. ord .. sfx] = (c, o) => h_fma(c, "vfmaddsub" .. ord .. sfx, o, ords[ord] + 6, 1 if sfx == "pd" else 0, false)
+            MNEM["vfmsubadd" .. ord .. sfx] = (c, o) => h_fma(c, "vfmsubadd" .. ord .. sfx, o, ords[ord] + 7, 1 if sfx == "pd" else 0, false)
+    MNEM["andn"] = (c, o) => h_bmi(c, "andn", o, 0, 2, 0xf2, "rvm")
+    MNEM["bextr"] = (c, o) => h_bmi(c, "bextr", o, 0, 2, 0xf7, "rmv")
+    MNEM["bzhi"] = (c, o) => h_bmi(c, "bzhi", o, 0, 2, 0xf5, "rmv")
+    MNEM["pdep"] = (c, o) => h_bmi(c, "pdep", o, 3, 2, 0xf5, "rvm")
+    MNEM["pext"] = (c, o) => h_bmi(c, "pext", o, 2, 2, 0xf5, "rvm")
+    MNEM["mulx"] = (c, o) => h_bmi(c, "mulx", o, 3, 2, 0xf6, "rvm")
+    MNEM["sarx"] = (c, o) => h_bmi(c, "sarx", o, 2, 2, 0xf7, "rmv")
+    MNEM["shlx"] = (c, o) => h_bmi(c, "shlx", o, 1, 2, 0xf7, "rmv")
+    MNEM["shrx"] = (c, o) => h_bmi(c, "shrx", o, 3, 2, 0xf7, "rmv")
+    MNEM["rorx"] = (c, o) => h_bmi(c, "rorx", o, 3, 3, 0xf0, "rmi")
+    MNEM["blsr"] = (c, o) => h_bmi(c, "blsr", o, 0, 2, 0xf3, 1)
+    MNEM["blsmsk"] = (c, o) => h_bmi(c, "blsmsk", o, 0, 2, 0xf3, 2)
+    MNEM["blsi"] = (c, o) => h_bmi(c, "blsi", o, 0, 2, 0xf3, 3)
+setup_vex_mnem()
+
+# ---- x87 floating point -------------------------------------------------------------------------------
+const X87_NOARG = {fld1: [0xd9, 0xe8], fldl2t: [0xd9, 0xe9], fldl2e: [0xd9, 0xea], fldpi: [0xd9, 0xeb], fldlg2: [0xd9, 0xec], fldln2: [0xd9, 0xed], fldz: [0xd9, 0xee],
+                   fchs: [0xd9, 0xe0], fabs: [0xd9, 0xe1], ftst: [0xd9, 0xe4], fxam: [0xd9, 0xe5], f2xm1: [0xd9, 0xf0], fyl2x: [0xd9, 0xf1], fptan: [0xd9, 0xf2],
+                   fpatan: [0xd9, 0xf3], fxtract: [0xd9, 0xf4], fprem1: [0xd9, 0xf5], fdecstp: [0xd9, 0xf6], fincstp: [0xd9, 0xf7], fprem: [0xd9, 0xf8], fyl2xp1: [0xd9, 0xf9],
+                   fsqrt: [0xd9, 0xfa], fsincos: [0xd9, 0xfb], frndint: [0xd9, 0xfc], fscale: [0xd9, 0xfd], fsin: [0xd9, 0xfe], fcos: [0xd9, 0xff], fnop: [0xd9, 0xd0],
+                   fcompp: [0xde, 0xd9], fucompp: [0xda, 0xe9], fninit: [0xdb, 0xe3], finit: [0x9b, 0xdb, 0xe3], fnclex: [0xdb, 0xe2], fclex: [0x9b, 0xdb, 0xe2],
+                   feni: [0xdb, 0xe0], fdisi: [0xdb, 0xe1], fsetpm: [0xdb, 0xe4], fnstsw_ax: [0xdf, 0xe0]}
+# arithmetic: name -> [index in the d8 group, register form selector]
+const X87_ARITH = {fadd: 0, fmul: 1, fcom: 2, fcomp: 3, fsub: 4, fsubr: 5, fdiv: 6, fdivr: 7}
+const X87_INT = {fiadd: 0, fimul: 1, ficom: 2, ficomp: 3, fisub: 4, fisubr: 5, fidiv: 6, fidivr: 7}
+# loads / stores of memory operands: name -> {size: [opcode, ext]}
+const X87_MEM = {fld: {32: [0xd9, 0], 64: [0xdd, 0], 80: [0xdb, 5]}, fst: {32: [0xd9, 2], 64: [0xdd, 2]}, fstp: {32: [0xd9, 3], 64: [0xdd, 3], 80: [0xdb, 7]},
+                 fild: {16: [0xdf, 0], 32: [0xdb, 0], 64: [0xdf, 5]}, fist: {16: [0xdf, 2], 32: [0xdb, 2]}, fistp: {16: [0xdf, 3], 32: [0xdb, 3], 64: [0xdf, 7]},
+                 fisttp: {16: [0xdf, 1], 32: [0xdb, 1], 64: [0xdd, 1]}}
+const X87_CTL = {fldcw: [0xd9, 5, false], fnstcw: [0xd9, 7, false], fstcw: [0xd9, 7, true], fnstsw: [0xdd, 7, false], fstsw: [0xdd, 7, true],
+                 fldenv: [0xd9, 4, false], fnstenv: [0xd9, 6, false], fstenv: [0xd9, 6, true], frstor: [0xdd, 4, false], fnsave: [0xdd, 6, false], fsave: [0xdd, 6, true],
+                 fbld: [0xdf, 4, false], fbstp: [0xdf, 6, false]}
+# register forms: name -> [opcode, base] for `name st(i)` / `name st0, st(i)`
+const X87_CMOV = {fcmovb: [0xda, 0xc0], fcmove: [0xda, 0xc8], fcmovbe: [0xda, 0xd0], fcmovu: [0xda, 0xd8], fcmovnb: [0xdb, 0xc0], fcmovne: [0xdb, 0xc8], fcmovnbe: [0xdb, 0xd0], fcmovnu: [0xdb, 0xd8],
+                  fcomi: [0xdb, 0xf0], fucomi: [0xdb, 0xe8], fcomip: [0xdf, 0xf0], fucomip: [0xdf, 0xe8]}
+const X87_ONE = {fxch: [0xd9, 0xc8], fucom: [0xdd, 0xe0], fucomp: [0xdd, 0xe8], ffree: [0xdd, 0xc0]}
+
+func is_st(o):
+    return o.k == "reg" and o.reg.cls == "st"
+
+func x87_mem(c, opc, ext, m, wait):
+    let b = build(c, {opc: [opc], regf: ext, rm: m, opsz: 0})
+    return cat([0x9b], b) if wait else b
+
+func h_x87_mem(c, mn, o):
+    need_ops(c, mn, o, 1)
+    let tab = X87_MEM[mn]
+    if is_st(o[0]):
+        if mn == "fld":
+            return [0xd9, 0xc0 + o[0].reg.num]
+        if mn == "fst":
+            return [0xdd, 0xd0 + o[0].reg.num]
+        if mn == "fstp":
+            return [0xdd, 0xd8 + o[0].reg.num]
+        fail("invalid operands for " .. mn, c.line)
+    if o[0].k != "mem" or not has(tab, o[0].size):
+        fail("invalid operand size for " .. mn, c.line)
+    let e = tab[o[0].size]
+    return x87_mem(c, e[0], e[1], o[0], false)
+
+func h_x87_arith(c, mn, o, pop):
+    let name = mn.slice(0, len(mn) - 1) if pop else mn
+    let n = X87_ARITH[name]
+    let base_d8 = 0xc0 + n * 8
+    if not pop and len(o) == 1 and o[0].k == "mem":
+        if o[0].size == 32:
+            return x87_mem(c, 0xd8, n, o[0], false)
+        if o[0].size == 64:
+            return x87_mem(c, 0xdc, n, o[0], false)
+        fail("operation size not specified", c.line)
+    # Intel's reversed encodings of fsub/fsubr/fdiv/fdivr when the destination is st(i)
+    let rev = n
+    if n == 4 or n == 5 or n == 6 or n == 7:
+        rev = n ^ 1
+    let base_dc = 0xc0 + rev * 8
+    if name == "fcom" or name == "fcomp":
+        if pop:
+            fail("invalid instruction " .. mn, c.line)
+        need_ops(c, mn, o, 0, 2)
+        let i = o[len(o) - 1].reg.num if len(o) >= 1 else 1
+        return [0xd8, base_d8 + i]
+    if len(o) == 0:
+        return [0xde, base_dc + 1] if pop else fail("invalid operands for " .. mn, c.line)
+    if len(o) == 1:
+        if not is_st(o[0]):
+            fail("invalid operands for " .. mn, c.line)
+        return [0xde, base_dc + o[0].reg.num] if pop else [0xd8, base_d8 + o[0].reg.num]
+    need_ops(c, mn, o, 2)
+    if not (is_st(o[0]) and is_st(o[1])):
+        fail("invalid operands for " .. mn, c.line)
+    if pop:
+        if o[1].reg.num != 0:
+            fail("invalid operands for " .. mn, c.line)
+        return [0xde, base_dc + o[0].reg.num]
+    if o[0].reg.num == 0:
+        return [0xd8, base_d8 + o[1].reg.num]
+    if o[1].reg.num == 0:
+        return [0xdc, base_dc + o[0].reg.num]
+    fail("invalid operands for " .. mn, c.line)
+
+func h_x87_int(c, mn, o):
+    need_ops(c, mn, o, 1)
+    let n = X87_INT[mn]
+    if o[0].k != "mem":
+        fail("invalid operands for " .. mn, c.line)
+    if o[0].size == 16:
+        return x87_mem(c, 0xde, n, o[0], false)
+    if o[0].size == 32:
+        return x87_mem(c, 0xda, n, o[0], false)
+    fail("operation size not specified", c.line)
+
+func h_x87_ctl(c, mn, o):
+    let e = X87_CTL[mn]
+    need_ops(c, mn, o, 1)
+    if (mn == "fnstsw" or mn == "fstsw") and o[0].k == "reg" and o[0].reg.name == "ax":
+        return [0x9b, 0xdf, 0xe0] if mn == "fstsw" else [0xdf, 0xe0]
+    if o[0].k != "mem":
+        fail("invalid operands for " .. mn, c.line)
+    if mn == "fnstsw" or mn == "fstsw":
+        return x87_mem(c, 0xdd, 7, o[0], e[2])
+    return x87_mem(c, e[0], e[1], o[0], e[2])
+
+func h_x87_reg(c, mn, o):
+    let e = X87_CMOV[mn]
+    need_ops(c, mn, o, 1, 2)
+    let i = o[len(o) - 1]
+    if not is_st(i) or (len(o) == 2 and not (is_st(o[0]) and o[0].reg.num == 0)):
+        fail("invalid operands for " .. mn, c.line)
+    return [e[0], e[1] + i.reg.num]
+
+func h_x87_one(c, mn, o):
+    let e = X87_ONE[mn]
+    need_ops(c, mn, o, 0, 1)
+    let i = o[0].reg.num if len(o) == 1 else 1
+    if len(o) == 1 and not is_st(o[0]):
+        fail("invalid operands for " .. mn, c.line)
+    return [e[0], e[1] + i]
+
+func h_x87_noarg(c, mn, o):
+    need_ops(c, mn, o, 0)
+    return X87_NOARG[mn]
+
+func setup_x87():
+    for nm in X87_NOARG:
+        if nm != "fnstsw_ax":
+            MNEM[nm] = (c, o) => h_x87_noarg(c, nm, o)
+    for nm in X87_MEM:
+        MNEM[nm] = (c, o) => h_x87_mem(c, nm, o)
+    for nm in X87_ARITH:
+        MNEM[nm] = (c, o) => h_x87_arith(c, nm, o, false)
+        if nm != "fcom" and nm != "fcomp":
+            MNEM[nm .. "p"] = (c, o) => h_x87_arith(c, nm .. "p", o, true)
+    for nm in X87_INT:
+        MNEM[nm] = (c, o) => h_x87_int(c, nm, o)
+    for nm in X87_CTL:
+        MNEM[nm] = (c, o) => h_x87_ctl(c, nm, o)
+    for nm in X87_CMOV:
+        MNEM[nm] = (c, o) => h_x87_reg(c, nm, o)
+    for nm in X87_ONE:
+        MNEM[nm] = (c, o) => h_x87_one(c, nm, o)
+    # FXSAVE family and other 0f ae / 0f c7 group members
+    for nm in ["fxsave", "fxrstor", "ldmxcsr", "stmxcsr", "xsave", "xrstor", "xsaveopt", "clflush"]:
+        let ext = {fxsave: 0, fxrstor: 1, ldmxcsr: 2, stmxcsr: 3, xsave: 4, xrstor: 5, xsaveopt: 6, clflush: 7}[nm]
+        MNEM[nm] = (c, o) => build(c, {opc: [0x0f, 0xae], regf: ext, rm: o[0], opsz: 0})
+    MNEM["fxsave64"] = (c, o) => build(c, {opc: [0x0f, 0xae], regf: 0, rm: o[0], opsz: 64})
+    MNEM["fxrstor64"] = (c, o) => build(c, {opc: [0x0f, 0xae], regf: 1, rm: o[0], opsz: 64})
+    MNEM["xsave64"] = (c, o) => build(c, {opc: [0x0f, 0xae], regf: 4, rm: o[0], opsz: 64})
+    MNEM["xrstor64"] = (c, o) => build(c, {opc: [0x0f, 0xae], regf: 5, rm: o[0], opsz: 64})
+setup_x87()
+
 # ---- statements ---------------------------------------------------------------------------------------
 func is_kw(w):
     return REG_OR_KW(w)
@@ -1878,7 +2441,19 @@ func exec_body(c, st):
     elif mn == "section" or mn == "segment" or mn == "global" or mn == "extern" or mn == "cpu" or mn == "absolute":
         return nil
     elif mn == "incbin":
-        fail("incbin is not supported", c.line)
+        # incbin "name"[, skip[, count]]: bytes come from opts.files (name -> array of bytes, or a string)
+        let nm = st.ops[0][0][1] if len(st.ops) > 0 and len(st.ops[0]) == 1 and st.ops[0][0][0] == "s" else nil
+        if nm == nil:
+            fail("incbin needs a file name string", c.line)
+        if not has(c.files, nm):
+            fail("incbin '" .. nm .. "': not found (pass it in opts.files)", c.line)
+        let data = c.files[nm]
+        let bytes = []
+        for i in range(len(data)):
+            bytes.append(data[i] & 255)
+        let skip = eval_toks(c, st.ops[1]).v if len(st.ops) > 1 else 0
+        let cnt = eval_toks(c, st.ops[2]).v if len(st.ops) > 2 else len(bytes) - skip
+        out = bytes.slice(skip, skip + cnt)
     else:
         let ops = []
         for toks in st.ops:
@@ -1953,7 +2528,7 @@ export func assemble(src, opts = {}):
         for k, v in opts.defines:
             defs[k] = [["n", v]]
     let stmts = parse_source(src, defs, opts.includes if has(opts, "includes") else {})
-    let c = {bits0: opts.bits if has(opts, "bits") else 16, org_init: opts.org if has(opts, "org") else 0, prev: {}, syms: {}, cn: {},
+    let c = {files: opts.files if has(opts, "files") else {}, bits0: opts.bits if has(opts, "bits") else 16, org_init: opts.org if has(opts, "org") else 0, prev: {}, syms: {}, cn: {},
              jsz: {}, out: [], undef: [], last: "", line: 0, here: 0, org: 0, org0: 0, bits: 16, sid: 0, titer: 0, default_rel: false}
     let done = false
     for iter in range(60):

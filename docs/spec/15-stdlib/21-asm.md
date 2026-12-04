@@ -23,4 +23,6 @@
 
 **プリプロセッサ**: `%define` `%undef` `%assign`、`%if/%elif/%else/%endif`（式は`== != < > <= >= && || !`も可）、`%ifdef/%ifndef`（`%elifdef`系も可）、`%macro 名 引数数[-最大]` … `%endmacro`（`%1`..、`%0`、`%%label`でマクロごとに一意なローカルラベル）、`%rep 回数` … `%endrep`、`%include "名前"`（ファイルは読まず、`opts.includes`の`{名前: ソース}`から取る＝capability不要）。
 
-**未対応**: AVX以降、x87、`incbin`、ELF/PEなどのオブジェクト形式（フラットバイナリのみ）、AArch64のアセンブラ。
+**追加の命令セット**: SSE3/SSSE3/SSE4.1/4.2、AES-NI、PCLMULQDQ、SHA、AVX/AVX2（`ymm0`〜`ymm15`、VEX。SSE命令は`v`を付けた形でも使え、`vbroadcast* vperm* vinsert/extract[fi]128 vpblendd vpsllv* vmaskmov*`など）、FMA3（`vf[n]m{add,sub}{132,213,231}{ps,pd,ss,sd}`、`vfm{addsub,subadd}…`）、BMI1/2（`andn bextr bzhi pdep pext mulx sarx shlx shrx rorx blsr blsmsk blsi`）、x87（`fld fst fstp fild fist fadd fsub… fcmov* fcomi* fldcw fnstsw fxch`ほか）、`fxsave xsave ldmxcsr clflush`。`incbin "名前"[, skip[, 長さ]]`は`opts.files`（`{名前: バイト列}`）から取り込む。全部NASMとバイト一致を`make asm-check`で確認。
+
+**未対応**: AVX-512、ELF/PEなどのオブジェクト形式（フラットバイナリのみ）、AArch64のアセンブラ。
