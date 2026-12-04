@@ -175,3 +175,8 @@ Hoisting the validity checks and the debug-env test out of `jit_trace_site` chan
 entry cost (~260 instructions on conv) is the module copy-in/write-back, the signature test, the
 demotion bookkeeping and the fast-completion token; shrinking it further needs a different design
 (keeping the inner trace live across outer iterations), not check removal. Reverted.
+
+### Rejected: word-at-a-time string hash
+An 8-byte multiply-mix hash (overlapping tail loads) cut instructions 4% on csv, 1% on wordfreq/tbl but made
+tbl 16% slower in wall time (wide loads over freshly written narrow stores cannot be store-forwarded), strsplit +3% instructions.
+A hybrid (FNV below 16 bytes, wide above) left wordfreq/strsplit flat, tbl +2%, csv -3%: not clearly better. FNV-1a stays.
