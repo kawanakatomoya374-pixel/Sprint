@@ -213,7 +213,7 @@ The stencil tests `BridgeCell.gen` and calls `jit_trace_bridge` itself (r9 = cel
 wall 0.334 -> 0.311 s; sparse 0.145 -> 0.133 s. Tests unchanged (616 / 3 known failures, also with SPRINT_JIT_THRESHOLD=1).
 Remaining entry cost on conv: ~130 instructions in the bridge (module copy-in 26, accounting, frame/proto lookups), vs ~660 for the loop body.
 
-### Adopted (pending full-suite regression check): V8/Octane-style benchmarks, register spilling, inlined mask reads, functions whose loops are traces
+### Adopted (item 3 reverted, see below): V8/Octane-style benchmarks, register spilling, inlined mask reads, functions whose loops are traces
 New benchmarks (sp / lua / js, outputs identical in all three): splay, navier, sha256, blur, rc4. First comparison vs LuaJIT: sha256 6.45x (outlier),
 blur 1.40, navier 1.06, rc4 0.67, splay 0.53.
 sha256 findings and fixes:
@@ -223,3 +223,8 @@ sha256 findings and fixes:
    (a number the region never stores to is read from its module slot, type guarded at use).
 3. A function compiled as a whole region swallowed its traced loops. A function whose loops already have traces is now left to them (loops are entered from the interpreter).
 sha256: 0.115 s -> 0.034 s (LuaJIT 0.018). Tests 616 / 3 known failures, also with SPRINT_JIT_THRESHOLD=1.
+
+Full-suite check (min and median both >= 4%): item 3 (skipping the whole-function region when its loops have traces) made sudoku 3.8x, nbody_obj 2.0x,
+msort +53%, bsearch +40%, ray +8% slower: function regions beat traces whenever the loops are short or call-heavy. It is now opt-in
+(`SPRINT_UNIT_TRACE_SKIP=1`), off by default. Without it sha256 is 0.115 -> 0.082 s (items 1 and 2 alone); the rest of the gap is the quality
+of the function-region code with `rotr` inlined. Everything else in the suite is unchanged. A narrower rule (loops that run many iterations per call) is open.

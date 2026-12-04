@@ -4504,7 +4504,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     c->end = end;
     r->end = end;
     /* a function whose loops the TraceJIT already runs: the trace is entered from the interpreter at each loop, which beats compiling the loop again */
-    if (c->unit && p->trace_any) {
+    if (c->unit && p->trace_any && getenv("SPRINT_UNIT_TRACE_SKIP")) {
         uint32_t br[4][2];
         if (bridge_scan(p, c->code, 0, end, br, 4) > 0) { c->why = "its loops run as traces"; goto done; }
     }
