@@ -32,10 +32,35 @@ int need_num(VM *vm, SpValue v, const char *what, double *out) {
 }
 SpValue vstr(VM *vm, const char *s, size_t n) { return v_obj(T_STRING, vm_new_string(vm, s, n)); }
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start) {
     if (nl == 0) return start <= hl ? (int)start : -1;
-    if (hl < nl) return -1;
-    for (size_t i = start; i + nl <= hl; i++)
+    if (hl < nl || start > hl - nl) return -1;
+    if (nl == 1) {
+        const char *q = (const char *)memchr(h + start, nd[0], hl - start);
+        return q ? (int)(q - h) : -1;
+    }
+    size_t i = start;
+#if defined(__SSE2__)
+    {   /* the first and the last byte of the needle are compared at 16 positions at once; only the positions where both match are verified */
+        const __m128i f = _mm_set1_epi8(nd[0]), l = _mm_set1_epi8(nd[nl - 1]);
+        const size_t last = hl - nl;   /* the highest start position */
+        while (i + 16 <= last + 1) {
+            const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(h + i));
+            const __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(h + i + nl - 1));
+            unsigned m = (unsigned)_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(a, f), _mm_cmpeq_epi8(b, l)));
+            while (m) {
+                const unsigned k = (unsigned)__builtin_ctz(m);
+                if (memcmp(h + i + k + 1, nd + 1, nl - 2) == 0) return (int)(i + k);
+                m &= m - 1U;
+            }
+            i += 16;
+        }
+    }
+#endif
+    for (; i + nl <= hl; i++)
         if (h[i] == nd[0] && memcmp(h + i, nd, nl) == 0) return (int)i;
     return -1;
 }

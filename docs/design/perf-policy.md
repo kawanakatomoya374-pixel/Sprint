@@ -163,3 +163,8 @@ hanoi の 1 呼び出しは 6.5 ns ≈ 100 命令 / ストア ~25 本 (IPC 4〜5
 `%` `//` (床除算。2 の冪はマスク/sar、正の定数はリージョンと同じ逆数乗算、その他は idiv。0 と -1 は redo)。
 bitops 0.220 → 0.097 s (LuaJIT 0.183 を超える)、gcd 0.141 → 0.102、collatz 0.248 → 0.226、isqrt 0.035 → 0.030、桁和 (%10 //10) 0.036 → 0.028。
 最初の版は定数除数に idiv を使い collatz 2.7 倍・isqrt 3.5 倍・桁和 2 倍遅くなった (idiv の遅さ) ため、2 の冪と逆数乗算を追加して解消。テスト jit_leaf_loop。
+
+### 採用: find_bytes を SSE2 の先頭/末尾バイト同時比較にする (lib.c)
+strfind は命令の 92% が find_bytes + memcmp (素朴な 1 バイト走査 + 候補ごとに memcmp 呼び出し)。needle の先頭・末尾バイトを 16 位置同時に比較し、両方一致した位置だけ検証する。
+strfind 0.524 → 0.183 s (LuaJIT 0.403 s の 0.45 倍)。strops/wordfreq は差なし。テスト str_find_scan (長さ 1〜25 の needle、先頭/末尾/重なり、start 位置)。
+他の文字列ベンチの上位は vm_new_string (インターン + ハッシュ、strsplit 21%・wordfreq 15%・csv 10%) と sp_fmt_int / concat_fast。トレースの文字列対応より、ライブラリ側のホットスポットの方が効く。
