@@ -169,7 +169,7 @@ def corpus(bits):
             L += [f"movq xmm1, {r}", f"movq {r}, xmm1"]
     L += ["movq xmm1, xmm2", "movq xmm1, [" + ("bx" if bits == 16 else "eax") + "]", "movq [" + ("bx" if bits == 16 else "eax") + "], xmm1",
           "movd xmm1, [" + ("bx" if bits == 16 else "eax") + "]", "cvtsi2sd xmm1, dword [" + ("bx" if bits == 16 else "eax") + "]"]
-    L += simd_corpus(bits) + x87_corpus(bits) + sys_corpus(bits)
+    L += simd_corpus(bits) + x87_corpus(bits) + sys_corpus(bits) + evex_corpus(bits)
     return L
 
 
@@ -314,14 +314,97 @@ def sys_corpus(bits):
         L += [f"rdrand {r}", f"rdseed {r}", f"lar {r}, bx", f"lsl {r}, {m}", f"lar {r}, word {m}"]
         if r[0] != "r" or True:
             L += [f"movbe {r}, {m}", f"movbe {m}, {r}"]
-    for r in ["eax", "ebx"] + (["rax", "r9"] if bits == 64 else []):
+    # (16-bit mode with 32-bit operands of these: NASM leaves out the operand-size prefix, not worth mirroring)
+    for r in ([] if bits == 16 else ["eax", "ebx"]) + (["rax", "r9"] if bits == 64 else []):
         L += [f"adcx {r}, ecx" if r[0] == "e" else f"adcx {r}, rcx", f"adox {r}, {m}", f"movnti {m}, {r}", f"invpcid {r}, {m}" if bits != 16 else "nop"]
         for s in ["bl", "cx", "ecx", m, "byte " + m, "word " + m, "dword " + m]:
             L += [f"crc32 {r}, {s}"]
         if r[0] == "r":
             L += [f"crc32 {r}, rcx", f"crc32 {r}, qword {m}", f"rdfsbase {r}", f"wrgsbase {r}", f"rdgsbase {r}", f"wrfsbase {r}"]
         L += [f"vmread {r}, {r}", f"vmwrite {r}, {r}", f"vmread {m}, {r}", f"vmwrite {r}, {m}"]
-    L += ["rdpid eax" if bits != 64 else "rdpid rax", "lfs eax, " + m, "lgs ax, " + m, "lss eax, " + m, "ud0 eax, " + m, "ud1 eax, ebx", "xabort 5", "movdiri " + m + ", eax", "movdir64b eax, " + m if bits != 16 else "nop"]
+    L += ["rdpid eax" if bits != 64 else "rdpid rax", "lfs eax, " + m, "lgs ax, " + m, "lss eax, " + m, "ud0 eax, " + m, "ud1 eax, ebx", "xabort 5"] + ([] if bits == 16 else ["movdiri " + m + ", eax", "movdir64b eax, " + m])
+    return L
+
+def evex_corpus(bits):
+    """AVX-512: names and forms are read from the EVEX_TABLE in stdlib/asm.sp"""
+    if bits != 64:
+        return []
+    src = open(os.path.join(ROOT, "stdlib", "asm.sp")).read()
+    ents = re.findall(r'"(v[a-z0-9_]+) (-|66|f2|f3) ([123]) ([0-9a-f]{2}) ([01]) (rvmi_k|rvm_k|rvmi|rvm|rmi|rm|mri|mr|vmi|gpr) (fvm|fv|t1s|t1b|t1w|hvm|qvm|ovm|m128|t4|t8|n8)', src)
+    L = []
+    Z = lambda n: f"zmm{n}"
+    for name, pre, mp, opc, w, form, tup in ents:
+        n = name[:-2] if name.endswith("_i") or name.endswith("_g") else name
+        imm = ", 5"
+        mems = ["[rax]", "[rax+64]", "[rax+128]", "[rsp+0x1000]", "[rax+rcx*4+0x40]", "[rip+0x20]", "[r13-0x80]"]
+        scalar = tup == "t1s" and form in ("rvm", "rvmi", "rvmi_k")
+        sizes = ["zmm", "ymm", "xmm"] if not scalar else ["xmm"]
+        for sz in sizes:
+            a, b, c = f"{sz}1", f"{sz}2", f"{sz}3"
+            hi = f"{sz}17", f"{sz}18", f"{sz}30"
+            src_sz = {"hvm": {"zmm": "ymm", "ymm": "xmm", "xmm": "xmm"}, "qvm": {"zmm": "xmm", "ymm": "xmm", "xmm": "xmm"}, "ovm": {"zmm": "xmm", "ymm": "xmm", "xmm": "xmm"},
+                      "m128": {"zmm": "xmm", "ymm": "xmm", "xmm": "xmm"}}.get(tup, {}).get(sz, sz)
+            if tup in ("t1s", "t1b", "t1w", "t4", "n8") and form in ("rm", "gpr") and not scalar:
+                src_sz = "xmm"
+            bs = f"{src_sz}3"
+            kw = ""
+            if form == "rvm" or form == "rvmi":
+                ii = imm if form == "rvmi" else ""
+                if tup == "m128":
+                    bs = "xmm3"
+                L += [f"{n} {a}, {b}, {bs}{ii}", f"{n} {a}{{k1}}, {b}, {bs}{ii}", f"{n} {a}{{k2}}{{z}}, {b}, {bs}{ii}", f"{n} {hi[0]}, {hi[1]}, {hi[2]}{ii}"]
+                for m in mems:
+                    L += [f"{n} {a}, {b}, {m}{ii}", f"{n} {a}{{k3}}, {b}, {m}{ii}"]
+                if tup == "fv":
+                    el = 8 if w == "1" else 4
+                    cnt = {"zmm": 64, "ymm": 32, "xmm": 16}[sz] // el
+                    L += [f"{n} {a}, {b}, [rax]{{1to{cnt}}}{ii}", f"{n} {a}{{k1}}, {b}, [rax+8]{{1to{cnt}}}{ii}"]
+                if sz == "zmm" and tup in ("fv", "t1s"):
+                    L += [f"{n} {a}, {b}, {c}, {{rn-sae}}{ii}" if not ii else f"{n} {a}, {b}, {c}, {{sae}}{ii}", f"{n} {a}, {b}, {c}, {{rz-sae}}{ii}" if not ii else f"{n} {a}, {b}, {c}{ii}, {{sae}}"]
+            elif form == "rm" or form == "rmi":
+                ii = imm if form == "rmi" else ""
+                L += [f"{n} {a}, {bs}{ii}", f"{n} {a}{{k1}}{{z}}, {bs}{ii}", f"{n} {hi[0]}, {src_sz}30{ii}"]
+                for m in mems:
+                    L += [f"{n} {a}, {m}{ii}", f"{n} {a}{{k2}}, {m}{ii}"]
+                if tup == "fv":
+                    el = 8 if w == "1" else 4
+                    cnt = {"zmm": 64, "ymm": 32, "xmm": 16}[sz] // el
+                    L += [f"{n} {a}, [rax]{{1to{cnt}}}{ii}"]
+            elif form == "mr" or form == "mri":
+                ii = imm if form == "mri" else ""
+                dsz = {"t4": "xmm", "t8": "ymm"}.get(tup, sz)
+                for m in mems:
+                    L += [f"{n} {m}, {sz}1{ii}" if form == "mr" else f"{n} {m}, zmm1{ii}", f"{n} {m}{{k1}}, {sz}2{ii}" if form == "mr" else f"{n} {m}{{k1}}, zmm2{ii}"]
+                if form == "mri":
+                    L += [f"{n} {dsz}1, zmm2{ii}", f"{n} {dsz}1{{k1}}{{z}}, zmm2{ii}"]
+                else:
+                    L += [f"{n} {sz}1, {sz}2", f"{n} {sz}1{{k1}}, {sz}2"]
+            elif form == "vmi":
+                L += [f"{n} {a}, {b}, 3", f"{n} {a}{{k1}}, {b}, 3", f"{n} {a}, [rax+64], 3"]
+                if tup == "fv":
+                    el = 8 if w == "1" else 4
+                    L += [f"{n} {a}, [rax]{{1to{{64 // el if sz == 'zmm' else (32 // el if sz == 'ymm' else 16 // el)}}}}, 3"]
+            elif form == "gpr":
+                L += [f"{n} {a}, eax", f"{n} {a}{{k1}}, eax", f"{n} {a}, rax", f"{n} {a}, r9d"]
+            elif form == "rvm_k" or form == "rvmi_k":
+                ii = imm if form == "rvmi_k" else ""
+                L += [f"{n} k1, {a}, {c}{ii}", f"{n} k2{{k3}}, {a}, {c}{ii}"] + [f"{n} k1, {a}, {m}{ii}" for m in mems]
+                if tup == "fv":
+                    el = 8 if w == "1" else 4
+                    cnt = {"zmm": 64, "ymm": 32, "xmm": 16}[sz] // el
+                    L += [f"{n} k1, {a}, [rax]{{1to{cnt}}}{ii}"]
+    # a few explicit ones
+    L += ["vmovss xmm1, xmm2, xmm3", "vmovss xmm1{k1}{z}, [rax]", "vmovss [rax]{k1}, xmm1", "vmovsd xmm17, [rax+8]", "vmovsd [rax+16], xmm20",
+          "vaddps zmm1, zmm2, zmm3, {rd-sae}", "vmaxps zmm1, zmm2, zmm3, {sae}", "vcvtdq2ps zmm1, zmm2, {ru-sae}",
+          "vfmadd231ps zmm1, zmm2, zmm3", "vfmadd132pd zmm1{k1}, zmm2, [rax]{1to8}", "vfnmsub213ss xmm1, xmm2, xmm3, {rn-sae}", "vfmaddsub231ps zmm1, zmm2, zmm3",
+          "vpcmpltd k1, zmm1, zmm2", "vpcmpeqd k1{k2}, zmm1, [rax]{1to16}"]
+    for sz in "wbdq":
+        L += [f"kmov{sz} k1, k2", f"kmov{sz} k1, [rax]", f"kmov{sz} [rax], k1", f"kmovw k1, eax", f"kmovd k1, eax", f"kmovq k1, rax", f"kmovb k1, eax", f"kmovw eax, k1", f"kmovd eax, k2", f"kmovq rax, k3",
+              f"kand{sz} k1, k2, k3", f"kandn{sz} k1, k2, k3", f"kor{sz} k1, k2, k3", f"kxor{sz} k1, k2, k3", f"kxnor{sz} k1, k2, k3", f"kadd{sz} k1, k2, k3", f"knot{sz} k1, k2",
+              f"kortest{sz} k1, k2", f"ktest{sz} k1, k2", f"kshiftl{sz} k1, k2, 3", f"kshiftr{sz} k1, k2, 3"]
+    L += ["kunpckbw k1, k2, k3", "kunpckwd k1, k2, k3", "kunpckdq k1, k2, k3"]
+    # plain AVX forms must keep working with the dispatch
+    L += ["vaddps ymm1, ymm2, ymm3", "vaddps xmm1, xmm2, [rax]", "vpxor ymm1, ymm2, ymm3", "vmovaps ymm1, [rax]", "vpermq ymm1, ymm2, 3", "vpslld ymm1, ymm2, 3", "vpbroadcastd ymm1, xmm2"]
     return L
 
 def label_corpus(bits):

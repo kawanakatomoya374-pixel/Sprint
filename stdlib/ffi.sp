@@ -144,7 +144,7 @@ func wire(d, what):
         return "p"
     if d.st != nil:
         if d.st.size > 16:
-            fail("a struct larger than 16 bytes cannot be passed by value (" .. what .. "); pass a pointer")
+            return "S" .. to_string(d.st.size) .. "M"
         return "S" .. to_string(d.st.size) .. classify(d.st)
     return d.code
 
@@ -735,6 +735,19 @@ export func string(x, n = nil):
     if a == 0:
         return nil
     return _ffi.string_at(a) if n == nil else _ffi.string_at(a, n)
+
+# memcpy / memset on raw addresses (Arr, Struct, buffers or integers), and errno
+export func copy(dst, src, n):
+    _ffi.copy(addr(dst), addr(src), n)
+
+export func fill(dst, byte, n):
+    _ffi.fill(addr(dst), byte, n)
+
+export func errno():
+    return _ffi.errno()
+
+export func set_errno(v):
+    _ffi.set_errno(v)
 
 export func abi():
     return _ffi.abi()

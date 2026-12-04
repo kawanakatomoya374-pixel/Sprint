@@ -41,7 +41,7 @@ n.set("x", 3.0)
 n.set("y", 4.0)
 print(f.nest_val(n))
 
-# structs larger than 16 bytes cannot be passed by value
+# structs larger than 16 bytes are accepted (MEMORY class, see ffi_stack.sp)
 try:
     ffi.cdef("void takes_big(struct Big b);")
 catch e:

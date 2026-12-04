@@ -29,6 +29,13 @@ def_regs(["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r
 def_regs(["es", "cs", "ss", "ds", "fs", "gs"], "seg", 16)
 def_regs(["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"], "xmm", 128)
 def_regs(["ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15"], "ymm", 256)
+for i in range(16, 32):
+    REG["xmm" .. to_string(i)] = {name: "xmm" .. to_string(i), cls: "xmm", num: i, bits: 128, rex: false, high: false}
+    REG["ymm" .. to_string(i)] = {name: "ymm" .. to_string(i), cls: "ymm", num: i, bits: 256, rex: false, high: false}
+for i in range(32):
+    REG["zmm" .. to_string(i)] = {name: "zmm" .. to_string(i), cls: "zmm", num: i, bits: 512, rex: false, high: false}
+for i in range(8):
+    REG["k" .. to_string(i)] = {name: "k" .. to_string(i), cls: "k", num: i, bits: 64, rex: false, high: false}
 def_regs(["st0", "st1", "st2", "st3", "st4", "st5", "st6", "st7"], "st", 80)
 REG["st"] = REG["st0"]
 def_regs(["cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7", "cr8", "cr9", "cr10", "cr11", "cr12", "cr13", "cr14", "cr15"], "cr", 64)
@@ -50,7 +57,7 @@ REG["r14l"] = REG["r14b"]
 REG["r15l"] = REG["r15b"]
 const SEGNUM = {es: 0, cs: 1, ss: 2, ds: 3, fs: 4, gs: 5}
 const SEGPFX = {es: 0x26, cs: 0x2e, ss: 0x36, ds: 0x3e, fs: 0x64, gs: 0x65}
-const SIZEKW = {byte: 8, word: 16, dword: 32, qword: 64, tword: 80, oword: 128, xmmword: 128, yword: 256, ymmword: 256}
+const SIZEKW = {byte: 8, word: 16, dword: 32, qword: 64, tword: 80, oword: 128, xmmword: 128, yword: 256, ymmword: 256, zword: 512, zmmword: 512}
 
 const ALU = {add: 0, or: 1, adc: 2, sbb: 3, and: 4, sub: 5, xor: 6, cmp: 7}
 const SHIFT = {rol: 0, ror: 1, rcl: 2, rcr: 3, shl: 4, sal: 4, shr: 5, sar: 7}
@@ -184,6 +191,14 @@ func tokenize(line, ln):
                 j += 1
             toks.append(["i", line.slice(i, j).lower() if REG_OR_KW(line.slice(i, j)) else line.slice(i, j)])
             i = j
+        elif ch == 123:
+            let j = i + 1
+            while j < n and line[j] != 125:
+                j += 1
+            if j >= n:
+                fail("'}' expected", ln)
+            toks.append(["d", line.slice(i + 1, j).replace(" ", "").lower()])
+            i = j + 1
         elif ch == 39 or ch == 34 or ch == 96:
             let j = i + 1
             while j < n and line[j] != ch:
@@ -555,7 +570,7 @@ func parse_mem(c, o, toks):
         fail("esp / rsp cannot be an index register", c.line)
     return o
 
-func parse_operand(c, toks):
+func parse_operand0(c, toks):
     let o = {k: nil, size: 0, near: false, short: false, far: false, seg: nil}
     let i = 0
     while i < len(toks) and toks[i][0] == "i":
@@ -614,6 +629,21 @@ func parse_operand(c, toks):
     o.u = v.u
     return o
 
+# strips trailing {k1} {z} {1to16} {sae} {rn-sae} decorations
+func parse_operand(c, toks):
+    let n = len(toks)
+    let decos = []
+    while n > 0 and toks[n - 1][0] == "d":
+        decos.append(toks[n - 1][1])
+        n -= 1
+    if len(decos) == 0:
+        return parse_operand0(c, toks)
+    if n == 0:
+        return {k: "deco", deco: decos, size: 0}
+    let o = parse_operand0(c, toks.slice(0, n))
+    o.deco = decos
+    return o
+
 # ---- encoding helpers -------------------------------------------------------------------------------
 func cat(...parts):
     let out = []
@@ -648,7 +678,7 @@ const SCALEBITS = {1: 0, 2: 1, 4: 2, 8: 3}
 const RM16 = {"bx+si": 0, "bx+di": 1, "bp+si": 2, "bp+di": 3, "si": 4, "di": 5, "bp": 6, "bx": 7}
 
 # ModRM (+ SIB + displacement) for operand `rm` with register field `regf`
-func modrm(c, regf, rm):
+func modrm(c, regf, rm, dn = 1):
     let r = {b: [], x: 0, bb: 0, ad: 0, rip: -1, ripabs: false, target: 0}
     let rf = (regf & 7) << 3
     if rm.k == "reg":
@@ -700,11 +730,16 @@ func modrm(c, regf, rm):
     r.bb = base.num >> 3
     let bn = base.num & 7
     let mod = 2
+    let d8 = d
+    let c8 = fits8(d)
+    if dn > 1:
+        c8 = (d // dn) * dn == d and fits8(d // dn)
+        d8 = d // dn
     if known and d == 0 and bn != 5:
         mod = 0
-    elif known and fits8(d):
+    elif known and c8:
         mod = 1
-    let disp = [] if mod == 0 else (le(d, 1) if mod == 1 else le(d, 4))
+    let disp = [] if mod == 0 else (le(d8, 1) if mod == 1 else le(d, 4))
     if idx != nil or bn == 4:
         let ib = 4 if idx == nil else (idx.num & 7)
         let sc = 0 if idx == nil else SCALEBITS[rm.scale]
@@ -1429,7 +1464,7 @@ func setup_sse():
 setup_sse()
 
 func is_xmm(o):
-    return o.k == "reg" and o.reg.cls == "xmm"
+    return o.k == "reg" and o.reg.cls == "xmm" and o.reg.num < 16
 
 func h_sse(c, mn, o):
     let e = SSE[mn]
@@ -1554,9 +1589,9 @@ func setup_simd():
 setup_simd()
 
 func is_vec(o):
-    return o.k == "reg" and (o.reg.cls == "xmm" or o.reg.cls == "ymm")
+    return o.k == "reg" and (o.reg.cls == "xmm" or o.reg.cls == "ymm") and o.reg.num < 16
 func is_ymm(o):
-    return o.k == "reg" and o.reg.cls == "ymm"
+    return o.k == "reg" and o.reg.cls == "ymm" and o.reg.num < 16
 
 # legacy: store-only moves, predicate compares, immediate shifts, extract / insert, blendv and the implicit-xmm0 forms
 func h_sse2(c, mn, o):
@@ -1763,6 +1798,8 @@ func h_vex_x(c, mn, o):
     let w = e[3]
     let mk = e[1]
     let opc = e[2]
+    if f == "rvm" and (mn == "vpermilps" or mn == "vpermilpd") and len(o) == 3 and o[2].k == "imm":
+        return build_vex(c, {map: 3, pp: 1, opc: 0x04 if mn == "vpermilps" else 0x05, regf: o[0].reg.num, rm: o[1], l: vl(o), imm: le(o[2].v, 1)})
     if f == "rvm" or f == "rvmi":
         need_ops(c, mn, o, 3 if f == "rvm" else 4)
         let imm = le(o[3].v, 1) if f == "rvmi" else []
@@ -1795,11 +1832,15 @@ func h_vex_x(c, mn, o):
     if f == "shift":
         need_ops(c, mn, o, 3)
         if o[2].k == "imm":
+            if o[1].k != "reg":
+                fail("a memory source needs EVEX", c.line)
             let si = SHIFT_IMM[mn]
             return build_vex(c, {map: 1, pp: 1, opc: si[0], regf: si[1], vvvv: o[0].reg.num, rm: o[1], l: vl(o), imm: le(o[2].v, 1)})
         return build_vex(c, {map: 1, pp: 1, opc: opc, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: vl(o)})
     if f == "shiftimm":
         need_ops(c, mn, o, 3)
+        if o[1].k != "reg":
+            fail("a memory source needs EVEX", c.line)
         let si = SHIFT_IMM[mn]
         return build_vex(c, {map: 1, pp: 1, opc: si[0], regf: si[1], vvvv: o[0].reg.num, rm: o[1], l: vl(o), imm: le(o[2].v, 1)})
     if f == "gx":
@@ -2184,6 +2225,441 @@ func setup_sys():
     MNEM["xbegin"] = (c, o) => h_xbegin(c, "xbegin", o)
     MNEM["xabort"] = (c, o) => h_xabort(c, "xabort", o)
 setup_sys()
+
+# ---- AVX-512 (EVEX) -----------------------------------------------------------------------------------
+# "name prefix map opcode W form tuple [store-opcode]": W 0|1; forms: rvm rm rvmi rmi mr vmi (vvvv=dest, imm) rvm_k rvmi_k (destination is a mask register) gpr (rm is a
+# general register); tuples (the disp8*N unit): fv (full vector, or the element with {1toN}) fvm (full vector) t1s (one element) hvm (half) qvm (quarter) ovm (eighth) m128
+# t4 (16 bytes) t8 (32 bytes) n8 (8 bytes)
+const EVEX_TABLE = [
+    "vmovaps - 1 28 0 rm fvm 29", "vmovapd 66 1 28 1 rm fvm 29", "vmovups - 1 10 0 rm fvm 11", "vmovupd 66 1 10 1 rm fvm 11",
+    "vmovdqa32 66 1 6f 0 rm fvm 7f", "vmovdqa64 66 1 6f 1 rm fvm 7f", "vmovdqu32 f3 1 6f 0 rm fvm 7f", "vmovdqu64 f3 1 6f 1 rm fvm 7f",
+    "vmovdqu8 f2 1 6f 0 rm fvm 7f", "vmovdqu16 f2 1 6f 1 rm fvm 7f",
+    "vmovntdq 66 1 e7 0 mr fvm", "vmovntps - 1 2b 0 mr fvm", "vmovntpd 66 1 2b 1 mr fvm", "vmovntdqa 66 2 2a 0 rm fvm",
+    "vaddps - 1 58 0 rvm fv", "vaddpd 66 1 58 1 rvm fv", "vaddss f3 1 58 0 rvm t1s", "vaddsd f2 1 58 1 rvm t1s",
+    "vmulps - 1 59 0 rvm fv", "vmulpd 66 1 59 1 rvm fv", "vmulss f3 1 59 0 rvm t1s", "vmulsd f2 1 59 1 rvm t1s",
+    "vsubps - 1 5c 0 rvm fv", "vsubpd 66 1 5c 1 rvm fv", "vsubss f3 1 5c 0 rvm t1s", "vsubsd f2 1 5c 1 rvm t1s",
+    "vdivps - 1 5e 0 rvm fv", "vdivpd 66 1 5e 1 rvm fv", "vdivss f3 1 5e 0 rvm t1s", "vdivsd f2 1 5e 1 rvm t1s",
+    "vminps - 1 5d 0 rvm fv", "vminpd 66 1 5d 1 rvm fv", "vminss f3 1 5d 0 rvm t1s", "vminsd f2 1 5d 1 rvm t1s",
+    "vmaxps - 1 5f 0 rvm fv", "vmaxpd 66 1 5f 1 rvm fv", "vmaxss f3 1 5f 0 rvm t1s", "vmaxsd f2 1 5f 1 rvm t1s",
+    "vsqrtps - 1 51 0 rm fv", "vsqrtpd 66 1 51 1 rm fv", "vsqrtss f3 1 51 0 rvm t1s", "vsqrtsd f2 1 51 1 rvm t1s",
+    "vandps - 1 54 0 rvm fv", "vandpd 66 1 54 1 rvm fv", "vandnps - 1 55 0 rvm fv", "vandnpd 66 1 55 1 rvm fv",
+    "vorps - 1 56 0 rvm fv", "vorpd 66 1 56 1 rvm fv", "vxorps - 1 57 0 rvm fv", "vxorpd 66 1 57 1 rvm fv",
+    "vunpcklps - 1 14 0 rvm fv", "vunpcklpd 66 1 14 1 rvm fv", "vunpckhps - 1 15 0 rvm fv", "vunpckhpd 66 1 15 1 rvm fv",
+    "vshufps - 1 c6 0 rvmi fv", "vshufpd 66 1 c6 1 rvmi fv",
+    "vpaddb 66 1 fc 0 rvm fvm", "vpaddw 66 1 fd 0 rvm fvm", "vpaddd 66 1 fe 0 rvm fv", "vpaddq 66 1 d4 1 rvm fv",
+    "vpsubb 66 1 f8 0 rvm fvm", "vpsubw 66 1 f9 0 rvm fvm", "vpsubd 66 1 fa 0 rvm fv", "vpsubq 66 1 fb 1 rvm fv",
+    "vpaddsb 66 1 ec 0 rvm fvm", "vpaddsw 66 1 ed 0 rvm fvm", "vpaddusb 66 1 dc 0 rvm fvm", "vpaddusw 66 1 dd 0 rvm fvm",
+    "vpsubsb 66 1 e8 0 rvm fvm", "vpsubsw 66 1 e9 0 rvm fvm", "vpsubusb 66 1 d8 0 rvm fvm", "vpsubusw 66 1 d9 0 rvm fvm",
+    "vpandd 66 1 db 0 rvm fv", "vpandq 66 1 db 1 rvm fv", "vpandnd 66 1 df 0 rvm fv", "vpandnq 66 1 df 1 rvm fv",
+    "vpord 66 1 eb 0 rvm fv", "vporq 66 1 eb 1 rvm fv", "vpxord 66 1 ef 0 rvm fv", "vpxorq 66 1 ef 1 rvm fv",
+    "vpmulld 66 2 40 0 rvm fv", "vpmullq 66 2 40 1 rvm fv", "vpmuludq 66 1 f4 1 rvm fv", "vpmuldq 66 2 28 1 rvm fv", "vpmullw 66 1 d5 0 rvm fvm",
+    "vpmulhw 66 1 e5 0 rvm fvm", "vpmulhuw 66 1 e4 0 rvm fvm", "vpmaddwd 66 1 f5 0 rvm fvm", "vpmaddubsw 66 2 04 0 rvm fvm",
+    "vpavgb 66 1 e0 0 rvm fvm", "vpavgw 66 1 e3 0 rvm fvm", "vpsadbw 66 1 f6 0 rvm fvm",
+    "vpminsb 66 2 38 0 rvm fvm", "vpminsw 66 1 ea 0 rvm fvm", "vpminsd 66 2 39 0 rvm fv", "vpminsq 66 2 39 1 rvm fv",
+    "vpminub 66 1 da 0 rvm fvm", "vpminuw 66 2 3a 0 rvm fvm", "vpminud 66 2 3b 0 rvm fv", "vpminuq 66 2 3b 1 rvm fv",
+    "vpmaxsb 66 2 3c 0 rvm fvm", "vpmaxsw 66 1 ee 0 rvm fvm", "vpmaxsd 66 2 3d 0 rvm fv", "vpmaxsq 66 2 3d 1 rvm fv",
+    "vpmaxub 66 1 de 0 rvm fvm", "vpmaxuw 66 2 3e 0 rvm fvm", "vpmaxud 66 2 3f 0 rvm fv", "vpmaxuq 66 2 3f 1 rvm fv",
+    "vpabsb 66 2 1c 0 rm fvm", "vpabsw 66 2 1d 0 rm fvm", "vpabsd 66 2 1e 0 rm fv", "vpabsq 66 2 1f 1 rm fv",
+    "vpshufb 66 2 00 0 rvm fvm", "vpshufd 66 1 70 0 rmi fv", "vpshufhw f3 1 70 0 rmi fvm", "vpshuflw f2 1 70 0 rmi fvm",
+    "vpunpcklbw 66 1 60 0 rvm fvm", "vpunpcklwd 66 1 61 0 rvm fvm", "vpunpckldq 66 1 62 0 rvm fv", "vpunpcklqdq 66 1 6c 1 rvm fv",
+    "vpunpckhbw 66 1 68 0 rvm fvm", "vpunpckhwd 66 1 69 0 rvm fvm", "vpunpckhdq 66 1 6a 0 rvm fv", "vpunpckhqdq 66 1 6d 1 rvm fv",
+    "vpacksswb 66 1 63 0 rvm fvm", "vpackuswb 66 1 67 0 rvm fvm", "vpackssdw 66 1 6b 0 rvm fv", "vpackusdw 66 2 2b 0 rvm fv",
+    "vpermd 66 2 36 0 rvm fv", "vpermq 66 2 36 1 rvm fv", "vpermps 66 2 16 0 rvm fv", "vpermpd 66 2 16 1 rvm fv", "vpermb 66 2 8d 0 rvm fvm", "vpermw 66 2 8d 1 rvm fvm",
+    "vpermt2d 66 2 7e 0 rvm fv", "vpermt2q 66 2 7e 1 rvm fv", "vpermt2ps 66 2 7f 0 rvm fv", "vpermt2pd 66 2 7f 1 rvm fv",
+    "vpermi2d 66 2 76 0 rvm fv", "vpermi2q 66 2 76 1 rvm fv", "vpermi2ps 66 2 77 0 rvm fv", "vpermi2pd 66 2 77 1 rvm fv",
+    "vpermilps 66 2 0c 0 rvm fv", "vpermilpd 66 2 0d 1 rvm fv",
+    "vpsllw 66 1 f1 0 rvm m128", "vpslld 66 1 f2 0 rvm m128", "vpsllq 66 1 f3 1 rvm m128", "vpsrlw 66 1 d1 0 rvm m128", "vpsrld 66 1 d2 0 rvm m128", "vpsrlq 66 1 d3 1 rvm m128",
+    "vpsraw 66 1 e1 0 rvm m128", "vpsrad 66 1 e2 0 rvm m128", "vpsraq 66 1 e2 1 rvm m128",
+    "vpsllvd 66 2 47 0 rvm fv", "vpsllvq 66 2 47 1 rvm fv", "vpsrlvd 66 2 45 0 rvm fv", "vpsrlvq 66 2 45 1 rvm fv", "vpsravd 66 2 46 0 rvm fv", "vpsravq 66 2 46 1 rvm fv",
+    "vprolvd 66 2 15 0 rvm fv", "vprolvq 66 2 15 1 rvm fv", "vprorvd 66 2 14 0 rvm fv", "vprorvq 66 2 14 1 rvm fv",
+    "vpternlogd 66 3 25 0 rvmi fv", "vpternlogq 66 3 25 1 rvmi fv", "valignd 66 3 03 0 rvmi fv", "valignq 66 3 03 1 rvmi fv",
+    "vshuff32x4 66 3 23 0 rvmi fv", "vshuff64x2 66 3 23 1 rvmi fv", "vshufi32x4 66 3 43 0 rvmi fv", "vshufi64x2 66 3 43 1 rvmi fv",
+    "vpalignr 66 3 0f 0 rvmi fvm", "vpermq_i 66 3 00 1 rmi fv", "vpermpd_i 66 3 01 1 rmi fv", "vpermilps_i 66 3 04 0 rmi fv", "vpermilpd_i 66 3 05 1 rmi fv",
+    "vrndscaleps 66 3 08 0 rmi fv", "vrndscalepd 66 3 09 1 rmi fv", "vrndscaless 66 3 0a 0 rvmi t1s", "vrndscalesd 66 3 0b 1 rvmi t1s",
+    "vreduceps 66 3 56 0 rmi fv", "vreducepd 66 3 56 1 rmi fv", "vrangeps 66 3 50 0 rvmi fv", "vrangepd 66 3 50 1 rvmi fv",
+    "vfixupimmps 66 3 54 0 rvmi fv", "vfixupimmpd 66 3 54 1 rvmi fv",
+    "vrcp14ps 66 2 4c 0 rm fv", "vrcp14pd 66 2 4c 1 rm fv", "vrcp14ss 66 2 4d 0 rvm t1s", "vrcp14sd 66 2 4d 1 rvm t1s",
+    "vrsqrt14ps 66 2 4e 0 rm fv", "vrsqrt14pd 66 2 4e 1 rm fv", "vrsqrt14ss 66 2 4f 0 rvm t1s", "vrsqrt14sd 66 2 4f 1 rvm t1s",
+    "vgetexpps 66 2 42 0 rm fv", "vgetexppd 66 2 42 1 rm fv", "vscalefps 66 2 2c 0 rvm fv", "vscalefpd 66 2 2c 1 rvm fv",
+    "vplzcntd 66 2 44 0 rm fv", "vplzcntq 66 2 44 1 rm fv", "vpconflictd 66 2 c4 0 rm fv", "vpconflictq 66 2 c4 1 rm fv",
+    "vpopcntd 66 2 55 0 rm fv", "vpopcntq 66 2 55 1 rm fv", "vpopcntb 66 2 54 0 rm fvm", "vpopcntw 66 2 54 1 rm fvm",
+    "vpdpbusd 66 2 50 0 rvm fv", "vpdpwssd 66 2 52 0 rvm fv", "vpmultishiftqb 66 2 83 1 rvm fv",
+    "vcvtdq2ps - 1 5b 0 rm fv", "vcvtps2dq 66 1 5b 0 rm fv", "vcvttps2dq f3 1 5b 0 rm fv", "vcvtudq2ps f2 1 7a 0 rm fv", "vcvtps2udq - 1 79 0 rm fv", "vcvttps2udq - 1 78 0 rm fv",
+    "vcvtqq2pd f3 1 e6 1 rm fv", "vcvtuqq2pd f3 1 7a 1 rm fv", "vcvtpd2qq 66 1 7b 1 rm fv", "vcvttpd2qq 66 1 7a 1 rm fv", "vcvtpd2uqq 66 1 79 1 rm fv", "vcvttpd2uqq 66 1 78 1 rm fv",
+    "vcvtps2pd - 1 5a 0 rm hvm", "vcvtdq2pd f3 1 e6 0 rm hvm", "vcvtudq2pd f3 1 7a 0 rm hvm",
+    "vpmovzxbw 66 2 30 0 rm hvm", "vpmovzxbd 66 2 31 0 rm qvm", "vpmovzxbq 66 2 32 0 rm ovm", "vpmovzxwd 66 2 33 0 rm hvm", "vpmovzxwq 66 2 34 0 rm qvm", "vpmovzxdq 66 2 35 0 rm hvm",
+    "vpmovsxbw 66 2 20 0 rm hvm", "vpmovsxbd 66 2 21 0 rm qvm", "vpmovsxbq 66 2 22 0 rm ovm", "vpmovsxwd 66 2 23 0 rm hvm", "vpmovsxwq 66 2 24 0 rm qvm", "vpmovsxdq 66 2 25 0 rm hvm",
+    "vbroadcastss 66 2 18 0 rm t1s", "vbroadcastsd 66 2 19 1 rm t1s", "vpbroadcastd 66 2 58 0 rm t1s", "vpbroadcastq 66 2 59 1 rm t1s", "vpbroadcastb 66 2 78 0 rm t1b", "vpbroadcastw 66 2 79 0 rm t1w",
+    "vbroadcastf32x4 66 2 1a 0 rm t4", "vbroadcastf64x4 66 2 1b 1 rm t8", "vbroadcasti32x4 66 2 5a 0 rm t4", "vbroadcasti64x4 66 2 5b 1 rm t8",
+    "vbroadcastf32x2 66 2 19 0 rm n8", "vbroadcasti32x2 66 2 59 0 rm n8", "vbroadcastf64x2 66 2 1a 1 rm t4", "vbroadcasti64x2 66 2 5a 1 rm t4", "vbroadcastf32x8 66 2 1b 0 rm t8", "vbroadcasti32x8 66 2 5b 0 rm t8",
+    "vpbroadcastd_g 66 2 7c 0 gpr t1s", "vpbroadcastq_g 66 2 7c 1 gpr t1s", "vpbroadcastb_g 66 2 7a 0 gpr t1b", "vpbroadcastw_g 66 2 7b 0 gpr t1w",
+    "vinsertf32x4 66 3 18 0 rvmi t4", "vinsertf64x2 66 3 18 1 rvmi t4", "vinsertf32x8 66 3 1a 0 rvmi t8", "vinsertf64x4 66 3 1a 1 rvmi t8",
+    "vinserti32x4 66 3 38 0 rvmi t4", "vinserti64x2 66 3 38 1 rvmi t4", "vinserti32x8 66 3 3a 0 rvmi t8", "vinserti64x4 66 3 3a 1 rvmi t8",
+    "vextractf32x4 66 3 19 0 mri t4", "vextractf64x2 66 3 19 1 mri t4", "vextractf32x8 66 3 1b 0 mri t8", "vextractf64x4 66 3 1b 1 mri t8",
+    "vextracti32x4 66 3 39 0 mri t4", "vextracti64x2 66 3 39 1 mri t4", "vextracti32x8 66 3 3b 0 mri t8", "vextracti64x4 66 3 3b 1 mri t8",
+    "vcompressps 66 2 8a 0 mr t1s", "vcompresspd 66 2 8a 1 mr t1s", "vpcompressd 66 2 8b 0 mr t1s", "vpcompressq 66 2 8b 1 mr t1s",
+    "vexpandps 66 2 88 0 rm t1s", "vexpandpd 66 2 88 1 rm t1s", "vpexpandd 66 2 89 0 rm t1s", "vpexpandq 66 2 89 1 rm t1s",
+    "vpcmpeqb 66 1 74 0 rvm_k fvm", "vpcmpeqw 66 1 75 0 rvm_k fvm", "vpcmpeqd 66 1 76 0 rvm_k fv", "vpcmpeqq 66 2 29 1 rvm_k fv",
+    "vpcmpgtb 66 1 64 0 rvm_k fvm", "vpcmpgtw 66 1 65 0 rvm_k fvm", "vpcmpgtd 66 1 66 0 rvm_k fv", "vpcmpgtq 66 2 37 1 rvm_k fv",
+    "vpcmpb 66 3 3f 0 rvmi_k fvm", "vpcmpub 66 3 3e 0 rvmi_k fvm", "vpcmpw 66 3 3f 1 rvmi_k fvm", "vpcmpuw 66 3 3e 1 rvmi_k fvm",
+    "vpcmpd 66 3 1f 0 rvmi_k fv", "vpcmpud 66 3 1e 0 rvmi_k fv", "vpcmpq 66 3 1f 1 rvmi_k fv", "vpcmpuq 66 3 1e 1 rvmi_k fv",
+    "vptestmb 66 2 26 0 rvm_k fvm", "vptestmw 66 2 26 1 rvm_k fvm", "vptestmd 66 2 27 0 rvm_k fv", "vptestmq 66 2 27 1 rvm_k fv",
+    "vptestnmb f3 2 26 0 rvm_k fvm", "vptestnmw f3 2 26 1 rvm_k fvm", "vptestnmd f3 2 27 0 rvm_k fv", "vptestnmq f3 2 27 1 rvm_k fv",
+    "vcmpps - 1 c2 0 rvmi_k fv", "vcmppd 66 1 c2 1 rvmi_k fv", "vcmpss f3 1 c2 0 rvmi_k t1s", "vcmpsd f2 1 c2 1 rvmi_k t1s",
+    "vpsllw_i 66 1 71 0 vmi fvm 6", "vpslld_i 66 1 72 0 vmi fv 6", "vpsllq_i 66 1 73 1 vmi fv 6", "vpsrlw_i 66 1 71 0 vmi fvm 2", "vpsrld_i 66 1 72 0 vmi fv 2", "vpsrlq_i 66 1 73 1 vmi fv 2",
+    "vpsraw_i 66 1 71 0 vmi fvm 4", "vpsrad_i 66 1 72 0 vmi fv 4", "vpsraq_i 66 1 72 1 vmi fv 4", "vpsrldq_i 66 1 73 0 vmi fvm 3", "vpslldq_i 66 1 73 0 vmi fvm 7",
+    "vprold 66 1 72 0 vmi fv 1", "vprolq 66 1 72 1 vmi fv 1", "vprord 66 1 72 0 vmi fv 0", "vprorq 66 1 72 1 vmi fv 0"]
+# FMA: name -> opcode, W
+let EV = {}
+let EV_ST = {}
+func setup_evex():
+    for line in EVEX_TABLE:
+        let p = line.split(" ")
+        let ent = {pp: 0 if p[1] == "-" else PPNUM[parse_num("0x" .. p[1])], map: to_int(p[2]), opc: parse_num("0x" .. p[3]), w: to_int(p[4]), form: p[5], tup: p[6], ext: nil, st: nil}
+        if len(p) > 7:
+            if p[5] == "vmi":
+                ent.ext = to_int(p[7])
+            else:
+                ent.st = parse_num("0x" .. p[7])
+        EV[p[0]] = ent
+    let ords = {"132": 0x90, "213": 0xa0, "231": 0xb0}
+    let ops = {madd: 8, msub: 10, nmadd: 12, nmsub: 14}
+    for fo in ops:
+        for ord in ords:
+            for sfx in ["ps", "pd", "ss", "sd"]:
+                let scalar = sfx == "ss" or sfx == "sd"
+                EV["vf" .. fo .. ord .. sfx] = {pp: 1, map: 2, opc: ords[ord] + ops[fo] + (1 if scalar else 0), w: 1 if (sfx == "pd" or sfx == "sd") else 0, form: "rvm", tup: "t1s" if scalar else "fv", ext: nil, st: nil}
+    for ord in ords:
+        for sfx in ["ps", "pd"]:
+            EV["vfmaddsub" .. ord .. sfx] = {pp: 1, map: 2, opc: ords[ord] + 6, w: 1 if sfx == "pd" else 0, form: "rvm", tup: "fv", ext: nil, st: nil}
+            EV["vfmsubadd" .. ord .. sfx] = {pp: 1, map: 2, opc: ords[ord] + 7, w: 1 if sfx == "pd" else 0, form: "rvm", tup: "fv", ext: nil, st: nil}
+    # vmovss / vmovsd / vmovd / vmovq
+    EV["vmovss"] = {pp: 2, map: 1, opc: 0x10, w: 0, form: "rvm", tup: "t1s", ext: nil, st: 0x11}
+    EV["vmovsd"] = {pp: 3, map: 1, opc: 0x10, w: 1, form: "rvm", tup: "t1s", ext: nil, st: 0x11}
+setup_evex()
+
+func vreg_cls(o):
+    return o.k == "reg" and (o.reg.cls == "xmm" or o.reg.cls == "ymm" or o.reg.cls == "zmm")
+
+# does the instruction need EVEX: a zmm / high register, or a mask / broadcast / rounding decoration
+func needs_evex(o):
+    for q in o:
+        if q.k == "reg" and (q.reg.cls == "zmm" or q.reg.cls == "k" or ((q.reg.cls == "xmm" or q.reg.cls == "ymm") and q.reg.num >= 16)):
+            return true
+        if has(q, "deco") or q.k == "deco":
+            return true
+        if q.k == "mem" and q.size == 512:
+            return true
+    return false
+
+func evex_ll(o):
+    let ll = 0
+    for q in o:
+        if q.k == "reg":
+            if q.reg.cls == "zmm":
+                ll = 2
+            elif q.reg.cls == "ymm" and ll < 1:
+                ll = 1
+        elif q.k == "mem" and q.size == 512:
+            ll = 2
+        elif q.k == "mem" and q.size == 256 and ll < 1:
+            ll = 1
+    return ll
+
+# sp: pp map opc w ll regf vvvv rm imm z aaa b rc dn
+func build_evex(c, sp):
+    let regf = sp.regf if sp.regf != nil else 0
+    let vv = sp.vvvv if sp.vvvv != nil else 0
+    if c.bits != 64 and (regf >= 8 or vv >= 8):
+        fail("registers 8-31 need 64-bit mode", c.line)
+    let m = modrm(c, regf, sp.rm, sp.dn if sp.dn != nil else 1)
+    let rmn = sp.rm.reg.num if sp.rm.k == "reg" else 0
+    let r = (regf >> 3) & 1
+    let r2 = (regf >> 4) & 1
+    let x = m.x
+    let b = m.bb
+    if sp.rm.k == "reg":
+        b = (rmn >> 3) & 1
+        x = (rmn >> 4) & 1
+    let v2 = (vv >> 4) & 1
+    let out = []
+    let sg = sp.rm.seg if sp.rm.k == "mem" else nil
+    if sg != nil:
+        out.append(SEGPFX[sg])
+    if m.ad != 0 and m.ad != c.bits:
+        out.append(0x67)
+    out.append(0x62)
+    out.append(((1 - r) << 7) | ((1 - x) << 6) | ((1 - b) << 5) | ((1 - r2) << 4) | sp.map)
+    out.append((sp.w << 7) | (((~vv) & 15) << 3) | 4 | sp.pp)
+    let ll = sp.ll
+    let bb = sp.b if sp.b != nil else 0
+    if sp.rc != nil:
+        ll = sp.rc
+        bb = 1
+    out.append(((sp.z if sp.z != nil else 0) << 7) | (ll << 5) | (bb << 4) | ((1 - v2) << 3) | (sp.aaa if sp.aaa != nil else 0))
+    out.append(sp.opc)
+    let mpos = len(out)
+    for q in m.b:
+        out.append(q)
+    for q in (sp.imm if sp.imm != nil else []):
+        out.append(q)
+    if m.rip >= 0:
+        let end = c.here + len(out)
+        let rel = m.target - end
+        for k in range(4):
+            out[mpos + 1 + k] = (rel >> (8 * k)) & 255
+    return out
+
+func evex_n(tup, ll, w, bcst):
+    let vlb = 16 << ll
+    let el = 8 if w == 1 else 4
+    if tup == "fv":
+        return el if bcst else vlb
+    if tup == "fvm":
+        return vlb
+    if tup == "t1s":
+        return el
+    if tup == "t1b":
+        return 1
+    if tup == "t1w":
+        return 2
+    if tup == "hvm":
+        return 4 if bcst else vlb // 2
+    if tup == "qvm":
+        return vlb // 4
+    if tup == "ovm":
+        return vlb // 8
+    if tup == "m128":
+        return 16
+    if tup == "t4":
+        return 16
+    if tup == "t8":
+        return 32
+    if tup == "n8":
+        return 8
+    return vlb
+
+func evex_decos(c, o):
+    let r = {aaa: 0, z: 0, bcst: 0, sae: false, rc: nil}
+    for q in o:
+        if has(q, "deco"):
+            for d in q.deco:
+                if d.starts_with("k") and len(d) == 2:
+                    r.aaa = to_int(d.slice(1))
+                elif d == "z":
+                    r.z = 1
+                elif d.starts_with("1to"):
+                    r.bcst = to_int(d.slice(3))
+                elif d == "sae":
+                    r.sae = true
+                elif d == "rn-sae":
+                    r.rc = 0
+                elif d == "rd-sae":
+                    r.rc = 1
+                elif d == "ru-sae":
+                    r.rc = 2
+                elif d == "rz-sae":
+                    r.rc = 3
+                else:
+                    fail("unknown decoration {" .. d .. "}", c.line)
+    return r
+
+func h_evex(c, mn, key, o0):
+    let e = EV[key]
+    let o = o0.slice(0)
+    # a trailing {rn-sae} / {sae} operand
+    let dec = evex_decos(c, o)
+    o = o.filter(q => q.k != "deco")
+    let form = e.form
+    if len(o) == 2 and (key == "vmovss" or key == "vmovsd"):
+        form = "mr" if o[0].k == "mem" else "rm"
+    let ll = evex_ll(o)
+    let reg = nil
+    let vvv = 0
+    let rm = nil
+    let imm = []
+    let store = false
+    if form == "rvm" or form == "rvmi" or form == "rvm_k" or form == "rvmi_k":
+        let has_imm = form == "rvmi" or form == "rvmi_k"
+        need_ops(c, mn, o, 4 if has_imm else 3)
+        if len(o) == 3 and e.st != nil:
+            pass
+        reg = o[0].reg.num
+        vvv = o[1].reg.num
+        rm = o[2]
+        if has_imm:
+            imm = le(o[3].v, 1)
+        if form == "rvm_k" or form == "rvmi_k":
+            if o[0].k != "reg" or o[0].reg.cls != "k":
+                fail("mask register expected", c.line)
+    elif form == "rm":
+        # vmovss/vmovsd with two operands load or store
+        if len(o) == 2 and e.st != nil and o[0].k == "mem":
+            store = true
+            reg = o[1].reg.num
+            rm = o[0]
+        elif len(o) == 2 and e.st != nil and o[0].k == "reg" and o[1].k == "reg" and false:
+            pass
+        else:
+            need_ops(c, mn, o, 2)
+            if e.st != nil and o[0].k == "reg" and o[1].k == "reg" and (o[0].reg.cls == "xmm" and o[1].reg.cls == "xmm") and (key == "vmovaps" or key == "vmovups" or key == "vmovapd" or key == "vmovupd" or true) and false:
+                pass
+            reg = o[0].reg.num
+            rm = o[1]
+    elif form == "rmi":
+        need_ops(c, mn, o, 3)
+        reg = o[0].reg.num
+        rm = o[1]
+        imm = le(o[2].v, 1)
+    elif form == "mr" or form == "mri":
+        need_ops(c, mn, o, 2 if form == "mr" else 3)
+        reg = o[1].reg.num
+        rm = o[0]
+        store = true
+        if form == "mri":
+            imm = le(o[2].v, 1)
+    elif form == "vmi":
+        need_ops(c, mn, o, 3)
+        vvv = o[0].reg.num
+        reg = e.ext
+        rm = o[1]
+        imm = le(o[2].v, 1)
+    elif form == "gpr":
+        need_ops(c, mn, o, 2)
+        reg = o[0].reg.num
+        rm = o[1]
+    else:
+        fail("internal: bad EVEX form", c.line)
+    # the 3-operand scalar moves: vmovss xmm1, xmm2, xmm3
+    let opc = e.opc
+    if store and e.st != nil:
+        opc = e.st
+    let bcst = 0
+    if rm.k == "mem" and has(rm, "deco"):
+        let rd = evex_decos(c, [rm])
+        bcst = rd.bcst
+        dec.bcst = rd.bcst
+    let b = 1 if bcst > 0 else 0
+    let w = e.w
+    # the broadcast element: with W the vector is made of qwords
+    let n = evex_n(e.tup, ll, w, b == 1)
+    let rc = nil
+    if rm.k == "reg" and dec.rc != nil:
+        rc = dec.rc
+    elif rm.k == "reg" and dec.sae:
+        b = 1
+        ll = 0
+    # vector length for register-only forms comes from the widest operand; when rounding is used the length field is the rounding mode
+    let sp = {pp: e.pp, map: e.map, opc: opc, w: w, ll: ll, regf: reg, vvvv: vvv, rm: rm, imm: imm, z: dec.z, aaa: dec.aaa, b: b, rc: rc, dn: n}
+    return build_evex(c, sp)
+
+func evex_or_vex(c, o, pv, key, rname, force):
+    if needs_evex(o) or pv == nil:
+        return h_evex(c, rname, key, o)
+    try:
+        return pv(c, o)
+    catch e:
+        return h_evex(c, rname, key, o)
+
+func setup_evex_mnem():
+    for key in EV:
+        let nm = key
+        if nm.ends_with("_i") or nm.ends_with("_g"):
+            nm = nm.slice(0, len(nm) - 2)
+        let rname = nm
+        let pv = MNEM[rname] if has(MNEM, rname) else nil
+        let kname = key
+        if key.ends_with("_i"):
+            MNEM[rname] = (c, o) => (evex_or_vex(c, o, pv, kname, rname, false) if (len(o) >= 3 and o[len(o) - 1].k == "imm") else (pv(c, o) if pv != nil else h_evex(c, rname, rname, o)))
+        elif key.ends_with("_g"):
+            MNEM[rname] = (c, o) => (h_evex(c, rname, kname, o) if (len(o) == 2 and o[1].k == "reg" and o[1].reg.cls == "gpr") else (pv(c, o) if pv != nil else h_evex(c, rname, rname, o)))
+        else:
+            MNEM[rname] = (c, o) => evex_or_vex(c, o, pv, kname, rname, false)
+setup_evex_mnem()
+
+# vpcmpltd k1, zmm1, zmm2 == vpcmpd k1, zmm1, zmm2, 1
+func h_vpcmp_pred(c, name, imm, o):
+    let o2 = o.slice(0)
+    o2.append({k: "imm", v: imm, n: 0, u: false, size: 0})
+    return h_evex(c, name, name, o2)
+
+func setup_vpcmp_pred():
+    let preds = {eq: 0, lt: 1, le: 2, neq: 4, nlt: 5, nle: 6}
+    for pn in preds:
+        for u in ["", "u"]:
+            for sz in ["b", "w", "d", "q"]:
+                if pn == "eq" and u == "":
+                    continue
+                let base = "vpcmp" .. u .. sz
+                let imm = preds[pn]
+                MNEM["vpcmp" .. pn .. u .. sz] = (c, o) => h_vpcmp_pred(c, base, imm, o)
+setup_vpcmp_pred()
+
+# ---- opmask instructions (VEX encoded) -----------------------------------------------------------------
+const KSZ = {w: [0, 0], b: [1, 0], q: [0, 1], d: [1, 1]}
+const KBIN = {kand: 0x41, kandn: 0x42, kor: 0x45, kxnor: 0x46, kxor: 0x47, kadd: 0x4a}
+func is_k(o):
+    return o.k == "reg" and o.reg.cls == "k"
+
+func h_kmov(c, mn, o):
+    need_ops(c, mn, o, 2)
+    let sz = KSZ[mn.slice(4)]
+    let a = o[0]
+    let b = o[1]
+    if is_k(a) and (is_k(b) or b.k == "mem"):
+        return build_vex(c, {map: 1, pp: sz[0], w: sz[1], opc: 0x90, regf: a.reg.num, rm: b})
+    if a.k == "mem" and is_k(b):
+        return build_vex(c, {map: 1, pp: sz[0], w: sz[1], opc: 0x91, regf: b.reg.num, rm: a})
+    let gpp = sz[0]
+    let gw = sz[1]
+    let sfx = mn.slice(4)
+    if sfx == "d" or sfx == "q":
+        gpp = 3
+        gw = 1 if sfx == "q" else 0
+    if is_k(a) and is_gpr(b):
+        return build_vex(c, {map: 1, pp: gpp, w: gw, opc: 0x92, regf: a.reg.num, rm: b})
+    if is_gpr(a) and is_k(b):
+        return build_vex(c, {map: 1, pp: gpp, w: gw, opc: 0x93, regf: a.reg.num, rm: b})
+    fail("invalid operands for " .. mn, c.line)
+
+func h_kbin(c, mn, o):
+    need_ops(c, mn, o, 3)
+    let base = mn.slice(0, len(mn) - 1)
+    let sz = KSZ[mn.slice(len(mn) - 1)]
+    return build_vex(c, {map: 1, pp: sz[0], w: sz[1], opc: KBIN[base], regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: 1})
+
+func h_kun(c, mn, o):
+    need_ops(c, mn, o, 3)
+    let sz = {kunpckbw: [1, 0], kunpckwd: [0, 0], kunpckdq: [0, 1]}[mn]
+    return build_vex(c, {map: 1, pp: sz[0], w: sz[1], opc: 0x4b, regf: o[0].reg.num, vvvv: o[1].reg.num, rm: o[2], l: 1})
+
+func h_kun2(c, mn, base, opc, o):
+    need_ops(c, mn, o, 2)
+    let sz = KSZ[mn.slice(len(base))]
+    return build_vex(c, {map: 1, pp: sz[0], w: sz[1], opc: opc, regf: o[0].reg.num, rm: o[1]})
+
+func h_kshift(c, mn, o):
+    need_ops(c, mn, o, 3)
+    let right = mn.starts_with("kshiftr")
+    let sfx = mn.slice(7)
+    let opc = (0x30 if right else 0x32) + (1 if (sfx == "d" or sfx == "q") else 0)
+    return build_vex(c, {map: 3, pp: 1, w: 1 if (sfx == "w" or sfx == "q") else 0, opc: opc, regf: o[0].reg.num, rm: o[1], imm: le(o[2].v, 1)})
+
+func setup_kmask():
+    for s in ["w", "b", "d", "q"]:
+        let sfx = s
+        MNEM["kmov" .. sfx] = (c, o) => h_kmov(c, "kmov" .. sfx, o)
+        for b in KBIN:
+            let bn = b
+            MNEM[bn .. sfx] = (c, o) => h_kbin(c, bn .. sfx, o)
+        MNEM["knot" .. sfx] = (c, o) => h_kun2(c, "knot" .. sfx, "knot", 0x44, o)
+        MNEM["kortest" .. sfx] = (c, o) => h_kun2(c, "kortest" .. sfx, "kortest", 0x98, o)
+        MNEM["ktest" .. sfx] = (c, o) => h_kun2(c, "ktest" .. sfx, "ktest", 0x99, o)
+        MNEM["kshiftl" .. sfx] = (c, o) => h_kshift(c, "kshiftl" .. sfx, o)
+        MNEM["kshiftr" .. sfx] = (c, o) => h_kshift(c, "kshiftr" .. sfx, o)
+    for nm in ["kunpckbw", "kunpckwd", "kunpckdq"]:
+        MNEM[nm] = (c, o) => h_kun(c, nm, o)
+setup_kmask()
 
 # ---- statements ---------------------------------------------------------------------------------------
 func is_kw(w):

@@ -8,11 +8,11 @@
 - 対応ABIはSystem V x86-64とAAPCS64（AArch64、可変長引数はレジスタ渡しのLinux規約）。それ以外のplatformでは、ffiの呼出しは`RuntimeError`になる。
 - Sprint側のerrorとpanicの規則（§12）は変わらない。Cのコードがpanicや例外を越えて戻ることはない。
 
-**呼出し規約（MUST）**: 引数は整数・pointer系が最大6個、浮動小数点が最大8個（超過は`ValueError`）。構造体の値渡し・値返しは**System V x86-64でのみ**対応する: 16バイト以下の構造体はeightbyteごとに整数/SSEへ分類（`ffi`が構造体のlayoutから自動で行う）してレジスタで渡し・返し、16バイトを超える構造体の**返却**は隠しpointer（呼出し側が確保）で行う。16バイトを超える構造体の**引数**（スタック渡し）、`long double`、コールバックの構造体引数・返り値は対応しない（`ValueError`）。値渡しの引数には`ffi.new`で作った`Struct`を渡す（数値などはTypeError）。AArch64では構造体の値渡しは`RuntimeError`。可変長引数（`...`）は、固定引数の後の値を既定の拡張で渡す（int→64bit整数、float→double、string→`char*`）。
+**呼出し規約（MUST）**: 整数・pointer系の引数は先頭6個、浮動小数点は先頭8個がレジスタで渡り、それを超える分はスタックで渡る（スタック渡しの合計は最大16ワード、超過は`ValueError`）。構造体の値渡し・値返しは**System V x86-64でのみ**対応する: 16バイト以下の構造体はeightbyteごとに整数/SSEへ分類（`ffi`が構造体のlayoutから自動で行う）してレジスタで渡し・返し、16バイトを超える構造体の**返却**は隠しpointer（呼出し側が確保）で行う。16バイトを超える構造体の**引数**はMEMORYクラスとしてスタックへコピーして渡す（レジスタが足りないときも構造体全体をスタックへ）。`long double`、コールバックの構造体引数・返り値は対応しない（`ValueError`）。値渡しの引数には`ffi.new`で作った`Struct`を渡す（数値などはTypeError）。AArch64では構造体の値渡しは`RuntimeError`。可変長引数（`...`）は、固定引数の後の値を既定の拡張で渡す（int→64bit整数、float→double、string→`char*`）。
 
 **型コード**（`_ffi`の署名`"ret:arg,arg,..."`で使う。`ffi`はC宣言から導く）: `v`（返り値のみ）`i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 p s`。`p`はaddress（intで表す。nil=0、stringはそのバイト列、bufferは先頭）、`s`は`char *`（引数ではstring、返り値ではstringへの複製か、NULLならnil）。整数引数は範囲を切り詰める（`u64`の大きい値は負のintになる）。floatをintへ渡すとTypeError。
 
-**宣言**: `ffi.cdef(src)`はCの宣言を登録する。関数prototype（`...`可）、`struct`（入れ子・固定長配列メンバ・`const char *`）、`enum`（定数は`ffi.consts`へ）、`typedef`（関数pointer型を含む）、`size_t`・`uint8_t`などの標準名。`union`・ビットフィールド・グローバル変数、16バイトを超える構造体の値渡し引数は`ValueError`。構造体のlayoutはCの規則（自然境界、末尾padding）で、`ffi.sizeof`・`ffi.offsetof`で確認できる。
+**宣言**: `ffi.cdef(src)`はCの宣言を登録する。関数prototype（`...`可）、`struct`（入れ子・固定長配列メンバ・`const char *`）、`enum`（定数は`ffi.consts`へ）、`typedef`（関数pointer型を含む）、`size_t`・`uint8_t`などの標準名。構造体のlayoutはCの規則（自然境界、末尾padding）で、`ffi.sizeof`・`ffi.offsetof`で確認できる。
 
 | 関数 | 内容 |
 |---|---|
@@ -27,6 +27,7 @@
 | `ffi.string(x, n = nil)` / `ffi.addr(x)` | addressや配列からstringへ / 値（int・view・buffer）からaddressへ |
 | `ffi.asm(code, decl)` | 機械語（0〜255の整数のarray）をC ABIの関数にする（アセンブラのソースからは`asm.function(src, decl)`、§15.21）。`--allow-asm`が別に要る（`--allow-ffi`では足りず、`--deterministic`では常に拒否） |
 | `ffi.at(type, address)` / `lib.var(name, type)` | アドレス（またはライブラリのグローバル変数）をCの型のビューにする。スカラ・ポインタは1要素の`Arr`（`get(0)`/`set(0, v)`）、`"int[8]"`は`Arr`、構造体/unionは`Struct`。`cdef`は`union`と`T x : n`のビットフィールドも受け付ける（レイアウトはSysV、`get`/`set`がマスクと符号拡張を行う） |
+| `ffi.copy(dst, src, n)` / `ffi.fill(dst, byte, n)` / `ffi.errno()` / `ffi.set_errno(v)` | `memmove` / `memset`（address、`Arr`、`Struct`、bufferを渡せる）と、Cライブラリの`errno`の読み書き |
 | `ffi.sizeof(type)` `ffi.offsetof(type, field)` `ffi.abi()` `ffi.NULL` `ffi.consts` | |
 
 関数に`Struct`・`Arr`・bufferを渡すと、そのaddressが渡る。Cが保持し続けるメモリは、Sprint側の値（`Arr`など）が生きている間だけ有効である。libraryは閉じない（`dlclose`しない）。

@@ -10,6 +10,5 @@ TypeError
 NameError
 NameError
 IOError
-ValueError
 12 7|ok|1.500|A
 1024.0 5

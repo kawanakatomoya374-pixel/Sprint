@@ -16,6 +16,7 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
 #endif
@@ -42,7 +43,7 @@ const NativeDesc lib_ffi_fns[] = {
     {"alloc", 1, 1, ffi_unsupported}, {"peek", 2, 2, ffi_unsupported}, {"poke", 3, 3, ffi_unsupported},
     {"string_at", 1, 2, ffi_unsupported}, {"copy_in", 2, 2, ffi_unsupported}, {"callback", 2, 2, ffi_unsupported},
     {"release_callback", 1, 1, ffi_unsupported}, {"abi", 0, 0, ffi_unsupported}, {"prep", 2, 2, ffi_unsupported},
-    {"asm", 2, 2, asm_unsupported}, {NULL, 0, 0, NULL}};
+    {"asm", 2, 2, asm_unsupported}, {"copy", 3, 3, ffi_unsupported}, {"fill", 3, 3, ffi_unsupported}, {"errno", 0, 0, ffi_unsupported}, {"set_errno", 1, 1, ffi_unsupported}, {NULL, 0, 0, NULL}};
 #else
 
 #if defined(__x86_64__)
@@ -56,7 +57,7 @@ const NativeDesc lib_ffi_fns[] = {
 #define FFI_SUPPORTED 0
 #endif
 
-enum { MAX_INT_ARGS = 6, MAX_FP_ARGS = 8, MAX_ARGS = 32 };
+enum { MAX_INT_ARGS = 6, MAX_FP_ARGS = 8, MAX_ARGS = 32, MAX_STACK_WORDS = 16 };
 
 /* ---- type codes ------------------------------------------------------------------ */
 typedef int CType;
@@ -82,11 +83,12 @@ static size_t type_size(CType t) {
     }
 }
 
-/* A struct passed by value (System V x86-64, at most 16 bytes): "S<size><class>..." with one class
- * letter per eightbyte, I = INTEGER, D = SSE. The argument is the struct's address. */
+/* A struct passed by value (System V x86-64): "S<size><class>..." with one class letter per eightbyte (at most 16 bytes),
+ * I = INTEGER, D = SSE; "S<size>M" is the MEMORY class (larger structs: copied to the stack). The argument is the struct's address. */
 typedef struct SInfo {
     int size;
     int ncls;
+    int mem;    /* MEMORY class (larger than 16 bytes): passed on the stack, the whole struct */
     char cls[2];
 } SInfo;
 
@@ -104,9 +106,12 @@ static int parse_struct_type(const char *s, size_t n, SInfo *out) {
     size_t i = 1;
     int size = 0;
     while (i < n && s[i] >= '0' && s[i] <= '9') { size = size * 10 + (s[i] - '0'); i++; }
-    if (size < 1 || size > 16 || i == n) return 0;
+    if (size < 1 || i == n) return 0;
     out->size = size;
     out->ncls = 0;
+    out->mem = 0;
+    if (s[i] == 'M' && i + 1 == n) { out->mem = 1; return 1; }
+    if (size > 16) return 0;
     for (; i < n; i++) {
         if ((s[i] != 'I' && s[i] != 'D') || out->ncls == 2) return 0;
         out->cls[out->ncls++] = s[i];
@@ -558,6 +563,10 @@ static int f_release_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 typedef int64_t (*FnI)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
 typedef double (*FnD)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
 
+/* the register arguments, and with stack words the same followed by 16 more words (extra stack arguments are harmless to the callee) */
+#define CALL_ARGS_R ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]
+#define CALL_ARGS_S CALL_ARGS_R, sw[0], sw[1], sw[2], sw[3], sw[4], sw[5], sw[6], sw[7], sw[8], sw[9], sw[10], sw[11], sw[12], sw[13], sw[14], sw[15]
+
 /* call(address, sig, args_array) */
 static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, int64_t nargs, SpValue *ret);
 
@@ -582,7 +591,8 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
     if (nargs > MAX_ARGS) return vm_set_error(vm, E_VALUE, "too many ffi arguments");
     int64_t ia[MAX_INT_ARGS] = {0};
     double da[MAX_FP_ARGS] = {0};
-    int ni = 0, nd = 0;
+    int64_t sw[MAX_STACK_WORDS] = {0}; /* arguments that do not fit the registers, in order */
+    int ni = 0, nd = 0, ns = 0;
     for (int i = 0; i < (int)nargs; i++) {
         SpValue v = items[i];
         CType t;
@@ -594,7 +604,14 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
             const unsigned char *src = (const unsigned char *)(uintptr_t)v.as.i;
             int need_i = 0, need_d = 0;
             for (int k = 0; k < si->ncls; k++) { if (si->cls[k] == 'D') need_d++; else need_i++; }
-            if (ni + need_i > MAX_INT_ARGS || nd + need_d > MAX_FP_ARGS) return vm_set_error(vm, E_VALUE, "struct argument does not fit in the argument registers");
+            if (si->mem || ni + need_i > MAX_INT_ARGS || nd + need_d > MAX_FP_ARGS) {
+                /* MEMORY class, or not enough registers left for every eightbyte: the whole struct goes on the stack */
+                int words = (si->size + 7) / 8;
+                if (ns + words > MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "ffi arguments do not fit (more than %d stack words)", MAX_STACK_WORDS);
+                memcpy(&sw[ns], src, (size_t)si->size);
+                ns += words;
+                continue;
+            }
             for (int k = 0; k < si->ncls; k++) {
                 size_t chunk = (size_t)(si->size - 8 * k) < 8 ? (size_t)(si->size - 8 * k) : 8;
                 uint64_t w = 0;
@@ -605,13 +622,14 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
             continue;
         }
         if (is_fp(t)) {
-            if (nd == MAX_FP_ARGS) return vm_set_error(vm, E_VALUE, "too many floating-point ffi arguments (max %d)", MAX_FP_ARGS);
             uint64_t bits = 0;
             if (store_scalar(vm, t, &bits, v)) return 1;
-            memcpy(&da[nd++], &bits, 8);
+            if (nd == MAX_FP_ARGS) {
+                if (ns == MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "too many ffi arguments");
+                memcpy(&sw[ns++], &bits, 8);
+            } else memcpy(&da[nd++], &bits, 8);
             continue;
         }
-        if (ni == MAX_INT_ARGS) return vm_set_error(vm, E_VALUE, "too many integer/pointer ffi arguments (max %d)", MAX_INT_ARGS);
         int64_t x = 0;
         if (t == C_STR || t == C_PTR) {
             if (v.type == T_STRING) { const char *zp = str_z(vm, AS_STR(v)); x = (int64_t)(uintptr_t)zp; }
@@ -624,7 +642,10 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
             if (store_scalar(vm, C_I64, &bits, v)) return 1;
             x = (int64_t)bits;
         }
-        ia[ni++] = x;
+        if (ni == MAX_INT_ARGS) {
+            if (ns == MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "too many ffi arguments");
+            sw[ns++] = x;
+        } else ia[ni++] = x;
     }
     void *fp = (void *)(uintptr_t)addr;
     int saved = g_cb_failed;
@@ -645,38 +666,38 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
         typedef RDI (*FnDI)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
         if (si->ncls == 1 && si->cls[0] == 'I') {
             FnI f; memcpy(&f, &fp, sizeof f);
-            int64_t r = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+            int64_t r = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
             memcpy(sret, &r, 8);
         } else if (si->ncls == 1) {
             FnD f; memcpy(&f, &fp, sizeof f);
-            double r = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+            double r = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
             memcpy(sret, &r, 8);
         } else if (si->cls[0] == 'I' && si->cls[1] == 'I') {
             FnII f; memcpy(&f, &fp, sizeof f);
-            RII r = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+            RII r = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
             memcpy(sret, &r, 16);
         } else if (si->cls[0] == 'D' && si->cls[1] == 'D') {
             FnDD f; memcpy(&f, &fp, sizeof f);
-            RDD r = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+            RDD r = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
             memcpy(sret, &r, 16);
         } else if (si->cls[0] == 'I') {
             FnID f; memcpy(&f, &fp, sizeof f);
-            RID r = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+            RID r = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
             memcpy(sret, &r, 16);
         } else {
             FnDI f; memcpy(&f, &fp, sizeof f);
-            RDI r = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+            RDI r = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
             memcpy(sret, &r, 16);
         }
 #endif
     } else if (is_fp(psig->ret)) {
         FnD f;
         memcpy(&f, &fp, sizeof f);
-        rd = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+        rd = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
     } else {
         FnI f;
         memcpy(&f, &fp, sizeof f);
-        ri = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]);
+        ri = (ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
     }
     int failed = g_cb_failed;
     g_cb_failed = saved;
@@ -695,6 +716,39 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
     case C_STR: *ret = ri ? v_obj(T_STRING, vm_new_string(vm, (const char *)(uintptr_t)ri, strlen((const char *)(uintptr_t)ri))) : v_nil(); break;
     default: *ret = v_int(ri); break;
     }
+    return 0;
+}
+
+/* copy(dst, src, n) / fill(dst, byte, n) / errno() / set_errno(v): memcpy, memset and the C library's errno */
+static int f_copy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    void *d, *sr;
+    int64_t n = 0;
+    if (need_cap(vm) || a_addr(vm, argv[0], &d) || a_addr(vm, argv[1], &sr) || a_int64(vm, argv[2], "length", &n)) return 1;
+    if (n < 0) return vm_set_error(vm, E_VALUE, "length must be >= 0");
+    memmove(d, sr, (size_t)n);
+    return 0;
+}
+static int f_fill(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    void *d;
+    int64_t b = 0, n = 0;
+    if (need_cap(vm) || a_addr(vm, argv[0], &d) || a_int64(vm, argv[1], "byte", &b) || a_int64(vm, argv[2], "length", &n)) return 1;
+    if (n < 0) return vm_set_error(vm, E_VALUE, "length must be >= 0");
+    memset(d, (int)(b & 255), (size_t)n);
+    return 0;
+}
+static int f_errno(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)argv;
+    if (need_cap(vm)) return 1;
+    *ret = v_int(errno);
+    return 0;
+}
+static int f_set_errno(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    int64_t v = 0;
+    if (need_cap(vm) || a_int64(vm, argv[0], "errno", &v)) return 1;
+    errno = (int)v;
     return 0;
 }
 
@@ -759,8 +813,8 @@ static int prep_invoke(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             int64_t ri = 0;
             double rd = 0;
             const int fpret = is_fp(sg->ret);
-            if (fpret) { FnD f; memcpy(&f, &fp, sizeof f); rd = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]); }
-            else { FnI f; memcpy(&f, &fp, sizeof f); ri = f(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], da[0], da[1], da[2], da[3], da[4], da[5], da[6], da[7]); }
+            if (fpret) { FnD f; memcpy(&f, &fp, sizeof f); rd = f(CALL_ARGS_R); }
+            else { FnI f; memcpy(&f, &fp, sizeof f); ri = f(CALL_ARGS_R); }
             const int failed = g_cb_failed;
             g_cb_failed = saved;
             if (failed) return 1;
@@ -910,6 +964,6 @@ const NativeDesc lib_ffi_fns[] = {
     {"open", 1, 1, f_open}, {"sym", 2, 2, f_sym}, {"call", 3, 3, f_call}, {"alloc", 1, 1, cb_alloc},
     {"peek", 2, 2, f_peek}, {"poke", 3, 3, f_poke}, {"string_at", 1, 2, f_string_at}, {"copy_in", 2, 2, f_copy_in},
     {"callback", 2, 2, f_callback}, {"release_callback", 1, 1, f_release_callback}, {"abi", 0, 0, f_abi},
-    {"prep", 2, 2, f_prep}, {"asm", 2, 2, f_asm},
+    {"prep", 2, 2, f_prep}, {"asm", 2, 2, f_asm}, {"copy", 3, 3, f_copy}, {"fill", 3, 3, f_fill}, {"errno", 0, 0, f_errno}, {"set_errno", 1, 1, f_set_errno},
     {NULL, 0, 0, NULL}};
 #endif /* !(__wasi__ || _WIN32) */

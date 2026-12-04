@@ -29,4 +29,6 @@
 
 **実行ファイル**: `asm.elf_exec(src, opts)`はLinuxの静的ELF実行ファイル（PT_LOAD 1つ、64/32ビット、`opts.bits` `base` `entry` `bss` `writable`）を、`asm.pe_exec(src, opts)`はPE32+/PE32イメージ（`.text` 1つ、`opts.subsystem`に10を渡すとUEFIアプリケーション）を作る。どちらも`{bytes, symbols, entry, size}`を返し、入口は`_start`または`opts.entry`。インポート表は作らない（生のsyscallかUEFIテーブルで使う）。
 
-**未対応**: AVX-512、再配置可能オブジェクト（`.o`）の出力、AArch64のアセンブラ。
+**AVX-512**（64ビットのみ）: `zmm0`〜`zmm31`、`xmm16`〜`xmm31`、`ymm16`〜`ymm31`、マスク`k0`〜`k7`、装飾`{k1}` `{z}` `{1to16}` `{sae}` `{rn-sae}`（`rd` `ru` `rz`）、disp8*Nの圧縮に対応。SSE/AVXと同名の命令（`vaddps`など）はzmm・高位レジスタ・装飾があればEVEXに、なければVEXになる。算術・論理・整数SIMD・シフト/ローテート・permute/shuffle・broadcast・insert/extract・compress/expand・比較（`vpcmp*`、`vpcmpltd`など擬似形、`vcmpps`など → `k`）・`vptestm`・`vpternlog`・`vpconflict`・`vplzcnt`・`vpopcnt`・FMA・`vcvt*`の主要形・`vrndscale`ほか。マスク命令は`kmov{b,w,d,q}` `kand/kandn/kor/kxor/kxnor/kadd/knot/kortest/ktest/kshift*/kunpck*`。NASMとバイト一致を`make asm-check`で確認する。
+
+**未対応**: AVX-512のgather/scatter・FP16・BF16・IFMA・VBMI2の一部・down-convert（`vpmovdb`など）、再配置可能オブジェクト（`.o`）の出力、AArch64のアセンブラ。
