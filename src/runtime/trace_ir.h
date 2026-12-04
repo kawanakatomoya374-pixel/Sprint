@@ -40,6 +40,8 @@ typedef enum {
     SP_TIR_I2F,     /* dst (F64) = the I64 value a converted to double (round to nearest even, like the interpreter) */
     SP_TIR_B2I,     /* dst (I64) = 1 when the BOOL a holds, else 0 */
     SP_TIR_CGUARD,  /* deoptimise unless instance a has class imm (a pointer); aux == 1: unless reference a itself equals imm; no result */
+    SP_TIR_LDLOC,   /* dst (I64) = the frame slot of the spilled loop-carried PHI a (register pressure: the PHI lives in its slot); added only by the emitter's retry */
+    SP_TIR_STLOC,   /* the frame slot of the spilled PHI a = value b (no result); at the end of the iteration, after every LDLOC */
     SP_TIR_LOOP,
     SP_TIR_RETURN
 } SpTIROp;
@@ -93,6 +95,7 @@ int sp_tir_emit_fload(SpTraceIR *ir, SpTIRType type, uint8_t tag, SpTIRValue obj
 int sp_tir_emit_fstore(SpTraceIR *ir, SpTIRValue object, uint32_t slot, SpTIRValue value);
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
 int sp_tir_hoist_loads(SpTraceIR *ir);
+int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
 int sp_tir_elide_bounds(SpTraceIR *ir);

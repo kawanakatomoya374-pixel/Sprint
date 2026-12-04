@@ -1751,6 +1751,7 @@ static int inl_candidate(const Proto *kp, const uint8_t *code, int calls);
 static int ictx_add(JC *c, Proto *kp, uint32_t retpc, int base_slots);
 static int inl_body(JC *c, const Proto *kp, const uint8_t *kcode, int argc, int pf, uint32_t pc0, int ic, SFunc *cf, const SClass *ctor);
 static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip);
+static int do_load_module(JC *c, uint32_t pc);
 static int do_set_index(JC *c, uint32_t pc);
 /* resolve the method of receiver class k for a polymorphic site and remember it (stencil pinvoke's slow path); NULL: let the
  * interpreter make the call (a field holding a function, a native or missing method) */
@@ -2375,8 +2376,9 @@ static int inl_candidate(const Proto *kp, const uint8_t *code, int calls) {
         case OP_LOAD_LOCAL: case OP_STORE_LOCAL: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV:
         case OP_MOD: case OP_NEG: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_LOAD_UPVAL: case OP_STORE_UPVAL:
         case OP_GET_INDEX: case OP_SET_INDEX:
+        case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: case OP_BNOT:
             break;
-        case OP_LOAD_MODULE: case OP_CALL:      /* a construction `Class(args)` (checked when the body is translated) */
+        case OP_LOAD_MODULE: case OP_CALL:      /* a construction `Class(args)` (checked when the body is translated) or a read of a module variable */
             if (!calls) return 0;
             break;
         case OP_RETURN: case OP_RETURN_NIL:      /* whatever follows is unreachable (no branches) */
@@ -2526,6 +2528,25 @@ static int inl_body(JC *c, const Proto *kp, const uint8_t *kcode, int argc, int 
         case OP_LOAD_MODULE: {                 /* only a class that a construction below calls (guarded there) */
             int slot = (int)rd16(kcode + pc + 1);
             const SpValue *mv = &c->vm->slots[slot];
+            if (!ctor && (mv->type == T_INT || mv->type == T_FLOAT || mv->type == T_BOOL)) {
+                /* a number the region never stores to (a mask, a limit): read from the module slot itself, its type guarded where it is used */
+                int stored = 0;
+                for (uint32_t q = sv.hdr; q < sv.end && !stored;) {
+                    int o2 = sv.code[q], l2 = op_len(o2);
+                    if (l2 <= 0) { stored = 1; break; }
+                    if (o2 == OP_STORE_MODULE && (int)rd16(sv.code + q + 1) == slot) stored = 1;
+                    q += (uint32_t)l2;
+                }
+                if (!stored) {
+                    Ent *e = push(c, EK_MEM, TY_UNK, 0);
+                    if (!e) goto out;
+                    e->ppc = pc;
+                    e->hint = mv;
+                    c->xe = -1;
+                    r = em(c, ST_ldmod, soff(c, c->dep - 1), 0, slot * 16, 0, 0, 0);
+                    break;
+                }
+            }
             if (ctor || mv->type != T_CLASS) { c->why = "inline: module variable"; goto out; }
             Ent *e = push(c, EK_MEM, TY_UNK, 0);
             if (!e) goto out;
@@ -4482,6 +4503,11 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     }
     c->end = end;
     r->end = end;
+    /* a function whose loops the TraceJIT already runs: the trace is entered from the interpreter at each loop, which beats compiling the loop again */
+    if (c->unit && p->trace_any) {
+        uint32_t br[4][2];
+        if (bridge_scan(p, c->code, 0, end, br, 4) > 0) { c->why = "its loops run as traces"; goto done; }
+    }
     /* an inner loop that the TraceJIT already runs stays with it: a region around both would swallow the trace */
     if (p->trace_any && !c->unit) {
         uint32_t br[4][2];

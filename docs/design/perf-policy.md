@@ -212,3 +212,14 @@ The stencil tests `BridgeCell.gen` and calls `jit_trace_bridge` itself (r9 = cel
 (via `cell.pending`). Saves the jh_trace call (~46 instructions per entry). conv 5486M -> 5193M instructions (-5.3%),
 wall 0.334 -> 0.311 s; sparse 0.145 -> 0.133 s. Tests unchanged (616 / 3 known failures, also with SPRINT_JIT_THRESHOLD=1).
 Remaining entry cost on conv: ~130 instructions in the bridge (module copy-in 26, accounting, frame/proto lookups), vs ~660 for the loop body.
+
+### Adopted (pending full-suite regression check): V8/Octane-style benchmarks, register spilling, inlined mask reads, functions whose loops are traces
+New benchmarks (sp / lua / js, outputs identical in all three): splay, navier, sha256, blur, rc4. First comparison vs LuaJIT: sha256 6.45x (outlier),
+blur 1.40, navier 1.06, rc4 0.67, splay 0.53.
+sha256 findings and fixes:
+1. A trace with 12+ live loop-carried values was rejected (no spilling). `sp_tir_spill_phis` + IR ops LDLOC/STLOC keep up to 8 loop-carried
+   integers in their frame slots (retried from the optimised IR until the allocator succeeds; the slot is the iteration-start value, which is what a deopt restores).
+2. The region JIT could not inline `rotr` (bit operations were missing from `inl_candidate`, and reads of a module variable were unsupported): added both
+   (a number the region never stores to is read from its module slot, type guarded at use).
+3. A function compiled as a whole region swallowed its traced loops. A function whose loops already have traces is now left to them (loops are entered from the interpreter).
+sha256: 0.115 s -> 0.034 s (LuaJIT 0.018). Tests 616 / 3 known failures, also with SPRINT_JIT_THRESHOLD=1.
