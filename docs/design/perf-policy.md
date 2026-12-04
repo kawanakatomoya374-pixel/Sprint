@@ -168,3 +168,10 @@ bitops 0.220 → 0.097 s (LuaJIT 0.183 を超える)、gcd 0.141 → 0.102、col
 strfind は命令の 92% が find_bytes + memcmp (素朴な 1 バイト走査 + 候補ごとに memcmp 呼び出し)。needle の先頭・末尾バイトを 16 位置同時に比較し、両方一致した位置だけ検証する。
 strfind 0.524 → 0.183 s (LuaJIT 0.403 s の 0.45 倍)。strops/wordfreq は差なし。テスト str_find_scan (長さ 1〜25 の needle、先頭/末尾/重なり、start 位置)。
 他の文字列ベンチの上位は vm_new_string (インターン + ハッシュ、strsplit 21%・wordfreq 15%・csv 10%) と sp_fmt_int / concat_fast。トレースの文字列対応より、ライブラリ側のホットスポットの方が効く。
+
+### Rejected: jit_trace_site entry micro-optimisation (conv/mandel/counters/perm/sparse)
+Hoisting the validity checks and the debug-env test out of `jit_trace_site` changed nothing measurable
+(conv +0.7%, mandel/counters/perm ±0.01% instructions): the compiler already folds them. The remaining
+entry cost (~260 instructions on conv) is the module copy-in/write-back, the signature test, the
+demotion bookkeeping and the fast-completion token; shrinking it further needs a different design
+(keeping the inner trace live across outer iterations), not check removal. Reverted.
