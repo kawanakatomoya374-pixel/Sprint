@@ -134,3 +134,13 @@ VM limit field. Saves at most 1-2 of ~40 instructions per call and an earlier ex
 jit_pure の自己呼び出しで引数 2〜3 個を rdi/rsi/rdx へ並列 move (循環時のみ push/pop)。ackermann best-of-15 0.052 → 0.048 s (-8%)、fib/tak 差なし。
 全ベンチ比較 (LuaJIT 比) の最遅: coro 2.81 / hanoi 2.74 / ackermann 2.39 / hashint 1.77 / counters 1.74 / strrev 1.59 / fft 1.57 / base64 1.56。
 hanoi は 1 呼び出し 106 命令 (フレーム push 22 + 引数コピー 20 + ガード 10 + 配列 += の二重検査 16)。LuaJIT 並みには遅延フレームが要る。
+
+## 調査: LuaJIT 比の遅い順と原因 (全 70 本、best-of-3)
+coro 2.81 / hanoi 2.74 / ackermann 2.39 / hashint 1.77 / counters 1.74 / strrev 1.59 / fft 1.57 / base64 1.56 / oop 1.50 / perm 1.49 / closure 1.48 / unionfind 1.47 / bitops 1.44 / knuc 1.43 / strfind 1.39 ...
+原因の分類 (SPRINT_TRACE_JIT_DEBUG の拒否理由を全ベンチで集計):
+- 呼び出し系 (hanoi/ackermann/coro): リージョン JIT の再帰呼び出しが 1 回 ~106 命令 (フレーム push 22 + 引数コピー 20 + ガード 10 + `a[i] += k` の配列二重検査 16 …)。LuaJIT 並みには遅延フレームか引数レジスタ渡しが要る。
+- fft: 内側 range ループ @254 の記録が「1 回目の反復で抜ける」(half=1) 不規則な経路で、外側 while のリージョンが先にそれを呑み込むため再記録されず、トレースにならない (再記録を試したが外側リージョンが先にコンパイルされ無効だったので取り下げ)。
+- mandel: 内側 while は平均 4.4 反復でトレースが降格され、リージョンコードが 34 命令/反復 (t, zr, zi, i をフレームへ毎回書き戻す)。書き戻しの遅延 (出口スタブで書く) が効く。
+- bitops: ループを含む呼び出し先 (popcount) をトレースに入れられない (leaf コンパイラは前方ジャンプ・STORE_LOCAL・ビット演算に未対応)。
+- 文字列系 (strfind/strcat/csv/tbl/json ...): トレースが文字列操作を持たない (path builder: unsupported 17 本)。
+- hashint: 順序付きハッシュ (索引→エントリの 2 段参照) がキャッシュミス 2 回/アクセス。
