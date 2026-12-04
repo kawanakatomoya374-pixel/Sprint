@@ -184,3 +184,11 @@ A hybrid (FNV below 16 bytes, wide above) left wordfreq/strsplit flat, tbl +2%, 
 ### Adopted: decimal digit count by bit length (sp_udigits)
 `sp_fmt_int` and the concat length pass counted digits with loops; now one clz, one multiply and one compare against a
 power of ten. Instructions: strcat -5.6%, str -2.2%; wall (alternating min): strcat 35->32 ms, str 85->80 ms.
+
+### Rejected: dropping the Frame.uev stores in the call stencils
+Frames of kind FK_NORMAL never read uev, so the JIT call stencils (UCK_BODY, ucall_s0) can skip zeroing it if the GC marks uev only
+for kind != 0. Instructions: hanoi -2.0%, ackermann/coro flat. Wall time (alternating, taskset, two baselines): hanoi 0.32 -> 0.35 s
+(+10%), reproducibly, although fewer stores were issued. The call path is not limited by store count alone; a lazy-frame design
+(no Frame push for self-recursion, rebuilt on exit) remains the only route to a large gain and needs the exit paths
+(errors, GC roots, backtraces, coroutines) to reconstruct frames from the native stack. Not started: its risk exceeds the ~20%
+expected on hanoi/ackermann. Reverted.
