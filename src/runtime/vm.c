@@ -440,7 +440,7 @@ static SString *concat_fast(VM *vm, const SpValue *ops, unsigned n) {
     {
         SString *r = vm_alloc_string(vm, total);
         put_parts(r->dp, ops, 0, n);
-        string_finish(r);
+        r->hash = 0;   /* hashed on first use as a key (str_hash): most concatenation results never are */
         return r;
     }
 }

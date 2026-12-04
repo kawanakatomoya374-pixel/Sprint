@@ -78,3 +78,8 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 結果: stack 195 → 41 ms (-79%、LuaJIT 約62 ms より速い)。他は命令数同値かノイズ (hashint/montecarlo/richards は n=15 で差なし)。
 注: ホップ上限を 65536 に上げる案は particles が 15 → 45 ms (3倍悪化) のため棄却 (256 のまま)。
 テスト: tests/cases/jit/jit_pop_trace.sp。
+
+## 採用: 連結結果のハッシュ遅延 + 1バイト文字列キャッシュ
+- concat_fast の結果は string_finish (FNV 〜3サイクル/バイト) をやめ hash=0 (キー利用時に str_hash が計算)。strrev で命令数 -23%。
+- vm_new_string の len==1: VM.ch1[256] (intern 済み、GC の intern_sweep で死んだものを消去) で hash と探索を省く。strrev さらに -10%。
+結果: strrev 51.6 → 37.3 ms (-28%)。tbl/knuc/str/csv は同値〜微改善。

@@ -794,6 +794,7 @@ struct VM {
     uint64_t lk_ver;
     uint32_t hof_bloom;         /* bit (hash & 31) per redirected array method name (each, map, ...): 0 until the Sprint module _hof is loaded */
     int hof_slot[7];            /* module slots of the __hof_* functions */
+    SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
 };
 
 

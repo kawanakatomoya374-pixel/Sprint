@@ -229,6 +229,10 @@ static void intern_grow(VM *vm) {
     vm->itomb = 0;
 }
 void intern_sweep(VM *vm) {
+    for (size_t i = 0; i < 256; i++) {
+        SString *e = vm->ch1[i];
+        if (e) { const unsigned c = e->h.marked & 3U; if (c == 0U || c == 5U - vm->gc_black) vm->ch1[i] = NULL; }
+    }
     for (size_t i = 0; i < vm->icap; i++) {
         SString *e = vm->itab[i];
         if (e && e != IT_DEL) {                      /* dead: white (young) or still carrying the colour old objects had before a major collection's flip */
@@ -258,6 +262,7 @@ static inline int intern_eq(const char *a, const char *b, size_t n) {
     return 1;
 }
 SString *vm_new_string(VM *vm, const char *src, size_t len) {
+    if (len == 1U) { SString *c1 = vm->ch1[(unsigned char)src[0]]; if (c1) { vm->iq_hit++; return c1; } }
     if (len <= INTERN_MAX && vm->iq_off == 0) {
         const uint32_t h = str_hash_calc(src, len);
         if (++vm->iq_n >= IQ_WINDOW) {
@@ -270,7 +275,7 @@ SString *vm_new_string(VM *vm, const char *src, size_t len) {
             for (size_t i = intern_slot(h, mask);; i = (i + 1) & mask) {
                 SString *e = vm->itab[i];
                 if (!e) break;
-                if (e != IT_DEL && e->hash == h && e->len == len && intern_eq(e->dp, src, len)) { vm->iq_hit++; return e; }
+                if (e != IT_DEL && e->hash == h && e->len == len && intern_eq(e->dp, src, len)) { vm->iq_hit++; if (len == 1U) vm->ch1[(unsigned char)src[0]] = e; return e; }
             }
         }
         SString *s = vm_alloc_string(vm, len);
@@ -284,6 +289,7 @@ SString *vm_new_string(VM *vm, const char *src, size_t len) {
             if (vm->itab[i] == IT_DEL) vm->itomb--;
             vm->itab[i] = s;
             vm->icount++;
+            if (len == 1U) vm->ch1[(unsigned char)src[0]] = s;
         }
         return s;
     }
