@@ -38,6 +38,7 @@ typedef enum {
     SP_TIR_FFLOOR,  /* dst (I64) = floor(a): an operand outside +-2^62 or NaN deoptimises */
     SP_TIR_FSQRT,   /* dst (F64) = sqrt(a); a negative or NaN operand deoptimises */
     SP_TIR_I2F,     /* dst (F64) = the I64 value a converted to double (round to nearest even, like the interpreter) */
+    SP_TIR_B2I,     /* dst (I64) = 1 when the BOOL a holds, else 0 */
     SP_TIR_CGUARD,  /* deoptimise unless instance a has class imm (a pointer); aux == 1: unless reference a itself equals imm; no result */
     SP_TIR_LOOP,
     SP_TIR_RETURN

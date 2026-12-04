@@ -120,3 +120,12 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 - 従来は記録した方向のガード + 逆方向は別トレース (variant) への hop。分岐が不規則だと hop (入場/出場 約100命令) が支配的だった。
 - ブロックが LOAD_LOCAL/SMALLINT と SET_INDEX 1個だけで合流点に落ちる形なら、記録方向に関わらずブロックを歩き、GUARD_TRUE に新フラグ SP_TIR_GUARD_PRED (出口でなく「直後の配列ストアを条件付きに」) を付ける。エミッタは述語を setcc で実体化し、ペンディングストア (境界検査・型検査・書き込み) を `test; jz` で飛び越す。述語付きがあると配列フォワーディングは無効。
 - floyd 命令数 125.5M → 84.4M (-33%)、壁時計 最小 12.3 → 11.2 ms / 中央値 14.5 → 13.0 ms。bsearch -2.9%、sieve/heapsort 不変。テスト jit_cond_store.sp 追加。
+
+### Predicated blocks: several stores and conditional integer local updates (adopted)
+`if cond: <stores>` blocks (up to 4 SET_INDEX / STORE_LOCAL, loads and small ints only) are now one trace for both directions.
+Each array store gets its own predicate guard; a local integer update becomes `x + (v - x) * b2i(cond)` (new IR op `b2i`, the
+comparison register already holds 0/1). Max-scan micro benchmark (random data, 50% taken): 0.226 s vs 0.236 s best, median
+0.25 s vs 0.35 s (no more hops between variants); LuaJIT 0.41 s. Callgrind of bitops/bintrees unchanged. Test: jit_cond_update.
+### Recursive-frame guard consolidation (not adopted)
+ILEFT is an unsigned countdown, so a decrement-then-test form would wrap on exit; merging frame-count/stack checks needs a new
+VM limit field. Saves at most 1-2 of ~40 instructions per call and an earlier experiment on ILEFT showed no wall gain: skipped.

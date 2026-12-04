@@ -954,7 +954,7 @@ static int ta_f64_guard_false(TraceAsm *a, SpTIROp op, unsigned target) {
     case SP_TIR_FSUB: case SP_TIR_FMUL: case SP_TIR_FDIV:
     case SP_TIR_FNEG: case SP_TIR_ICMP_EQ: case SP_TIR_ICMP_NE:
     case SP_TIR_ICMP_LT: case SP_TIR_ICMP_LE: case SP_TIR_ICMP_GT:
-    case SP_TIR_ICMP_GE: case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LOOP:
+    case SP_TIR_ICMP_GE: case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LOOP:
     case SP_TIR_RETURN:
         return 0;
     default:
@@ -1014,7 +1014,7 @@ static uint8_t ta_cmp_cc(SpTIROp op) {
     case SP_TIR_IMOD: case SP_TIR_INEG: case SP_TIR_FADD: case SP_TIR_FSUB: case SP_TIR_FMUL:
     case SP_TIR_FDIV: case SP_TIR_FNEG: case SP_TIR_FCMP_EQ: case SP_TIR_FCMP_NE:
     case SP_TIR_FCMP_LT: case SP_TIR_FCMP_LE: case SP_TIR_FCMP_GT: case SP_TIR_FCMP_GE:
-    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
+    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
     default: return 0U;
     }
 }
@@ -1031,7 +1031,7 @@ static uint8_t ta_cmp_false_cc(SpTIROp op) {
     case SP_TIR_IMOD: case SP_TIR_INEG: case SP_TIR_FADD: case SP_TIR_FSUB: case SP_TIR_FMUL:
     case SP_TIR_FDIV: case SP_TIR_FNEG: case SP_TIR_FCMP_EQ: case SP_TIR_FCMP_NE:
     case SP_TIR_FCMP_LT: case SP_TIR_FCMP_LE: case SP_TIR_FCMP_GT: case SP_TIR_FCMP_GE:
-    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
+    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
     default: return 0U;
     }
 }
@@ -1519,6 +1519,9 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (!ta_isx(dst) || !ta_isx(ra) || !ta_movapd(a, 0U, (uint8_t)(ra - TA_XBASE)) || !ta_reg_imm(a, 10U, in->imm) ||
                 !ta_plain(a, ST_tr_fcall1) || !ta_movapd(a, (uint8_t)(dst - TA_XBASE), 0U)) goto done;
             break;
+        case SP_TIR_B2I:   /* the comparison's register already holds 0 or 1 */
+            if (dst >= 16U || ra >= 16U || !ta_reg_mov(a, dst, ra)) goto done;
+            break;
         case SP_TIR_I2F:   /* cvtsi2sd: the whole destination register is written by the partial move first, avoiding a false dependency */
             if (!ta_isx(dst) || ra >= 16U || ra == UINT8_MAX ||
                 !ta_sse_rr(a, 0x66U, 0x57U, (uint8_t)(dst - TA_XBASE), (uint8_t)(dst - TA_XBASE), 0) ||
@@ -1552,7 +1555,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 case SP_TIR_ICMP_LE: case SP_TIR_ICMP_GT: case SP_TIR_ICMP_GE: case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE:
                 case SP_TIR_FLOAD: case SP_TIR_FSTORE: case SP_TIR_NEWINST: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL:
                 case SP_TIR_VFIELD: case SP_TIR_CGUARD: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR:
-                case SP_TIR_I2F: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_LOOP:
+                case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_LOOP:
                 case SP_TIR_RETURN:
                 default: goto done;
                 }
@@ -1801,6 +1804,7 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_ISHL: case SP_TIR_ISHR: return (uint8_t)T_INT;
         case SP_TIR_FADD: case SP_TIR_FSUB: case SP_TIR_FMUL: case SP_TIR_FDIV:
         case SP_TIR_FNEG: case SP_TIR_I2F: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: return (uint8_t)T_FLOAT;
+        case SP_TIR_B2I: return (uint8_t)T_INT;
         case SP_TIR_ICMP_EQ: case SP_TIR_ICMP_NE: case SP_TIR_ICMP_LT:
         case SP_TIR_ICMP_LE: case SP_TIR_ICMP_GT: case SP_TIR_ICMP_GE:
         case SP_TIR_FCMP_EQ: case SP_TIR_FCMP_NE: case SP_TIR_FCMP_LT:
@@ -2575,7 +2579,7 @@ typedef struct {
     uint8_t native;       /* OP_INVOKE: a native (math) function called on a module: no steps were recorded for it */
     uint8_t nvars;        /* OP_FOR_NEXT: loop variables (1 or 2) */
     uint8_t leaf;         /* OP_CALL: the callee is called as a native leaf predicate instead of being walked */
-    uint8_t pred;         /* OP_JUMP_IF_FALSE: `if cond: a[i] = v` -- the store block is walked whatever was recorded and its store is conditional */
+    uint8_t pred;         /* 2: an op of such a conditional block. OP_JUMP_IF_FALSE (1): `if cond: a[i] = v` -- the store block is walked whatever was recorded and its store is conditional */
 } PathOp;
 
 /* Pending field writes of the iteration (object value + byte offset -> value): later reads of the same location take the
@@ -2829,6 +2833,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     size_t stack_capacity;
     unsigned depth;
     int have_exit = 0, stored = 0, array_stored = 0, ok = 0;
+    SpTIRValue pcond = 0U;   /* the condition of the conditional block being built */
     size_t pop_at = 0U;               /* 1 + the index of the setlen store of an array.pop() (0: none) */
     /* Module variables: the trace keeps them in scratch slots just above the frame's operand stack (slot_count + k); jit_trace_site
      * copies them in from vm->slots before the trace runs and back afterwards. LOAD_MODULE / STORE_MODULE become local accesses
@@ -2888,6 +2893,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
         Proto *wp = p, *saved_p[4];
         const uint8_t *wc = code;
         unsigned lvl = 0U, cur = 0U;
+        uint32_t pend = 0U;   /* end of the conditional block being walked (0: none) */
         for (;;) {
             int op, len;
             PathOp *po;
@@ -2895,8 +2901,9 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
             op = wc[pc];
             len = op_len(op);
             if (len <= 0 || pc + (uint32_t)len > wp->code_len) { why = "bad instruction"; goto done; }
+            if (pend != 0U && pc >= pend) pend = 0U;
             po = &path[np++];
-            po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->pred = 0U; po->native = 0U; po->nvars = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
+            po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->pred = (pend != 0U && pc < pend) ? 2U : 0U; po->native = 0U; po->nvars = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
             switch (op) {
             case OP_JUMP: {
                 int32_t off = rd32s(wc + pc + 1U);
@@ -2918,26 +2925,27 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 if (off <= 0 || t >= (int64_t)wp->code_len) goto done;
                 if (lvl == 0U && op == OP_JUMP_IF_FALSE) {   /* `if cond: a[i] = v` and nothing else: one trace for both directions */
                     uint32_t bq = pc + 5U, jq = 0U;
-                    int nst = 0, shape = 1;
+                    int nst = 0, nsl = 0, shape = 1;
                     while (bq < (uint32_t)t) {
                         const int bop = wc[bq], bl = op_len(bop);
                         if (bl <= 0) { shape = 0; break; }
                         if (bop == OP_LOAD_LOCAL || bop == OP_SMALLINT) {}
                         else if (bop == OP_SET_INDEX) nst++;
+                        else if (bop == OP_STORE_LOCAL) nsl++;
                         else if (bop == OP_JUMP && bq + 5U == (uint32_t)t) { jq = bq; break; }
                         else { shape = 0; break; }
                         bq += (uint32_t)bl;
                     }
-                    if (shape && jq == 0U && nst == 1 && bq == (uint32_t)t) {   /* the block falls through to the join point */
-                        po->taken = 0U; po->target = (uint32_t)t; po->pred = 1U;
+                    if (shape && jq == 0U && nst + nsl >= 1 && nst + nsl <= 4 && bq == (uint32_t)t) {   /* the block falls through to the join point */
+                        po->taken = 0U; po->target = (uint32_t)t; po->pred = 1U; pend = (uint32_t)t;
                         pc += 5U;
                         continue;
                     }
-                    if (shape && jq != 0U && nst == 1) {
+                    if (shape && jq != 0U && nst + nsl >= 1 && nst + nsl <= 4) {
                         const int64_t xt = (int64_t)jq + 5 + rd32s(wc + jq + 1U);
                         const int conv = xt == t || (wc[t] == OP_JUMP && (int64_t)t + 5 + rd32s(wc + t + 1U) == xt);
                         if (conv && xt > t && xt < (int64_t)wp->code_len) {
-                            po->taken = 0U; po->target = (uint32_t)t; po->pred = 1U;
+                            po->taken = 0U; po->target = (uint32_t)t; po->pred = 1U; pend = (uint32_t)t;
                             pc += 5U;
                             continue;
                         }
@@ -3231,6 +3239,16 @@ walked:
             break;
         case OP_STORE_LOCAL:
             if (depth == 0U) goto done;
+            if (po->pred == 2U) {   /* `if cond: x = v`: x = x + (v - x) * cond, no branch */
+                const SpTIRValue old = current[po->arg], nv = stack[depth - 1U];
+                SpTIRValue diff, bi, prod, sel;
+                if (blvl != 0U || po->mod || !old || !used[po->arg] || ir->value_types[old] != SP_TIR_T_I64 || ir->value_types[nv] != SP_TIR_T_I64 ||
+                    trace_ir_runtime_type(ir, old) != (uint8_t)T_INT || trace_ir_runtime_type(ir, nv) != (uint8_t)T_INT ||
+                    (nvobj != 0U && trace_vobj_find(vobj, nvobj, nv) != NULL)) { why = "conditional local update: not an integer"; goto done; }
+                if (!sp_tir_emit_binary(ir, SP_TIR_ISUB, nv, old, &diff) || !sp_tir_emit_unary(ir, SP_TIR_B2I, pcond, &bi) ||
+                    !sp_tir_emit_binary(ir, SP_TIR_IMUL, diff, bi, &prod) || !sp_tir_emit_binary(ir, SP_TIR_IADD, old, prod, &sel)) goto done;
+                stack[depth - 1U] = sel;
+            }
             if (blvl > 0U && !po->mod) { fl[blvl][po->arg] = stack[--depth]; stored = 1; break; }
             if (nvobj != 0U && trace_vobj_find(vobj, nvobj, stack[depth - 1U]) != NULL && !(cand != NULL && cand[po->arg])) {
                 why = "a sunk object escapes into a slot"; goto done;
@@ -3746,6 +3764,7 @@ walked:
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE) {
                 if (ir->value_types[b] != SP_TIR_T_I64 || ir->value_types[v] != SP_TIR_T_I64) { why = "table write: key or value type"; goto done; }
                 for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == v && tg_k[k] == 2U) { why = "table write of an absent value"; goto done; }
+                if (po->pred == 2U && !sp_tir_emit_guard(ir, pcond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
                 if (!sp_tir_emit_astore(ir, a, b, v)) goto done;
                 ir->inst[ir->count - 1U].imm = 3U;
                 array_stored = 1;
@@ -3758,6 +3777,7 @@ walked:
             {
                 const SArray *sh = (a <= ir->nvalues + 0U && a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ? vhint[a] : NULL;
                 if (sh == NULL) { why = "array write: unknown array layout"; goto done; }
+                if (po->pred == 2U && !sp_tir_emit_guard(ir, pcond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
                 if (!sp_tir_emit_astore(ir, a, b, v)) goto done;
                 if (array_packed(sh)) {
                     const SpTIRType vt2 = ir->value_types[v];
@@ -3871,10 +3891,11 @@ walked:
             uint32_t leave;
             if (depth == 0U || ir->count == 0U) goto done;
             cond = stack[--depth];
-            if (po->pred) {   /* the store of the block that follows happens only when the condition holds */
-                if (ir->inst[ir->count - 1U].dst != cond || ir->value_types[cond] != SP_TIR_T_BOOL) { why = "conditional store: not a comparison"; goto done; }
-                for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) { why = "conditional store: settled condition"; goto done; }
-                if (!sp_tir_emit_guard(ir, cond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
+            if (po->pred == 1U) {   /* the stores of the block that follows happen only when the condition holds */
+                if (ir->inst[ir->count - 1U].dst != cond || ir->value_types[cond] != SP_TIR_T_BOOL ||
+                    ir->inst[ir->count - 1U].op < SP_TIR_ICMP_EQ || ir->inst[ir->count - 1U].op > SP_TIR_ICMP_GE) { why = "conditional block: not an integer comparison"; goto done; }
+                for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) { why = "conditional block: settled condition"; goto done; }
+                pcond = cond;
                 break;
             }
             for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) kn = known_t[k];
