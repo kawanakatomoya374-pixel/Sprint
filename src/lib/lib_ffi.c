@@ -401,17 +401,21 @@ static int g_cb_npages;
 static volatile uint32_t g_cb_cur;   /* set by the stub just before it jumps to the entry, read first thing there */
 static int g_cb_failed;  /* a callback raised: the error stays pending in the VM until the outer call returns */
 
-static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, SpValue *out, int *nout) {
-    int ni = 0, nd = 0, n = 0;
+static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk, SpValue *out, int *nout) {
+    int ni = 0, nd = 0, ns = 0, n = 0;
     for (int i = 0; i < s->sig.nargs && n < MAX_ARGS; i++) {
         CType t = s->sig.args[i];
         if (is_fp(t)) {
-            double d = nd < MAX_FP_ARGS ? da[nd] : 0;
+            double d = 0;
+            if (nd < MAX_FP_ARGS) d = da[nd];
+            else if (stk) memcpy(&d, &stk[ns++], 8);
             nd++;
             if (t == C_F32) { float f; memcpy(&f, &d, 4); out[n++] = v_float((double)f); }
             else out[n++] = v_float(d);
         } else {
-            int64_t x = ni < MAX_INT_ARGS ? ia[ni] : 0;
+            int64_t x = 0;
+            if (ni < MAX_INT_ARGS) x = ia[ni];
+            else if (stk) x = stk[ns++];
             ni++;
             switch (t) {
             case C_I8: out[n++] = v_int((int8_t)x); break;
@@ -428,11 +432,11 @@ static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, SpValue *
     *nout = n;
 }
 
-static int64_t cb_run_i(CbSlot *s, const int64_t *ia, const double *da) {
+static int64_t cb_run_i(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk) {
     if (!s->used || g_cb_failed) return 0;
     SpValue args[MAX_ARGS], r = v_nil();
     int n = 0;
-    cb_collect(s, ia, da, args, &n);
+    cb_collect(s, ia, da, stk, args, &n);
     if (vm_call(s->vm, s->fn, n, args, &r)) { g_cb_failed = 1; return 0; }
     if (s->sig.ret == C_VOID) return 0;
     if (r.type == T_INT) return r.as.i;
@@ -442,11 +446,11 @@ static int64_t cb_run_i(CbSlot *s, const int64_t *ia, const double *da) {
     g_cb_failed = 1;
     return 0;
 }
-static double cb_run_d(CbSlot *s, const int64_t *ia, const double *da) {
+static double cb_run_d(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk) {
     if (!s->used || g_cb_failed) return 0;
     SpValue args[MAX_ARGS], r = v_nil();
     int n = 0;
-    cb_collect(s, ia, da, args, &n);
+    cb_collect(s, ia, da, stk, args, &n);
     if (vm_call(s->vm, s->fn, n, args, &r)) { g_cb_failed = 1; return 0; }
     double d = 0;
     if (r.type == T_FLOAT) d = r.as.f;
@@ -456,16 +460,22 @@ static double cb_run_d(CbSlot *s, const int64_t *ia, const double *da) {
     return d;
 }
 
+/* the caller's stack arguments (those beyond the six integer / eight floating-point registers): at rbp+16 in a function with a frame */
+#if defined(__x86_64__)
+#define CB_STACK_ARGS() ((const int64_t *)(const void *)((const char *)__builtin_frame_address(0) + 16))
+#else
+#define CB_STACK_ARGS() ((const int64_t *)NULL)
+#endif
 static CbSlot *cb_slot_of(uint32_t k) { return &g_cb_pages[k / CB_PER_PAGE]->slots[k % CB_PER_PAGE]; }
 static int64_t cb_entry_i(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7) {
     CbSlot *sl = cb_slot_of(g_cb_cur);
     const int64_t ia[6] = {a0, a1, a2, a3, a4, a5}; const double da[8] = {d0, d1, d2, d3, d4, d5, d6, d7};
-    return cb_run_i(sl, ia, da);
+    return cb_run_i(sl, ia, da, CB_STACK_ARGS());
 }
 static double cb_entry_d(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7) {
     CbSlot *sl = cb_slot_of(g_cb_cur);
     const int64_t ia[6] = {a0, a1, a2, a3, a4, a5}; const double da[8] = {d0, d1, d2, d3, d4, d5, d6, d7};
-    return cb_run_d(sl, ia, da);
+    return cb_run_d(sl, ia, da, CB_STACK_ARGS());
 }
 
 static void cb_emit_stub(uint8_t *at, uint32_t idx, uintptr_t cur, uintptr_t entry) {
@@ -526,7 +536,12 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         if (sig.args[i] == C_STRUCT) return vm_set_error(vm, E_VALUE, "callbacks cannot take structs by value");
         if (is_fp(sig.args[i])) nd++; else ni++;
     }
+#if defined(__x86_64__)
+    /* System V: what does not fit the registers is read from the caller's stack (see CB_STACK_ARGS) */
+    if (sig.variadic || (ni > MAX_INT_ARGS ? ni - MAX_INT_ARGS : 0) + (nd > MAX_FP_ARGS ? nd - MAX_FP_ARGS : 0) > MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "callback signature too large (more than %d stack parameters, no varargs)", MAX_STACK_WORDS);
+#else
     if (sig.variadic || ni > MAX_INT_ARGS || nd > MAX_FP_ARGS) return vm_set_error(vm, E_VALUE, "callback signature too large (max 6 integer and 8 floating-point parameters, no varargs)");
+#endif
     int fp = is_fp(sig.ret);
     for (int round = 0; round < 2; round++) {
         for (int pi = 0; pi < g_cb_npages; pi++) {

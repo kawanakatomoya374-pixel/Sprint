@@ -18,7 +18,7 @@
 |---|---|
 | `ffi.open(name = nil)` | 共有ライブラリを開く（`dlopen`）。`nil`は実行中のprogram（libc・libmなど）。失敗は`IOError`。返す`Lib`は`addr(name)`（symbolのaddress）`fn(name, decl = nil)`（`decl`は`"double sqrt(double)"`のような宣言。省略時は`cdef`の宣言）`bind(names)`（名前→関数のtable）を持つ |
 | `ffi.fn_at(address, decl)` | 関数pointerを関数にする（宣言は`"int(int, int)"`の形も可） |
-| `ffi.callback(decl, fn)` | Sprintの関数`fn`をC関数pointerにする（`Callback`: `addr()` `release()`）。同時に有効なのは最大4096個（実行時に生成する小さな入口スタブを使う。解放したスロットは再利用される）。`fn`でerrorが起きると、そのコールバックを起こした呼出しからerrorが伝わる。**宣言した関数pointer引数に関数を直接渡すと、その呼出しの間だけ自動でcallbackにする** |
+| `ffi.callback(decl, fn)` | Sprintの関数`fn`をC関数pointerにする（`Callback`: `addr()` `release()`）。System V x86-64ではレジスタを超える引数（スタック渡し、最大16ワード）も受け取れる。同時に有効なのは最大4096個（実行時に生成する小さな入口スタブを使う。解放したスロットは再利用される）。`fn`でerrorが起きると、そのコールバックを起こした呼出しからerrorが伝わる。**宣言した関数pointer引数に関数を直接渡すと、その呼出しの間だけ自動でcallbackにする** |
 | `ffi.new(type, init = nil)` | `"struct P"`/`"P"`（`Struct`）、`"int[8]"`（`Arr`）、`"double"`（要素1の`Arr`）を割り当てる。0で初期化され、GCされる |
 | `ffi.array(code, n, init = nil)` / `ffi.cstr(s)` / `ffi.view(address, code, n)` | 型付き配列 / NUL終端の`char`配列 / 既存メモリの窓（範囲検査はnだけ） |
 | `Arr` | `get(i)` `set(i, v)`（範囲外は`IndexError`）`count()` `to_array()` `fill_from(xs)` `str()` `addr()` |

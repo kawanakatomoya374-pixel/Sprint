@@ -404,6 +404,14 @@ def evex_corpus(bits):
               f"kortest{sz} k1, k2", f"ktest{sz} k1, k2", f"kshiftl{sz} k1, k2, 3", f"kshiftr{sz} k1, k2, 3"]
     L += ["kunpckbw k1, k2, k3", "kunpckwd k1, k2, k3", "kunpckdq k1, k2, k3"]
     # plain AVX forms must keep working with the dispatch
+    for i, (nm, d) in enumerate([("vpgatherdd", "xmm"), ("vpgatherdq", "xmm"), ("vgatherdps", "ymm"), ("vgatherdpd", "xmm"), ("vpgatherqq", "ymm"), ("vgatherqps", "xmm")]):
+        L += [f"{nm} {d}1, [rax+{d}2*4], {d}3", f"{nm} {d}1, [rax+{d}2*8+16], {d}3", f"{nm} {d}9, [r8+{d}10*2], {d}11"]
+    for nm in ["vpgatherdd", "vpgatherdq", "vpgatherqd", "vpgatherqq", "vgatherdps", "vgatherdpd", "vgatherqps", "vgatherqpd"]:
+        for d in ["zmm", "ymm", "xmm"]:
+            L += [f"{nm} {d}1{{k1}}, [rax+{d}2*4]", f"{nm} {d}1{{k2}}, [rbx+{d}18*8+0x40]", f"{nm} {d}9{{k1}}, [r9+{d}30*2+0x200]", f"{nm} xmm1{{k1}}, [rax+{d}2*4]", f"{nm} ymm1{{k1}}, [rax+{d}2*4]"]
+    for nm in ["vpscatterdd", "vpscatterdq", "vpscatterqd", "vpscatterqq", "vscatterdps", "vscatterdpd", "vscatterqps", "vscatterqpd"]:
+        for d in ["zmm", "ymm", "xmm"]:
+            L += [f"{nm} [rax+{d}2*4]{{k1}}, {d}3", f"{nm} [rdx+{d}20*8+8]{{k3}}, {d}9", f"{nm} [rax+{d}2*4]{{k1}}, xmm3", f"{nm} [rax+{d}2*4]{{k1}}, ymm3"]
     L += ["vaddps ymm1, ymm2, ymm3", "vaddps xmm1, xmm2, [rax]", "vpxor ymm1, ymm2, ymm3", "vmovaps ymm1, [rax]", "vpermq ymm1, ymm2, 3", "vpslld ymm1, ymm2, 3", "vpbroadcastd ymm1, xmm2"]
     return L
 

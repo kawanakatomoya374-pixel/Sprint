@@ -459,6 +459,7 @@ func parse_mem(c, o, toks):
         else:
             break
     let regs = []
+    let vsib = nil
     let disp = 0
     let dn = 0
     let du = false
@@ -490,6 +491,10 @@ func parse_mem(c, o, toks):
                 fail("a register cannot be subtracted in an address", c.line)
             if nm == "rip":
                 rip = true
+            elif has(REG, nm) and (REG[nm].cls == "xmm" or REG[nm].cls == "ymm" or REG[nm].cls == "zmm"):
+                if c.bits != 64 and REG[nm].num >= 8:
+                    fail("'" .. nm .. "' needs 64-bit mode", c.line)
+                vsib = [REG[nm], coef]
             else:
                 let r = REG[nm]
                 if r.cls != "gpr" or r.bits == 8:
@@ -508,6 +513,20 @@ func parse_mem(c, o, toks):
     o.abits = nil
     o.rip = false
     o.ripabs = false
+    o.vsib = false
+    if vsib != nil:
+        # a vector index register (gather / scatter): [base + vector*scale + disp]
+        if len(regs) > 1 or (len(regs) == 1 and regs[0][1] != 1):
+            fail("invalid vector address", c.line)
+        if not [1, 2, 4, 8].contains(vsib[1]):
+            fail("invalid scale " .. to_string(vsib[1]), c.line)
+        o.vsib = true
+        o.index = vsib[0]
+        o.scale = vsib[1]
+        o.abits = regs[0][0].bits if len(regs) == 1 else c.bits
+        if len(regs) == 1:
+            o.base = regs[0][0]
+        return o
     if rip:
         if len(regs) > 0:
             fail("rip cannot be combined with other registers", c.line)
@@ -723,7 +742,7 @@ func modrm(c, regf, rm, dn = 1):
     let idx = rm.index
     let base = rm.base
     if idx != nil:
-        r.x = idx.num >> 3
+        r.x = (idx.num >> 3) & 1
     if base == nil:
         r.b = cat([0x04 | rf, (SCALEBITS[rm.scale] << 6) | ((idx.num & 7) << 3) | 5], le(d, 4))
         return r
@@ -2382,6 +2401,8 @@ func build_evex(c, sp):
         b = (rmn >> 3) & 1
         x = (rmn >> 4) & 1
     let v2 = (vv >> 4) & 1
+    if sp.vx != nil:
+        v2 = sp.vx
     let out = []
     let sg = sp.rm.seg if sp.rm.k == "mem" else nil
     if sg != nil:
@@ -2661,6 +2682,50 @@ func setup_kmask():
         MNEM[nm] = (c, o) => h_kun(c, nm, o)
 setup_kmask()
 
+
+# ---- gather / scatter (VSIB addressing) ---------------------------------------------------------------
+const GATHER = {vpgatherdd: [0x90, 0], vpgatherdq: [0x90, 1], vpgatherqd: [0x91, 0], vpgatherqq: [0x91, 1], vgatherdps: [0x92, 0], vgatherdpd: [0x92, 1], vgatherqps: [0x93, 0], vgatherqpd: [0x93, 1]}
+const SCATTER = {vpscatterdd: [0xa0, 0], vpscatterdq: [0xa0, 1], vpscatterqd: [0xa1, 0], vpscatterqq: [0xa1, 1], vscatterdps: [0xa2, 0], vscatterdpd: [0xa2, 1], vscatterqps: [0xa3, 0], vscatterqpd: [0xa3, 1]}
+func vsib_ll(data, mem):
+    let ll = 0
+    for r in [data.reg, mem.index]:
+        if r.cls == "zmm":
+            ll = 2
+        elif r.cls == "ymm" and ll < 1:
+            ll = 1
+    return ll
+
+func h_gather(c, mn, o):
+    let e = GATHER[mn]
+    if len(o) == 3:
+        if o[1].k != "mem" or not o[1].vsib:
+            fail("invalid operands for " .. mn, c.line)
+        return build_vex(c, {map: 2, pp: 1, opc: e[0], w: e[1], regf: o[0].reg.num, vvvv: o[2].reg.num, rm: o[1], l: 1 if vsib_ll(o[0], o[1]) == 1 else 0})
+    need_ops(c, mn, o, 2)
+    if o[1].k != "mem" or not o[1].vsib or not has(o[0], "deco"):
+        fail("invalid operands for " .. mn, c.line)
+    let dec = evex_decos(c, [o[0]])
+    if dec.aaa == 0:
+        fail("a gather needs a mask register ({k1})", c.line)
+    return build_evex(c, {pp: 1, map: 2, opc: e[0], w: e[1], ll: vsib_ll(o[0], o[1]), regf: o[0].reg.num, vvvv: 0, vx: (o[1].index.num >> 4) & 1, rm: o[1], aaa: dec.aaa, dn: 8 if e[1] == 1 else 4})
+
+func h_scatter(c, mn, o):
+    let e = SCATTER[mn]
+    need_ops(c, mn, o, 2)
+    if o[0].k != "mem" or not o[0].vsib or not has(o[0], "deco"):
+        fail("invalid operands for " .. mn, c.line)
+    let dec = evex_decos(c, [o[0]])
+    if dec.aaa == 0:
+        fail("a scatter needs a mask register ({k1})", c.line)
+    return build_evex(c, {pp: 1, map: 2, opc: e[0], w: e[1], ll: vsib_ll(o[1], o[0]), regf: o[1].reg.num, vvvv: 0, vx: (o[0].index.num >> 4) & 1, rm: o[0], aaa: dec.aaa, dn: 8 if e[1] == 1 else 4})
+
+func setup_gather():
+    for nm in GATHER:
+        MNEM[nm] = (c, o) => h_gather(c, nm, o)
+    for nm in SCATTER:
+        MNEM[nm] = (c, o) => h_scatter(c, nm, o)
+setup_gather()
+
 # ---- statements ---------------------------------------------------------------------------------------
 func is_kw(w):
     return REG_OR_KW(w)
@@ -2919,6 +2984,69 @@ func pp_run(st, items, depth):
             let ls = st.includes[nm].split("\n")
             for q in range(len(ls)):
                 sub.append([ln, ls[q]])
+            pp_run(st, sub, depth + 1)
+            continue
+        if w0 == "" and (trimmed.lower().starts_with("struc ") or trimmed.lower().starts_with("istruc ")):
+            # struc NAME ... endstruc: NAME.field equ offset, NAME_size; istruc NAME / at NAME.field, data / iend
+            let isi = trimmed.lower().starts_with("istruc")
+            let nm = trimmed.slice(7 if isi else 6).trim()
+            let body = []
+            let endkw = "iend" if isi else "endstruc"
+            let closed = false
+            while k < n:
+                let bt = items[k][1].trim()
+                if bt.lower() == endkw:
+                    closed = true
+                    k += 1
+                    break
+                body.append(items[k])
+                k += 1
+            if not closed:
+                fail(("istruc" if isi else "struc") .. " without " .. endkw, ln)
+            let sub = []
+            if not isi:
+                let off = 0
+                for it in body:
+                    let t = it[1].trim()
+                    let semi = t.find(";")
+                    if semi >= 0:
+                        t = t.slice(0, semi).trim()
+                    if t == "":
+                        continue
+                    let words = t.split(" ").filter(x => len(x) > 0)
+                    let fld = words[0]
+                    if fld.ends_with(":"):
+                        fld = fld.slice(0, len(fld) - 1)
+                    let restw = words.slice(1)
+                    if len(words) >= 1 and words[0].lower().starts_with("alignb"):
+                        let al = pp_val(st, words.slice(1).join(" "), it[0])
+                        off = (off + al - 1) // al * al
+                        continue
+                    if len(restw) < 2:
+                        fail("a struc member is 'name resX count'", it[0])
+                    let unit = {resb: 1, resw: 2, resd: 4, resq: 8, rest: 10, reso: 16}[restw[0].lower()]
+                    if unit == nil:
+                        fail("a struc member needs resb/resw/resd/resq/rest/reso", it[0])
+                    let cnt = pp_val(st, restw.slice(1).join(" "), it[0])
+                    sub.append([it[0], nm .. (fld if fld.starts_with(".") else "." .. fld) .. " equ " .. to_string(off)])
+                    off += unit * cnt
+                sub.append([ln, nm .. "_size equ " .. to_string(off)])
+            else:
+                st.mid += 1
+                let lab = "__is" .. to_string(st.mid)
+                sub.append([ln, lab .. ":"])
+                for it in body:
+                    let t = it[1].trim()
+                    if t.lower().starts_with("at "):
+                        let rest2 = t.slice(3).trim()
+                        let cm = rest2.find(",")
+                        if cm < 0:
+                            fail("at needs 'at field, data'", it[0])
+                        sub.append([it[0], "times (" .. rest2.slice(0, cm).trim() .. ") - ($ - " .. lab .. ") db 0"])
+                        sub.append([it[0], rest2.slice(cm + 1).trim()])
+                    elif t != "":
+                        fail("only 'at' lines are allowed inside istruc", it[0])
+                sub.append([ln, "times (" .. nm .. "_size) - ($ - " .. lab .. ") db 0"])
             pp_run(st, sub, depth + 1)
             continue
         if w0 == "%define":

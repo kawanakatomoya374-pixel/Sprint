@@ -31,4 +31,8 @@
 
 **AVX-512**（64ビットのみ）: `zmm0`〜`zmm31`、`xmm16`〜`xmm31`、`ymm16`〜`ymm31`、マスク`k0`〜`k7`、装飾`{k1}` `{z}` `{1to16}` `{sae}` `{rn-sae}`（`rd` `ru` `rz`）、disp8*Nの圧縮に対応。SSE/AVXと同名の命令（`vaddps`など）はzmm・高位レジスタ・装飾があればEVEXに、なければVEXになる。算術・論理・整数SIMD・シフト/ローテート・permute/shuffle・broadcast・insert/extract・compress/expand・比較（`vpcmp*`、`vpcmpltd`など擬似形、`vcmpps`など → `k`）・`vptestm`・`vpternlog`・`vpconflict`・`vplzcnt`・`vpopcnt`・FMA・`vcvt*`の主要形・`vrndscale`ほか。マスク命令は`kmov{b,w,d,q}` `kand/kandn/kor/kxor/kxnor/kadd/knot/kortest/ktest/kshift*/kunpck*`。NASMとバイト一致を`make asm-check`で確認する。
 
-**未対応**: AVX-512のgather/scatter・FP16・BF16・IFMA・VBMI2の一部・down-convert（`vpmovdb`など）、再配置可能オブジェクト（`.o`）の出力、AArch64のアセンブラ。
+**ギャザー/スキャッター**: `vpgatherdd/dq/qd/qq`・`vgatherdps/dpd/qps/qpd`（AVX2のVEX形とAVX-512のEVEX形）、`vpscatter*`・`vscatter*`（AVX-512）。アドレスのindexにベクトルレジスタを書く（`[rax+ymm2*4+16]`）。
+
+**構造体**: `struc 名前` … `endstruc`（メンバーは`.x: resd 1`、`alignb N`。`名前.x`と`名前_size`が定数になる）、`istruc 名前` / `at 名前.x, データ` / `iend`。
+
+**未対応**: AVX-512のFP16・BF16・IFMA・VBMI2の一部・down-convert（`vpmovdb`など）、再配置可能オブジェクト（`.o`）の出力、AArch64のアセンブラ。
