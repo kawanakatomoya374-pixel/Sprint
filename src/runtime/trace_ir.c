@@ -329,7 +329,7 @@ int sp_tir_emit_fcall(SpTraceIR *ir, SpTIROp op, uint64_t fn, unsigned aux, SpTI
 
 int sp_tir_emit_guard(SpTraceIR *ir, SpTIRValue condition, uint32_t side_exit, unsigned flags) {
     SpTIRType type;
-    if (side_exit == SP_TIR_NO_EXIT || flags > (SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY) ||
+    if (side_exit == SP_TIR_NO_EXIT || flags > (SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED) ||
         !tir_value_type(ir, condition, &type) || type != SP_TIR_T_BOOL) {
         return 0;
     }
@@ -549,6 +549,8 @@ int sp_tir_forward_arrays(SpTraceIR *ir) {
     int rc = -1;
     const char *e = getenv("SPRINT_TRACE_FWD");
     if (e && e[0] == '0') return 0;
+    for (size_t i = 0U; i < n; i++)   /* a store that happens only under a condition cannot be forwarded to the next iteration */
+        if (ir->inst[i].op == SP_TIR_GUARD_TRUE && (ir->inst[i].imm & SP_TIR_GUARD_PRED)) return 0;
     for (size_t i = 0U; i < n; i++) {
         const SpTIRInst *in = &ir->inst[i];
         if (in->op == SP_TIR_ASTORE) { if (si != SIZE_MAX || (in->imm & 3U) == 1U || (in->imm & 0x1000U)) return 0; si = i; }
@@ -1112,7 +1114,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             if (expected != SP_TIR_T_BOOL ||
                 !tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) ||
                 types[in->a] != SP_TIR_T_BOOL || in->aux == SP_TIR_NO_EXIT ||
-                in->imm > (uint64_t)(SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY)) {
+                in->imm > (uint64_t)(SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED)) {
                 tir_error(message, message_size, "invalid guard condition or side-exit id");
                 goto done;
             }
@@ -1451,7 +1453,7 @@ static void tir_cse(SpTraceIR *ir, uint8_t *dup, SpTIRValue *rep) {
     size_t body = ir->count;
     for (size_t i = 0U; i + 1U < ir->count && body == ir->count; i++) {
         const SpTIROp o = ir->inst[i].op;
-        if (o >= SP_TIR_ICMP_EQ && o <= SP_TIR_FCMP_GE && !(ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE && (ir->inst[i + 1U].imm & SP_TIR_GUARD_ENTRY) != 0U)) body = i;
+        if (o >= SP_TIR_ICMP_EQ && o <= SP_TIR_FCMP_GE && !(ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE && (ir->inst[i + 1U].imm & (SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED)) != 0U)) body = i;
     }
     for (size_t i = 0U; i < ir->count; i++) {
         SpTIRInst *in = &ir->inst[i];
@@ -1750,7 +1752,7 @@ int sp_tir_dump(const SpTraceIR *ir, FILE *out) {
             break;
         case SP_TIR_GUARD_TRUE:
             if (fprintf(out, " v%" PRIu32 " exit=%" PRIu32 "%s%s", in->a, in->aux,
-                        (in->imm & SP_TIR_GUARD_DEOPT) ? " deopt" : "", (in->imm & SP_TIR_GUARD_INVERT) ? " invert" : (in->imm & SP_TIR_GUARD_ENTRY) ? " entry" : "") < 0) return 0;
+                        (in->imm & SP_TIR_GUARD_DEOPT) ? " deopt" : "", (in->imm & SP_TIR_GUARD_INVERT) ? " invert" : (in->imm & SP_TIR_GUARD_ENTRY) ? " entry" : (in->imm & SP_TIR_GUARD_PRED) ? " pred" : "") < 0) return 0;
             break;
         case SP_TIR_LOOP:
             break;

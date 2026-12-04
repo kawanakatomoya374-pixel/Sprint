@@ -816,20 +816,41 @@ static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {
     p.h[2] = (int32_t)(-(ptrdiff_t)offsetof(VM, ileft));
     return ta_reg_imm(a, 10U, fn) && ta_stencil(a, ST_tr_ccall, &p);
 }
-static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, const size_t *pending, size_t npending, uint32_t scratch, TraceAsm *a) {
+/* a store that runs only when a predicate register is non-zero (`if cond: a[i] = v` merged into the trace): the code of the store is
+ * jumped over with a rel32 jz that is patched once the code is in place */
+static int ta_skip_if_zero(TraceAsm *a, uint8_t pred, size_t *at) {
+    if (pred >= 16U || !ta_reg_test(a, pred) || a->len + 6U > sizeof a->bytes) return 0;
+    a->bytes[a->len] = 0x0fU; a->bytes[a->len + 1U] = 0x84U;
+    *at = a->len + 2U;
+    memset(&a->bytes[*at], 0, 4U);
+    a->len += 6U;
+    return 1;
+}
+static void ta_skip_here(TraceAsm *a, size_t at) {
+    const int32_t d = (int32_t)(a->len - (at + 4U));
+    memcpy(&a->bytes[at], &d, sizeof d);
+}
+static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, const size_t *pending, const uint8_t *ppred, size_t npending, uint32_t scratch, TraceAsm *a) {
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
+        const int pr = ppred[k] != UINT8_MAX;
+        size_t pat = 0U;
         uint8_t tg;
-        if (st->op == SP_TIR_FSTORE || (st->imm & 0x1000U) || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U) continue;
+        if (st->op == SP_TIR_FSTORE || (st->imm & 0x1000U) || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U) { if (pr) return 0; continue; }
         if (regs[st->a] >= 16U || regs[st->b] >= 16U) return 0;
+        if (pr && !ta_skip_if_zero(a, ppred[k], &pat)) return 0;
         if (!(st->imm & TIR_ST_RANGE) && (!ta_ab_bounds(a, regs[st->a], regs[st->b]) || !ta_jcc(a, 0x83U, TA_DEOPT))) return 0;
         /* the layout checks also precede every store: a deoptimisation after one of them would apply it twice */
         if ((st->imm & 3U) == 2U) { if (!ta_store_tag(ir, st, &tg) || (!(st->imm & TIR_ST_TAG) && !ta_xt_is(a, regs[st->a], tg))) return 0; }
         else if (!ta_xt_notpacked(a, regs[st->a])) return 0;
+        if (pr) ta_skip_here(a, pat);
     }
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
+        const int pr = ppred[k] != UINT8_MAX;
+        size_t pat = 0U;
         uint8_t tag;
+        if (pr && (st->op == SP_TIR_FSTORE || (st->imm & 0x1000U) || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U)) return 0;
         if (st->op == SP_TIR_FSTORE) {
             if (regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_store_tag(ir, st, &tag) ||
                 !ta_field_store(a, regs[st->aux], regs[st->a], (uint32_t)st->imm, tag)) return 0;
@@ -879,12 +900,15 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             }
             continue;
         }
+        if (pr && !ta_skip_if_zero(a, ppred[k], &pat)) return 0;
         if ((st->imm & 3U) == 2U) {   /* a packed array holding this type: store the payload */
             if ((regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_pk_access(a, regs[st->a], regs[st->b], regs[st->aux], 1)) return 0;
+            if (pr) ta_skip_here(a, pat);
             continue;
         }
         if ((regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_store_tag(ir, st, &tag) || !ta_note_store(a, regs[st->a], tag) ||
             !ta_ab_addr(a, regs[st->a], regs[st->b]) || !ta_ab_store(a, tag, regs[st->aux])) return 0;
+        if (pr) ta_skip_here(a, pat);
     }
     return 1;
 }
@@ -1180,6 +1204,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
      * instructions do with the same values (this must come after the pass above, which records the last ordinary use). */
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_GUARD_TRUE && (in->imm & SP_TIR_GUARD_PRED) && in->a > 0U && in->a <= ir->nvalues) last[in->a] = (uint32_t)ir->count - 1U;
         if ((in->op != SP_TIR_ASTORE && in->op != SP_TIR_FSTORE) || ta_store_to_fresh(ir, in)) continue;
         if (in->a <= ir->nvalues) last[in->a] = (uint32_t)ir->count - 1U;
         if (in->b <= ir->nvalues) last[in->b] = (uint32_t)ir->count - 1U;
@@ -1210,7 +1235,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
              in->op == SP_TIR_ICMP_LE || in->op == SP_TIR_ICMP_GT || in->op == SP_TIR_ICMP_GE ||
              in->op == SP_TIR_FCMP_EQ || in->op == SP_TIR_FCMP_NE || in->op == SP_TIR_FCMP_LT ||
              in->op == SP_TIR_FCMP_LE || in->op == SP_TIR_FCMP_GT || in->op == SP_TIR_FCMP_GE) &&
-            i + 1U < ir->count && ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE &&
+            i + 1U < ir->count && ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE && !(ir->inst[i + 1U].imm & SP_TIR_GUARD_PRED) &&
             ir->inst[i + 1U].a == in->dst) continue;
         if (in->dst > ir->nvalues) goto done;
         int chosen = -1;
@@ -1263,6 +1288,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
     fail_at = SIZE_MAX;
     uint8_t *regs = NULL;
     size_t pending[16], npending = 0U;
+    uint8_t ppred[16], next_pred = UINT8_MAX;
     SpTIROp undo_op[4];
     uint8_t undo_dst[4], undo_src[4];
     unsigned nundo = 0U;   /* ASTORE instructions deferred to the end of the iteration */
@@ -1338,6 +1364,11 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (dst == UINT8_MAX || !ta_reg_imm(a, dst, in->imm)) goto done;
             break;
         case SP_TIR_GUARD_TRUE:
+            if (in->imm & SP_TIR_GUARD_PRED) {   /* not an exit: the next store happens only when the condition holds */
+                if (ra == UINT8_MAX || ra >= 16U || next_pred != UINT8_MAX) goto done;
+                next_pred = ra;
+                break;
+            }
             if (ra != UINT8_MAX && (!ta_reg_test(a, ra) ||
                 !ta_jcc(a, (in->imm & SP_TIR_GUARD_INVERT) ? 0x85U : 0x84U,
                         (in->imm & SP_TIR_GUARD_DEOPT) ? TA_DEOPT : TA_EXIT))) goto done;
@@ -1421,7 +1452,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             break;
         }
         case SP_TIR_LOOP:
-            if (!ta_emit_pending_stores(ir, regs, pending, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
+            if (!ta_emit_pending_stores(ir, regs, pending, ppred, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
             if (!ta_emit_phi_moves(ir, regs, a)) goto done;
             {
                 TracePatch patch = ta_patch();
@@ -1615,11 +1646,14 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         case SP_TIR_ASTORE: case SP_TIR_FSTORE:
             if (ta_store_to_fresh(ir, in)) {
                 uint8_t tag;
+                if (next_pred != UINT8_MAX) goto done;
                 if (ra >= 16U || (regs[in->aux] >= 16U && !ta_isx(regs[in->aux])) || !ta_store_tag(ir, in, &tag) ||
                     !ta_field_store(a, regs[in->aux], ra, (uint32_t)in->imm, tag)) goto done;
                 break;
             }
             if (npending >= sizeof pending / sizeof pending[0]) goto done;
+            ppred[npending] = next_pred;
+            next_pred = UINT8_MAX;
             pending[npending++] = i;
             break;
         case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: {
@@ -2541,6 +2575,7 @@ typedef struct {
     uint8_t native;       /* OP_INVOKE: a native (math) function called on a module: no steps were recorded for it */
     uint8_t nvars;        /* OP_FOR_NEXT: loop variables (1 or 2) */
     uint8_t leaf;         /* OP_CALL: the callee is called as a native leaf predicate instead of being walked */
+    uint8_t pred;         /* OP_JUMP_IF_FALSE: `if cond: a[i] = v` -- the store block is walked whatever was recorded and its store is conditional */
 } PathOp;
 
 /* Pending field writes of the iteration (object value + byte offset -> value): later reads of the same location take the
@@ -2861,7 +2896,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
             len = op_len(op);
             if (len <= 0 || pc + (uint32_t)len > wp->code_len) { why = "bad instruction"; goto done; }
             po = &path[np++];
-            po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->native = 0U; po->nvars = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
+            po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->pred = 0U; po->native = 0U; po->nvars = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
             switch (op) {
             case OP_JUMP: {
                 int32_t off = rd32s(wc + pc + 1U);
@@ -2881,6 +2916,33 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 int64_t t = (int64_t)pc + 5 + off;
                 int dir;
                 if (off <= 0 || t >= (int64_t)wp->code_len) goto done;
+                if (lvl == 0U && op == OP_JUMP_IF_FALSE) {   /* `if cond: a[i] = v` and nothing else: one trace for both directions */
+                    uint32_t bq = pc + 5U, jq = 0U;
+                    int nst = 0, shape = 1;
+                    while (bq < (uint32_t)t) {
+                        const int bop = wc[bq], bl = op_len(bop);
+                        if (bl <= 0) { shape = 0; break; }
+                        if (bop == OP_LOAD_LOCAL || bop == OP_SMALLINT) {}
+                        else if (bop == OP_SET_INDEX) nst++;
+                        else if (bop == OP_JUMP && bq + 5U == (uint32_t)t) { jq = bq; break; }
+                        else { shape = 0; break; }
+                        bq += (uint32_t)bl;
+                    }
+                    if (shape && jq == 0U && nst == 1 && bq == (uint32_t)t) {   /* the block falls through to the join point */
+                        po->taken = 0U; po->target = (uint32_t)t; po->pred = 1U;
+                        pc += 5U;
+                        continue;
+                    }
+                    if (shape && jq != 0U && nst == 1) {
+                        const int64_t xt = (int64_t)jq + 5 + rd32s(wc + jq + 1U);
+                        const int conv = xt == t || (wc[t] == OP_JUMP && (int64_t)t + 5 + rd32s(wc + t + 1U) == xt);
+                        if (conv && xt > t && xt < (int64_t)wp->code_len) {
+                            po->taken = 0U; po->target = (uint32_t)t; po->pred = 1U;
+                            pc += 5U;
+                            continue;
+                        }
+                    }
+                }
                 dir = walk_dir(steps, count, &cur, p, wp, pc, (uint32_t)t, pc + 5U);
                 if (dir < 0) { why = "cannot tell the branch direction"; goto done; }
                 po->taken = (uint8_t)dir;
@@ -3809,6 +3871,12 @@ walked:
             uint32_t leave;
             if (depth == 0U || ir->count == 0U) goto done;
             cond = stack[--depth];
+            if (po->pred) {   /* the store of the block that follows happens only when the condition holds */
+                if (ir->inst[ir->count - 1U].dst != cond || ir->value_types[cond] != SP_TIR_T_BOOL) { why = "conditional store: not a comparison"; goto done; }
+                for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) { why = "conditional store: settled condition"; goto done; }
+                if (!sp_tir_emit_guard(ir, cond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
+                break;
+            }
             for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) kn = known_t[k];
             if (kn != 0) {   /* the value's truth was settled by an earlier guard: nothing to test */
                 if ((kn == 1) != (((po->op == OP_JUMP_IF_FALSE) != (po->taken != 0U)) != 0)) { why = "branch contradicts an earlier guard"; goto done; }
