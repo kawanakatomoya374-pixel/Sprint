@@ -70,3 +70,11 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 - INVOKE の append/pop 判定が memcmp 呼び出し (38命令/回) だったのを文字比較に、array.pop() にインライン近道を追加 (h_pop)。
 結果: pop+append マイクロ 94 → 79 ms、stack 200 → 180 ms、sieve/strfind/strrev/matmul 等 -10〜-28%、richards/tblit は命令数同値 (差はノイズ)。
 テスト: tests/cases/jit/jit_append_trace.sp (成長・型混在・条件付き append)。
+
+## 採用: array.pop() のトレース化 / パスバリアントの重複排除 / ホップ降格の復活
+- path builder: `a.pop()` を ALEN → ISUB → ALOAD(last) + 長さ書き込み (ASTORE imm 0x1000、反復末尾で `mov len` のスタンシル tr_setlen) に変換。pop の後の同一反復内の配列アクセスは棄却。
+- 同じ経路 (pc列ハッシュ) を二度記録した場合はバリアントを追加せずチェーンを完了扱いにする (stack: 5本 → 2本)。
+- ホップ過多で降格したトレースは、region JIT が確定失敗したときに復活 (jit_trace_revive) し、以後ホップ方針の対象外にする。
+結果: stack 195 → 41 ms (-79%、LuaJIT 約62 ms より速い)。他は命令数同値かノイズ (hashint/montecarlo/richards は n=15 で差なし)。
+注: ホップ上限を 65536 に上げる案は particles が 15 → 45 ms (3倍悪化) のため棄却 (256 のまま)。
+テスト: tests/cases/jit/jit_pop_trace.sp。

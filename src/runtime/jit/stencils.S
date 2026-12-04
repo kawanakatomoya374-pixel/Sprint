@@ -2307,6 +2307,10 @@ ST tr_pk_ldp                    # r10 = [ra + items]: HB0 = REX.W+B(ra), HB1 = m
     .byte HB0, 0x8b, HB1
     .long L_SARRAY_ITEMS
 
+ST tr_setlen                    # mov rb, [ra + len] (array.pop: the length drops): HB0 = REX.W+R+B, HB1 = modrm (mod 10, reg rb, rm ra)
+    .byte HB0, 0x89, HB1
+    .long L_SARRAY_LEN
+
 ST tr_sse_r10x8                 # movsd xmm, [r10 + rb*8] / movsd [r10 + rb*8], xmm: HB0 = f2, HB1 = REX, HB2 = opcode, HB3 = modrm (mod 00, rm 100), HB4 = SIB
     .byte HB0, HB1, 0x0f, HB2, HB3, HB4
 

@@ -78,6 +78,9 @@ struct TraceRegion {
     uint8_t is_variant;           /* a path variant: same entry signature as its parent, reached from the parent's deopt */
     uint8_t vdeopts;              /* deopts that returned to the host from this trace without a variant to go to */
     uint8_t vtries;               /* variant recordings requested for this trace */
+    uint64_t path_hash;           /* hash of the recorded path (pc sequence): a variant that repeats a path is not compiled twice */
+    uint8_t dead_hops;            /* demoted for hopping between variants too often: revived when the region JIT cannot take the loop */
+    uint8_t hop_exempt;           /* revived: the hop policy no longer applies */
     uint8_t variant_pending;      /* a variant recording is under way: the next side trace compiled under this parent is that variant */
     uint8_t side_count;
     uint8_t side_attempt_count;
@@ -815,7 +818,7 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
         uint8_t tg;
-        if (st->op == SP_TIR_FSTORE || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U) continue;
+        if (st->op == SP_TIR_FSTORE || (st->imm & 0x1000U) || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U) continue;
         if (regs[st->a] >= 16U || regs[st->b] >= 16U) return 0;
         if (!(st->imm & TIR_ST_RANGE) && (!ta_ab_bounds(a, regs[st->a], regs[st->b]) || !ta_jcc(a, 0x83U, TA_DEOPT))) return 0;
         /* the layout checks also precede every store: a deoptimisation after one of them would apply it twice */
@@ -828,6 +831,14 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
         if (st->op == SP_TIR_FSTORE) {
             if (regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_store_tag(ir, st, &tag) ||
                 !ta_field_store(a, regs[st->aux], regs[st->a], (uint32_t)st->imm, tag)) return 0;
+            continue;
+        }
+        if (st->imm & 0x1000U) {   /* array.pop(): the length becomes b */
+            TracePatch lp = ta_patch();
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U) return 0;
+            lp.b[0] = (uint8_t)(0x48U | (regs[st->b] >= 8U ? 0x04U : 0U) | (regs[st->a] >= 8U ? 0x01U : 0U));
+            lp.b[1] = (uint8_t)(0x80U | ((regs[st->b] & 7U) << 3) | (regs[st->a] & 7U));
+            if (!ta_stencil(a, ST_tr_setlen, &lp)) return 0;
             continue;
         }
         if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
@@ -1840,6 +1851,10 @@ static void trace_index_remove(struct JitProto *jp, uint32_t header) {
  * interpreter (an unpredictable branch made 23x worse than the region JIT in the first measurement). After TRACE_DEOPT_MIN
  * deopts, if fewer than TRACE_DEOPT_ITERS iterations ran per deopt on average, the loop goes back to the region JIT. */
 enum { TRACE_DEOPT_MIN = 16, TRACE_DEOPT_ITERS = 512 };
+#define TRACE_HOP_ITERS 6U   /* fewer iterations than this per variant hop: the region JIT is tried instead (a loop it cannot take keeps its traces) */
+#ifndef TRACE_HOPS_MAX
+#define TRACE_HOPS_MAX 256U   /* deopt-to-variant hops per native run */
+#endif
 
 static TraceRegion *trace_find(struct JitProto *jp, uint32_t header) {
     if (jp->trace_index) {
@@ -2773,6 +2788,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     size_t stack_capacity;
     unsigned depth;
     int have_exit = 0, stored = 0, array_stored = 0, ok = 0;
+    size_t pop_at = 0U;               /* 1 + the index of the setlen store of an array.pop() (0: none) */
     /* Module variables: the trace keeps them in scratch slots just above the frame's operand stack (slot_count + k); jit_trace_site
      * copies them in from vm->slots before the trace runs and back afterwards. LOAD_MODULE / STORE_MODULE become local accesses
      * of those scratch slots. */
@@ -2934,7 +2950,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 while (k < count && !(steps[k].proto == wp && steps[k].pc == pc)) k++;
                 while (k < count && steps[k].proto == wp && steps[k].pc == pc) k++;
                 if (k >= count || steps[k].pc != 0U) {
-                    if (lvl == 0U && po->arg == 1U && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
+                    if (lvl == 0U && (po->arg == 1U || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
                         po->native = 1U;   /* math.sin(x) and the like: the builder turns it into an IR call */
                         cur = k;
                         pc += clen;
@@ -3536,7 +3552,33 @@ walked:
             for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
             break;
         }
-        case OP_INVOKE: if (po->native) {
+        case OP_INVOKE: if (po->native && po->arg == 0U) {   /* array.pop(): the last element, and the length drops at the iteration's end */
+            const SpValue *nmv = &po->proto->consts[po->target];
+            const SArray *h;
+            SpTIRValue recv, alen, one, idx, pv;
+            SpTIRType ety;
+            if (depth < 1U) goto done;
+            recv = stack[--depth];
+            h = recv < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? vhint[recv] : NULL;
+            if (nmv->type != T_STRING || AS_STR(*nmv)->len != 3U || memcmp(AS_STR(*nmv)->dp, "pop", 3U) != 0 ||
+                ir->value_types[recv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, recv) != (uint8_t)T_ARRAY || h == NULL || h->len <= 0) {
+                why = "array method not supported"; goto done;
+            }
+            if (array_stored || pop_at != 0U) { why = "pop after another array write"; goto done; }
+            { const SpValue e0 = array_get(h, 0);
+              switch (e0.type) { case T_INT: ety = SP_TIR_T_I64; break; case T_FLOAT: ety = SP_TIR_T_F64; break; case T_BOOL: ety = SP_TIR_T_BOOL; break;
+                                 default: why = "pop: element type"; goto done; }
+              if (!sp_tir_emit_alen(ir, recv, &alen) || !sp_tir_emit_const_i64(ir, 1, &one) || !sp_tir_emit_binary(ir, SP_TIR_ISUB, alen, one, &idx) ||
+                  !sp_tir_emit_aload(ir, ety, (uint8_t)e0.type, recv, idx, &pv)) goto done;
+              if (array_packed(h)) ir->inst[ir->count - 1U].aux |= 4U;
+              if (!sp_tir_emit_astore(ir, recv, idx, idx)) goto done;
+              ir->inst[ir->count - 1U].imm = 0x1000U;   /* the length becomes idx */
+              pop_at = ir->count;
+              array_stored = 1;
+              stack[depth++] = pv;
+            }
+            break;
+        } else if (po->native) {
             SpTIRValue arg, recv;
             const SModule *md;
             SpValue fvn;
@@ -3806,6 +3848,8 @@ walked:
     }
     for (uint32_t i = 0U; i < slot_total; i++)
         if (used[i] && !sp_tir_set_phi_backedge(ir, phi[i], current[i])) goto done;
+    for (size_t k = pop_at; pop_at != 0U && k < ir->count; k++)
+        if (ir->inst[k].op == SP_TIR_ALOAD || ir->inst[k].op == SP_TIR_ALEN || ir->inst[k].op == SP_TIR_ASTORE) { why = "array access after pop"; goto done; }
     if (sp_tir_hoist_loads(ir) < 0 || sp_tir_elide_bounds(ir) < 0 || sp_tir_elide_tags(ir) < 0) goto done;
     /* the loop label is planted at the first comparison, and only its operands live across trips: that comparison must sit at the
      * start of the iteration, with nothing but its own constants before it */
@@ -3885,6 +3929,24 @@ static int trace_build_ir_path(Proto *p, const SpValue *locals, const SpValue *m
     }
 }
 
+/* a recorded path the chain of variants of `parent` already has (the same pcs in the same order) */
+static uint64_t trace_path_hash(const TraceStep *steps, unsigned count) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned i = 0U; i < count; i++) { h ^= (uint64_t)steps[i].pc + 1U; h *= 1099511628211ull; h ^= (uint64_t)(uintptr_t)steps[i].proto >> 4; h *= 1099511628211ull; }
+    return h;
+}
+static int trace_chain_has_path(TraceRegion *parent, uint64_t ph) {
+    TraceRegion *t = parent;
+    while (t->is_variant && t->parent != NULL) t = t->parent;
+    for (;;) {
+        TraceRegion *next = NULL;
+        if (t->path_hash == ph) return 1;
+        for (uint8_t i = 0U; i < t->side_count; i++) if (t->sides[i] != NULL && t->sides[i]->is_variant) next = t->sides[i];
+        if (next == NULL) return 0;
+        t = next;
+    }
+}
+
 int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps, unsigned count,
                       uint32_t stack_depth, int is_side, uint8_t parent_slot) {
     g_tvm = vm;
@@ -3916,6 +3978,14 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
         if (!parent || parent->header != header || parent->side_count >= TRACE_SIDE_MAX ||
             parent->depth >= TRACE_SIDE_DEPTH_MAX || tree_root == NULL ||
             trace_side_total(tree_root) >= TRACE_SIDE_MAX) return 0;
+        if (parent->variant_pending && trace_chain_has_path(parent, trace_path_hash(steps, count))) {
+            /* the loop took a path the chain already has: the chain is complete, no more variants are asked for */
+            TraceRegion *hd = parent;
+            while (hd->is_variant && hd->parent != NULL) hd = hd->parent;
+            hd->vtries = 7U;
+            parent->variant_pending = 0U;
+            return 0;
+        }
         trace_mark_used(jp, parent);
     } else if (trace_find(jp, header) != NULL) {
         return 0;
@@ -3944,6 +4014,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
     for (unsigned k = 0U; k < nmod; k++) tr->mod_idx[k] = mod_idx[k];
     tr->mod_slot0 = (uint32_t)p->nlocals + stack_depth;
     tr->mod_w = g_mod_w;
+    tr->path_hash = trace_path_hash(steps, count);
     tr->is_side = (uint8_t)(is_side != 0);
     tr->parent = parent;
     tr->depth = parent != NULL ? (uint8_t)(parent->depth + 1U) : 0U;
@@ -4086,6 +4157,18 @@ uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here) {
     return total;
 }
 
+/* the region JIT cannot take a loop whose trace was demoted for variant hopping: the trace is better than the interpreter, bring it back */
+int jit_trace_revive(const Proto *p, uint32_t header) {
+    struct JitProto *jp = p->jit;
+    if (jp == NULL) return 0;
+    for (TraceRegion *tr = jp->traces; tr != NULL; tr = tr->next)
+        if (!tr->is_side && !tr->is_variant && tr->dead && tr->dead_hops && tr->entry != NULL && tr->header == header) {
+            tr->dead = 0; tr->hop_exempt = 1; tr->hops = 0U; tr->hop_iters = 0U; jp->trace_gen++;
+            return 1;
+        }
+    return 0;
+}
+
 /* does the loop whose header is at `header` have a trace that is ready to run? (the region JIT calls it from an enclosing loop) */
 int jit_trace_has(const Proto *p, uint32_t header) {
     const struct JitProto *jp = p->jit;
@@ -4164,7 +4247,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     /* module variables travel through scratch slots above the operand stack: copied in here, written back right after the run */
     if (base + first->mod_slot0 + 16U > vm->stack_end) return 0;   /* the module variables (up to 8), then the scratch slots of table writes */
     for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
-    vm->trace_hops = 256U;
+    vm->trace_hops = TRACE_HOPS_MAX;
     result = first->entry(base, &vm->ileft);
     if (budget_before >= vm->ileft) first->ticks += budget_before - vm->ileft;
     if (!root->is_side) {   /* region-vs-trace policy: entering and leaving a trace costs a snapshot restore, which a loop that runs only a few iterations per entry does not earn back */
@@ -4190,15 +4273,16 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     if (result == UINT32_MAX ||
         !sp_jit_snapshot_decode_token(result, &snapshot_slot, &snapshot_kind)) return 0;
     TraceRegion *owner = jp->trace_slots[snapshot_slot];
-    if (owner != NULL && vm->trace_hops < 256U) {   /* path-variant hops during this run: too many per iteration and the loop is better off in the region JIT */
+    if (owner != NULL && vm->trace_hops < TRACE_HOPS_MAX) {   /* path-variant hops during this run: too many per iteration and the loop is better off in the region JIT */
         TraceRegion *hr = trace_root_region(owner);
         if (hr != NULL && budget_before >= vm->ileft) {
-            hr->hops += 256U - vm->trace_hops;
+            hr->hops += TRACE_HOPS_MAX - vm->trace_hops;
             hr->hop_iters += budget_before - vm->ileft;
-            if (hr->hops >= 4096U && hr->hop_iters >= hr->hops * 6U) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
+            if (hr->hop_exempt) { hr->hops = 0U; hr->hop_iters = 0U; }
+            else if (hr->hops >= 4096U && hr->hop_iters >= hr->hops * TRACE_HOP_ITERS) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
             else if (hr->hops >= 4096U && !hr->dead && ++hr->hop_bad < 3U) { hr->hops = 0U; hr->hop_iters = 0U; }   /* a warm-up (paths still being recorded) is not a verdict */
-            if (hr->hops >= 4096U && hr->hop_iters < hr->hops * 6U && !hr->dead) {
-                hr->dead = 1; jp->trace_gen++;
+            if (hr->hops >= 4096U && hr->hop_iters < hr->hops * TRACE_HOP_ITERS && !hr->dead && !hr->hop_exempt) {
+                hr->dead = 1; hr->dead_hops = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu variant hops over %llu iterations)\n",
                                   p->name ? p->name : "?", hr->header, (unsigned long long)hr->hops, (unsigned long long)hr->hop_iters);
@@ -4266,7 +4350,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     if (snapshot_kind == SP_JIT_SNAPSHOT_DEOPT && owner != NULL && side_parent_slot_out != NULL) {
         TraceRegion *head = trace_variant_head(owner), *tail = trace_variant_tail(head), *vroot = trace_root_region(owner);
         /* low progress since entry: the chain went round without finding a path that fits (a long run of matching paths ends in hops==0 too) */
-        if ((budget_before - vm->ileft < 32U || (vm->trace_hops < 256U && budget_before - vm->ileft < (256U - vm->trace_hops) * 6U)) && !head->dead && vroot != NULL && !vroot->dead && tail->depth < TRACE_SIDE_DEPTH_MAX && head->vtries < 7U &&
+        if ((budget_before - vm->ileft < 32U || (vm->trace_hops < TRACE_HOPS_MAX && budget_before - vm->ileft < (TRACE_HOPS_MAX - vm->trace_hops) * 6U)) && !head->dead && vroot != NULL && !vroot->dead && tail->depth < TRACE_SIDE_DEPTH_MAX && head->vtries < 7U &&
             trace_side_total(vroot) < TRACE_SIDE_MAX && ++head->vdeopts >= 2U) {
             /* the loop keeps leaving the chain of its traces by a guard: record the path it takes now as one more variant */
             head->vdeopts = 0U; head->vtries++; tail->variant_pending = 1U;
@@ -4330,6 +4414,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     return 0;
 }
 int jit_trace_has(const Proto *p, uint32_t header) { (void)p; (void)header; return 0; }
+int jit_trace_revive(const Proto *p, uint32_t header) { (void)p; (void)header; return 0; }
 uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here) { (void)p; (void)header; (void)here; return 0; }
 void jit_trace_free_all(struct JitProto *jp) { (void)jp; }
 #else

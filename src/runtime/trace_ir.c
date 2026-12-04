@@ -551,7 +551,7 @@ int sp_tir_forward_arrays(SpTraceIR *ir) {
     if (e && e[0] == '0') return 0;
     for (size_t i = 0U; i < n; i++) {
         const SpTIRInst *in = &ir->inst[i];
-        if (in->op == SP_TIR_ASTORE) { if (si != SIZE_MAX || (in->imm & 3U) == 1U) return 0; si = i; }
+        if (in->op == SP_TIR_ASTORE) { if (si != SIZE_MAX || (in->imm & 3U) == 1U || (in->imm & 0x1000U)) return 0; si = i; }
         if (in->op == SP_TIR_PARAM) lastp = i;
         if (in->op == SP_TIR_PHI) lastphi = i;
     }
