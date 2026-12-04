@@ -231,3 +231,7 @@ of the function-region code with `rotr` inlined. Everything else in the suite is
 
 ### Narrowed rule (pending full-suite check): skip the whole-function region only when the traced loops ran >= 64 iterations per call
 `jit_trace_inner_ticks >= 64 * jit_thresh` at function compile time. sha256 0.113 -> 0.034 s; sudoku, nbody_obj, msort, bsearch, ray unchanged in spot checks. Tests 616 / 3 known.
+
+## GUI: canvas.hash 4-lane FNV (採用)
+- cm_hash は直列 FNV-1a(乗算レイテンシ律速, 画素あたり約4cyc)。画素 i%4 の4レーンに分け最後に畳み込み。命令数 -7% だが wall は gui.sp 0.119→0.078s (-34%)、guidraw 変化なし。
+- ハッシュ値は変わる(等値比較用途のみ。jit_canvas_calls.out の絶対値を更新)。

@@ -873,7 +873,18 @@ static int cm_hash(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     uint64_t hsh = UINT64_C(1469598103934665603); /* FNV-1a over dimensions and pixels */
     hsh = (hsh ^ (uint64_t)c->w) * prime;
     hsh = (hsh ^ (uint64_t)c->h) * prime;
-    for (size_t i = 0; i < (size_t)c->w * (size_t)c->h; i++) hsh = (hsh ^ c->px[i]) * prime;
+    /* four independent FNV-1a lanes (pixel i goes to lane i%4) hide the multiply latency; lanes are folded at the end */
+    size_t n = (size_t)c->w * (size_t)c->h, i = 0;
+    uint64_t l0 = hsh, l1 = hsh ^ 0x9E3779B97F4A7C15ULL, l2 = hsh ^ 0xC2B2AE3D27D4EB4FULL, l3 = hsh ^ 0x165667B19E3779F9ULL;
+    for (; i + 4 <= n; i += 4) {
+        l0 = (l0 ^ c->px[i]) * prime;
+        l1 = (l1 ^ c->px[i + 1]) * prime;
+        l2 = (l2 ^ c->px[i + 2]) * prime;
+        l3 = (l3 ^ c->px[i + 3]) * prime;
+    }
+    for (; i < n; i++) l0 = (l0 ^ c->px[i]) * prime;
+    hsh = ((((l0 * prime) ^ l1) * prime ^ l2) * prime ^ l3) * prime;
+    hsh ^= hsh >> 29;
     *ret = v_int((int64_t)(hsh >> 2)); /* 62 bits: always a non-negative int */
     return 0;
 }
