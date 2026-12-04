@@ -103,6 +103,7 @@ int sp_tir_emit_vfield(SpTraceIR *ir, SpTIRValue object_phi, SpTIRValue field_ph
 int sp_tir_mark_virtual(SpTraceIR *ir, SpTIRValue value, uint64_t cls);
 int sp_tir_emit_cguard(SpTraceIR *ir, SpTIRValue object, uint64_t cls);
 int sp_tir_emit_rguard(SpTraceIR *ir, SpTIRValue ref, uint64_t ptr);
+int sp_tir_emit_pguard(SpTraceIR *ir, SpTIRValue fn, uint64_t proto);   /* deoptimise unless the function value has this prototype */
 int sp_tir_emit_loop(SpTraceIR *ir);
 int sp_tir_emit_return(SpTraceIR *ir, SpTIRValue value);
 int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size);

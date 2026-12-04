@@ -752,12 +752,13 @@ static int ta_mem_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t off) {
 static int ta_ref_guard(TraceAsm *a, uint8_t ra, uint64_t ptr) {
     return ta_reg_imm(a, 10U, ptr) && ta_reg_binop(a, ra, 10U, 0x39U) && ta_jcc(a, 0x85U, TA_DEOPT);
 }
-static int ta_class_guard_to(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned target) {
+static int ta_class_guard_to_off(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned target, int32_t off) {
     TracePatch p = ta_patch();
-    p.h[0] = (int32_t)L_SINST_CLS;
+    p.h[0] = off;
     p.b[0] = ta_rex(10U, ra); p.b[1] = (uint8_t)(0x80U | (2U << 3) | (ra & 7U));
     return ta_reg_imm(a, 10U, cls) && ta_stencil(a, ST_tr_cmp_mem_reg, &p) && ta_jcc(a, 0x85U, target);
 }
+static int ta_class_guard_to(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned target) { return ta_class_guard_to_off(a, ra, cls, target, (int32_t)L_SINST_CLS); }
 static int ta_class_guard(TraceAsm *a, uint8_t ra, uint64_t cls) { return ta_class_guard_to(a, ra, cls, TA_DEOPT); }
 static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value);
 /* the tag a stored value carries in the array: from its IR type, or the recorded runtime type of a reference */
@@ -1578,6 +1579,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             }
             if (in->aux == 5U) {   /* the two references differ */
                 if (ra >= 16U || rb >= 16U || !ta_reg_cmp(a, ra, rb) || !ta_jcc(a, 0x84U, TA_DEOPT)) goto done;
+                break;
+            }
+            if (in->aux == 6U) {   /* the function value has this prototype */
+                if (ra >= 16U || !ta_class_guard_to_off(a, ra, in->imm, TA_DEOPT, (int32_t)L_SFUNC_PROTO)) goto done;
                 break;
             }
             if (in->aux == 3U) {   /* entry: the counter is not negative */
@@ -2551,7 +2556,7 @@ typedef struct { SpTIRValue v[32]; uint64_t k[32]; unsigned n; } GuardSet;
 static int trace_guard_once(SpTraceIR *ir, GuardSet *g, int identity, SpTIRValue v, uint64_t key) {
     for (unsigned i = 0U; i < g->n; i++) if (g->v[i] == v && g->k[i] == key) return 1;
     if (g->n < 32U) { g->v[g->n] = v; g->k[g->n] = key; g->n++; }
-    return identity ? sp_tir_emit_rguard(ir, v, key) : sp_tir_emit_cguard(ir, v, key);
+    return identity == 2 ? sp_tir_emit_pguard(ir, v, key) : identity ? sp_tir_emit_rguard(ir, v, key) : sp_tir_emit_cguard(ir, v, key);
 }
 /* A sunk object ("virtual instance"): its fields are SSA values, the object itself is never built unless a trace exit needs it
  * (the backend then allocates it and stores the fields from the registers). */
@@ -3545,7 +3550,11 @@ walked:
             }
             if (fh == NULL || ir->value_types[fv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, fv) != (uint8_t)T_FUNCTION ||
                 fh->proto != po->callee) { why = "call: callee is not a known closure"; goto done; }
-            if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)fh)) goto done;
+            {   /* a closure read from an array differs per iteration: only its prototype is guarded, the upvalue cells are read through it */
+                int from_array = 0;
+                for (size_t q = 0U; q < ir->count; q++) if (ir->inst[q].dst == fv && ir->inst[q].op == SP_TIR_ALOAD) from_array = 1;
+                if (!trace_guard_once(ir, &gs, from_array ? 2 : 1, fv, from_array ? (uint64_t)(uintptr_t)fh->proto : (uint64_t)(uintptr_t)fh)) goto done;
+            }
             blvl++;
             ffn[blvl] = fv; ffh[blvl] = fh; fbase[blvl] = depth; fctor[blvl] = 0U;
             memset(fl[blvl], 0, sizeof fl[blvl]);
@@ -3741,8 +3750,8 @@ walked:
             case T_INT: ety = SP_TIR_T_I64; break;
             case T_FLOAT: ety = SP_TIR_T_F64; break;
             case T_BOOL: ety = SP_TIR_T_BOOL; break;
-            case T_ARRAY: case T_INSTANCE: ety = SP_TIR_T_REF; break;
-            case T_NIL: case T_STRING: case T_TABLE: case T_FUNCTION: case T_CLASS: case T_MODULE:
+            case T_ARRAY: case T_INSTANCE: case T_FUNCTION: ety = SP_TIR_T_REF; break;
+            case T_NIL: case T_STRING: case T_TABLE: case T_CLASS: case T_MODULE:
             case T_ITERATOR: case T_COROUTINE: case T_ERROR: case T_NATIVE: case T_CELL: case T_UNINIT:
             default: why = "for-in: element type"; goto done;
             }
@@ -3759,6 +3768,7 @@ walked:
             if (array_packed(sh)) ir->inst[ir->count - 1U].aux |= 4U;
             if (e0.type == T_ARRAY && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) vhint[ev] = AS_ARRAY(e0);
             if (e0.type == T_INSTANCE && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ihint[ev] = AS_INSTANCE(e0);
+            if (e0.type == T_FUNCTION && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) fhint[ev] = AS_FUNC(e0);
             if (po->nvars == 2U) stack[depth++] = cur;
             stack[depth++] = ev;
             if (!sp_tir_emit_const_i64(ir, 1, &one) || !sp_tir_emit_binary(ir, SP_TIR_IADD, cur, one, &nx)) goto done;

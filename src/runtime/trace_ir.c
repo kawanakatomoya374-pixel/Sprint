@@ -851,6 +851,11 @@ int sp_tir_emit_rguard(SpTraceIR *ir, SpTIRValue ref, uint64_t ptr) {
     if (!tir_value_type(ir, ref, &t) || t != SP_TIR_T_REF) return 0;
     return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, ref, SP_TIR_NO_VALUE, 1U, ptr, 0, NULL);
 }
+int sp_tir_emit_pguard(SpTraceIR *ir, SpTIRValue fn, uint64_t proto) {
+    SpTIRType t;
+    if (!tir_value_type(ir, fn, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, fn, SP_TIR_NO_VALUE, 6U, proto, 0, NULL);
+}
 /* deoptimise unless references a and b differ (two objects the trace treats as distinct: their fields cannot alias) */
 int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b) {
     SpTIRType ta, tb;

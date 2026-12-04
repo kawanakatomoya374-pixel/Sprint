@@ -89,3 +89,10 @@ pop+append マイクロ: 131 → 95 ms (-28%)、stack 194 → 180、strrev 51 �
 ## 不採用 / 調査結果: counters (LuaJIT 比 約1.8倍)
 - 領域 JIT で inner は ginln でインライン化済み (ホットループ約85命令)。インライン時の ILEFT 減算を外しても 19.77 → 19.58 ms で、律速ではない。
 - 残る差は for-in の要素種別分岐、スロット経由の値コピー/タグ書き込み、モジュール変数の毎回書き戻し。解消にはトレース JIT 側で upvalue と関数要素の for-in を扱う必要がある (トレースは "unsupported bytecode" / "for-in: element type" で拒否)。
+
+## 採用: トレース JIT で closure 配列の for-in と proto ガード
+- for-in の要素が関数でも通す。配列由来 (ALOAD) の関数値を呼ぶときは識別ガードの代わりに proto ガード (CGUARD aux=6, SFunc.proto を比較) を使い、upvalue セルは関数値越しに読む (UCELL)。proto が変わると deopt/側トレースへ。
+- 32 closure の for-in 呼び出し: トレース 13.2 ms vs 領域 JIT 19.0 ms (-30%)。テスト jit_closure_array.sp 追加。
+## 調査結果: counters (8 closure) はトレースでも伸びない
+- 内側ループは 1 入場あたり 8 反復で、入場コスト (jit_trace_site 約265命令 + トレース prologue) が支配的 (min_iters=10 で region に降格; 降格させなくても 19.56 vs 20.39 ms)。
+- 外側ループのトレースに内側 8 反復をアンロールする案は、(1) walk_dir / pc 単調増加の前提と FOR_PREP 未対応でパス構築の作り直しが要る、(2) 配列由来の 8 個のセルは互いに alias し得るため、遅延書き込みの neguard が 50 個超 (上限 16) 要る、ので見送り。
