@@ -53,14 +53,7 @@ size_t sp_fmt_int(char *buf, int64_t v) {
         "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
         "8081828384858687888990919293949596979899";
     uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-    size_t neg = v < 0 ? 1U : 0U, n = 1;
-    /* the digit count first, then the digits are written backwards straight into place (no temporary, no copy) */
-    if (u < 10000U) n = 1U + (u >= 10U) + (u >= 100U) + (u >= 1000U);
-    else if (u >= 10000000000000000000ull) n = 20;
-    else {
-        uint64_t p = 10;
-        while (n < 19 && u >= p) { n++; p *= 10; }
-    }
+    size_t neg = v < 0 ? 1U : 0U, n = sp_udigits(u);
     char *e = buf + neg + n, *d = e;
     while (u >= 100) {
         size_t r = (size_t)(u % 100);

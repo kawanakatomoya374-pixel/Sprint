@@ -373,12 +373,7 @@ static void defer_register(VM *vm, SpValue *vals, int nvals, SString *method) {
 /* number of decimal characters sp_fmt_int would produce */
 static size_t int_len(int64_t v) {
     uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-    size_t n = v < 0 ? 2 : 1;
-    while (u >= 10000) { u /= 10000; n += 4; }
-    if (u >= 1000) return n + 3;
-    if (u >= 100) return n + 2;
-    if (u >= 10) return n + 1;
-    return n;
+    return sp_udigits(u) + (v < 0 ? 1U : 0U);
 }
 
 /* CONCAT fast path: every operand is a string or an int. Returns the new string, or NULL if not applicable. */

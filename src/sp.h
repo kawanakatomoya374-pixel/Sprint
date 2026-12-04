@@ -886,6 +886,14 @@ uint32_t str_hash_slow(SString *s);
 static inline uint32_t str_hash_peek(const SString *s) { return s->hash ? s->hash : str_hash_calc(s->dp, s->len); }
 static inline uint32_t str_hash(SString *s) { return s->hash ? s->hash : str_hash_slow(s); }
 size_t sp_fmt_int(char *buf, int64_t v);
+/* decimal digit count of u (>= 1): bit length * log10(2), corrected by one compare against a power of ten */
+static inline size_t sp_udigits(uint64_t u) {
+    static const uint64_t p10[20] = {1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull,
+        1000000000ull, 10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull,
+        1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull};
+    size_t t = (size_t)(((64 - __builtin_clzll(u | 1U)) * 1233) >> 12);
+    return t + ((u | 1U) >= p10[t]);
+}
 extern const NativeDesc math_fns[];
 extern const int math_fns_count;
 int math_fast1(const NativeDesc *d, double x, double *out);
