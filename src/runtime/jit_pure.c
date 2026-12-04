@@ -407,7 +407,7 @@ static void setcc_movzx(Buf *c, unsigned cc, int dst) {   /* dst = (flags satisf
     put(c, 0x48U | (unsigned)(((dst >> 3) & 1) << 2) | (unsigned)((dst >> 3) & 1)); put(c, 0x0f); put(c, 0xb6); put(c, 0xc0U | (unsigned)((dst & 7) << 3) | (unsigned)(dst & 7));
 }
 
-struct JitLeaf *jit_leaf_compile(VM *vm, Proto *p) {
+static struct JitLeaf *leaf_compile_expr(VM *vm, Proto *p) {
     const uint8_t *code = p->ocode ? p->ocode : p->code;
     const uint32_t n = p->code_len;
     const int np = p->nparams;
@@ -592,6 +592,336 @@ fail:
     free(lab); free(istart); free(target); free(tdepth); free(c.b);
     return NULL;
 }
+
+/* ---- leaf functions with loops and local variables ---------------------------------------------------------------------------
+ * `while`-style integer helpers (popcount, gcd, isqrt, collatz steps ...): up to 9 locals in registers, STORE_LOCAL, bit operations,
+ * `%` and `//`, conditional jumps and backward jumps.  A backward branch spends one unit of a budget (LEAF_LOOP_BUDGET); a run that
+ * exhausts it, overflows, divides by zero ... returns "redo" and the interpreter repeats the call (the function has no side effects).
+ *   locals:  rdi rsi r8 | rbx rbp r12 r13 r14 r15      operand stack: r10 r11 rcx rax rdx      r9 = budget */
+int jit_magic_of(int64_t d, uint64_t *m);   /* jit.c */
+#define LEAF_LOOP_BUDGET (1 << 20)
+static const uint8_t LLREG[9] = {R_DI, R_SI, R_8, R_BX, R_BP, R_12, R_13, R_14, R_15};
+static const uint8_t LSTK[5] = {10, 11, R_CX, R_AX, R_DX};
+#define LF_REDO ((size_t)-1)
+#define LF_EPI ((size_t)-2)
+
+static void lf_jcc(Buf *c, unsigned cc) { put(c, 0x0f); put(c, 0x80U | cc); }
+static void lf_grp3(Buf *c, unsigned ext, int rm) {   /* F7 /ext r64: not 2, neg 3, idiv 7 */
+    put(c, 0x48U | (unsigned)((rm >> 3) & 1)); put(c, 0xf7); put(c, 0xc0U | (ext << 3) | (unsigned)(rm & 7));
+}
+static void lf_shift(Buf *c, unsigned ext, int rm, unsigned n) {   /* shl 4, shr 5, sar 7 by an immediate */
+    put(c, 0x48U | (unsigned)((rm >> 3) & 1)); put(c, 0xc1); put(c, 0xc0U | (ext << 3) | (unsigned)(rm & 7)); put(c, n);
+}
+
+static struct JitLeaf *leaf_compile_loop(Proto *p) {
+    const uint8_t *code = p->ocode ? p->ocode : p->code;
+    const uint32_t n = p->code_len;
+    const int np = p->nparams, nl = p->nlocals;
+    typedef struct { int k; int64_t v; int isbool; unsigned cc; } LE;   /* k: 0 immediate, 1 local v, 2 value in its stack register, 3 flags (cc: true when taken) */
+    LE st[5];
+    int depth = 0, ret_kind = -1, reachable = 1, has_back = 0;
+    Fix fix[MAX_FIX];
+    int nfix = 0;
+    uint32_t *lab = NULL;
+    uint8_t *istart = NULL, *target = NULL;
+    Buf c;
+    struct JitLeaf *jl = NULL;
+    uint8_t *mem = NULL;
+    size_t epi_at, redo_at, page, msize;
+    if (np < 1 || np > 3 || nl < np || nl > 9 || p->has_rest || p->ndefaults != 0 || p->nrequired != np || n == 0 || n > 1024) return NULL;
+    lab = (uint32_t *)calloc((size_t)n + 1U, sizeof *lab);
+    istart = (uint8_t *)calloc((size_t)n + 1U, 1U);
+    target = (uint8_t *)calloc((size_t)n + 1U, 1U);
+    c.cap = 8192; c.n = 0; c.ok = 1;
+    c.b = (uint8_t *)malloc(c.cap);
+    if (!lab || !istart || !target || !c.b) goto fail;
+    for (uint32_t pc = 0; pc < n;) {   /* pass 1: instruction starts and jump targets */
+        int op = code[pc], len = op_len(op);
+        if (len <= 0 || pc + (uint32_t)len > n) goto fail;
+        istart[pc] = 1;
+        if (op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE) {
+            int32_t off = (int32_t)((uint32_t)code[pc + 1] | ((uint32_t)code[pc + 2] << 8) | ((uint32_t)code[pc + 3] << 16) | ((uint32_t)code[pc + 4] << 24));
+            int64_t t = (int64_t)pc + 5 + off;
+            if (t < 0 || t >= (int64_t)n) goto fail;
+            target[t] = 1;
+            if (off < 0) has_back = 1;
+        } else if (op == OP_JUMP_IF_FALSE_OR_POP || op == OP_JUMP_IF_TRUE_OR_POP) goto fail;
+        pc += (uint32_t)len;
+    }
+    if (!has_back) goto fail;   /* loop-free functions are the expression compiler's */
+    for (int i = 3; i < nl; i++) push_r(&c, LLREG[i]);
+    if (np == 3) mov_rr(&c, LLREG[2], R_DX);
+    for (int i = np; i < nl; i++) mov_ri(&c, LLREG[i], 0);
+    mov_ri(&c, 9, LEAF_LOOP_BUDGET);
+#define LF_FIX(T) do { if (nfix >= MAX_FIX) goto fail; fix[nfix].at = c.n; fix[nfix].is_fail = 0; fix[nfix].target_pc = (T); nfix++; put32(&c, 0); } while (0)
+#define LF_MAT(i) do { LE *e_ = &st[i]; if (e_->k == 0) mov_ri(&c, LSTK[i], e_->v); else if (e_->k == 1) mov_rr(&c, LSTK[i], LLREG[e_->v]); e_->k = 2; } while (0)
+#define LF_BACKTICK() do { alu_ri(&c, 5U, 9, 1); lf_jcc(&c, 0x2); LF_FIX(LF_REDO); } while (0)   /* budget: sub r9, 1 ; jb redo */
+    for (uint32_t pc = 0; pc < n;) {
+        int op = code[pc], len = op_len(op);
+        lab[pc] = (uint32_t)c.n;
+        if (target[pc]) {
+            if (reachable && depth != 0) goto fail;
+            depth = 0; reachable = 1;
+        }
+        if (!reachable) { pc += (uint32_t)len; continue; }
+        switch (op) {
+        case OP_NOP: break;
+        case OP_LOAD_LOCAL: {
+            unsigned k = (unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8);
+            if (k >= (unsigned)nl || depth >= 5) goto fail;
+            st[depth].k = 1; st[depth].v = (int64_t)k; st[depth].isbool = 0; depth++;
+            break;
+        }
+        case OP_SMALLINT: case OP_CONST: {
+            int64_t v;
+            if (depth >= 5) goto fail;
+            if (op == OP_SMALLINT) v = (int16_t)((unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8));
+            else {
+                unsigned k = (unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8);
+                if (k >= (unsigned)p->nconsts || p->consts[k].type != T_INT) goto fail;
+                v = p->consts[k].as.i;
+            }
+            st[depth].k = 0; st[depth].v = v; st[depth].isbool = 0; depth++;
+            break;
+        }
+        case OP_POP: if (depth == 0 || st[depth - 1].k == 3) goto fail; depth--; break;
+        case OP_STORE_LOCAL: {
+            unsigned k = (unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8);
+            LE v;
+            if (k >= (unsigned)nl || depth < 1) goto fail;
+            v = st[--depth];
+            if (v.isbool) goto fail;
+            for (int i = 0; i < depth; i++) if (st[i].k == 1 && st[i].v == (int64_t)k) LF_MAT(i);   /* pending reads see the old value */
+            if (v.k == 0) mov_ri(&c, LLREG[k], v.v);
+            else if (v.k == 1) mov_rr(&c, LLREG[k], LLREG[v.v]);
+            else mov_rr(&c, LLREG[k], LSTK[depth]);
+            break;
+        }
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_BAND: case OP_BOR: case OP_BXOR: {
+            LE b;
+            int da;
+            if (depth < 2) goto fail;
+            b = st[--depth]; da = depth - 1;
+            if (st[da].isbool || b.isbool) goto fail;
+            LF_MAT(da);
+            if (b.k == 0 && fits32(b.v) && op != OP_MUL) {
+                alu_ri(&c, op == OP_ADD ? 0U : op == OP_SUB ? 5U : op == OP_BAND ? 4U : op == OP_BOR ? 1U : 6U, LSTK[da], (int32_t)b.v);
+            } else if (b.k == 0 && op == OP_MUL && fits32(b.v)) {
+                put(&c, 0x48U | (unsigned)(((LSTK[da] >> 3) & 1) << 2) | (unsigned)((LSTK[da] >> 3) & 1)); put(&c, 0x69);
+                put(&c, 0xc0U | (unsigned)((LSTK[da] & 7) << 3) | (unsigned)(LSTK[da] & 7)); put32(&c, (int32_t)b.v);
+            } else {
+                int rb;
+                if (b.k == 1) rb = LLREG[b.v];
+                else { if (b.k == 0) mov_ri(&c, LSTK[da + 1], b.v); rb = LSTK[da + 1]; }
+                if (op == OP_MUL) { put(&c, 0x48U | (unsigned)(((LSTK[da] >> 3) & 1) << 2) | (unsigned)((rb >> 3) & 1)); put(&c, 0x0f); put(&c, 0xaf); put(&c, 0xc0U | (unsigned)((LSTK[da] & 7) << 3) | (unsigned)(rb & 7)); }
+                else rr(&c, op == OP_ADD ? 0x01U : op == OP_SUB ? 0x29U : op == OP_BAND ? 0x21U : op == OP_BOR ? 0x09U : 0x31U, rb, LSTK[da]);
+            }
+            if (op == OP_ADD || op == OP_SUB || op == OP_MUL) { lf_jcc(&c, 0x0); LF_FIX(LF_REDO); }   /* jo */
+            st[da].k = 2; st[da].isbool = 0;
+            break;
+        }
+        case OP_NEG: case OP_BNOT: {
+            if (depth < 1 || st[depth - 1].isbool) goto fail;
+            LF_MAT(depth - 1);
+            lf_grp3(&c, op == OP_NEG ? 3U : 2U, LSTK[depth - 1]);
+            if (op == OP_NEG) { lf_jcc(&c, 0x0); LF_FIX(LF_REDO); }
+            break;
+        }
+        case OP_SHL: case OP_SHR: {
+            LE b;
+            int da;
+            if (depth < 2) goto fail;
+            b = st[--depth]; da = depth - 1;
+            if (st[da].isbool || b.k != 0 || b.v < 0 || b.v > 63) goto fail;   /* only a constant count */
+            LF_MAT(da);
+            lf_shift(&c, op == OP_SHL ? 4U : 7U, LSTK[da], (unsigned)b.v);
+            st[da].k = 2; st[da].isbool = 0;
+            break;
+        }
+        case OP_MOD: case OP_FLOOR_DIV: {   /* floored; a zero or -1 divisor is left to the interpreter */
+            LE b;
+            int da, rd, rq;
+            size_t j1, j2;
+            if (depth >= 2 && st[depth - 1].k == 0 && st[depth - 1].v > 0 && (st[depth - 1].v & (st[depth - 1].v - 1)) == 0 && !st[depth - 2].isbool) {
+                /* a power of two: floored `%` is a mask and `//` an arithmetic shift, whatever the sign of the dividend */
+                const int64_t kk = st[depth - 1].v;
+                unsigned sh = 0U;
+                int d2;
+                depth--; d2 = depth - 1;
+                while (((int64_t)1 << sh) < kk) sh++;
+                LF_MAT(d2);
+                if (op == OP_MOD) {
+                    if (fits32(kk - 1)) alu_ri(&c, 4U, LSTK[d2], (int32_t)(kk - 1));
+                    else { mov_ri(&c, R_AX, kk - 1); rr(&c, 0x21, R_AX, LSTK[d2]); }
+                } else if (sh > 0U) lf_shift(&c, 7U, LSTK[d2], sh);
+                st[d2].k = 2; st[d2].isbool = 0;
+                break;
+            }
+            if (depth < 2 || depth > 3) goto fail;   /* dividend in r10 / r11, divisor in r11 / rcx */
+            if (st[depth - 1].k == 0 && st[depth - 1].v >= 3 && st[depth - 1].v <= 0x7fffffffLL && !st[depth - 2].isbool) {
+                /* a constant divisor: non-negative dividends take the reciprocal multiplication of the region JIT (imod_m / ifdiv_m), negative ones idiv */
+                const int64_t kk = st[depth - 1].v;
+                uint64_t mg;
+                const int sh = jit_magic_of(kk, &mg);
+                size_t js_at, jmp_at;
+                int d2, X, rdv;
+                depth--; d2 = depth - 1; X = LSTK[d2]; rdv = LSTK[d2 + 1];
+                LF_MAT(d2);
+                rr(&c, 0x85, X, X); lf_jcc(&c, 0x8); js_at = c.n; put32(&c, 0);   /* test x, x ; js slow */
+                mov_ri(&c, R_AX, (int64_t)mg); lf_grp3(&c, 4U, X);                  /* mul x: rdx = high half */
+                mov_rr(&c, R_AX, X); rr(&c, 0x29, R_DX, R_AX); lf_shift(&c, 5U, R_AX, 1U); rr(&c, 0x01, R_DX, R_AX);
+                if (sh > 0) lf_shift(&c, 5U, R_AX, (unsigned)sh);                   /* rax = x // k */
+                if (op == OP_FLOOR_DIV) mov_rr(&c, X, R_AX);
+                else { put(&c, 0x48); put(&c, 0x69); put(&c, 0xc0); put32(&c, (int32_t)kk); rr(&c, 0x29, R_AX, X); }   /* x -= q * k */
+                put(&c, 0xe9); jmp_at = c.n; put32(&c, 0);
+                { int32_t rel = (int32_t)(c.n - (js_at + 4)); memcpy(c.b + js_at, &rel, 4); }
+                mov_ri(&c, rdv, kk); mov_rr(&c, R_AX, X); put(&c, 0x48); put(&c, 0x99); lf_grp3(&c, 7U, rdv);   /* negative: idiv, then floor */
+                rr(&c, 0x85, R_DX, R_DX);
+                if (op == OP_MOD) {
+                    put(&c, 0x74); put(&c, 3); rr(&c, 0x01, rdv, R_DX); mov_rr(&c, X, R_DX);
+                } else {
+                    put(&c, 0x74); put(&c, 7); alu_ri(&c, 5U, R_AX, 1); mov_rr(&c, X, R_AX);
+                }
+                { int32_t rel = (int32_t)(c.n - (jmp_at + 4)); memcpy(c.b + jmp_at, &rel, 4); }
+                st[d2].k = 2; st[d2].isbool = 0;
+                break;
+            }
+            b = st[--depth]; da = depth - 1;
+            if (st[da].isbool || b.isbool) goto fail;
+            rd = LSTK[da + 1]; rq = LSTK[da];
+            if (b.k == 0) mov_ri(&c, rd, b.v); else if (b.k == 1) mov_rr(&c, rd, LLREG[b.v]);
+            if (st[da].k == 0) mov_ri(&c, R_AX, st[da].v); else if (st[da].k == 1) mov_rr(&c, R_AX, LLREG[st[da].v]); else mov_rr(&c, R_AX, rq);
+            rr(&c, 0x85, rd, rd); lf_jcc(&c, 0x4); LF_FIX(LF_REDO);            /* test rd, rd ; jz redo */
+            alu_ri(&c, 7U, rd, -1); lf_jcc(&c, 0x4); LF_FIX(LF_REDO);          /* cmp rd, -1 ; je redo */
+            put(&c, 0x48); put(&c, 0x99);                                       /* cqo */
+            lf_grp3(&c, 7U, rd);                                                /* idiv rd: rax = quotient, rdx = remainder */
+            rr(&c, 0x85, R_DX, R_DX); put(&c, 0x74); j1 = c.n; put(&c, 0);      /* test rdx, rdx ; jz done */
+            if (op == OP_MOD) { mov_rr(&c, R_AX, R_DX); rr(&c, 0x31, rd, R_AX); }   /* rax = remainder ^ divisor: negative when the signs differ */
+            else { rr(&c, 0x31, rd, R_DX); }
+            put(&c, 0x79); j2 = c.n; put(&c, 0);                                /* jns done */
+            if (op == OP_MOD) rr(&c, 0x01, rd, R_DX); else alu_ri(&c, 5U, R_AX, 1);   /* add rdx, rd  /  sub rax, 1 */
+            c.b[j1] = (uint8_t)(c.n - (j1 + 1)); c.b[j2] = (uint8_t)(c.n - (j2 + 1));
+            mov_rr(&c, rq, op == OP_MOD ? R_DX : R_AX);
+            st[da].k = 2; st[da].isbool = 0;
+            break;
+        }
+        case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
+            LE b, a;
+            int da, ra, fuse;
+            unsigned cc;
+            if (depth < 2) goto fail;
+            b = st[--depth]; da = depth - 1; a = st[da];
+            if (a.isbool || b.isbool) goto fail;
+            if (a.k == 1) ra = LLREG[a.v]; else { LF_MAT(da); ra = LSTK[da]; }
+            if (b.k == 0 && fits32(b.v)) alu_ri(&c, 7U, ra, (int32_t)b.v);
+            else {
+                int rb;
+                if (b.k == 1) rb = LLREG[b.v];
+                else { if (b.k == 0) mov_ri(&c, LSTK[da + 1], b.v); rb = LSTK[da + 1]; }
+                rr(&c, 0x39, rb, ra);
+            }
+            switch (op) {
+            case OP_LT: cc = 0xcU; break; case OP_LE: cc = 0xeU; break; case OP_GT: cc = 0xfU; break;
+            case OP_GE: cc = 0xdU; break; case OP_EQ: cc = 0x4U; break; default: cc = 0x5U; break;
+            }
+            fuse = pc + (uint32_t)len < n && (code[pc + (uint32_t)len] == OP_JUMP_IF_FALSE || code[pc + (uint32_t)len] == OP_JUMP_IF_TRUE) && !target[pc + (uint32_t)len];
+            if (fuse) { st[da].k = 3; st[da].cc = cc; }
+            else { setcc_movzx(&c, cc, LSTK[da]); st[da].k = 2; }
+            st[da].isbool = 1;
+            break;
+        }
+        case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: {
+            int32_t off = (int32_t)((uint32_t)code[pc + 1] | ((uint32_t)code[pc + 2] << 8) | ((uint32_t)code[pc + 3] << 16) | ((uint32_t)code[pc + 4] << 24));
+            const uint32_t t = (uint32_t)((int64_t)pc + 5 + off);
+            LE v;
+            unsigned cc;   /* jump when the condition has this flag state */
+            if (depth != 1 || !st[0].isbool) goto fail;
+            v = st[--depth];
+            if (v.k == 3) cc = op == OP_JUMP_IF_TRUE ? v.cc : (v.cc ^ 1U);
+            else { rr(&c, 0x85, LSTK[0], LSTK[0]); cc = op == OP_JUMP_IF_TRUE ? 0x5U : 0x4U; }   /* test r, r: nonzero = true */
+            if (off > 0) { lf_jcc(&c, cc); LF_FIX(t); }
+            else {   /* a backward branch: spend one unit of the budget when taken */
+                put(&c, 0x70U | (cc ^ 1U)); put(&c, 7 + 6 + 5);                        /* jncc over the three instructions below */
+                LF_BACKTICK();
+                put(&c, 0xe9); { int32_t rel = (int32_t)((int64_t)lab[t] - (int64_t)(c.n + 4)); put32(&c, rel); }
+            }
+            break;
+        }
+        case OP_JUMP: {
+            int32_t off = (int32_t)((uint32_t)code[pc + 1] | ((uint32_t)code[pc + 2] << 8) | ((uint32_t)code[pc + 3] << 16) | ((uint32_t)code[pc + 4] << 24));
+            const uint32_t t = (uint32_t)((int64_t)pc + 5 + off);
+            if (depth != 0) goto fail;
+            if (off > 0) { put(&c, 0xe9); LF_FIX(t); }
+            else {
+                if (t >= pc) goto fail;
+                LF_BACKTICK();
+                put(&c, 0xe9); { int32_t rel = (int32_t)((int64_t)lab[t] - (int64_t)(c.n + 4)); put32(&c, rel); }
+            }
+            reachable = 0;
+            break;
+        }
+        case OP_RETURN: {
+            LE r;
+            int kind;
+            if (depth != 1) goto fail;
+            r = st[--depth];
+            if (r.k == 3) goto fail;
+            kind = r.isbool ? 1 : 0;
+            if (ret_kind >= 0 && ret_kind != kind) goto fail;
+            ret_kind = kind;
+            if (r.k == 0) mov_ri(&c, R_AX, r.v); else if (r.k == 1) mov_rr(&c, R_AX, LLREG[r.v]); else mov_rr(&c, R_AX, LSTK[0]);
+            put(&c, 0x31); put(&c, 0xd2);                                       /* xor edx, edx */
+            put(&c, 0xe9); LF_FIX(LF_EPI);
+            reachable = 0;
+            break;
+        }
+        default: goto fail;
+        }
+        pc += (uint32_t)len;
+    }
+    if (!c.ok || ret_kind < 0) goto fail;
+    redo_at = c.n;
+    put(&c, 0xba); put32(&c, 1);                                                /* mov edx, 1 */
+    epi_at = c.n;
+    for (int i = nl - 1; i >= 3; i--) pop_r(&c, LLREG[i]);
+    put(&c, 0xc3);
+    if (!c.ok) goto fail;
+    for (int i = 0; i < nfix; i++) {
+        int64_t tgt;
+        int32_t rel;
+        if (fix[i].target_pc == LF_REDO) tgt = (int64_t)redo_at;
+        else if (fix[i].target_pc == LF_EPI) tgt = (int64_t)epi_at;
+        else {
+            if (fix[i].target_pc >= n || !istart[fix[i].target_pc]) goto fail;
+            tgt = (int64_t)lab[fix[i].target_pc];
+        }
+        rel = (int32_t)(tgt - (int64_t)(fix[i].at + 4));
+        memcpy(c.b + fix[i].at, &rel, 4);
+    }
+    page = (size_t)sysconf(_SC_PAGESIZE);
+    msize = ((c.n + page - 1) / page) * page;
+    mem = (uint8_t *)mmap(NULL, msize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) { mem = NULL; goto fail; }
+    memcpy(mem, c.b, c.n);
+    if (mprotect(mem, msize, PROT_READ | PROT_EXEC) != 0) { (void)munmap(mem, msize); goto fail; }
+    jl = (struct JitLeaf *)calloc(1, sizeof *jl);
+    if (!jl) { (void)munmap(mem, msize); goto fail; }
+    jl->mem = mem; jl->msize = msize; jl->fn = mem; jl->nparams = np; jl->is_bool = ret_kind;
+    free(lab); free(istart); free(target); free(c.b);
+    return jl;
+#undef LF_FIX
+#undef LF_MAT
+#undef LF_BACKTICK
+fail:
+    free(lab); free(istart); free(target); free(c.b);
+    return NULL;
+}
+
+struct JitLeaf *jit_leaf_compile(VM *vm, Proto *p) {
+    struct JitLeaf *jl = leaf_compile_expr(vm, p);
+    return jl != NULL ? jl : leaf_compile_loop(p);
+}
+
 void *jit_leaf_fn(const struct JitLeaf *jl) { return jl->fn; }
 int jit_leaf_is_bool(const struct JitLeaf *jl) { return jl->is_bool; }
 void jit_leaf_free(struct JitLeaf *jl) {

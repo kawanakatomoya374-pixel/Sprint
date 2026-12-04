@@ -156,3 +156,10 @@ hanoi: 命令数 5336M → 5135M (-3.8%)、wall best-of-11 0.358 → 0.326 s (-9
 棄却: 型既知のローカルを引数へコピーするとき tag を即値にする (ST_movt)。hanoi 命令数 -3% (5135M → 4984M) だが wall は 0.325 → 0.333 s で差なし (律速は命令数でなく依存連鎖/ストア)。
 棄却: 引数コピーだけ 16B (movups) にする (materialize 経由 / ucall 引数直コピー両方)。hanoi 差なし (0.336 → 0.328 / 0.319 → 0.318 s)、ray は悪化傾向。全 ST_mov を movups にした場合の hanoi -14% は他のコピー経路の寄与で、richards 2 倍悪化の原因 (store-forwarding) と不可分だった。
 hanoi の 1 呼び出しは 6.5 ns ≈ 100 命令 / ストア ~25 本 (IPC 4〜5 でストアポート律速)。LuaJIT (3.7 ns) に並ぶにはフレーム書き込みの総量 (fn/base/kind/dbase/uev/pc/nframes) を減らす遅延フレームが必要で、命令単位の削り (movt -3%, 二重検査 -4%) は wall に出にくい。
+
+### 採用: leaf コンパイラのループ・ローカル・ビット演算対応 (jit_pure.c leaf_compile_loop)
+ループを持つ整数ヘルパー (popcount / gcd / collatz / isqrt ...) を C ABI のネイティブ関数にし、リージョン JIT とトレース (leaf モード) から呼ぶ。
+ローカル 9 個までをレジスタ (rdi rsi r8 + callee-saved)、STORE_LOCAL、+ - * & | ^ ~ neg、定数シフト、比較+条件分岐の融合、後方ジャンプ (予算 2^20 回で「redo」=インタプリタが再実行; 副作用なし)、
+`%` `//` (床除算。2 の冪はマスク/sar、正の定数はリージョンと同じ逆数乗算、その他は idiv。0 と -1 は redo)。
+bitops 0.220 → 0.097 s (LuaJIT 0.183 を超える)、gcd 0.141 → 0.102、collatz 0.248 → 0.226、isqrt 0.035 → 0.030、桁和 (%10 //10) 0.036 → 0.028。
+最初の版は定数除数に idiv を使い collatz 2.7 倍・isqrt 3.5 倍・桁和 2 倍遅くなった (idiv の遅さ) ため、2 の冪と逆数乗算を追加して解消。テスト jit_leaf_loop。
