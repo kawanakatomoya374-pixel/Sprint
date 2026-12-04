@@ -384,6 +384,8 @@ typedef struct {
      * need nothing; each edge into a label of the loop re-establishes the registers (pin_sync). */
     struct { uint32_t hdr, end; int set, n, k[3]; } pl[4];
     int npl, pl_cur;
+    int ixc_a, ixc_i, ixc_ty;                   /* `a[i] op= v`: the array and index locals whose bounds and element type the read just checked ... */
+    uint32_t ixc_end;                    /* ... valid for the SET_INDEX at this pc (0: none) */
     unsigned fixmask;                    /* xmm registers reserved for the active loop's mirrors */
     int changed;
     const char *why;
@@ -3410,6 +3412,22 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
             const uint8_t ib[4] = {(uint8_t)(0x48 | (ra >= 8 ? 4 : 0)), 0x8b, (uint8_t)(((ra & 7) << 3) | 4), 0xc8};   /* mov ra, [rax + rcx*8] */
             if (!xput(c, ib, 4)) return 0;
         } else if (!x_ld(c, ra, R_RAX, ed + po)) return 0;
+        c->ixc_end = 0U;
+        if (packed && be.kind != EK_K && ae.kind == EK_LOC && be.kind == EK_LOC && pa >= 2 && c->st[pa - 1].kind == EK_LOC && c->st[pa - 2].kind == EK_LOC) {
+            /* DUP2 / GET_INDEX / simple arithmetic / SET_INDEX: the write needs no second bounds and type check */
+            uint32_t q = pc + (uint32_t)len;
+            int simple = 1;
+            while (q < c->end) {
+                int qo = c->code[q];
+                if (qo == OP_SET_INDEX) break;
+                if (qo != OP_SMALLINT && qo != OP_CONST && qo != OP_LOAD_LOCAL && qo != OP_ADD && qo != OP_SUB && qo != OP_MUL) { simple = 0; break; }
+                q += (uint32_t)op_len(qo);
+            }
+            if (simple && q < c->end && c->code[q] == OP_SET_INDEX && pc > 0 && c->code[pc - 1] == OP_DUP2 &&
+                c->st[pa - 2].idx == ae.idx && c->st[pa - 1].idx == be.idx) {
+                c->ixc_a = ae.idx; c->ixc_i = be.idx; c->ixc_ty = ety; c->ixc_end = q;
+            }
+        }
         if (be.kind == EK_REG) reg_put(c, 0, be.idx);
         c->dep -= 2;
         Ent *r = push(c, EK_REG, ety, rr);
@@ -3442,7 +3460,6 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
 }
 
 static int do_set_index(JC *c, uint32_t pc) {
-    (void)pc;
     int pv = c->dep - 1, pi = c->dep - 2, pa = c->dep - 3;
     if (pa < c->d0) FAIL("stack underflow");
     Ent *a = &c->st[pa], *i = &c->st[pi], *v = &c->st[pv];
@@ -3475,8 +3492,10 @@ static int do_set_index(JC *c, uint32_t pc) {
         } else {
             if (ie.kind == EK_REG ? !x_mov(c, R_RCX, ie.idx) : !x_ld(c, R_RCX, R_R12, roff(c, &ie, pi) + 8)) return 0;
             uint8_t sh = (uint8_t)esh;
-            if (!x_mem(c, 0, 1, 0x3b, -1, R_RCX, rp, so) || !x_jx(c, 3, c->xe)) return 0;
-            if (packed_set ? !x_xt_cmp(c, rp, (int)tag_of(ve.ty)) || !x_jx(c, 5, c->xe) : !x_xt_not_packed(c, rp, c->xe)) return 0;
+            const int again = packed_set && c->ixc_end == pc && ae.kind == EK_LOC && ie.kind == EK_LOC && ae.idx == c->ixc_a && ie.idx == c->ixc_i &&
+                              ve.ty == c->ixc_ty;   /* the read of `a[i] += v` just checked this index and the element type */
+            if (!again && (!x_mem(c, 0, 1, 0x3b, -1, R_RCX, rp, so) || !x_jx(c, 3, c->xe))) return 0;
+            if (!again && (packed_set ? !x_xt_cmp(c, rp, (int)tag_of(ve.ty)) || !x_jx(c, 5, c->xe) : !x_xt_not_packed(c, rp, c->xe))) return 0;
             if (!x_ld(c, R_RAX, rp, io)) return 0;
             if (packed_set) sscaled = 1;            /* 8-byte elements: stored through [rax + rcx*8] below */
             else if (!x_rr(c, 0, 1, 0xc1, -1, 4, R_RCX) || !xput(c, &sh, 1) || !x_rr(c, 0, 1, 0x03, -1, R_RAX, R_RCX)) return 0;
