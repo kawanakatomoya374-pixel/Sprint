@@ -27,6 +27,7 @@
 | `ffi.string(x, n = nil)` / `ffi.addr(x)` | addressや配列からstringへ / 値（int・view・buffer）からaddressへ |
 | `ffi.asm(code, decl)` | 機械語（0〜255の整数のarray）をC ABIの関数にする（アセンブラのソースからは`asm.function(src, decl)`、§15.21）。`--allow-asm`が別に要る（`--allow-ffi`では足りず、`--deterministic`では常に拒否） |
 | `ffi.at(type, address)` / `lib.var(name, type)` | アドレス（またはライブラリのグローバル変数）をCの型のビューにする。スカラ・ポインタは1要素の`Arr`（`get(0)`/`set(0, v)`）、`"int[8]"`は`Arr`、構造体/unionは`Struct`。`cdef`は`union`と`T x : n`のビットフィールドも受け付ける（レイアウトはSysV、`get`/`set`がマスクと符号拡張を行う） |
+| `ffi.gc(view, fn)` / `ffi.collect()` | `fn(address)`を、`view`（`ffi.new`や`ffi.cast`などが返す`Arr`・`Struct`）が回収された後に呼ぶ。`view`を返す。GCは終了処理を待ち行列に積むだけで、実行は次の`ffi.collect()`（`ffi.new`・`ffi.array`・`ffi.gc`が自分で呼ぶ）。プログラム終了時に残った終了処理は実行されない |
 | `ffi.copy(dst, src, n)` / `ffi.fill(dst, byte, n)` / `ffi.errno()` / `ffi.set_errno(v)` | `memmove` / `memset`（address、`Arr`、`Struct`、bufferを渡せる）と、Cライブラリの`errno`の読み書き |
 | `ffi.sizeof(type)` `ffi.offsetof(type, field)` `ffi.abi()` `ffi.NULL` `ffi.consts` | |
 

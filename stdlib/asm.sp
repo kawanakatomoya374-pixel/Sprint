@@ -2929,7 +2929,7 @@ func pp_run(st, items, depth):
             continue
         if w0 == "%undef":
             if has(st.defs, rest):
-                st.defs.remove(rest)
+                st.defs[rest] = nil
             continue
         if w0 == "%assign":
             let hp = rest.split(" ").filter(x => len(x) > 0)

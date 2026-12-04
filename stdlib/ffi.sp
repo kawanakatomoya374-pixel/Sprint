@@ -12,6 +12,8 @@
 import _ffi
 
 export const NULL = 0
+let fins = {}      # ffi.gc finalizers by id
+let fin_next = 1
 export const consts = {}
 
 const SIZE = {i8: 1, u8: 1, i16: 2, u16: 2, i32: 4, u32: 4, i64: 8, u64: 8, f32: 4, f64: 8, p: 8, s: 8}
@@ -509,6 +511,7 @@ export class Arr:
     let esize = 4
     let n = 0
     let keep = nil
+    let guard = nil
     func init(self, base, code, n, keep = nil):
         self.base = base
         self.code = code
@@ -569,6 +572,7 @@ export class Struct:
     let layout = nil
     let base = 0
     let keep = nil
+    let guard = nil
     let owned = []
     func init(self, layout, base, keep = nil):
         self.layout = layout
@@ -649,6 +653,8 @@ export func cstr(s):
 
 # typed array: ffi.array("i32", 4, [1, 2, 3, 4])
 export func array(code, n, init = nil):
+    if len(fins) > 0:
+        collect()
     if not has(SIZE, code) or code == "s":
         throw error("ValueError", "unknown array element type '" .. to_string(code) .. "'")
     let b = alloc_view(n * SIZE[code])
@@ -669,6 +675,8 @@ func type_of(text):
 
 # ffi.new("struct Point"), ffi.new("Point", {x: 1, y: 2}), ffi.new("int[8]", [1, 2]), ffi.new("double")
 export func new(text, init = nil):
+    if len(fins) > 0:
+        collect()
     let dc = type_of(text)
     let d = dc.d
     if d.ptr > 0 or dc.params != nil:
@@ -735,6 +743,31 @@ export func string(x, n = nil):
     if a == 0:
         return nil
     return _ffi.string_at(a) if n == nil else _ffi.string_at(a, n)
+
+# finalizers: ffi.gc(view, fn) calls fn(address) after `view` (an Arr / Struct from ffi.new, ffi.cast ...) has been collected;
+# it returns the view. The finalizers run on the next ffi.collect(), which ffi.new / ffi.array / ffi.gc call themselves
+# (the GC only queues them: Sprint code never runs inside a sweep). Finalizers still pending when the program ends do not run.
+export func gc(obj, fn):
+    if type(fn) != "function":
+        throw error("TypeError", "ffi.gc needs a finalizer function")
+    collect()
+    let id = fin_next
+    fin_next += 1
+    fins[id] = fn
+    obj.guard = _ffi.gc_guard(id, addr(obj))
+    return obj
+
+export func collect():
+    let q = _ffi.gc_pending()
+    let n = 0
+    for i in range(0, len(q), 2):
+        let id = q[i]
+        if has(fins, id):
+            let f = fins[id]
+            fins[id] = nil
+            f(q[i + 1])
+            n += 1
+    return n
 
 # memcpy / memset on raw addresses (Arr, Struct, buffers or integers), and errno
 export func copy(dst, src, n):

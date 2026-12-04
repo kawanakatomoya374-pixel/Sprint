@@ -43,7 +43,7 @@ const NativeDesc lib_ffi_fns[] = {
     {"alloc", 1, 1, ffi_unsupported}, {"peek", 2, 2, ffi_unsupported}, {"poke", 3, 3, ffi_unsupported},
     {"string_at", 1, 2, ffi_unsupported}, {"copy_in", 2, 2, ffi_unsupported}, {"callback", 2, 2, ffi_unsupported},
     {"release_callback", 1, 1, ffi_unsupported}, {"abi", 0, 0, ffi_unsupported}, {"prep", 2, 2, ffi_unsupported},
-    {"asm", 2, 2, asm_unsupported}, {"copy", 3, 3, ffi_unsupported}, {"fill", 3, 3, ffi_unsupported}, {"errno", 0, 0, ffi_unsupported}, {"set_errno", 1, 1, ffi_unsupported}, {NULL, 0, 0, NULL}};
+    {"asm", 2, 2, asm_unsupported}, {"gc_guard", 2, 2, ffi_unsupported}, {"gc_pending", 0, 0, ffi_unsupported}, {"copy", 3, 3, ffi_unsupported}, {"fill", 3, 3, ffi_unsupported}, {"errno", 0, 0, ffi_unsupported}, {"set_errno", 1, 1, ffi_unsupported}, {NULL, 0, 0, NULL}};
 #else
 
 #if defined(__x86_64__)
@@ -719,6 +719,47 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
     return 0;
 }
 
+/* ---- ffi.gc: finalizers --------------------------------------------------------------------------------------
+ * gc_guard(id, address) makes a small native object that the Sprint side stores in the guarded view. When the GC frees it (the view
+ * died) its release hook only queues {id, address}: no Sprint code may run during a sweep. ffi.collect() (called by ffi.new / ffi.gc
+ * and available to programs) takes the queue with gc_pending() and runs the registered finalizers. */
+typedef struct GcGuard { int64_t id, addr; } GcGuard;
+static int64_t *g_gcq;
+static size_t g_gcq_n, g_gcq_cap;
+static void gc_guard_release(void *self) {
+    const GcGuard *g = (const GcGuard *)self;
+    if (g_gcq_n + 2 > g_gcq_cap) {
+        size_t nc = g_gcq_cap ? g_gcq_cap * 2 : 64;
+        int64_t *nq = realloc(g_gcq, nc * sizeof *nq);
+        if (!nq) return;
+        g_gcq = nq;
+        g_gcq_cap = nc;
+    }
+    g_gcq[g_gcq_n++] = g->id;
+    g_gcq[g_gcq_n++] = g->addr;
+}
+static const NativeClass gc_guard_class = {"ffi_gc", NULL, gc_guard_release, NULL};
+static int f_gc_guard(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int64_t id = 0, addr = 0;
+    if (need_cap(vm) || a_int64(vm, argv[0], "id", &id) || a_int64(vm, argv[1], "address", &addr)) return 1;
+    SNativeObj *o = vm_new_native_obj(vm, &gc_guard_class, sizeof(GcGuard));
+    GcGuard *g = (GcGuard *)o->data;
+    g->id = id;
+    g->addr = addr;
+    *ret = v_obj(T_NATIVE, o);
+    return 0;
+}
+/* gc_pending() -> [id, address, id, address, ...] and empties the queue */
+static int f_gc_pending(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)argv;
+    SArray *a = vm_new_array(vm, (int64_t)g_gcq_n);
+    for (size_t i = 0; i < g_gcq_n; i++) array_push(vm, a, v_int(g_gcq[i]));
+    g_gcq_n = 0;
+    *ret = v_obj(T_ARRAY, a);
+    return 0;
+}
+
 /* copy(dst, src, n) / fill(dst, byte, n) / errno() / set_errno(v): memcpy, memset and the C library's errno */
 static int f_copy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
@@ -964,6 +1005,6 @@ const NativeDesc lib_ffi_fns[] = {
     {"open", 1, 1, f_open}, {"sym", 2, 2, f_sym}, {"call", 3, 3, f_call}, {"alloc", 1, 1, cb_alloc},
     {"peek", 2, 2, f_peek}, {"poke", 3, 3, f_poke}, {"string_at", 1, 2, f_string_at}, {"copy_in", 2, 2, f_copy_in},
     {"callback", 2, 2, f_callback}, {"release_callback", 1, 1, f_release_callback}, {"abi", 0, 0, f_abi},
-    {"prep", 2, 2, f_prep}, {"asm", 2, 2, f_asm}, {"copy", 3, 3, f_copy}, {"fill", 3, 3, f_fill}, {"errno", 0, 0, f_errno}, {"set_errno", 1, 1, f_set_errno},
+    {"prep", 2, 2, f_prep}, {"asm", 2, 2, f_asm}, {"gc_guard", 2, 2, f_gc_guard}, {"gc_pending", 0, 0, f_gc_pending}, {"copy", 3, 3, f_copy}, {"fill", 3, 3, f_fill}, {"errno", 0, 0, f_errno}, {"set_errno", 1, 1, f_set_errno},
     {NULL, 0, 0, NULL}};
 #endif /* !(__wasi__ || _WIN32) */
