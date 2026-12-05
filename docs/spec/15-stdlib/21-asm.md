@@ -31,8 +31,12 @@
 
 **AVX-512**（64ビットのみ）: `zmm0`〜`zmm31`、`xmm16`〜`xmm31`、`ymm16`〜`ymm31`、マスク`k0`〜`k7`、装飾`{k1}` `{z}` `{1to16}` `{sae}` `{rn-sae}`（`rd` `ru` `rz`）、disp8*Nの圧縮に対応。SSE/AVXと同名の命令（`vaddps`など）はzmm・高位レジスタ・装飾があればEVEXに、なければVEXになる。算術・論理・整数SIMD・シフト/ローテート・permute/shuffle・broadcast・insert/extract・compress/expand・比較（`vpcmp*`、`vpcmpltd`など擬似形、`vcmpps`など → `k`）・`vptestm`・`vpternlog`・`vpconflict`・`vplzcnt`・`vpopcnt`・FMA・`vcvt*`の主要形・`vrndscale`ほか。マスク命令は`kmov{b,w,d,q}` `kand/kandn/kor/kxor/kxnor/kadd/knot/kortest/ktest/kshift*/kunpck*`。NASMとバイト一致を`make asm-check`で確認する。
 
+**ELF再配置可能オブジェクト**: `asm.elf_object(src, opts)`は`ld` / `cc`に渡せるx86-64のET_RELオブジェクトを作る（`{bytes, sections, relocs, size}`。`opts.bits`は64のみ）。`section .text` / `.data` / `.rodata` / `.bss` / 任意の名前（`exec` `write` `alloc` `progbits` `nobits` `align=N`）でセクションを切り替え、`global name[:function|:data]`で公開、`extern name`で外部シンボルを参照する。他セクションのラベル・global・externを参照する命令/データは`.rela.<section>`の再配置になる（分岐は`R_X86_64_PLT32`、rip相対は`PC32`、絶対は`32S` / `32` / `64`）。同一セクション内のpc相対参照は再配置にならない。`.note.GNU-stack`を付けるのでスタックは実行不可になる。再配置は「各ラベルを動かして再エンコードし、変わったバイトを探す」方式で検出するので、式は`シンボル ± 定数`（pc相対ならシンボル − 現在位置）に限る。絶対32ビット再配置はPIE実行ファイルでは使えない（`cc -no-pie`か`ld`でリンクするか、`[rel sym]`を使う）。
+
+**AVX-512の追加分**: down-convert `vpmov{wb,db,qb,dw,qw,qd}`と飽和形`vpmovs*` `vpmovus*`（`{k}{z}`、メモリ宛先、disp8*N対応）、BF16 `vcvtneps2bf16` `vcvtne2ps2bf16` `vdpbf16ps`、AVX512-FP16（EVEXのmap 5/6）: `vaddph`など四則・`vsqrtph`・`vcmpph` `vcomish`、`vfmadd*ph/sh` `vfmaddsub*ph`系、複素数`vfmaddcph` `vfmulcph`ほか、`vgetexp` `vgetmant` `vrcp` `vrsqrt` `vscalef` `vreduce` `vrndscale` `vfpclass`、`vcvt{dq,udq,qq,uqq,pd,w,uw}2ph`・`vcvt(t)ph2*`・`vcvtps2phx` `vcvtph2psx` `vcvtph2pd`・`vcvtsi2sh`など、`vmovsh` `vmovw`。BF16・down-convertはNASM、FP16はGNU as（NASM 2.16はスカラーのdisp8*Nが仕様と異なる）とバイト一致を`tools/asm/check.py`で確認する（`python3 tools/asm/check.py ext`で追加分だけ）。
+
 **ギャザー/スキャッター**: `vpgatherdd/dq/qd/qq`・`vgatherdps/dpd/qps/qpd`（AVX2のVEX形とAVX-512のEVEX形）、`vpscatter*`・`vscatter*`（AVX-512）。アドレスのindexにベクトルレジスタを書く（`[rax+ymm2*4+16]`）。
 
 **構造体**: `struc 名前` … `endstruc`（メンバーは`.x: resd 1`、`alignb N`。`名前.x`と`名前_size`が定数になる）、`istruc 名前` / `at 名前.x, データ` / `iend`。
 
-**未対応**: AVX-512のFP16・BF16・IFMA・VBMI2の一部・down-convert（`vpmovdb`など）、再配置可能オブジェクト（`.o`）の出力、AArch64のアセンブラ。
+**未対応**: AVX-512のIFMA・VBMI2の一部、32ビットELFオブジェクト・COFFオブジェクト、AArch64のアセンブラ。
