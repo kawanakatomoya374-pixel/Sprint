@@ -334,6 +334,8 @@ def evex_corpus(bits):
     L = []
     Z = lambda n: f"zmm{n}"
     for name, pre, mp, opc, w, form, tup in ents:
+        if name == "vcvtneps2bf16":     # nasm 2.16 encodes the destination in EVEX.vvvv for xmm sources; checked against GNU as in ext_corpus
+            continue
         n = name[:-2] if name.endswith("_i") or name.endswith("_g") else name
         imm = ", 5"
         mems = ["[rax]", "[rax+64]", "[rax+128]", "[rsp+0x1000]", "[rax+rcx*4+0x40]", "[rip+0x20]", "[r13-0x80]"]
@@ -690,9 +692,84 @@ def whole_programs():
                     print(f"whole[{bits}.{k}]: DIFFER at byte {n}: nasm {nb[n:n+8].hex()} sprint {sb[n:n+8].hex()} (sizes {len(nb)} / {len(sb)})")
     return bad
 
+OBJ_ASM = """bits 64
+global asm_sum:function
+global counter:data
+global table
+extern c_square
+extern c_total
+section .text
+asm_sum:
+    push rbx
+    mov rbx, rsi
+    call c_square
+    add rax, rbx
+    mov rcx, c_total_ptr
+    mov rcx, [rcx]
+    mov rcx, [rcx]
+    add rax, rcx
+    mov edx, [counter]
+    inc edx
+    mov [counter], edx
+    mov rsi, table
+    add rax, [rsi+8]
+    cmp rax, 0
+    jne .done
+    jmp far_label
+.done:
+    pop rbx
+    ret
+far_label:
+    xor eax, eax
+    ret
+section .data
+counter: dd 0
+align 8
+table: dq 10, 20, 30
+c_total_ptr: dq c_total
+tab2: dd far_label, counter
+section .rodata
+msg: db "obj ok", 10, 0
+section .bss
+scratch: resq 4
+"""
+OBJ_C = """#include <stdio.h>
+long c_total = 1000;
+long c_square(long x) { return x * x; }
+extern long asm_sum(long, long);
+extern int counter;
+extern long table[];
+int main(void) { long a = asm_sum(7, 5); long b = asm_sum(2, 1); printf("%ld %ld %d %ld\\n", a, b, counter, table[2]); return 0; }
+"""
+
+def check_obj():
+    """elf_object: assemble, link with cc (-no-pie) and with ld -r, run the program"""
+    with tempfile.TemporaryDirectory() as wd:
+        a, c, o, b = (os.path.join(wd, n) for n in ("o.asm", "m.c", "o.o", "m.bin"))
+        open(a, "w").write(OBJ_ASM)
+        open(c, "w").write(OBJ_C)
+        r = subprocess.run([os.path.join(ROOT, "build/sprint"), "run", f"--allow-read={wd}", f"--allow-write={wd}", os.path.join(ROOT, "tools/asm/asm.sp"), "--obj", a, o], capture_output=True, text=True)
+        if r.returncode != 0:
+            print("obj: sprint failed:", r.stderr[:300])
+            return 1
+        for cmd in (["cc", "-no-pie", c, o, "-o", b], ["ld", "-r", o, "-o", os.path.join(wd, "r.o")]):
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                print("obj: link failed:", " ".join(cmd[:2]), r.stderr[:300])
+                return 1
+        r = subprocess.run([b], capture_output=True, text=True)
+        want = "1074 1025 2 30\n"
+        if r.stdout != want:
+            print(f"obj: run gave {r.stdout!r}, wanted {want!r}")
+            return 1
+    print("obj: linked with cc -no-pie and ld -r, ran: ok")
+    return 0
+
 def main():
     verbose = "-v" in sys.argv
     modes = [int(a) for a in sys.argv[1:] if a.isdigit()] or [16, 32, 64]
+    if "obj" in sys.argv:
+        sys.exit(check_obj())
     if "ext" in sys.argv:
         sys.exit(1 if check_ext(64, verbose) else 0)
     bad_total = 0
@@ -721,6 +798,7 @@ def main():
         print(f"bits {bits}: {same} identical, {diff} different, {skipped} rejected by nasm (of {len(lines)})")
         bad_total += diff
     bad_total += check_ext(64, verbose) if 64 in modes else 0
+    bad_total += check_obj()
     bad_total += whole_programs()
     sys.exit(1 if bad_total else 0)
 

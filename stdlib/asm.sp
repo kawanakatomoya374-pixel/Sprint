@@ -289,10 +289,12 @@ func ex_prim(x):
     if has(REG, name):
         fail("register '" .. name .. "' in an expression", c.line)
     let sn = sym_name(c, name)
-    if has(c.syms, sn):
-        return mkv(c.syms[sn], c.cn[sn] if has(c.cn, sn) else 1)
-    if has(c.prev, sn):
-        return mkv(c.prev[sn], c.cn[sn] if has(c.cn, sn) else 1)
+    let pv = c.pert[sn] if has(c.pert, sn) else 0
+    if has(c.syms, sn) or has(c.prev, sn):
+        let cn = c.cn[sn] if has(c.cn, sn) else 1
+        if c.track != nil and cn != 0:
+            c.track.append(sn)
+        return mkv((c.syms[sn] if has(c.syms, sn) else c.prev[sn]) + pv, cn)
     c.undef.append(sn)
     return {v: 0, n: 1, u: true}
 
@@ -3201,23 +3203,9 @@ func data_bytes(c, st, unit):
                 out.append(b)
     return out
 
-func exec_body(c, st):
+func encode_body(c, st):
     let mn = st.mn
-    if mn == nil:
-        return nil
     let out = nil
-    if mn == "bits" or mn == "use16" or mn == "use32" or mn == "use64":
-        let n = 16 if mn == "use16" else (32 if mn == "use32" else (64 if mn == "use64" else eval_toks(c, st.ops[0]).v))
-        if n != 16 and n != 32 and n != 64:
-            fail("bits must be 16, 32 or 64", c.line)
-        c.bits = n
-        return nil
-    if mn == "org":
-        let v = eval_toks(c, st.ops[0]).v
-        c.org = v
-        if len(c.out) == 0:
-            c.org0 = v
-        return nil
     if mn == "db" or mn == "dw" or mn == "dd" or mn == "dq":
         out = data_bytes(c, st, {db: 1, dw: 2, dd: 4, dq: 8}[mn])
     elif mn == "resb" or mn == "resw" or mn == "resd" or mn == "resq":
@@ -3239,12 +3227,6 @@ func exec_body(c, st):
             let pad = (n - (c.here % n)) % n
             for i in range(pad):
                 out.append(fill & 255)
-    elif mn == "default":
-        if len(st.ops) > 0 and len(st.ops[0]) > 0:
-            c.default_rel = st.ops[0][0][1] == "rel"
-        return nil
-    elif mn == "section" or mn == "segment" or mn == "global" or mn == "extern" or mn == "cpu" or mn == "absolute":
-        return nil
     elif mn == "incbin":
         # incbin "name"[, skip[, count]]: bytes come from opts.files (name -> array of bytes, or a string)
         let nm = st.ops[0][0][1] if len(st.ops) > 0 and len(st.ops[0]) == 1 and st.ops[0][0][0] == "s" else nil
@@ -3275,6 +3257,50 @@ func exec_body(c, st):
             out = h_str_ops(c, mn)
         else:
             fail("unknown instruction '" .. mn .. "'", c.line)
+    return out
+
+func exec_body(c, st):
+    let mn = st.mn
+    if mn == nil:
+        return nil
+    if mn == "bits" or mn == "use16" or mn == "use32" or mn == "use64":
+        let n = 16 if mn == "use16" else (32 if mn == "use32" else (64 if mn == "use64" else eval_toks(c, st.ops[0]).v))
+        if n != 16 and n != 32 and n != 64:
+            fail("bits must be 16, 32 or 64", c.line)
+        c.bits = n
+        return nil
+    if mn == "org":
+        if c.obj:
+            return nil
+        let v = eval_toks(c, st.ops[0]).v
+        c.org = v
+        if len(c.out) == 0:
+            c.org0 = v
+        return nil
+    if mn == "default":
+        if len(st.ops) > 0 and len(st.ops[0]) > 0:
+            c.default_rel = st.ops[0][0][1] == "rel"
+        return nil
+    if mn == "section" or mn == "segment":
+        if c.obj:
+            obj_section(c, st)
+        return nil
+    if mn == "global" or mn == "extern" or mn == "cpu" or mn == "absolute":
+        return nil
+    if c.obj and (mn == "align" or mn == "alignb"):
+        let sc = c.secs[c.cur]
+        let av = eval_toks(c, st.ops[0]).v
+        if av > sc.align:
+            sc.align = av
+    if c.relpass:
+        c.track = []
+    let out = encode_body(c, st)
+    let refs = c.track
+    c.track = nil
+    if refs != nil and len(refs) > 0:
+        for f in obj_scan(c, st, out, refs):
+            for i in range(f[1]):
+                out[f[0] + i] = 0
     if len(st.pfx) > 0:
         out = cat(st.pfx, out)
     for b in out:
@@ -3290,6 +3316,15 @@ func run_pass(c, stmts):
     c.org = c.org_init
     c.org0 = c.org_init
     c.default_rel = false
+    if c.obj:
+        for nm in c.order:
+            c.secs[nm].buf = []
+            c.secs[nm].rels = []
+        c.cur = ""
+        for nm in c.ext:
+            c.syms[nm] = c.ext[nm]
+            c.cn[nm] = 1
+        obj_enter(c, ".text", [])
     for st in stmts:
         c.line = st.line
         c.sid = st.id
@@ -3326,15 +3361,18 @@ func same_syms(a, b):
             return false
     return true
 
-# assemble(source, {bits: 16, org: 0, defines: {NAME: value}}) -> {bytes, symbols, size, bits}
-export func assemble(src, opts = {}):
+# the assembler state; opts.obj turns on the sections / relocation machinery used by elf_object
+func asm_run(src, opts, obj):
     let defs = {}
     if has(opts, "defines"):
         for k, v in opts.defines:
             defs[k] = [["n", v]]
     let stmts = parse_source(src, defs, opts.includes if has(opts, "includes") else {})
     let c = {files: opts.files if has(opts, "files") else {}, bits0: opts.bits if has(opts, "bits") else 16, org_init: opts.org if has(opts, "org") else 0, prev: {}, syms: {}, cn: {},
-             jsz: {}, out: [], undef: [], last: "", line: 0, here: 0, org: 0, org0: 0, bits: 16, sid: 0, titer: 0, default_rel: false}
+             jsz: {}, out: [], undef: [], last: "", line: 0, here: 0, org: 0, org0: 0, bits: 16, sid: 0, titer: 0, default_rel: false,
+             obj: obj, pert: {}, track: nil, relpass: false, secs: {}, order: [], cur: "", ext: {}, glob: [], gtype: {}}
+    if obj:
+        obj_prescan(c, stmts)
     let done = false
     for iter in range(60):
         run_pass(c, stmts)
@@ -3346,6 +3384,15 @@ export func assemble(src, opts = {}):
         fail("could not resolve label addresses (the code does not converge)")
     if len(c.undef) > 0:
         fail("undefined symbol '" .. c.undef[0] .. "'")
+    if obj:
+        c.relpass = true
+        run_pass(c, stmts)
+        c.relpass = false
+    return c
+
+# assemble(source, {bits: 16, org: 0, defines: {NAME: value}}) -> {bytes, symbols, size, bits}
+export func assemble(src, opts = {}):
+    let c = asm_run(src, opts, false)
     return {bytes: c.out, symbols: c.syms, size: len(c.out), bits: c.bits, org: c.org_init}
 
 # a boot sector helper: pads to 510 bytes and appends the 0x55 0xAA signature
@@ -3470,3 +3517,335 @@ export func pe_exec(src, opts = {}):
     out = cat(out, r.bytes)
     pad_to(out, 0x200 + raw)
     return {bytes: out, symbols: r.symbols, entry: entry, size: len(out)}
+
+
+# ---- ELF relocatable objects ---------------------------------------------------------------------------
+# elf_object assembles every section at its own far-away base address (OBJ_SBASE + n * OBJ_SSTEP) and every extern symbol at a made-up
+# address (OBJ_EBASE + n * OBJ_ESTEP). Relocations are found by perturbation: each statement that mentions a label is encoded again with the
+# label moved by OBJ_DELTA (bytes that follow it are an absolute or pc-relative field) and again with the statement moved by OBJ_DELTA (the
+# field then depends on the location: pc-relative). References to a label of the same section that are pc-relative need no relocation.
+const OBJ_SBASE = 0x10000000
+const OBJ_SSTEP = 0x08000000
+const OBJ_EBASE = 0x70000000
+const OBJ_ESTEP = 0x10000
+const OBJ_DELTA = 0x01010101
+
+func obj_prescan(c, stmts):
+    for st in stmts:
+        if st.mn == "extern":
+            for toks in st.ops:
+                if len(toks) > 0 and toks[0][0] == "i":
+                    if not has(c.ext, toks[0][1]):
+                        c.ext[toks[0][1]] = OBJ_EBASE + len(c.ext) * OBJ_ESTEP
+        elif st.mn == "global":
+            for toks in st.ops:
+                if len(toks) > 0 and toks[0][0] == "i":
+                    let nm = toks[0][1]
+                    if not c.glob.contains(nm):
+                        c.glob.append(nm)
+                    if len(toks) >= 3 and toks[1][1] == ":":
+                        c.gtype[nm] = 2 if toks[2][1] == "function" else (1 if toks[2][1] == "data" else 0)
+
+func obj_enter(c, name, toks):
+    if not has(c.secs, name):
+        if len(c.order) >= 12:
+            fail("too many sections", c.line)
+        let fl = 2
+        let ty = 1
+        let al = 16
+        if name.starts_with(".text"):
+            fl = 6
+        elif name.starts_with(".data"):
+            fl = 3
+        elif name.starts_with(".bss"):
+            fl = 3
+            ty = 8
+        elif name.starts_with(".rodata"):
+            fl = 2
+        let idx = len(c.order)
+        c.secs[name] = {name: name, idx: idx, buf: [], base: OBJ_SBASE + idx * OBJ_SSTEP, align: al, flags: fl, type: ty, rels: []}
+        c.order.append(name)
+    let sc = c.secs[name]
+    let i = 0
+    while i < len(toks):
+        let t = toks[i]
+        if t[0] == "i":
+            let a = t[1].lower()
+            if a == "exec":
+                sc.flags = sc.flags | 4
+            elif a == "noexec":
+                sc.flags = sc.flags & ~4
+            elif a == "write":
+                sc.flags = sc.flags | 1
+            elif a == "nowrite":
+                sc.flags = sc.flags & ~1
+            elif a == "alloc":
+                sc.flags = sc.flags | 2
+            elif a == "noalloc":
+                sc.flags = sc.flags & ~2
+            elif a == "progbits":
+                sc.type = 1
+            elif a == "nobits":
+                sc.type = 8
+            elif a == "align" and i + 2 < len(toks) and toks[i + 1][1] == "=":
+                sc.align = toks[i + 2][1]
+                i += 2
+        i += 1
+    c.cur = name
+    c.out = sc.buf
+    c.org = sc.base
+    c.org0 = sc.base
+
+func obj_section(c, st):
+    if len(st.ops) == 0 or len(st.ops[0]) == 0 or st.ops[0][0][0] != "i":
+        fail("section needs a name", c.line)
+    obj_enter(c, st.ops[0][0][1], st.ops[0].slice(1))
+
+# which section does an address belong to (index into c.order), or -1 (an extern / absolute value)
+func obj_sec_of(c, addr):
+    if addr < OBJ_SBASE or addr >= OBJ_EBASE:
+        return -1
+    let k = (addr - OBJ_SBASE) // OBJ_SSTEP
+    if k >= len(c.order):
+        return -1
+    return k
+
+func obj_symval(c, nm):
+    return c.syms[nm] if has(c.syms, nm) else c.prev[nm]
+
+func rd_le(b, p, w):
+    let v = 0
+    for i in range(w):
+        v = v | (b[p + i] << (8 * i))
+    return v
+
+func sx32(v):
+    v = v & 0xffffffff
+    return v - 0x100000000 if v >= 0x80000000 else v
+
+# finds the relocations of one encoded statement (body: the bytes before any rep / lock prefix)
+func obj_scan(c, st, body, refs):
+    let names = []
+    for r in refs:
+        if not names.contains(r):
+            names.append(r)
+    let here0 = c.here
+    c.track = nil
+    let moved = nil
+    c.here = here0 + OBJ_DELTA
+    try:
+        moved = encode_body(c, st)
+    catch e:
+        moved = nil
+    c.here = here0
+    let zeroed = []
+    if moved == nil or len(moved) != len(body):
+        return zeroed
+    let fields = {}
+    let order = []
+    for nm in names:
+        c.pert = {}
+        c.pert[nm] = OBJ_DELTA
+        let o1 = nil
+        try:
+            o1 = encode_body(c, st)
+        catch e:
+            o1 = nil
+        c.pert = {}
+        if o1 == nil or len(o1) != len(body):
+            continue
+        let p = 0
+        while p < len(body):
+            if o1[p] == body[p]:
+                p += 1
+                continue
+            let q = 0
+            while p + q < len(body) and o1[p + q] != body[p + q]:
+                q += 1
+            let w = 4
+            let mn = st.mn
+            if mn == "db":
+                w = 1
+            elif mn == "dw":
+                w = 2
+            elif mn == "dd":
+                w = 4
+            elif mn == "dq":
+                w = 8
+            elif q < 4:
+                w = q
+            elif p >= 2 and body[p - 1] >= 0xb8 and body[p - 1] <= 0xbf and (body[p - 2] & 0xf8) == 0x48 and len(body) == p + 8:
+                w = 8
+            if w != 1 and w != 2 and w != 4 and w != 8:
+                fail("unsupported relocation width in '" .. st.mn .. "'", c.line)
+            if p + w > len(body):
+                fail("cannot place a relocation in '" .. st.mn .. "'", c.line)
+            if not has(fields, p):
+                fields[p] = {w: w, ds: []}
+                order.append(p)
+            let d = rd_le(o1, p, w) - rd_le(body, p, w)
+            if w == 4:
+                d = sx32(d)
+            fields[p].ds.append([nm, d])
+            p += w
+    order.sort()
+    for p in order:
+        let f = fields[p]
+        let w = f.w
+        let tot = 0
+        for e in f.ds:
+            tot += e[1]
+        if len(f.ds) > 1 and tot == 0:
+            continue
+        if len(f.ds) != 1 or f.ds[0][1] != OBJ_DELTA:
+            fail("unsupported relocation expression in '" .. st.mn .. "' (only symbol + constant, or symbol - location)", c.line)
+        let nm = f.ds[0][0]
+        let pc = moved[p] != body[p] or (w > 1 and rd_le(moved, p, w) != rd_le(body, p, w))
+        let s0 = obj_symval(c, nm)
+        let ext = has(c.ext, nm)
+        let k = obj_sec_of(c, s0)
+        let cur = c.secs[c.cur]
+        if pc and not ext and k == cur.idx:
+            continue
+        if not ext and k < 0:
+            fail("symbol '" .. nm .. "' is not relocatable", c.line)
+        let v0 = rd_le(body, p, w)
+        let paddr = here0 + len(st.pfx) + p
+        let add = 0
+        let ty = 0
+        if pc:
+            if w != 4:
+                fail("only 32-bit pc-relative relocations are supported", c.line)
+            add = sx32(v0) - s0 + paddr
+            ty = 2
+            let b1 = body[p - 1] if p >= 1 else 0
+            let b2 = body[p - 2] if p >= 2 else 0
+            if (b1 == 0xe8 or b1 == 0xe9) or (b2 == 0x0f and (b1 & 0xf0) == 0x80):
+                ty = 4
+        else:
+            add = v0 - s0
+            if w == 8:
+                ty = 1
+            elif w == 4:
+                ty = 10 if (st.mn == "dd") else 11
+            elif w == 2:
+                ty = 12
+            else:
+                ty = 14
+        cur.rels.append({off: paddr - cur.base, sym: nm, ext: ext, sec: k, s0: s0, type: ty, add: add})
+        zeroed.append([p, w])
+    return zeroed
+
+func strtab_add(t, s):
+    let off = len(t)
+    for i in range(len(s)):
+        t.append(s[i])
+    t.append(0)
+    return off
+
+func align_to(out, n):
+    while len(out) % n != 0:
+        out.append(0)
+
+# elf_object(src, opts) -> {bytes, sections, symbols}: a relocatable x86-64 ELF object (ET_REL) for ld / cc. `section .text` / `.data` / `.bss` /
+# `.rodata` / any name (attributes exec write alloc progbits nobits align=N) select the section; `global name[:function|:data]` exports a label;
+# `extern name` imports one. Labels of other sections, globals and externs referenced by instructions or data become .rela relocations
+# (R_X86_64_PC32 / PLT32 for pc-relative fields and branches, 32S / 32 / 64 for absolute ones). opts: bits (64), defines, includes, files.
+# Link with `ld` or `cc -no-pie` (absolute 32-bit relocations are not allowed in PIE executables; rip-relative code is).
+export func elf_object(src, opts = {}):
+    let o = {bits: 64}
+    for k, v in opts:
+        o[k] = v
+    if o.bits != 64:
+        fail("elf_object: only 64-bit objects are supported")
+    let c = asm_run(src, o, true)
+    let n = len(c.order)
+    let secs = []
+    for nm in c.order:
+        secs.append(c.secs[nm])
+    # symbol table: null, one section symbol per section, then the globals and the externs
+    let strt = [0]
+    let syms = []
+    syms.append(cat(u32(0), [0, 0], u16(0), u64(0), u64(0)))
+    for sc in secs:
+        syms.append(cat(u32(0), [3, 0], u16(1 + sc.idx), u64(0), u64(0)))
+    let nlocal = len(syms)
+    let gidx = {}
+    for nm in c.glob:
+        if has(c.ext, nm):
+            continue
+        if not (has(c.syms, nm) or has(c.prev, nm)):
+            fail("global symbol '" .. nm .. "' is not defined")
+        let v = obj_symval(c, nm)
+        let cn = c.cn[nm] if has(c.cn, nm) else 1
+        let shndx = 0xfff1
+        let val = v
+        if cn != 0:
+            let k = obj_sec_of(c, v)
+            if k < 0:
+                fail("global symbol '" .. nm .. "' is not in a section")
+            shndx = 1 + k
+            val = v - secs[k].base
+        gidx[nm] = len(syms)
+        syms.append(cat(u32(strtab_add(strt, nm)), [0x10 | (c.gtype[nm] if has(c.gtype, nm) else 0), 0], u16(shndx), u64(val), u64(0)))
+    for nm in c.ext:
+        gidx[nm] = len(syms)
+        syms.append(cat(u32(strtab_add(strt, nm)), [0x10, 0], u16(0), u64(0), u64(0)))
+    # section header layout: null, user sections, .note.GNU-stack, .rela.* (one per section with relocations), .symtab, .strtab, .shstrtab
+    let relsecs = []
+    for sc in secs:
+        if len(sc.rels) > 0:
+            relsecs.append(sc)
+    let i_note = n + 1
+    let i_symtab = n + 2 + len(relsecs)
+    let i_strtab = i_symtab + 1
+    let i_shstr = i_symtab + 2
+    let shstr = [0]
+    let out = []
+    pad_to(out, 64)
+    let hdrs = []
+    hdrs.append(cat(u32(0), u32(0), u64(0), u64(0), u64(0), u64(0), u32(0), u32(0), u64(0), u64(0)))
+    for sc in secs:
+        align_to(out, sc.align if sc.align > 0 else 1)
+        let off = len(out)
+        if sc.type != 8:
+            out = cat(out, sc.buf)
+        hdrs.append(cat(u32(strtab_add(shstr, sc.name)), u32(sc.type), u64(sc.flags), u64(0), u64(off), u64(len(sc.buf)), u32(0), u32(0), u64(sc.align), u64(0)))
+    hdrs.append(cat(u32(strtab_add(shstr, ".note.GNU-stack")), u32(1), u64(0), u64(0), u64(len(out)), u64(0), u32(0), u32(0), u64(1), u64(0)))
+    # relocation sections
+    for sc in relsecs:
+        align_to(out, 8)
+        let off = len(out)
+        for r in sc.rels:
+            let si = gidx[r.sym] if (r.ext or has(gidx, r.sym)) else 1 + r.sec
+            let add = r.add
+            if not (r.ext or has(gidx, r.sym)):
+                add = r.add + (r.s0 - secs[r.sec].base)
+            out = cat(out, u64(r.off), u64((si << 32) | r.type), u64(add))
+        hdrs.append(cat(u32(strtab_add(shstr, ".rela" .. sc.name)), u32(4), u64(0x40), u64(0), u64(off), u64(len(sc.rels) * 24), u32(i_symtab), u32(1 + sc.idx), u64(8), u64(24)))
+    align_to(out, 8)
+    let off = len(out)
+    for sy in syms:
+        out = cat(out, sy)
+    hdrs.append(cat(u32(strtab_add(shstr, ".symtab")), u32(2), u64(0), u64(0), u64(off), u64(len(syms) * 24), u32(i_strtab), u32(nlocal), u64(8), u64(24)))
+    off = len(out)
+    out = cat(out, strt)
+    hdrs.append(cat(u32(strtab_add(shstr, ".strtab")), u32(3), u64(0), u64(0), u64(off), u64(len(strt)), u32(0), u32(0), u64(1), u64(0)))
+    let nm_shstr = strtab_add(shstr, ".shstrtab")
+    off = len(out)
+    out = cat(out, shstr)
+    hdrs.append(cat(u32(nm_shstr), u32(3), u64(0), u64(0), u64(off), u64(len(shstr)), u32(0), u32(0), u64(1), u64(0)))
+    align_to(out, 8)
+    let shoff = len(out)
+    for h in hdrs:
+        out = cat(out, h)
+    let hd = cat([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], u16(1), u16(0x3e), u32(1), u64(0), u64(0), u64(shoff), u32(0), u16(64), u16(0), u16(0), u16(64), u16(len(hdrs)), u16(i_shstr))
+    for i in range(64):
+        out[i] = hd[i]
+    let names = []
+    for sc in secs:
+        names.append({name: sc.name, size: len(sc.buf)})
+    let rcount = 0
+    for sc in secs:
+        rcount += len(sc.rels)
+    return {bytes: out, sections: names, relocs: rcount, size: len(out)}
