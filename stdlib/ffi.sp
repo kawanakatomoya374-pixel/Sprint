@@ -342,6 +342,11 @@ func make_proto(ret, ps, name):
             r = wire(ret, name)
     else:
         r = wire(ret, name)
+    let argst = []
+    for t in ps.types:
+        argst.append(t.st if (t.st != nil and t.ptr == 0) else nil)
+    # what a callback with this prototype sees: structs by value stay structs (even above 16 bytes: no hidden pointer parameter)
+    let csig = wire(ret, name) .. ":" .. args.join(",")
     let wargs = args
     if sret:
         wargs = args.copy()
@@ -350,7 +355,7 @@ func make_proto(ret, ps, name):
     if ps.variadic:
         sig = sig .. ("..." if len(wargs) == 0 else ",...")
     let ret_st = ret.st if ret.ptr == 1 else nil
-    return {name: name, sig: sig, ret: r, args: args, fnp: kinds, variadic: ps.variadic, ret_st: ret_st, ret_val: ret_val, sret: sret, byval: byval}
+    return {name: name, sig: sig, ret: r, args: args, fnp: kinds, variadic: ps.variadic, ret_st: ret_st, ret_val: ret_val, sret: sret, byval: byval, argst: argst, csig: csig}
 
 func scalar_size(d):
     if d.ptr > 0:
@@ -586,6 +591,11 @@ export class Struct:
         if not has(self.layout.fields, name):
             throw error("NameError", "struct " .. to_string(self.layout.name) .. " has no field '" .. to_string(name) .. "'")
         return self.layout.fields[name]
+    # s.x / s.x = v: attribute notation for fields (Struct's own members -- addr, size, get, set, ... -- win; use get/set for a field of that name)
+    func __get(self, name):
+        return self.get(name)
+    func __set(self, name, v):
+        self.set(name, v)
     # value of a field (arrays take an index; nested structs return a view; pointers return an int)
     func get(self, name, i = nil):
         let f = self.field(name)
@@ -801,9 +811,66 @@ export class Callback:
 # Sprint function -> C function pointer. ffi.callback("int(const void*, const void*)", fn)
 export func callback(decl, fn):
     let pr = proto_from(decl)
-    let a = _ffi.callback(fn, pr.sig)
-    live[to_string(a)] = fn
+    let f = cb_wrap(fn, pr)
+    let a = _ffi.callback(f, pr.csig)
+    live[to_string(a)] = f
     return Callback(a)
+
+# A callback taking structs by value gets struct views (copies of the bytes C passed); one returning a struct returns a struct (or a table of its fields).
+func cb_wrap(fn, pr):
+    let any = pr.ret_val != nil
+    for t in pr.argst:
+        if t != nil:
+            any = true
+    if not any:
+        return fn
+    let argst = pr.argst
+    let rv = pr.ret_val
+    func conv(a):
+        for i in range(len(a)):
+            if argst[i] != nil:
+                let b = alloc_view(argst[i].size)
+                _ffi.copy_in(b.ptr(), a[i])
+                a[i] = Struct(argst[i], b.ptr(), b)
+        return a
+    func out(r):
+        if rv == nil:
+            return r
+        if type(r) == "table":
+            let b = alloc_view(rv.size)
+            let st = Struct(rv, b.ptr(), b)
+            for k, v in r:
+                st.set(k, v)
+            r = st
+        if type(r) != "instance":
+            throw error("TypeError", "callback must return a struct")
+        return _ffi.string_at(r.addr(), rv.size)
+    let n = len(argst)
+    func w0():
+        return out(fn())
+    func w1(x0):
+        let a = conv([x0])
+        return out(fn(a[0]))
+    func w2(x0, x1):
+        let a = conv([x0, x1])
+        return out(fn(a[0], a[1]))
+    func w3(x0, x1, x2):
+        let a = conv([x0, x1, x2])
+        return out(fn(a[0], a[1], a[2]))
+    func w4(x0, x1, x2, x3):
+        let a = conv([x0, x1, x2, x3])
+        return out(fn(a[0], a[1], a[2], a[3]))
+    if n == 0:
+        return w0
+    if n == 1:
+        return w1
+    if n == 2:
+        return w2
+    if n == 3:
+        return w3
+    if n == 4:
+        return w4
+    throw error("ValueError", "callbacks with structs by value take at most 4 parameters")
 
 func _plain(pr):
     if pr.variadic or pr.sret or pr.ret_st != nil or pr.ret_val != nil:
@@ -837,7 +904,7 @@ func make_fn(address, pr):
             if t == "instance" or t == "native":
                 a = addr(a)
             elif t == "function" and i < nfixed and fnp[i] != nil:
-                let cb = _ffi.callback(a, fnp[i].sig)
+                let cb = _ffi.callback(cb_wrap(a, fnp[i]), fnp[i].csig)
                 temps.append(cb)
                 a = cb
             conv.append(a)

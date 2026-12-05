@@ -69,3 +69,12 @@ let cs = ffi.cstr("abc")
 print(cs.count(), cs.str(), ffi.string(cs), ffi.string(cs, 2))
 let big = ffi.new("int[4]", [9, 8])
 print(big.to_array())
+
+# attribute notation: s.x / s.x = v (the same as get / set; Struct's own members win over a field of the same name)
+let q = ffi.new("struct Point", {x: 3, y: 4})
+q.x = q.x + 10
+print(q.x, q.y, q.get("x"))
+let rr = ffi.new("struct Rec")
+rr.p.x = 9
+rr.tag = 65
+print(rr.p.x, rr.p.y, rr.tag)

@@ -654,6 +654,7 @@ enum { MC_SIZE = 256 };
 #endif
 struct VM {
     ICEnt ic[IC_SIZE];
+    int hook_rc;                  /* result of the last __get/__set attribute hook */
     int no_quicken; /* --no-quicken: run the plain bytecode (differential testing) */
     int jit_on, jit_thresh, jit_dbg; /* copy-and-patch JIT (src/runtime/jit.c): enabled, hot threshold, trace to stderr */
     int gc_stress;                   /* developer knob (SPRINT_GC_STRESS=1): collect as often as possible */

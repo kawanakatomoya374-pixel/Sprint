@@ -248,6 +248,18 @@ static inline int mc_get(VM *vm, const STable *t, const SString *name, SpValue *
     return 1;
 }
 
+/* attribute hooks: an instance whose class defines __get(self, name) / __set(self, name, v) handles members it has no field or method for */
+static int hook_member(VM *vm, SInstance *in, const char *hn, size_t hl, SpValue o, SString *name, SpValue v, int is_set, SpValue *out) {
+    SString *hs = vm_new_string(vm, hn, hl);
+    SpValue fn;
+    if (!table_get_sstr(in->cls->methods, hs, &fn)) return 0;
+    SpValue args[3] = { o, v_obj(T_STRING, name), v };
+    SpValue r = v_nil();
+    vm->hook_rc = vm_call(vm, fn, is_set ? 3 : 2, args, &r);
+    if (!is_set && !vm->hook_rc) *out = r;
+    return 1;
+}
+
 static int get_member(VM *vm, SpValue o, SString *name, SpValue *out) {
     switch (o.type) {
     case T_TABLE:
@@ -277,6 +289,7 @@ static int get_member(VM *vm, SpValue o, SString *name, SpValue *out) {
         SInstance *in = AS_INSTANCE(o);
         const ICEnt *ce = ic_find(vm, in->cls, name);
         if (ce) { *out = ce->kind == 1 ? in->slots[ce->slot] : ce->fn; return 0; }
+        if (hook_member(vm, in, "__get", 5, o, name, v_nil(), 0, out)) return vm->hook_rc;
         return vm_set_error(vm, E_NAME, "'%s' instance has no field or method '%s'", in->cls->name->dp, name->dp);
     }
     case T_CLASS: {
@@ -305,6 +318,7 @@ static int set_member(VM *vm, SpValue o, SString *name, SpValue v) {
         if (ce && ce->kind == 1) { gc_wb(vm, &in->h, v); in->slots[ce->slot] = v; return 0; }
         if (ce)
             return vm_set_error(vm, E_TYPE, "cannot assign to method '%s'", name->dp);
+        if (hook_member(vm, in, "__set", 5, o, name, v, 1, NULL)) return vm->hook_rc;
         return vm_set_error(vm, E_NAME, "'%s' instance has no field '%s'", in->cls->name->dp, name->dp);
     }
     case T_CLASS: return vm_set_error(vm, E_TYPE, "cannot assign to a class member");

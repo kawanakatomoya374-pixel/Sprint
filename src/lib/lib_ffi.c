@@ -385,15 +385,17 @@ static const NativeClass clib_class = {"ffi_library", NULL, NULL, NULL};
  * number of live callbacks is bounded only by CB_MAX. The stub memory is writable while it is generated and executable
  * (never both) afterwards; a released slot is reused with its stub unchanged. */
 enum { CB_STUB = 64, CB_PER_PAGE = 64, CB_MAX_PAGES = 64 };
+enum { CB_I, CB_D, CB_II, CB_DD, CB_ID, CB_DI };
 typedef struct CbSlot {
     VM *vm;
     SpValue fn;
     Sig sig;
     int used;
+    int sret;                     /* returns a struct through a hidden pointer (first integer argument) */
 } CbSlot;
 typedef struct CbPage {
     uint8_t *code;
-    int fp;                       /* the stubs return a floating-point value */
+    int fp;                       /* the entry kind: CB_I, CB_D, or a two-eightbyte struct (CB_II, CB_DD, CB_ID, CB_DI) */
     CbSlot slots[CB_PER_PAGE];
 } CbPage;
 static CbPage *g_cb_pages[CB_MAX_PAGES];
@@ -402,9 +404,29 @@ static volatile uint32_t g_cb_cur;   /* set by the stub just before it jumps to 
 static int g_cb_failed;  /* a callback raised: the error stays pending in the VM until the outer call returns */
 
 static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk, SpValue *out, int *nout) {
-    int ni = 0, nd = 0, ns = 0, n = 0;
+    int ni = s->sret ? 1 : 0, nd = 0, ns = 0, n = 0;
     for (int i = 0; i < s->sig.nargs && n < MAX_ARGS; i++) {
         CType t = s->sig.args[i];
+        if (t == C_STRUCT) {
+            /* a struct by value arrives as a string of its bytes (ffi.sp wraps it as a struct) */
+            const SInfo *si = &s->sig.ainfo[i];
+            unsigned char buf[16 * MAX_STACK_WORDS];
+            memset(buf, 0, sizeof buf);
+            int need_i = 0, need_d = 0;
+            for (int k = 0; k < si->ncls; k++) { if (si->cls[k] == 'D') need_d++; else need_i++; }
+            if (si->mem || ni + need_i > MAX_INT_ARGS || nd + need_d > MAX_FP_ARGS) {
+                int words = (si->size + 7) / 8;
+                if (stk) memcpy(buf, &stk[ns], (size_t)si->size);
+                ns += words;
+            } else {
+                for (int k = 0; k < si->ncls; k++) {
+                    if (si->cls[k] == 'D') memcpy(buf + 8 * k, &da[nd++], 8);
+                    else memcpy(buf + 8 * k, &ia[ni++], 8);
+                }
+            }
+            out[n++] = v_obj(T_STRING, vm_new_string(s->vm, (const char *)buf, (size_t)si->size));
+            continue;
+        }
         if (is_fp(t)) {
             double d = 0;
             if (nd < MAX_FP_ARGS) d = da[nd];
@@ -432,12 +454,35 @@ static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int
     *nout = n;
 }
 
+/* a callback returning a struct hands back its bytes (a string of at least the struct's size) */
+static int cb_struct_ret(CbSlot *s, const SpValue *r, unsigned char out[16]) {
+    memset(out, 0, 16);
+    if (r->type != T_STRING || (int)AS_STR(*r)->len < s->sig.rinfo.size) {
+        (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return the %d bytes of its struct", s->sig.rinfo.size);
+        g_cb_failed = 1;
+        return 1;
+    }
+    memcpy(out, AS_STR(*r)->dp, (size_t)(s->sig.rinfo.size < 16 ? s->sig.rinfo.size : 16));
+    return 0;
+}
 static int64_t cb_run_i(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk) {
     if (!s->used || g_cb_failed) return 0;
     SpValue args[MAX_ARGS], r = v_nil();
     int n = 0;
     cb_collect(s, ia, da, stk, args, &n);
     if (vm_call(s->vm, s->fn, n, args, &r)) { g_cb_failed = 1; return 0; }
+    if (s->sig.ret == C_STRUCT) {
+        unsigned char b[16];
+        if (s->sret) {
+            if (r.type != T_STRING || (int)AS_STR(r)->len < s->sig.rinfo.size) { (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return the %d bytes of its struct", s->sig.rinfo.size); g_cb_failed = 1; return 0; }
+            memcpy((void *)(uintptr_t)ia[0], AS_STR(r)->dp, (size_t)s->sig.rinfo.size);
+            return ia[0];
+        }
+        int64_t x = 0;
+        if (cb_struct_ret(s, &r, b)) return 0;
+        memcpy(&x, b, 8);
+        return x;
+    }
     if (s->sig.ret == C_VOID) return 0;
     if (r.type == T_INT) return r.as.i;
     if (r.type == T_BOOL) return r.as.b ? 1 : 0;
@@ -453,6 +498,12 @@ static double cb_run_d(CbSlot *s, const int64_t *ia, const double *da, const int
     cb_collect(s, ia, da, stk, args, &n);
     if (vm_call(s->vm, s->fn, n, args, &r)) { g_cb_failed = 1; return 0; }
     double d = 0;
+    if (s->sig.ret == C_STRUCT) {
+        unsigned char b[16];
+        if (cb_struct_ret(s, &r, b)) return 0;
+        memcpy(&d, b, 8);
+        return d;
+    }
     if (r.type == T_FLOAT) d = r.as.f;
     else if (r.type == T_INT) d = (double)r.as.i;
     else { (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return a number, not %s", type_name(r)); g_cb_failed = 1; return 0; }
@@ -477,6 +528,34 @@ static double cb_entry_d(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t
     const int64_t ia[6] = {a0, a1, a2, a3, a4, a5}; const double da[8] = {d0, d1, d2, d3, d4, d5, d6, d7};
     return cb_run_d(sl, ia, da, CB_STACK_ARGS());
 }
+
+/* structs of two eightbytes come back in rax:rdx, xmm0:xmm1 or a mix: one entry per register class pair */
+typedef struct { int64_t a, b; } CbII;
+typedef struct { double a, b; } CbDD;
+typedef struct { int64_t a; double b; } CbID;
+typedef struct { double a; int64_t b; } CbDI;
+static void cb_run_2(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk, unsigned char out[16]) {
+    memset(out, 0, 16);
+    if (!s->used || g_cb_failed) return;
+    SpValue args[MAX_ARGS], r = v_nil();
+    int n = 0;
+    cb_collect(s, ia, da, stk, args, &n);
+    if (vm_call(s->vm, s->fn, n, args, &r)) { g_cb_failed = 1; return; }
+    (void)cb_struct_ret(s, &r, out);
+}
+#define CB_ENTRY2(NAME, T) \
+static T NAME(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7) { \
+    CbSlot *sl = cb_slot_of(g_cb_cur); \
+    const int64_t ia[6] = {a0, a1, a2, a3, a4, a5}; const double da[8] = {d0, d1, d2, d3, d4, d5, d6, d7}; \
+    unsigned char b[16]; T r; \
+    cb_run_2(sl, ia, da, CB_STACK_ARGS(), b); \
+    memcpy(&r, b, sizeof r); \
+    return r; \
+}
+CB_ENTRY2(cb_entry_ii, CbII)
+CB_ENTRY2(cb_entry_dd, CbDD)
+CB_ENTRY2(cb_entry_id, CbID)
+CB_ENTRY2(cb_entry_di, CbDI)
 
 static void cb_emit_stub(uint8_t *at, uint32_t idx, uintptr_t cur, uintptr_t entry) {
 #if defined(__x86_64__)
@@ -507,8 +586,16 @@ static CbPage *cb_new_page(int fp) {
     void *mem = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) { free(pg); return NULL; }
     uintptr_t entry;
-    if (fp) { double (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double) = cb_entry_d; memcpy(&entry, &f, sizeof entry); }
-    else { int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double) = cb_entry_i; memcpy(&entry, &f, sizeof entry); }
+#define CB_ENTRY_ADDR(R, FN) { R (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double) = FN; memcpy(&entry, &f, sizeof entry); }
+    switch (fp) {
+    case CB_D: CB_ENTRY_ADDR(double, cb_entry_d) break;
+    case CB_II: CB_ENTRY_ADDR(CbII, cb_entry_ii) break;
+    case CB_DD: CB_ENTRY_ADDR(CbDD, cb_entry_dd) break;
+    case CB_ID: CB_ENTRY_ADDR(CbID, cb_entry_id) break;
+    case CB_DI: CB_ENTRY_ADDR(CbDI, cb_entry_di) break;
+    default: CB_ENTRY_ADDR(int64_t, cb_entry_i) break;
+    }
+#undef CB_ENTRY_ADDR
     uintptr_t cur = (uintptr_t)&g_cb_cur;
     uint8_t *code = (uint8_t *)mem;
     for (int i = 0; i < CB_PER_PAGE; i++) cb_emit_stub(code + (size_t)i * CB_STUB, (uint32_t)(g_cb_npages * CB_PER_PAGE + i), cur, entry);
@@ -530,10 +617,24 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argv[1].type != T_STRING) return vm_set_error(vm, E_TYPE, "signature must be a string");
     Sig sig;
     if (parse_sig(vm, AS_STR(argv[1]), &sig)) return 1;
-    int ni = 0, nd = 0;
-    if (sig.ret == C_STRUCT) return vm_set_error(vm, E_VALUE, "callbacks cannot return structs");
+    int ni = 0, nd = 0, kind = CB_I, sret = 0;
+    if (sig.ret == C_STRUCT) {
+        const SInfo *ri = &sig.rinfo;
+        if (!FFI_STRUCT_BY_VALUE) return vm_set_error(vm, E_VALUE, "callbacks with structs by value need the System V x86-64 ABI");
+        if (ri->mem) { sret = 1; ni++; }
+        else if (ri->ncls == 1) kind = ri->cls[0] == 'D' ? CB_D : CB_I;
+        else kind = ri->cls[0] == 'I' ? (ri->cls[1] == 'I' ? CB_II : CB_ID) : (ri->cls[1] == 'I' ? CB_DI : CB_DD);
+    } else if (is_fp(sig.ret)) kind = CB_D;
     for (int i = 0; i < sig.nargs; i++) {
-        if (sig.args[i] == C_STRUCT) return vm_set_error(vm, E_VALUE, "callbacks cannot take structs by value");
+        if (sig.args[i] == C_STRUCT) {
+            const SInfo *si = &sig.ainfo[i];
+            if (!FFI_STRUCT_BY_VALUE) return vm_set_error(vm, E_VALUE, "callbacks with structs by value need the System V x86-64 ABI");
+            int need_i = 0, need_d = 0;
+            for (int k = 0; k < si->ncls; k++) { if (si->cls[k] == 'D') need_d++; else need_i++; }
+            if (si->mem || ni + need_i > MAX_INT_ARGS || nd + need_d > MAX_FP_ARGS) { ni += 0; continue; }
+            ni += need_i; nd += need_d;
+            continue;
+        }
         if (is_fp(sig.args[i])) nd++; else ni++;
     }
 #if defined(__x86_64__)
@@ -542,7 +643,7 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 #else
     if (sig.variadic || ni > MAX_INT_ARGS || nd > MAX_FP_ARGS) return vm_set_error(vm, E_VALUE, "callback signature too large (max 6 integer and 8 floating-point parameters, no varargs)");
 #endif
-    int fp = is_fp(sig.ret);
+    int fp = kind;
     for (int round = 0; round < 2; round++) {
         for (int pi = 0; pi < g_cb_npages; pi++) {
             CbPage *pg = g_cb_pages[pi];
@@ -553,6 +654,7 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
                 pg->slots[k].fn = argv[0];
                 pg->slots[k].sig = sig;
                 pg->slots[k].used = 1;
+                pg->slots[k].sret = sret;
                 *ret = v_int((int64_t)(uintptr_t)(pg->code + (size_t)k * CB_STUB));
                 return 0;
             }

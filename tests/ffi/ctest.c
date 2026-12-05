@@ -66,3 +66,13 @@ struct F3 f3_make(float a, float b, float c) { struct F3 r = {a, b, c}; return r
 struct Big big_make(int64_t a, int64_t b, int64_t c) { struct Big r = {a, b, c}; return r; }
 int64_t big_sum(const struct Big *b) { return b->a + b->b + b->c; }
 double nest_val(struct Nest n) { return n.p.a + n.p.b * 2 + n.x * 3.0 + n.y * 4.0; }
+
+/* callbacks that take / return structs by value */
+typedef struct V2 (*v2_cb)(struct V2, struct V2);
+struct V2 v2_apply(v2_cb f, double a, double b) { struct V2 x = {a, b}, y = {1.5, 2.5}; return f(x, y); }
+typedef struct IP (*ip_cb)(struct IP, int);
+int ip_apply(ip_cb f, int a, int b) { struct IP p = {a, b}; struct IP r = f(p, 3); return r.a * 100 + r.b; }
+typedef struct Big (*big_cb)(struct Big);
+int64_t big_apply(big_cb f) { struct Big b = {1, 2, 3}; struct Big r = f(b); return r.a * 100 + r.b * 10 + r.c; }
+typedef struct Mix (*mix_cb)(struct Mix);
+double mix_apply(mix_cb f) { struct Mix m = {7, 0.5}; struct Mix r = f(m); return (double)r.n + r.d; }

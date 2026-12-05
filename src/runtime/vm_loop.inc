@@ -493,6 +493,7 @@ extern void opstat_note(unsigned op);
                 const ICEnt *ce = ic_find(vm, gi->cls, name);
                 if (ce) { sp[-1] = ce->kind == 1 ? gi->slots[ce->slot] : ce->fn; NEXT(); }
             }
+            SYNC();   /* a __get hook runs Sprint code above the operand stack */
             if (get_member(vm, sp[-1], name, &r)) RAISE();
             sp[-1] = r;
             NEXT();
@@ -505,6 +506,7 @@ extern void opstat_note(unsigned op);
                 if (ce && ce->kind == 1) { gc_wb(vm, &si->h, sp[-1]); si->slots[ce->slot] = sp[-1]; sp -= 2; NEXT(); }
             }
             GCP();
+            SYNC();   /* a __set hook runs Sprint code above the operand stack */
             if (set_member(vm, sp[-2], name, sp[-1])) RAISE();
             sp -= 2;
             NEXT();
