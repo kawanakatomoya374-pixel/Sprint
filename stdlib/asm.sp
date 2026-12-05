@@ -2328,11 +2328,40 @@ const EVEX_TABLE = [
     "vpsllw_i 66 1 71 0 vmi fvm 6", "vpslld_i 66 1 72 0 vmi fv 6", "vpsllq_i 66 1 73 1 vmi fv 6", "vpsrlw_i 66 1 71 0 vmi fvm 2", "vpsrld_i 66 1 72 0 vmi fv 2", "vpsrlq_i 66 1 73 1 vmi fv 2",
     "vpsraw_i 66 1 71 0 vmi fvm 4", "vpsrad_i 66 1 72 0 vmi fv 4", "vpsraq_i 66 1 72 1 vmi fv 4", "vpsrldq_i 66 1 73 0 vmi fvm 3", "vpslldq_i 66 1 73 0 vmi fvm 7",
     "vprold 66 1 72 0 vmi fv 1", "vprolq 66 1 72 1 vmi fv 1", "vprord 66 1 72 0 vmi fv 0", "vprorq 66 1 72 1 vmi fv 0"]
+# down-converts (the narrow destination is ModRM.rm: register or memory; dh/dq/do = half / quarter / eighth of the source vector), BF16 and AVX512-FP16 (maps 5 and 6).
+# extra tuples: fvh (full, {1toN} elements are words) hvh / qvh (half / quarter, word broadcast) t1h (one word); forms rm_g (gpr destination, W = its size) rvm_g (gpr / memory source, W = its size)
+const EVEX_TABLE2 = [
+    "vpmovwb f3 2 30 0 mr dh", "vpmovdb f3 2 31 0 mr dq", "vpmovqb f3 2 32 0 mr do", "vpmovdw f3 2 33 0 mr dh", "vpmovqw f3 2 34 0 mr dq", "vpmovqd f3 2 35 0 mr dh",
+    "vpmovswb f3 2 20 0 mr dh", "vpmovsdb f3 2 21 0 mr dq", "vpmovsqb f3 2 22 0 mr do", "vpmovsdw f3 2 23 0 mr dh", "vpmovsqw f3 2 24 0 mr dq", "vpmovsqd f3 2 25 0 mr dh",
+    "vpmovuswb f3 2 10 0 mr dh", "vpmovusdb f3 2 11 0 mr dq", "vpmovusqb f3 2 12 0 mr do", "vpmovusdw f3 2 13 0 mr dh", "vpmovusqw f3 2 14 0 mr dq", "vpmovusqd f3 2 15 0 mr dh",
+    "vcvtneps2bf16 f3 2 72 0 rm fv", "vcvtne2ps2bf16 f2 2 72 0 rvm fv", "vdpbf16ps f3 2 52 0 rvm fv",
+    "vaddph - 5 58 0 rvm fvh", "vsubph - 5 5c 0 rvm fvh", "vmulph - 5 59 0 rvm fvh", "vdivph - 5 5e 0 rvm fvh", "vminph - 5 5d 0 rvm fvh", "vmaxph - 5 5f 0 rvm fvh", "vsqrtph - 5 51 0 rm fvh",
+    "vaddsh f3 5 58 0 rvm t1h", "vsubsh f3 5 5c 0 rvm t1h", "vmulsh f3 5 59 0 rvm t1h", "vdivsh f3 5 5e 0 rvm t1h", "vminsh f3 5 5d 0 rvm t1h", "vmaxsh f3 5 5f 0 rvm t1h", "vsqrtsh f3 5 51 0 rvm t1h",
+    "vcmpph - 3 c2 0 rvmi_k fvh", "vcmpsh f3 3 c2 0 rvmi_k t1h", "vcomish - 5 2f 0 rm t1h", "vucomish - 5 2e 0 rm t1h",
+    "vfmaddcph f3 6 56 0 rvm fv", "vfcmaddcph f2 6 56 0 rvm fv", "vfmulcph f3 6 d6 0 rvm fv", "vfcmulcph f2 6 d6 0 rvm fv",
+    "vfmaddcsh f3 6 57 0 rvm t1s", "vfcmaddcsh f2 6 57 0 rvm t1s", "vfmulcsh f3 6 d7 0 rvm t1s", "vfcmulcsh f2 6 d7 0 rvm t1s",
+    "vgetexpph 66 6 42 0 rm fvh", "vgetexpsh 66 6 43 0 rvm t1h", "vrcpph 66 6 4c 0 rm fvh", "vrcpsh 66 6 4d 0 rvm t1h", "vrsqrtph 66 6 4e 0 rm fvh", "vrsqrtsh 66 6 4f 0 rvm t1h",
+    "vscalefph 66 6 2c 0 rvm fvh", "vscalefsh 66 6 2d 0 rvm t1h",
+    "vgetmantph - 3 26 0 rmi fvh", "vgetmantsh - 3 27 0 rvmi t1h", "vreduceph - 3 56 0 rmi fvh", "vreducesh - 3 57 0 rvmi t1h",
+    "vrndscaleph - 3 08 0 rmi fvh", "vrndscalesh - 3 0a 0 rvmi t1h", "vfpclassph - 3 66 0 rmi fvh", "vfpclasssh - 3 67 0 rmi t1h",
+    "vcvtdq2ph - 5 5b 0 rm fv", "vcvtudq2ph f2 5 7a 0 rm fv", "vcvtqq2ph - 5 5b 1 rm fv", "vcvtuqq2ph f2 5 7a 1 rm fv", "vcvtpd2ph 66 5 5a 1 rm fv", "vcvtps2phx 66 5 1d 0 rm fv",
+    "vcvtph2dq 66 5 5b 0 rm hvh", "vcvtph2udq - 5 79 0 rm hvh", "vcvttph2dq f3 5 5b 0 rm hvh", "vcvttph2udq - 5 78 0 rm hvh",
+    "vcvtph2qq 66 5 7b 0 rm qvh", "vcvtph2uqq 66 5 79 0 rm qvh", "vcvttph2qq 66 5 7a 0 rm qvh", "vcvttph2uqq 66 5 78 0 rm qvh", "vcvtph2pd - 5 5a 0 rm qvh", "vcvtph2psx 66 6 13 0 rm hvh",
+    "vcvtw2ph f3 5 7d 0 rm fvh", "vcvtuw2ph f2 5 7d 0 rm fvh", "vcvtph2w 66 5 7d 0 rm fvh", "vcvtph2uw - 5 7d 0 rm fvh", "vcvttph2w 66 5 7c 0 rm fvh", "vcvttph2uw - 5 7c 0 rm fvh",
+    "vcvtsh2ss - 6 13 0 rvm t1h", "vcvtss2sh - 5 1d 0 rvm t1s", "vcvtsd2sh f2 5 5a 1 rvm t1s", "vcvtsh2sd f3 5 5a 0 rvm t1h",
+    "vcvtsi2sh f3 5 2a 0 rvm_g t1s", "vcvtusi2sh f3 5 7b 0 rvm_g t1s",
+    "vcvtsh2si f3 5 2d 0 rm_g t1h", "vcvtsh2usi f3 5 79 0 rm_g t1h", "vcvttsh2si f3 5 2c 0 rm_g t1h", "vcvttsh2usi f3 5 78 0 rm_g t1h",
+    "vmovw_l 66 5 6e 0 rm t1h", "vmovw_s 66 5 7e 0 mr t1h"]
 # FMA: name -> opcode, W
 let EV = {}
 let EV_ST = {}
 func setup_evex():
-    for line in EVEX_TABLE:
+    let all = []
+    for l in EVEX_TABLE:
+        all.append(l)
+    for l in EVEX_TABLE2:
+        all.append(l)
+    for line in all:
         let p = line.split(" ")
         let ent = {pp: 0 if p[1] == "-" else PPNUM[parse_num("0x" .. p[1])], map: to_int(p[2]), opc: parse_num("0x" .. p[3]), w: to_int(p[4]), form: p[5], tup: p[6], ext: nil, st: nil}
         if len(p) > 7:
@@ -2348,6 +2377,13 @@ func setup_evex():
             for sfx in ["ps", "pd", "ss", "sd"]:
                 let scalar = sfx == "ss" or sfx == "sd"
                 EV["vf" .. fo .. ord .. sfx] = {pp: 1, map: 2, opc: ords[ord] + ops[fo] + (1 if scalar else 0), w: 1 if (sfx == "pd" or sfx == "sd") else 0, form: "rvm", tup: "t1s" if scalar else "fv", ext: nil, st: nil}
+    for fo in ops:
+        for ord in ords:
+            EV["vf" .. fo .. ord .. "ph"] = {pp: 1, map: 6, opc: ords[ord] + ops[fo], w: 0, form: "rvm", tup: "fvh", ext: nil, st: nil}
+            EV["vf" .. fo .. ord .. "sh"] = {pp: 1, map: 6, opc: ords[ord] + ops[fo] + 1, w: 0, form: "rvm", tup: "t1h", ext: nil, st: nil}
+    for ord in ords:
+        EV["vfmaddsub" .. ord .. "ph"] = {pp: 1, map: 6, opc: ords[ord] + 6, w: 0, form: "rvm", tup: "fvh", ext: nil, st: nil}
+        EV["vfmsubadd" .. ord .. "ph"] = {pp: 1, map: 6, opc: ords[ord] + 7, w: 0, form: "rvm", tup: "fvh", ext: nil, st: nil}
     for ord in ords:
         for sfx in ["ps", "pd"]:
             EV["vfmaddsub" .. ord .. sfx] = {pp: 1, map: 2, opc: ords[ord] + 6, w: 1 if sfx == "pd" else 0, form: "rvm", tup: "fv", ext: nil, st: nil}
@@ -2355,6 +2391,7 @@ func setup_evex():
     # vmovss / vmovsd / vmovd / vmovq
     EV["vmovss"] = {pp: 2, map: 1, opc: 0x10, w: 0, form: "rvm", tup: "t1s", ext: nil, st: 0x11}
     EV["vmovsd"] = {pp: 3, map: 1, opc: 0x10, w: 1, form: "rvm", tup: "t1s", ext: nil, st: 0x11}
+    EV["vmovsh"] = {pp: 2, map: 5, opc: 0x10, w: 0, form: "rvm", tup: "t1h", ext: nil, st: 0x11}
 setup_evex()
 
 func vreg_cls(o):
@@ -2442,8 +2479,20 @@ func evex_n(tup, ll, w, bcst):
         return el
     if tup == "t1b":
         return 1
-    if tup == "t1w":
+    if tup == "t1w" or tup == "t1h":
         return 2
+    if tup == "fvh":
+        return 2 if bcst else vlb
+    if tup == "hvh":
+        return 2 if bcst else vlb // 2
+    if tup == "qvh":
+        return 2 if bcst else vlb // 4
+    if tup == "dh":
+        return vlb // 2
+    if tup == "dq":
+        return vlb // 4
+    if tup == "do":
+        return vlb // 8
     if tup == "hvm":
         return 4 if bcst else vlb // 2
     if tup == "qvm":
@@ -2492,7 +2541,7 @@ func h_evex(c, mn, key, o0):
     let dec = evex_decos(c, o)
     o = o.filter(q => q.k != "deco")
     let form = e.form
-    if len(o) == 2 and (key == "vmovss" or key == "vmovsd"):
+    if len(o) == 2 and (key == "vmovss" or key == "vmovsd" or key == "vmovsh"):
         form = "mr" if o[0].k == "mem" else "rm"
     let ll = evex_ll(o)
     let reg = nil
@@ -2500,6 +2549,7 @@ func h_evex(c, mn, key, o0):
     let rm = nil
     let imm = []
     let store = false
+    let gw = -1
     if form == "rvm" or form == "rvmi" or form == "rvm_k" or form == "rvmi_k":
         let has_imm = form == "rvmi" or form == "rvmi_k"
         need_ops(c, mn, o, 4 if has_imm else 3)
@@ -2549,6 +2599,17 @@ func h_evex(c, mn, key, o0):
         need_ops(c, mn, o, 2)
         reg = o[0].reg.num
         rm = o[1]
+    elif form == "rm_g":
+        need_ops(c, mn, o, 2)
+        reg = o[0].reg.num
+        rm = o[1]
+        gw = 1 if o[0].reg.bits == 64 else 0
+    elif form == "rvm_g":
+        need_ops(c, mn, o, 3)
+        reg = o[0].reg.num
+        vvv = o[1].reg.num
+        rm = o[2]
+        gw = 1 if ((rm.k == "reg" and rm.reg.bits == 64) or (rm.k == "mem" and rm.size == 64)) else 0
     else:
         fail("internal: bad EVEX form", c.line)
     # the 3-operand scalar moves: vmovss xmm1, xmm2, xmm3
@@ -2562,6 +2623,12 @@ func h_evex(c, mn, key, o0):
         dec.bcst = rd.bcst
     let b = 1 if bcst > 0 else 0
     let w = e.w
+    if gw >= 0:
+        w = gw
+    # a broadcast memory source fixes the source vector length (for narrowing conversions the destination is smaller)
+    if b == 1 and rm.k == "mem" and (e.tup == "fv" or e.tup == "fvh"):
+        let nb = bcst * (2 if e.tup == "fvh" else (8 if w == 1 else 4))
+        ll = 0 if nb <= 16 else (1 if nb == 32 else 2)
     # the broadcast element: with W the vector is made of qwords
     let n = evex_n(e.tup, ll, w, b == 1)
     let rc = nil
@@ -2597,6 +2664,7 @@ func setup_evex_mnem():
         else:
             MNEM[rname] = (c, o) => evex_or_vex(c, o, pv, kname, rname, false)
 setup_evex_mnem()
+MNEM["vmovw"] = (c, o) => h_evex(c, "vmovw", "vmovw_s" if (len(o) == 2 and (o[0].k == "mem" or (o[0].k == "reg" and o[0].reg.cls == "gpr"))) else "vmovw_l", o)
 
 # vpcmpltd k1, zmm1, zmm2 == vpcmpd k1, zmm1, zmm2, 1
 func h_vpcmp_pred(c, name, imm, o):
