@@ -76,3 +76,13 @@ typedef struct Big (*big_cb)(struct Big);
 int64_t big_apply(big_cb f) { struct Big b = {1, 2, 3}; struct Big r = f(b); return r.a * 100 + r.b * 10 + r.c; }
 typedef struct Mix (*mix_cb)(struct Mix);
 double mix_apply(mix_cb f) { struct Mix m = {7, 0.5}; struct Mix r = f(m); return (double)r.n + r.d; }
+
+/* long double: 16-byte stack arguments, st(0) result */
+long double ld_mix(int a, long double x, double y, long double z) { return (long double)a + x * 2 + y + z * 4; }
+long double ld_sqrt2(void) { return 1.4142135623730950488L; }
+typedef long double (*ld_cb)(long double, int);
+double ld_apply(ld_cb f, double v) { return (double)f((long double)v, 3); }
+struct LDS { char c; long double x; };
+int lds_size(void) { return (int)sizeof(struct LDS); }
+int lds_off(void) { return (int)offsetof(struct LDS, x); }
+void lds_fill(struct LDS *s) { s->c = 'q'; s->x = 2.5L; }

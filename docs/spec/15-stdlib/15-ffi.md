@@ -31,6 +31,8 @@
 | `ffi.copy(dst, src, n)` / `ffi.fill(dst, byte, n)` / `ffi.errno()` / `ffi.set_errno(v)` | `memmove` / `memset`（address、`Arr`、`Struct`、bufferを渡せる）と、Cライブラリの`errno`の読み書き |
 | `ffi.sizeof(type)` `ffi.offsetof(type, field)` `ffi.abi()` `ffi.NULL` `ffi.consts` | |
 
+`long double`（x86-64のみ）はx87の80ビット拡張型（16バイト、コード`"f80"`）。引数はスタック渡し（16バイト境界）、返り値は`st(0)`で、関数・コールバック・構造体メンバ・配列に使える。Sprintの浮動小数はdoubleなので、値は出入りでdoubleに丸められる。`long double`を含む構造体の値渡しは未対応（エラー）。
+
 関数に`Struct`・`Arr`・bufferを渡すと、そのaddressが渡る。Cが保持し続けるメモリは、Sprint側の値（`Arr`など）が生きている間だけ有効である。libraryは閉じない（`dlclose`しない）。
 
 ```sprint

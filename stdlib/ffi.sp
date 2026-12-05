@@ -16,7 +16,7 @@ let fins = {}      # ffi.gc finalizers by id
 let fin_next = 1
 export const consts = {}
 
-const SIZE = {i8: 1, u8: 1, i16: 2, u16: 2, i32: 4, u32: 4, i64: 8, u64: 8, f32: 4, f64: 8, p: 8, s: 8}
+const SIZE = {i8: 1, u8: 1, i16: 2, u16: 2, i32: 4, u32: 4, i64: 8, u64: 8, f32: 4, f64: 8, f80: 16, p: 8, s: 8}
 const WORD = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 const QUALS = ["const", "volatile", "extern", "static", "inline", "register", "restrict", "__restrict", "__restrict__", "__inline"]
 
@@ -133,6 +133,8 @@ func collect_classes(st, base, cls):
             let off = base + f.off + i * f.esize
             if f.st != nil:
                 collect_classes(f.st, off, cls)
+            elif f.code == "f80" and f.ptr == 0:
+                fail("a struct containing long double cannot be passed or returned by value")
             else:
                 let k = off // 8
                 let c = "D" if (f.code == "f32" or f.code == "f64") else "I"
@@ -234,7 +236,7 @@ func parse_base(p):
     elif word == "float":
         code = "f32"
     elif word == "double":
-        code = "f64"
+        code = "f80" if longs >= 1 else "f64"
     elif word == "_Bool" or word == "bool":
         code = "u8"
     elif word == "char":
@@ -449,8 +451,8 @@ func parse_struct_body(p, tag, is_union = false):
 
 # ---- cdef --------------------------------------------------------------------------
 # Declare C types and functions. Supported: function prototypes (incl. `...`), struct, enum,
-# typedef (incl. function pointers), pointers, fixed arrays in structs. Not supported:
-# `long double`.
+# typedef (incl. function pointers), pointers, fixed arrays in structs, `long double` (x86-64: code "f80", 16 bytes,
+# passed on the stack / returned in st(0); Sprint sees it as a float, i.e. rounded to double; not inside by-value structs).
 export func cdef(src):
     let p = Parser(tokenize(src))
     while p.peek() != nil:

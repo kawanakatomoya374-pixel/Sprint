@@ -61,12 +61,12 @@ enum { MAX_INT_ARGS = 6, MAX_FP_ARGS = 8, MAX_ARGS = 32, MAX_STACK_WORDS = 16 };
 
 /* ---- type codes ------------------------------------------------------------------ */
 typedef int CType;
-enum { C_VOID, C_I8, C_U8, C_I16, C_U16, C_I32, C_U32, C_I64, C_U64, C_F32, C_F64, C_PTR, C_STR, C_BAD, C_STRUCT };
+enum { C_VOID, C_I8, C_U8, C_I16, C_U16, C_I32, C_U32, C_I64, C_U64, C_F32, C_F64, C_PTR, C_STR, C_BAD, C_STRUCT, C_F80 };
 
 static CType parse_type(const char *s, size_t n) {
     static const struct { const char *name; CType t; } tab[] = {
         {"v", C_VOID}, {"i8", C_I8}, {"u8", C_U8}, {"i16", C_I16}, {"u16", C_U16}, {"i32", C_I32}, {"u32", C_U32},
-        {"i64", C_I64}, {"u64", C_U64}, {"f32", C_F32}, {"f64", C_F64}, {"p", C_PTR}, {"s", C_STR}};
+        {"i64", C_I64}, {"u64", C_U64}, {"f32", C_F32}, {"f64", C_F64}, {"p", C_PTR}, {"s", C_STR}, {"f80", C_F80}};
     for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
         if (strlen(tab[i].name) == n && memcmp(tab[i].name, s, n) == 0) return tab[i].t;
     return C_BAD;
@@ -74,9 +74,18 @@ static CType parse_type(const char *s, size_t n) {
 
 static int is_fp(CType t) { return t == C_F32 || t == C_F64; }
 
+/* long double: the x87 80-bit extended type (16 bytes in memory), x86-64 only. Passed on the stack, returned in st(0).
+ * Sprint floats are doubles, so values are rounded to double on the way in and out. */
+#if defined(__x86_64__)
+#define FFI_F80 1
+#else
+#define FFI_F80 0
+#endif
+
 static size_t type_size(CType t) {
     switch (t) {
     case C_I8: case C_U8: return 1;
+    case C_F80: return 16;
     case C_I16: case C_U16: return 2;
     case C_I32: case C_U32: case C_F32: return 4;
     default: return 8;
@@ -199,11 +208,27 @@ static SpValue load_scalar(CType t, const void *p) {
     case C_U32: { uint32_t x; memcpy(&x, p, 4); return v_int(x); }
     case C_F32: { float x; memcpy(&x, p, 4); return v_float((double)x); }
     case C_F64: { double x; memcpy(&x, p, 8); return v_float(x); }
+#if FFI_F80
+    case C_F80: { long double x; memcpy(&x, p, 10); return v_float((double)x); }
+#endif
     default: { int64_t x; memcpy(&x, p, 8); return v_int(x); }
     }
 }
 
 static int store_scalar(VM *vm, CType t, void *p, SpValue v) {
+    if (t == C_F80) {
+#if FFI_F80
+        long double x;
+        if (v.type == T_FLOAT) x = (long double)v.as.f;
+        else if (v.type == T_INT) x = (long double)v.as.i;
+        else return vm_set_error(vm, E_TYPE, "expected a number, not %s", type_name(v));
+        memset(p, 0, 16);
+        memcpy(p, &x, 10);
+        return 0;
+#else
+        return vm_set_error(vm, E_RUNTIME, "long double needs x86-64");
+#endif
+    }
     if (is_fp(t)) {
         double d;
         if (v.type == T_FLOAT) d = v.as.f;
@@ -385,7 +410,7 @@ static const NativeClass clib_class = {"ffi_library", NULL, NULL, NULL};
  * number of live callbacks is bounded only by CB_MAX. The stub memory is writable while it is generated and executable
  * (never both) afterwards; a released slot is reused with its stub unchanged. */
 enum { CB_STUB = 64, CB_PER_PAGE = 64, CB_MAX_PAGES = 64 };
-enum { CB_I, CB_D, CB_II, CB_DD, CB_ID, CB_DI };
+enum { CB_I, CB_D, CB_II, CB_DD, CB_ID, CB_DI, CB_LD };
 typedef struct CbSlot {
     VM *vm;
     SpValue fn;
@@ -425,6 +450,17 @@ static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int
                 }
             }
             out[n++] = v_obj(T_STRING, vm_new_string(s->vm, (const char *)buf, (size_t)si->size));
+            continue;
+        }
+        if (t == C_F80) {
+            /* 16 bytes on the stack, 16-byte aligned (the stack words start 16-aligned) */
+#if FFI_F80
+            if (ns & 1) ns++;
+            long double x = 0;
+            if (stk) memcpy(&x, &stk[ns], 10);
+            ns += 2;
+            out[n++] = v_float((double)x);
+#endif
             continue;
         }
         if (is_fp(t)) {
@@ -534,6 +570,13 @@ typedef struct { int64_t a, b; } CbII;
 typedef struct { double a, b; } CbDD;
 typedef struct { int64_t a; double b; } CbID;
 typedef struct { double a; int64_t b; } CbDI;
+#if FFI_F80
+static long double cb_entry_ld(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7) {
+    CbSlot *sl = cb_slot_of(g_cb_cur);
+    const int64_t ia[6] = {a0, a1, a2, a3, a4, a5}; const double da[8] = {d0, d1, d2, d3, d4, d5, d6, d7};
+    return (long double)cb_run_d(sl, ia, da, CB_STACK_ARGS());
+}
+#endif
 static void cb_run_2(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk, unsigned char out[16]) {
     memset(out, 0, 16);
     if (!s->used || g_cb_failed) return;
@@ -589,6 +632,9 @@ static CbPage *cb_new_page(int fp) {
 #define CB_ENTRY_ADDR(R, FN) { R (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double) = FN; memcpy(&entry, &f, sizeof entry); }
     switch (fp) {
     case CB_D: CB_ENTRY_ADDR(double, cb_entry_d) break;
+#if FFI_F80
+    case CB_LD: CB_ENTRY_ADDR(long double, cb_entry_ld) break;
+#endif
     case CB_II: CB_ENTRY_ADDR(CbII, cb_entry_ii) break;
     case CB_DD: CB_ENTRY_ADDR(CbDD, cb_entry_dd) break;
     case CB_ID: CB_ENTRY_ADDR(CbID, cb_entry_id) break;
@@ -617,15 +663,19 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argv[1].type != T_STRING) return vm_set_error(vm, E_TYPE, "signature must be a string");
     Sig sig;
     if (parse_sig(vm, AS_STR(argv[1]), &sig)) return 1;
-    int ni = 0, nd = 0, kind = CB_I, sret = 0;
+    int ni = 0, nd = 0, kind = CB_I, sret = 0, nx = 0;
     if (sig.ret == C_STRUCT) {
         const SInfo *ri = &sig.rinfo;
         if (!FFI_STRUCT_BY_VALUE) return vm_set_error(vm, E_VALUE, "callbacks with structs by value need the System V x86-64 ABI");
         if (ri->mem) { sret = 1; ni++; }
         else if (ri->ncls == 1) kind = ri->cls[0] == 'D' ? CB_D : CB_I;
         else kind = ri->cls[0] == 'I' ? (ri->cls[1] == 'I' ? CB_II : CB_ID) : (ri->cls[1] == 'I' ? CB_DI : CB_DD);
+    } else if (sig.ret == C_F80) {
+        if (!FFI_F80) return vm_set_error(vm, E_VALUE, "long double needs x86-64");
+        kind = CB_LD;
     } else if (is_fp(sig.ret)) kind = CB_D;
     for (int i = 0; i < sig.nargs; i++) {
+        if (sig.args[i] == C_F80) { if (!FFI_F80) return vm_set_error(vm, E_VALUE, "long double needs x86-64"); nx += 2; continue; }
         if (sig.args[i] == C_STRUCT) {
             const SInfo *si = &sig.ainfo[i];
             if (!FFI_STRUCT_BY_VALUE) return vm_set_error(vm, E_VALUE, "callbacks with structs by value need the System V x86-64 ABI");
@@ -639,7 +689,7 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
 #if defined(__x86_64__)
     /* System V: what does not fit the registers is read from the caller's stack (see CB_STACK_ARGS) */
-    if (sig.variadic || (ni > MAX_INT_ARGS ? ni - MAX_INT_ARGS : 0) + (nd > MAX_FP_ARGS ? nd - MAX_FP_ARGS : 0) > MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "callback signature too large (more than %d stack parameters, no varargs)", MAX_STACK_WORDS);
+    if (sig.variadic || (ni > MAX_INT_ARGS ? ni - MAX_INT_ARGS : 0) + (nd > MAX_FP_ARGS ? nd - MAX_FP_ARGS : 0) + nx > MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "callback signature too large (more than %d stack parameters, no varargs)", MAX_STACK_WORDS);
 #else
     if (sig.variadic || ni > MAX_INT_ARGS || nd > MAX_FP_ARGS) return vm_set_error(vm, E_VALUE, "callback signature too large (max 6 integer and 8 floating-point parameters, no varargs)");
 #endif
@@ -738,6 +788,14 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
             }
             continue;
         }
+        if (t == C_F80) {
+            /* class X87: 16 bytes on the stack, 16-byte aligned */
+            if (ns & 1) ns++;
+            if (ns + 2 > MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "ffi arguments do not fit (more than %d stack words)", MAX_STACK_WORDS);
+            if (store_scalar(vm, C_F80, &sw[ns], v)) return 1;
+            ns += 2;
+            continue;
+        }
         if (is_fp(t)) {
             uint64_t bits = 0;
             if (store_scalar(vm, t, &bits, v)) return 1;
@@ -807,6 +865,13 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
             memcpy(sret, &r, 16);
         }
 #endif
+    } else if (psig->ret == C_F80) {
+#if FFI_F80
+        typedef long double (*FnLD)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
+        FnLD f;
+        memcpy(&f, &fp, sizeof f);
+        rd = (double)(ns ? f(CALL_ARGS_S) : f(CALL_ARGS_R));
+#endif
     } else if (is_fp(psig->ret)) {
         FnD f;
         memcpy(&f, &fp, sizeof f);
@@ -823,7 +888,7 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
     case C_STRUCT: *ret = v_obj(T_STRING, vm_new_string(vm, (const char *)sret, (size_t)psig->rinfo.size)); break;
     case C_VOID: *ret = v_nil(); break;
     case C_F32: { uint64_t bits; memcpy(&bits, &rd, 8); uint32_t lo = (uint32_t)bits; float f; memcpy(&f, &lo, 4); *ret = v_float((double)f); break; }
-    case C_F64: *ret = v_float(rd); break;
+    case C_F64: case C_F80: *ret = v_float(rd); break;
     case C_I8: *ret = v_int((int8_t)ri); break;
     case C_U8: *ret = v_int((uint8_t)ri); break;
     case C_I16: *ret = v_int((int16_t)ri); break;
@@ -1054,9 +1119,9 @@ static int make_prepared(VM *vm, int64_t addr, const SString *sigs, SpValue *ret
         p->addr = addr;
         p->sig = sig;
         p->key = key;
-        p->jit_ok = !sig.variadic && sig.ret != C_STRUCT && sig.ret != C_STR;
+        p->jit_ok = !sig.variadic && sig.ret != C_STRUCT && sig.ret != C_STR && sig.ret != C_F80;
         for (int i = 0; i < sig.nargs; i++)
-            if (sig.args[i] == C_PTR || sig.args[i] == C_STR || sig.args[i] == C_STRUCT) p->jit_ok = 0;
+            if (sig.args[i] == C_PTR || sig.args[i] == C_STR || sig.args[i] == C_STRUCT || sig.args[i] == C_F80) p->jit_ok = 0;
         if (share) {
             if (g_nprep == g_capprep) {
                 size_t nc = g_capprep ? g_capprep * 2 : 16;
