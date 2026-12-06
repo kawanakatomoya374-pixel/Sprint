@@ -379,3 +379,12 @@ C 系。領域 JIT は文字列の `<` を "non-numeric comparison" で拒否し
 `jh_eqv/jh_nev` は文字列同士なら ポインタ一致 → 長さ → 双方にあるハッシュ → memcmp の順で判定(`value_eq` を介さない)。
 micro: str_cmp_lt 280 -> 104 命令 (17.1 -> 8.1 ns)。st.sp (==, <, starts_with を含むループ) 138.1M -> 61.6M 命令。str_eq の jh 部分 約 106 -> 89 命令/回(内容が等しい場合は memcmp が必要)。
 他ベンチ(命令数): 14 本とも ±40 命令以内。tests 671 pass (3 モード)、新規 string_order_jit.sp(4 演算 x 境界、定数、バブルソート、型違いのエラー、==/!= の長さ・ハッシュ違い、GC_STRESS 一致)。
+
+## 文字列: upper/lower の SSE2 化、repeat の倍々コピー、JIT 経由の文字列メソッドで GC が走らない不具合の修正 (採用)
+- `case_impl` を 16 バイト単位(SSE2: 符号付き比較で a..z / A..Z を判定してマスク加算)にした。変化なしの場合の先頭探索も同様。
+  micro str_upper: 880 -> 735 命令(-16 %)、2M 回ループの wall 0.2239 -> 0.2048 s (-8.5 %、交互計測)。残りは `string_finish` のバイト単位 FNV(コメントの注意どおり触らない)と割り当て。
+- `sm_repeat`: 1 バイトは memset、それ以外は 1 回コピーして倍々に増やす(memcpy 回数 n -> log2 n)。大きい n で効く(小さい micro では変化なし)。
+- **不具合修正**: 領域 JIT のヘルパー `jh_strmethod` / `jh_slice` は割り当てるのに GC を起動しなかった(インタプリタは `GCP()` で起動)。
+  JIT 済みループで `s.repeat(40)` を 50 万回回すと GC 0 回のまま "heap limit exceeded (268435456 bytes)" になった。両ヘルパーに `bytes >= gc_next` の検査を追加(jh_slice は結果をスタックスロットへ格納した後に検査)。
+  影響: knuc の命令数 +0.95 %(slice 呼び出し 250 万回 x 約 4 命令)、wall は交互計測で差なし。正しさの修正なので 1 % 基準の例外として採用。
+- tests: 680 pass(3 モード)、新規 str_case_simd.sp(長さ 0〜69、境界文字、非 ASCII)、str_repeat_doubling.sp、jit_string_method_gc.sp(修正前は MemoryError)。

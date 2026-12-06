@@ -1,5 +1,8 @@
 /* Module str and the string methods (SPEC 8). */
 #include "lib_int.h"
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 static int cp_next(VM *vm, SIterator *it, SpValue out[2]) {
     (void)vm;
@@ -272,20 +275,43 @@ static int sm_trim(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; 
 static int sm_trim_start(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return trim_impl(vm, argv, ret, 1, 0); }
 static int sm_trim_end(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return trim_impl(vm, argv, ret, 0, 1); }
 
+/* the bytes of [lo, hi] in src become src + delta (ASCII case mapping); 16 bytes at a time where SSE2 is available */
+static size_t case_first_change(const char *p, size_t n, int upper) {
+    const char lo = upper ? 'a' : 'A', hi = upper ? 'z' : 'Z';
+    size_t i = 0;
+#if defined(__SSE2__)
+    const __m128i bias = _mm_set1_epi8((char)(0x80 - lo)), lim = _mm_set1_epi8((char)(hi - lo + 1 - 128));
+    for (; i + 16 <= n; i += 16) {
+        __m128i x = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
+        __m128i m = _mm_cmplt_epi8(_mm_add_epi8(x, bias), lim);   /* signed: lo..hi maps to -128..-128+(hi-lo) */
+        if (_mm_movemask_epi8(m)) break;
+    }
+#endif
+    for (; i < n; i++) if (p[i] >= lo && p[i] <= hi) return i;
+    return n;
+}
 static int case_impl(VM *vm, SpValue *argv, SpValue *ret, int upper) {
     SString *s = AS_STR(argv[0]);
-    int change = 0;
-    for (uint32_t i = 0; i < s->len; i++) {
-        char c = s->dp[i];
-        if (upper ? (c >= 'a' && c <= 'z') : (c >= 'A' && c <= 'Z')) { change = 1; break; }
-    }
-    if (!change) { *ret = argv[0]; return 0; }
+    const size_t first = case_first_change(s->dp, s->len, upper);
+    if (first == s->len) { *ret = argv[0]; return 0; }
     SString *r = vm_alloc_string(vm, s->len);
-    for (uint32_t i = 0; i < s->len; i++) {
+    const char lo = upper ? 'a' : 'A', hi = upper ? 'z' : 'Z';
+    const char delta = upper ? (char)-32 : (char)32;
+    size_t i = 0;
+#if defined(__SSE2__)
+    {
+        const __m128i bias = _mm_set1_epi8((char)(0x80 - lo)), lim = _mm_set1_epi8((char)(hi - lo + 1 - 128));
+        const __m128i dv = _mm_set1_epi8(delta);
+        for (; i + 16 <= s->len; i += 16) {
+            __m128i x = _mm_loadu_si128((const __m128i *)(const void *)(s->dp + i));
+            __m128i m = _mm_cmplt_epi8(_mm_add_epi8(x, bias), lim);
+            _mm_storeu_si128((__m128i *)(void *)(r->dp + i), _mm_add_epi8(x, _mm_and_si128(m, dv)));
+        }
+    }
+#endif
+    for (; i < s->len; i++) {
         char c = s->dp[i];
-        if (upper && c >= 'a' && c <= 'z') c = (char)(c - 32);
-        else if (!upper && c >= 'A' && c <= 'Z') c = (char)(c + 32);
-        r->dp[i] = c;
+        r->dp[i] = (c >= lo && c <= hi) ? (char)(c + delta) : c;
     }
     string_finish(r);
     *ret = v_obj(T_STRING, r);
@@ -333,7 +359,17 @@ static int sm_repeat(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     SString *s = AS_STR(argv[0]);
     if (s->len && (uint64_t)n > vm->lim.max_string_bytes / s->len) vm_fatal(vm, RS_MEMORY, "string length limit exceeded");
     SString *r = vm_alloc_string(vm, s->len * (size_t)n);
-    for (int64_t i = 0; i < n; i++) memcpy(r->dp + (size_t)i * s->len, s->dp, s->len);
+    if (s->len == 1U) memset(r->dp, (unsigned char)s->dp[0], (size_t)n);
+    else if (s->len > 0 && n > 0) {   /* one copy, then the filled part doubles */
+        const size_t total = s->len * (size_t)n;
+        memcpy(r->dp, s->dp, s->len);
+        size_t have = s->len;
+        while (have < total) {
+            size_t chunk = have < total - have ? have : total - have;
+            memcpy(r->dp + have, r->dp, chunk);
+            have += chunk;
+        }
+    }
     string_finish(r);
     *ret = v_obj(T_STRING, r);
     return 0;

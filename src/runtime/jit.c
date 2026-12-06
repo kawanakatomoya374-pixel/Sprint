@@ -3157,6 +3157,7 @@ static int jh_ffi(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
  * and any collection they trigger are safe. A receiver/argument error falls back to the VM. */
 static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     if (argc == 0 || argv[0].type != T_STRING) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);   /* the method may allocate (upper, repeat, replace, ...): a loop of them must still collect */
     return jh_nat(vm, argv, argc, dst, fn, want);
 }
 /* A method of a native object (the canvas drawing calls): the receiver's class is re-checked on every call, a failed check or an
@@ -3201,6 +3202,7 @@ static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn
     if (a < 0 || b < a || b > n) return 0;
     if ((a != 0 && a != n && (((unsigned char)s->dp[a]) & 0xC0) == 0x80) || (b != 0 && b != n && (((unsigned char)s->dp[b]) & 0xC0) == 0x80)) return 0;
     *dst = v_obj(T_STRING, vm_new_string(vm, s->dp + a, (size_t)(b - a)));
+    if (__builtin_expect(vm->bytes >= vm->gc_next, 0)) vm_gc(vm);   /* after the store: the result sits in a published stack slot */
     return 1;
 }
 static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v) {
