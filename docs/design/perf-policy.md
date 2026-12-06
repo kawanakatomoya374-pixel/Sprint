@@ -256,3 +256,20 @@ OP_BAND/BOR/BXOR/SHL/SHR called `bitop()` for every execution (~30 instructions 
 and an inline int/int path (shift counts 0..63; everything else still goes to `bitop`). --no-jit: sha256 0.913 -> 0.595 s (-35 %), rc4 0.61 -> 0.445 s (-27 %);
 navier / blur / fft / dijkstra / bintrees / splay / nbody_obj / sudoku within +-5 % (layout noise; navier is +0.1 % in instructions).
 A first variant with five separate labels made navier +10 % / blur +13 % in wall time at equal instruction count (code layout of the dispatch function): not adopted.
+## GC: major threshold floor (live + 2 nursery windows)
+
+Problem: for a heap smaller than the nursery, `gc_major_next` = max(2*live, 4MB) was already reached after one window (live + 4MB), so
+every collection was a full major one (gc_long: 189 collections, nearly all major, ~29% of run time in GC).
+
+Change: `gc_major_next` is at least `live + 2*gc_nursery` after a major collection, so small heaps alternate cheap minors with rare majors.
+
+| bench | base wall (best) | new wall (best) | RSS base -> new |
+|---|---|---|---|
+| gc_long | 0.295 s | 0.252 s (-15%) | 12.9 -> 14.5 MB |
+| bintrees | 0.543 | 0.540 | 32.5 -> 32.6 MB |
+| splay | 0.221 | 0.228 (noise: identical instruction count 1.007G) | 23.9 -> 24.1 MB |
+| memo / tokenize / oop_alloc | unchanged within noise | | unchanged |
+
+Adopted. Tests: 653 pass, only the 3 known failures; SPRINT_GC_STRESS and SPRINT_GC_VERIFY runs clean.
+
+Not tried / not adopted: inline zeroing in `new_obj_z`, skipping per-collection ic/mc memsets and const re-marking, header/layout shrinking. Not measured, so no claim.

@@ -443,6 +443,9 @@ static void gc_collect(VM *vm, int major) {
     if (major) {
         size_t m = live > SIZE_MAX / 2U ? SIZE_MAX : live * 2U;
         if (m < ((size_t)4U << 20U)) m = (size_t)4U << 20U;
+        /* at least two nursery windows above the live data: otherwise a small heap (live < nursery) is back at the major threshold after
+         * every single window and each collection is a full one */
+        if (live <= SIZE_MAX - 2U * vm->gc_nursery && m < live + 2U * vm->gc_nursery) m = live + 2U * vm->gc_nursery;
         vm->gc_major_next = m;
     }
     /* The allocation window until the next collection: at least gc_nursery, and half the heap for a big one (a heap that only grows is
