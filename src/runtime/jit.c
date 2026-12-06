@@ -4262,7 +4262,7 @@ static int walk(JC *c) {
             continue;
         }
         c->cur_pc = pc;
-        if (!c->unit && c->cur_ic == 0 && c->nbridge > 0) {
+        if (c->cur_ic == 0 && c->nbridge > 0) {
             /* the header of a traced inner loop: run its trace here, the body is never compiled (it may not even be compilable: the trace
              * handles what the region cannot). When no trace runs, or it leaves at the header, the interpreter takes the loop from here. */
             int hit = -1;
@@ -4484,6 +4484,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     uint32_t n = p->code_len, end = 0, entry_off = 0, tramp_off = 0;
     uint32_t *stub = NULL;
     void *fp = NULL;
+    int unit_bridge = 0;
 
     if (c->unit) {
         end = n;                                   /* a function: the whole body */
@@ -4507,10 +4508,10 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     if (c->unit && p->trace_any) {
         uint32_t br[4][2];
         /* only loops that run many iterations per call: short or call-heavy loops are faster in the function's own region (sudoku, nbody_obj, msort) */
-        if (bridge_scan(p, c->code, 0, end, br, 4) > 0 && jit_trace_inner_ticks(p, 0, end) >= (uint64_t)vm->jit_thresh * 64U) { c->why = "its loops run as traces"; goto done; }
+        if (bridge_scan(p, c->code, 0, end, br, 4) > 0 && jit_trace_inner_ticks(p, 0, end) >= (uint64_t)vm->jit_thresh * 64U) unit_bridge = 1;   /* long loops stay traces; the code around them is compiled and calls them */
     }
     /* an inner loop that the TraceJIT already runs stays with it: a region around both would swallow the trace */
-    if (p->trace_any && !c->unit) {
+    if (p->trace_any && (!c->unit || unit_bridge)) {
         uint32_t br[4][2];
         const int nb = bridge_scan(p, c->code, c->hdr, end, br, 4);
         const uint64_t t = jit_trace_inner_ticks(p, c->hdr, end);

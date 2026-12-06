@@ -273,3 +273,11 @@ Change: `gc_major_next` is at least `live + 2*gc_nursery` after a major collecti
 Adopted. Tests: 653 pass, only the 3 known failures; SPRINT_GC_STRESS and SPRINT_GC_VERIFY runs clean.
 
 Not tried / not adopted: inline zeroing in `new_obj_z`, skipping per-collection ic/mc memsets and const re-marking, header/layout shrinking. Not measured, so no claim.
+
+## Region JIT: functions whose loops run as traces are compiled around the traces (採用)
+A function whose loops the trace JIT already runs long (inner ticks >= threshold*64) used to be rejected by the region JIT ("its loops run as traces"),
+so everything outside the loops (argument loads, result stores, the code between loops) stayed in the interpreter. It is now compiled as a function
+and its loop headers call the traces through the existing htrace bridge (the same stitching the loop regions already used). Functions whose loops are
+short or call-heavy keep the old behaviour (own native loops, no bridge): lifting the reject unconditionally made sudoku +64 % and nbody_obj +190 %.
+sha256: 0.025 -> 0.013 s (-46 %, block() glue was ~4.5k interpreted instructions per call). sudoku, nbody_obj, msort, dijkstra, blur, fannkuch, fib,
+editdist, bfs, bintrees, splay, coro: within +-3 % (noise, checked in both orders). Tests: 653 pass (the 3 known failures), also with SPRINT_JIT_THRESHOLD=1.
