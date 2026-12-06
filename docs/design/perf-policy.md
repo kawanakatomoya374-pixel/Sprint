@@ -340,3 +340,10 @@ tbl_has_key 439 -> 423、tbl_get_miss 174 -> 185 (+6 %: キー無しの参照は
 他ベンチ(命令数): oop/richards/ray/bintrees/hashint/counters/tokenize/json は ±0.02 % 以内、knuc -0.7 %。
 tests: 662 pass (既定、SPRINT_JIT=0、SPRINT_JIT_THRESHOLD=1)、新規 tests/cases/lang/table_strkey_site_cache.sp (削除後の再利用、再構築、別テーブル、キー変化、GC_STRESS+VERIFY で一致)。
 残り: tbl_str_get 等は領域 JIT が "non-numeric operands" で拒否するためインタプリタで動く(305 命令の大半はループ側)。次は JIT に `t[k]` の結果の型フィードバックを足す。
+
+## 領域 JIT: 定数文字列キーの `t[k]` / `t.k` の結果に型ヒント (採用)
+`do_get_index_h` が、コンパイル時にテーブルがそのキーで持っている値(`&ents[e].val`)を結果のヒントにする(オペランドのマテリアライズ前に取得。以後の使用は従来どおり実行時に型ガードされる)。
+これで `t["b"] + t["c"]` が "non-numeric operands" で拒否されなくなる。
+micro (命令/試行): tbl_str_get 305 -> 196 (元 547)、tbl_nested_get 265 -> 165 (元 465)。tsg (`acc += t["b"] + t["c"]` 20 万回): 110.1M -> 39.9M 命令、wall 8.8 ms -> 4.5 ms。
+他ベンチ(命令数): oop/richards/ray/bintrees/hashint/counters/tokenize/json/fannkuch/nbody_obj は ±0.02 % 以内、knuc -0.7 %。tests 662 pass (既定、JIT=0、THRESHOLD=1)。
+残り: 参照ごとに `jh_getidx` を呼ぶ(約 80 命令)。JIT 内でエントリ位置をガードして直読みするインライン化が次。

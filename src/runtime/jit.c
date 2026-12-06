@@ -3182,6 +3182,17 @@ static int do_get_index_s(JC *c, uint32_t pc) {
 
 static int do_get_index_h(JC *c, uint32_t pc) {
     int pb = c->dep - 1, pa = c->dep - 2;
+    /* the value the constant string key holds now is the guess for the result's type (every use still guards it at run time);
+     * taken before the operands are materialized, which turns the constant into a stack slot */
+    const SpValue *rhint = NULL;
+    {
+        const Ent *ha = &c->st[pa], *hb = &c->st[pb];
+        if (ha->hint && ha->hint->type == T_TABLE && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING) {
+            const STable *ht = AS_TABLE(*ha->hint);
+            int64_t he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
+            if (he >= 0) rhint = &ht->ents[he].val;
+        }
+    }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     Ent *a = &c->st[pa], *b = &c->st[pb];
@@ -3196,6 +3207,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;
     r->ppc = pc;
+    r->hint = rhint;
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
