@@ -304,3 +304,9 @@ call then touches a second cache line). They are now uint16_t fields in the padd
 --no-jit instructions: tak -3.2 %, fib -3.4 %, ackermann -3.1 %, hanoi -1.7 %. Wall (alternating): fib -6 %, ackermann -2..-5 %, oop_add -5 %, bst -3 %, msort -2 %, sudoku -2 %,
 ray -2 %; tak, richards, queens within noise; hanoi +1.5..2.5 % (5-argument calls; instructions are lower, so this is layout). Default (JIT) mode: within noise
 (dijkstra -11 %, nbody_obj -5 %). Tests: 656 pass with default, SPRINT_JIT_THRESHOLD=1 and SPRINT_JIT=0.
+
+## Coroutine: 切り替えコストの内訳と exec_save/exec_load のインライン化 (不採用)
+tools/bench/coro.sp (callgrind, 2.677G 命令): 切り替え自体(exec_save+exec_load)は各 4.4 % で計 8.7 %。残りは通常のインタプリタ処理で、
+`coroutine.status`/`resume` のモジュールメンバ参照 (mc_get) 9.2 %、native 呼び出し、ループ本体。LuaJIT との差の主因は切り替えではなく、
+モジュール関数呼び出しと JIT 非対象のループにある。exec_save/exec_load を static inline (sp.h) にしたところ 2.677G -> 2.655G (-0.8 %)。
+採用条件の 1 % に届かないため不採用。次の候補: `coroutine.xxx` のメンバ参照を呼び出し箇所ごとにキャッシュ (mc_get 9 % 分)、native 呼び出しの経路短縮。
