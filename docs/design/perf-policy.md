@@ -320,3 +320,11 @@ micro (LuaJIT 比、best-of-3): co_create_run 5.9 µs -> 209 ns (25.3 倍 -> 0.8
 mmap 3125 回 -> 99 回。tools/bench/mem/coros.sp (2 万個を保持) は 0.078 s -> 0.075 s で変化なし。
 tests: 654 pass (FFI 17 件は build/libctest.so をビルドして実行)、SPRINT_JIT_THRESHOLD=1 と SPRINT_JIT=0 でも 654 pass、コルーチンを使う 5 ファイルは SPRINT_GC_STRESS=1 SPRINT_GC_VERIFY=1 でも出力が同じ。
 残り: tools/bench/coro.sp (生成ではなく resume/status の呼び出し経路が主) は 0.205 s -> 0.212 s で変化なし。
+
+## Coroutine: `resume`/`status` 専用 quickening (OP_Q_INVOKE_CO_RESUME / OP_Q_INVOKE_CO_STATUS) (採用)
+引数 1 個の `X.resume(co)` / `X.status(co)` の INVOKE を専用オペコードに書き換え。初回の汎用経路で `co_fns[1]`/`co_fns[2]` と確認できたら `vm->sic` (kind=3) にモジュールを記録し、
+以後は T_MODULE + T_COROUTINE + 状態 SUSPENDED を確かめて native 呼び出しを介さず直接 `do_resume`(status は文字列を直接 push)。条件が外れれば汎用経路へ戻る。
+tools/bench/coro.sp: 2677M -> 1635M 命令 (-39 %)、wall 0.196 s -> 0.121 s。resume のみのループ 212.9M -> 161.9M。
+他ベンチへの影響 (base vs new、callgrind): JIT 時の命令数は fib/oop/richards/nbody_obj/fannkuch/tokenize/sha256 でほぼ同一 (±0.00 %)、bintrees +0.4 %、ray -1.4 %。
+--no-jit は ±0.4 % 以内 (richards -2.3 %、oop -1.7 %、fib +0.2 %)。wall は交互計測でノイズ範囲(median 差は run 間の揺れ)。レイアウト起因の退行は見られず。
+tests: 657 pass (既定、SPRINT_JIT_THRESHOLD=1、SPRINT_JIT=0)、新規 tests/cases/lang/coroutine_invoke_quick.sp、GC_STRESS+VERIFY でもコルーチン系の出力一致。

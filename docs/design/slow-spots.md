@@ -57,7 +57,7 @@
 - escape する場合(`esc_array3` 0.48、`esc_table2` 1.19、`esc_object` 0.37、`esc_string` 0.88、`esc_closure` 1.19)は **同等以上**。**実際の割り当てコストは問題ではない**。
 - 直し方: `NEW_ARRAY`/`NEW_TABLE` をトレース JIT で IR 化、小テーブルの確保を `table_init_small` と `t_rebuild` の 1 回で済ませる(2 段階の再構築をやめる)。
 
-### G. コルーチン(解決済み: 生成。残り: resume/yield の往復)
+### G. コルーチン(解決済み: 生成 + resume/status の専用 quickening)
 - **生成コスト(解決)**: 以前は `co_create_run` 7.8 µs/24 倍、`co_for_in` 7.7 µs/23 倍。原因はコルーチン 1 個ごとの `mmap`+`munmap`(4000 個で各 4000 回)と全体 `memset`。
   解放したブロックを最大 64 個のスレッドごとのプールに戻して再利用するようにした(`7fab778`、`perf-policy.md` 参照)。**co_create_run 209 ns(LuaJIT 比 0.82)、co_for_in 229 ns(0.70)**。mmap は 3125 回 → 99 回。
 - **resume/yield の往復(未解決)**: 実ベンチ `coro` は 0.21 s 対 LuaJIT 0.069 s(約 3 倍)のまま。分解すると:
@@ -91,7 +91,7 @@
 | tbl | 1.43 | `path builder: unsupported` ×12(テーブル操作) | A |
 
 ## 4. 優先順位(効果 = 影響するベンチ数 × 差、工数)
-1. **G コルーチンブロックの再利用**: 完了(生成 25 倍 → 0.8 倍)。残りの resume/yield 往復は構造変更が必要で、後回し。
+1. **G コルーチン**: 完了(生成 25 倍 → 0.8 倍、`coro` ベンチ -39 % 命令)。yield 側のフレーム走査の O(1) 化は任意の残り。
 2. **A 文字列キーのテーブル参照の quickening + JIT の型ガード**(中工事): テーブルを使う全ベンチ(knuc、hashint、tbl、tokenize、多数の実プログラム)。
 3. **B ネイティブ関数の intrinsic 化と `jh_nat` の軽量化**(中工事): `len`/`type`/`to_int`/`floor`/`abs`/`min`/`max`。
 4. **E 呼び出しの検査集約 + 末尾呼び出し**(中〜大工事): ackermann、hanoi、再帰全般。
