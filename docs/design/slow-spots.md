@@ -26,7 +26,7 @@
 - 直し方: (1) `GET_INDEX`/`SET_INDEX` の定数文字列キー用 quickening(キー定数 → ノード位置のサイト別キャッシュ)。(2) JIT に「テーブル値の型ガード + フォールバック」を足す(型フィードバックを `t[k]` 結果にも適用)。
 - `tbl_int_get` 4.7 ns/5.5 倍、`tbl_int_set_sparse` 20 ns/5.6 倍、`tbl_float_key` 33 ns/9.6 倍も同系統(整数キーの疎なテーブル、浮動小数キーは `t_find`/`hash_value`)。
 
-### B. ネイティブ関数呼び出し(15 本、2〜50 倍)
+### B. ネイティブ関数呼び出し(15 本、2〜50 倍) — 領域 JIT の len(string)/to_int(float)/type は解決済み(15 ns -> 2〜3 ns)。残り: トレース JIT 側の intrinsic、abs/min/max、sin
 `type()` 15 ns/17.5 倍、`len(string)` 14 ns/17 倍、`to_int(float)` 17.7 ns/18 倍、`math.floor` 2.6 倍、`abs/min/max` 2.3 倍、`math.sin` 2.1 倍、`to_string` 1.1 倍。
 - 原因: JIT コードからの呼び出しが共通ヘルパー `jh_nat`(1 呼び出し約 45 命令)+ 関数本体 + 戻り値の再ボックス化。`len` はトレース JIT が "native call: not len(array)" で拒否、`type` は "path builder: unsupported"、`min/max` は "call did not enter a function"。
 - 直し方: `len(string)`、`type`、`to_int`、`floor`、`abs`、`min/max` を IR 命令(JIT の intrinsic)にする。残りは `jh_nat` を引数個数別の直呼びに(ボックス化を避ける)。

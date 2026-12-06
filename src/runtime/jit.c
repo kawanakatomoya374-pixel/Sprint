@@ -1349,6 +1349,18 @@ static int jh_nev(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
 static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+    if (c->st[pa].kind == EK_K && c->st[pb].kind == EK_K && c->kt[c->st[pa].idx].type == T_STRING && c->kt[c->st[pb].idx].type == T_STRING) {
+        /* two constant strings (type(i) == "int" after the type() fold): the answer is known now */
+        int eq = value_eq(c->kt[c->st[pa].idx], c->kt[c->st[pb].idx]);
+        SpValue bv = v_bool(((cop == OP_NE) != (inv != 0)) ? !eq : eq);
+        int ki = kadd(c, bv);
+        if (ki < 0) FAIL("too many constants");
+        c->dep -= 2;
+        Ent *r = push(c, EK_K, TY_BOOL, ki);
+        if (!r) return 0;
+        r->ppc = pc;
+        return 1;
+    }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     Ent *a = &c->st[pa], *b = &c->st[pb];

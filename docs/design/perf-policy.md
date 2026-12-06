@@ -367,3 +367,8 @@ B 系。native 呼び出しは `jh_nat`(約 45 命令 + 本体 + 戻り値の再
 - `type(x)`: x の型が int/float/bool と確定(ガード済み)なら呼び出しを消して型名の定数文字列(EK_K)にする。
 micro (命令/試行、ns): native_len_string 101.6 -> 23.6 (15.3 -> 2.26 ns)、to_int_float 119.6 -> 30.6 (14.4 -> 2.84 ns)、native_type 138 -> 73 (15.4 -> 6.4 ns。残りは `== "int"` の `jh_eqv`)。
 他ベンチ(命令数): 12 本とも直前の版と同一(±10 命令)。tests 668 pass (既定、JIT=0、THRESHOLD=1)、新規 native_intrinsics_jit.sp(他コンテナで同じ箇所、NaN/inf/範囲外のエラー、GC_STRESS 一致)。
+
+## 領域 JIT: 定数文字列同士の `==` / `!=` をコンパイル時に畳む (採用)
+`type(i) == "int"` は type() の畳み込み後に「定数文字列 == 定数文字列」になるため、`do_eq_helper` で両方 EK_K の文字列なら結果の bool 定数を push する(`jh_eqv` 呼び出し無し)。
+micro native_type: 73 -> 約 30 命令(b_type 20 万回: 28.3M -> 5.9M 命令、元 138 命令/回)。他ベンチ 14 本は命令数が完全に同一。tests 668 pass(3 モード)、native_intrinsics_jit.sp に ==/!= の真偽両方を追加。
+メモ: abs/min/max は領域 JIT が既に専用 stencil を持つ(約 25 命令/回)。floor は 30 命令/回。これ以上は IR 化(トレース JIT)側の課題。

@@ -43,3 +43,21 @@ let last = ""
 for i in range(2000):
     last = type(i)
 print(last)
+
+func tcmp(n):
+    let a = 0
+    let b = 0
+    let c = 0
+    let d = 0
+    for i in range(n):
+        if type(i) == "float":
+            a += 1
+        if type(i) != "int":
+            b += 1
+        if type(i) != "float":
+            c += 1
+        let ok = type(i * 1.5) == "float"
+        if ok:
+            d += 1
+    return [a, b, c, d]
+print(tcmp(3000))

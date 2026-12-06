@@ -6,3 +6,4 @@ error: integer overflow in +
 error: division by zero
 [3000, 3000, 3000]
 int
+[0, 0, 3000, 3000]
