@@ -38,7 +38,8 @@
 - 直し方: 文字列 `==` はインターン済みなら 1 比較、`<` は長さ+先頭 8 バイトの高速経路、`contains`/`starts_with`/`find` は JIT intrinsic、
   `upper`/`repeat` は結果文字列を直接確保して埋める(2 回コピーしない)。`case_impl`/`string_finish` の 1 バイトあたりの処理を SIMD 化。
 
-### D. 呼び出し規約の特殊形(8 本、5〜77 倍)
+### D. 呼び出し規約の特殊形(8 本、5〜77 倍) — 調査済み(2026-12): `f(i)` で既定値を使う呼び出しは、領域 JIT が「既定値付きの被呼び出し側」を拒否するためループごとにインタプリタへ出る(1 反復 450 命令、実行の 91 % が run_loop_plain)。
+  直すには既定値なしの全引数版ユニット(本体のみ)が要る。バイトコードは pc 相対だがデバッグ/例外表が pc を持つため、コピーでは足りず、フロントエンドが本体のみの隠し Proto を出す必要がある。構造変更なので後回し。
 `call_varargs` 70 ns/77 倍(rest 配列を毎回確保、`array_push` 22 命令/要素)、`call_spread` 36 ns/37 倍、`call_default_arg` 37 ns/41 倍(446 命令/回、一般経路 `call_general`)、
 `call_multi_return` 25 ns/15 倍(Lua の多値返却に対応する書き方として配列を返している。配列確保 `array_from`+`new_obj_z` が約 60% で、言語機能の比較としては厳密でない)、`call_nil_ret` 6.8 倍、`call_early_return` 2 倍、`destructure` 1.9 倍。
 - 原因: `OP_CALL` の高速経路は「引数個数が一致し既定値・rest なし」のみ(`cfast`)。それ以外は `call_general` に落ち、領域 JIT は "callee shape" で拒否。
