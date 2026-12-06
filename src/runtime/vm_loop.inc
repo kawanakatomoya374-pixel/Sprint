@@ -111,6 +111,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
         [OP_STORE_MODULE] = &&L_OP_STORE_MODULE,
         [OP_LOAD_LINK] = &&L_OP_LOAD_LINK,
         [OP_ADD] = &&L_OP_ADD,
+        [OP_BAND] = &&L_OP_BIT, [OP_BOR] = &&L_OP_BIT, [OP_BXOR] = &&L_OP_BIT, [OP_SHL] = &&L_OP_BIT, [OP_SHR] = &&L_OP_BIT,
         [OP_SUB] = &&L_OP_SUB,
         [OP_MUL] = &&L_OP_MUL,
         [OP_DIV] = &&L_OP_DIV,
@@ -371,7 +372,22 @@ extern void opstat_note(unsigned op);
             sp[-1] = r;
             NEXT();
         }
-        case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: {
+        /* integer bit operations inline (no call into bitop): the shift counts 0 .. 63 stay on the fast path */
+        case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR: L_OP_BIT:
+            if (sp[-2].type == T_INT && sp[-1].type == T_INT) {
+                const int64_t x = sp[-2].as.i, y = sp[-1].as.i;
+                int64_t r;
+                switch (pc[-1]) {
+                case OP_BAND: r = x & y; break;
+                case OP_BOR: r = x | y; break;
+                case OP_BXOR: r = x ^ y; break;
+                case OP_SHL: if ((uint64_t)y >= 64U) goto bitop_slow; r = (int64_t)((uint64_t)x << y); break;
+                default: if ((uint64_t)y >= 64U) goto bitop_slow; r = x >> y; break;
+                }
+                sp--; sp[-1] = v_int(r); NEXT();
+            }
+            goto bitop_slow;
+        bitop_slow: {
             SpValue r;
             if (bitop(vm, pc[-1], sp[-2], sp[-1], &r)) RAISE();
             sp--;

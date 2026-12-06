@@ -250,3 +250,9 @@ Measured: sha256 rounds loop -12 % instructions (callgrind: 14.0M -> 12.3M per 3
 failures, also with SPRINT_JIT_THRESHOLD=1; tests/cases/jit/jit_narrow.sp covers entry values above 2^32, negatives, and a changing mask.
 Remaining sha256 gap (0.029 vs LuaJIT 0.016): ~1/3 of the instructions are the interpreter running the glue between the traces of `block`
 (array loads/stores of h, the `& M` updates) and the trace entries; closing it needs stitching of exits into the next loop's trace.
+
+## Interpreter: integer bit operations inline (採用)
+OP_BAND/BOR/BXOR/SHL/SHR called `bitop()` for every execution (~30 instructions with the call). They now have a dispatch-table entry (one shared label)
+and an inline int/int path (shift counts 0..63; everything else still goes to `bitop`). --no-jit: sha256 0.913 -> 0.595 s (-35 %), rc4 0.61 -> 0.445 s (-27 %);
+navier / blur / fft / dijkstra / bintrees / splay / nbody_obj / sudoku within +-5 % (layout noise; navier is +0.1 % in instructions).
+A first variant with five separate labels made navier +10 % / blur +13 % in wall time at equal instruction count (code layout of the dispatch function): not adopted.
