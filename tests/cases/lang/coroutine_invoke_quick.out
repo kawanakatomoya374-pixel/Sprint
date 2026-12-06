@@ -1,0 +1,7 @@
+total 10 dead
+0 nil RuntimeError dead
+0 TypeError 1 TypeError
+suspended TypeError suspended
+2 5 tracker9
+42 s4
+[0, 10, 20]

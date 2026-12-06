@@ -120,6 +120,11 @@ void vm_proto_quicken(Proto *p) {
                 int id = lib_string_method_id(AS_STR(p->consts[k]));
                 if (id >= 0 && id <= OP_Q_INVOKE_STR_LAST - OP_Q_INVOKE_STR_FIRST)
                     w[pc] = (uint8_t)(OP_Q_INVOKE_STR_FIRST + id);
+                else if (c[pc + 3] == 1) {   /* x.resume(co) / x.status(co): the handler checks that x is the coroutine module */
+                    const SString *nm = AS_STR(p->consts[k]);
+                    if (nm->len == 6 && memcmp(nm->dp, "resume", 6) == 0) w[pc] = OP_Q_INVOKE_CO_RESUME;
+                    else if (nm->len == 6 && memcmp(nm->dp, "status", 6) == 0) w[pc] = OP_Q_INVOKE_CO_STATUS;
+                }
             }
         }
         pc += (uint32_t)len;

@@ -541,6 +541,8 @@ enum Op {
     OP_Q_INVOKE_STR_LOWER, OP_Q_INVOKE_STR_REPLACE, OP_Q_INVOKE_STR_REPEAT,
     OP_Q_INVOKE_STR_CHAR_COUNT, OP_Q_INVOKE_STR_CHAR_AT, OP_Q_INVOKE_STR_IS_BOUNDARY,
     OP_Q_INVOKE_STR_CODEPOINTS,
+    /* coroutine.resume(co) / coroutine.status(co) written as INVOKE: run without the native-call path once the receiver is known to be the coroutine module */
+    OP_Q_INVOKE_CO_RESUME = 0xDE, OP_Q_INVOKE_CO_STATUS,
     /* Operation-specialized accumulator opcodes. The original 14-byte
      * instruction layout is retained; the operation is encoded in the opcode. */
     OP_Q_ACC_I_MOD = 0xE0, OP_Q_ACC_I_MUL, OP_Q_ACC_I_SUB,

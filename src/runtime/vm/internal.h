@@ -43,4 +43,7 @@ void vm_trace_capture_clear_side(VMTraceCapture *capture);
 void vm_proto_quicken(Proto *proto);
 void vm_class_analyze(SClass *cls);
 
+/* the coroutine module's native table (lib_co.c): the interpreter recognises coroutine.resume / coroutine.status by their NativeDesc */
+extern const NativeDesc co_fns[];
+
 #endif

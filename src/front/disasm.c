@@ -23,7 +23,7 @@ int op_len(int op) {
     case OP_Q_INVOKE_STR_TRIM_START: case OP_Q_INVOKE_STR_TRIM_END: case OP_Q_INVOKE_STR_UPPER:
     case OP_Q_INVOKE_STR_LOWER: case OP_Q_INVOKE_STR_REPLACE: case OP_Q_INVOKE_STR_REPEAT:
     case OP_Q_INVOKE_STR_CHAR_COUNT: case OP_Q_INVOKE_STR_CHAR_AT: case OP_Q_INVOKE_STR_IS_BOUNDARY:
-    case OP_Q_INVOKE_STR_CODEPOINTS: return 4;
+    case OP_Q_INVOKE_STR_CODEPOINTS: case OP_Q_INVOKE_CO_RESUME: case OP_Q_INVOKE_CO_STATUS: return 4;
     case OP_FOR_NEXT: return 8;
     case OP_RANGE_NEXT: return 7;
     case OP_Q_ACC_I: case OP_Q_ACC_IM:
@@ -76,6 +76,7 @@ static const char *op_name(int op) {
     case OP_Q_INVOKE_STR_LOWER: case OP_Q_INVOKE_STR_REPLACE: case OP_Q_INVOKE_STR_REPEAT:
     case OP_Q_INVOKE_STR_CHAR_COUNT: case OP_Q_INVOKE_STR_CHAR_AT: case OP_Q_INVOKE_STR_IS_BOUNDARY:
     case OP_Q_INVOKE_STR_CODEPOINTS: return "Q_INVOKE_STR";
+    case OP_Q_INVOKE_CO_RESUME: return "Q_INVOKE_CO_RESUME"; case OP_Q_INVOKE_CO_STATUS: return "Q_INVOKE_CO_STATUS";
     case OP_Q_ACC_I: case OP_Q_ACC_IM:
     case OP_Q_ACC_I_MOD: case OP_Q_ACC_I_MUL: case OP_Q_ACC_I_SUB:
     case OP_Q_ACC_IM_MOD: case OP_Q_ACC_IM_MUL: case OP_Q_ACC_IM_SUB:

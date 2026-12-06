@@ -212,7 +212,9 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
         [OP_Q_SETIDX_LLL] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_SETIDX_LLB] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_LL_IDX] = &&L_OP_Q_LL_IDX,
-        [OP_Q_INVOKE_STR_FIRST ... OP_Q_INVOKE_STR_LAST] = &&call_general
+        [OP_Q_INVOKE_STR_FIRST ... OP_Q_INVOKE_STR_LAST] = &&call_general,
+        [OP_Q_INVOKE_CO_RESUME] = &&L_OP_Q_INVOKE_CO_RESUME,
+        [OP_Q_INVOKE_CO_STATUS] = &&L_OP_Q_INVOKE_CO_STATUS
     };
 #pragma GCC diagnostic pop
 #if RUN_LOOP_RECORDING
@@ -639,6 +641,40 @@ extern void opstat_note(unsigned op);
             }
             goto call_general;
         }
+        case OP_Q_INVOKE_CO_RESUME: L_OP_Q_INVOKE_CO_RESUME: {
+            /* coroutine.resume(co): the site cache says this site's receiver is the coroutine module, so skip the member lookup and
+             * the native-call path and switch contexts directly (what do_call does after co_resume returns "switch") */
+            SpValue *ov = sp - 2;
+            if (pc[2] == 1 && ov[0].type == T_MODULE && ov[1].type == T_COROUTINE) {
+                const SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                SCoroutine *co = AS_CO(ov[1]);
+                if (se->site == ipc && se->kind == 3 && (const void *)se->cls == (const void *)AS_MODULE(ov[0]) && co->status == CO_SUSPENDED) {
+                    pc += 3;
+                    TICK();
+                    co->resume_for = 0;
+                    vm->sw_co = co;
+                    vm->sw_kind = SW_RESUME;
+                    sp = ov;
+                    goto do_resume;
+                }
+            }
+            goto call_general;
+        }
+        case OP_Q_INVOKE_CO_STATUS: L_OP_Q_INVOKE_CO_STATUS: {
+            SpValue *ov = sp - 2;
+            if (pc[2] == 1 && ov[0].type == T_MODULE && ov[1].type == T_COROUTINE) {
+                const SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                if (se->site == ipc && se->kind == 3 && (const void *)se->cls == (const void *)AS_MODULE(ov[0])) {
+                    int cst = AS_CO(ov[1])->status;
+                    pc += 3;
+                    TICK();
+                    sp = ov;
+                    PUSH(v_obj(T_STRING, vm->co_status_names[cst >= CO_SUSPENDED && cst <= CO_DEAD ? cst : CO_DEAD]));
+                    NEXT();
+                }
+            }
+            goto call_general;
+        }
         case OP_Q_INVOKE_STR_SLICE: case OP_Q_INVOKE_STR_FIND: case OP_Q_INVOKE_STR_CONTAINS:
         case OP_Q_INVOKE_STR_STARTS_WITH: case OP_Q_INVOKE_STR_ENDS_WITH: case OP_Q_INVOKE_STR_COUNT:
         case OP_Q_INVOKE_STR_SPLIT: case OP_Q_INVOKE_STR_SPLIT_LINES: case OP_Q_INVOKE_STR_TRIM:
@@ -651,7 +687,7 @@ extern void opstat_note(unsigned op);
             int op = pc[-1];
             SString *mname = NULL;
             int qstr_id = op >= OP_Q_INVOKE_STR_FIRST && op <= OP_Q_INVOKE_STR_LAST ? op - OP_Q_INVOKE_STR_FIRST : -1;
-            if (op == OP_INVOKE || op == OP_INVOKE_SPREAD || qstr_id >= 0) mname = AS_STR(proto->consts[U16()]);
+            if (op == OP_INVOKE || op == OP_INVOKE_SPREAD || qstr_id >= 0 || op == OP_Q_INVOKE_CO_RESUME || op == OP_Q_INVOKE_CO_STATUS) mname = AS_STR(proto->consts[U16()]);
             nargs = (int)U8();
             if (op == OP_CALL_SPREAD || op == OP_INVOKE_SPREAD) {
                 SpValue arr = sp[-1];
@@ -731,6 +767,11 @@ extern void opstat_note(unsigned op);
                 if (recv.type == T_TABLE || recv.type == T_MODULE) {
                     if (recv.type == T_MODULE ? !mc_get(vm, AS_MODULE(recv)->exports, mname, &fv) && get_member(vm, recv, mname, &fv) : get_member(vm, recv, mname, &fv)) RAISE();
                     *ov = fv;
+                    if (recv.type == T_MODULE && (op == OP_Q_INVOKE_CO_RESUME || op == OP_Q_INVOKE_CO_STATUS) && fv.type == T_FUNCTION &&
+                        AS_FUNC(fv)->nat == &co_fns[op == OP_Q_INVOKE_CO_RESUME ? 1 : 2]) {   /* remember this site: its receiver is the coroutine module */
+                        SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                        se->site = ipc; se->cls = (const SClass *)(const void *)AS_MODULE(recv); se->kind = 3; se->slot = 0; se->fn = fv;
+                    }
                 } else if (recv.type == T_INSTANCE) {
                     SInstance *in = AS_INSTANCE(recv);
                     const ICEnt *ce = ic_find(vm, in->cls, mname);
@@ -1710,7 +1751,7 @@ extern void opstat_note(unsigned op);
             }
 
         /* every byte value has a case, so the compiler needs no range check before the jump table */
-        case 0xDE: case 0xDF: case 0xE6:
+        case 0xE6:
         case 0xE7: case 0xE8: case 0xE9: case 0xEA:
         case 0xEB: case 0xEC: case 0xED: case 0xEE: case 0xEF: case 0xF0: case 0xF1: case 0xF2:
         case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF7: case 0xF8: case 0xF9: case 0xFA:
