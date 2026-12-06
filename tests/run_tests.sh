@@ -2,6 +2,8 @@
 # Compares stdout and exit code only (diagnostic text is not part of conformance).
 SPRINT=${SPRINT:-build/sprint}
 pass=0; fail=0
+# sprintelf's fixtures (*.so are not committed): build them when gcc is there and they are missing
+[ -f tests/data/elf/liba.so ] || ! command -v gcc >/dev/null 2>&1 || sh tools/elf/mkfixtures.sh >/dev/null 2>&1
 for f in tests/cases/*/*.sp; do
     b=${f%.sp}
     exp_rc=0; [ -f "$b.rc" ] && exp_rc=$(cat "$b.rc")

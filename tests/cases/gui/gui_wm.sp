@@ -14,6 +14,8 @@ let fn = d.open_window("Notes", 100, 60, 150, 90, gui.Label("hello"))
 d.set_clock("12:00")
 let opened = []
 d.add_icon("Files", 250, 10, ic => opened.append(ic.label))
+d.add_app("Terminal", nil, ["Terminal"])
+d.add_app("Notes", nil, ["Notes"])
 let win = window.open(320, 200, "os")
 
 func order():
@@ -55,7 +57,10 @@ print(fn.state, fn.x, fn.y, fn.w, fn.h)
 win.feed(gui.mouse_down(fn.x + fn.w - 27, fn.y + 6)).feed(gui.mouse_up(fn.x + fn.w - 27, fn.y + 6))
 window.run(d, win)
 print(fn.visible, fn.state, d.top().title)
-win.feed(gui.mouse_down(200, 190)).feed(gui.mouse_up(200, 190))       # (the second taskbar slot; the Start button takes the first 56 pixels)
+let dk = d.dock.pill()
+let dx = d.dock.abs_x() + dk[0]  + 4 + 28 + 8                      # the second dock icon (Notes)
+let dy = d.dock.abs_y() + 14
+win.feed(gui.mouse_down(dx, dy)).feed(gui.mouse_up(dx, dy))
 window.run(d, win)
 print(fn.visible, d.top().title)
 # double click an icon
