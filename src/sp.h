@@ -858,6 +858,7 @@ int array_push(VM *vm, SArray *a, SpValue v);
 SArray *array_from(VM *vm, const SpValue *vals, int64_t n);
 SArray *array_slice(VM *vm, const SArray *a, int64_t s, int64_t e);   /* a[s..e) with the same layout */   /* a new array holding vals[0..n) */
 void co_block_free(char *blk, size_t sz);   /* a coroutine's stack block (value.c) */
+void co_block_pool_drain(void);             /* free the pooled blocks of this thread (vm_free) */
 int array_reserve(VM *vm, SArray *a, int64_t need);
 SFunc *vm_new_closure_obj(VM *vm, Proto *p, int nup);
 SError *vm_new_error_obj(VM *vm);

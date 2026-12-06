@@ -310,3 +310,13 @@ tools/bench/coro.sp (callgrind, 2.677G 命令): 切り替え自体(exec_save+exe
 `coroutine.status`/`resume` のモジュールメンバ参照 (mc_get) 9.2 %、native 呼び出し、ループ本体。LuaJIT との差の主因は切り替えではなく、
 モジュール関数呼び出しと JIT 非対象のループにある。exec_save/exec_load を static inline (sp.h) にしたところ 2.677G -> 2.655G (-0.8 %)。
 採用条件の 1 % に届かないため不採用。次の候補: `coroutine.xxx` のメンバ参照を呼び出し箇所ごとにキャッシュ (mc_get 9 % 分)、native 呼び出しの経路短縮。
+
+## Coroutine: 解放したスタックブロックの再利用プール (採用)
+`coroutine.create` ごとに mmap(約 100 KB)、解放ごとに munmap + 全体 memset をしていた(strace: 4000 個で mmap 4013 回、munmap 4002 回)。
+`co_block_free` が最大 64 個をスレッドごとのプールに戻し、同じサイズの次の `vm_new_coroutine` がそれを再利用する(syscall も memset も無し)。
+GC もインタプリタもブロックの使用中の部分(stack < sp、frames < nframes、handlers < nh、drecs < ndr、dvals < ndv)しか読まず、どれも生きる前に書かれるので、古い内容は観測されない。
+`vm->bytes` の会計とヒープ上限の検査は従来どおり(再利用でも加算)。`vm_free` がプールを解放する。
+micro (LuaJIT 比、best-of-3): co_create_run 5.9 µs -> 209 ns (25.3 倍 -> 0.82 倍)、co_for_in 7.7 µs -> 229 ns (0.70 倍)、co_resume_yield 変化なし(48 ns)。
+mmap 3125 回 -> 99 回。tools/bench/mem/coros.sp (2 万個を保持) は 0.078 s -> 0.075 s で変化なし。
+tests: 654 pass (FFI 17 件は build/libctest.so をビルドして実行)、SPRINT_JIT_THRESHOLD=1 と SPRINT_JIT=0 でも 654 pass、コルーチンを使う 5 ファイルは SPRINT_GC_STRESS=1 SPRINT_GC_VERIFY=1 でも出力が同じ。
+残り: tools/bench/coro.sp (生成ではなく resume/status の呼び出し経路が主) は 0.205 s -> 0.212 s で変化なし。

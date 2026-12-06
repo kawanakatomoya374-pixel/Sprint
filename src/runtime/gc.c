@@ -535,5 +535,6 @@ void vm_free(VM *vm) {
     free(vm->itab);
     free(vm->slots);
     free(vm->links);
+    co_block_pool_drain();
     free(vm);
 }

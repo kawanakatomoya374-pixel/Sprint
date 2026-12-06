@@ -486,11 +486,34 @@ SIterator *vm_new_iterator(VM *vm, const IterClass *cls, SpValue held, int64_t a
     return it;
 }
 
-/* A coroutine's stack block is zero-filled and mostly unused: a big one comes straight from the kernel (zero pages that cost nothing until touched)
- * instead of being memset, so a coroutine only occupies the memory it really uses. Accounting (max_heap_bytes) still counts the whole block. */
+/* A coroutine's stack block is mostly unused: a big one comes straight from the kernel (zero pages that cost nothing until touched)
+ * instead of being memset, so a coroutine only occupies the memory it really uses. Accounting (max_heap_bytes) still counts the whole block.
+ * Released blocks go to a small per-thread pool and are handed to the next coroutine of the same size without a syscall or a memset: the
+ * collector and the interpreter only read the live part of a block (stack below sp, frames below nframes, handlers below nh, defer
+ * records below ndr / ndv), and every such entry is written before it becomes live, so stale bytes in the rest are never observed. */
 #define CO_MAP_MIN 32768U
+#define CO_POOL_MAX 64
+static _Thread_local struct { char *blk; size_t sz; } co_pool[CO_POOL_MAX];
+static _Thread_local int co_pool_n;
+static void co_block_really_free(char *blk, size_t sz) {
+    if (sz < CO_MAP_MIN) free(blk);
+#if defined(SP_NO_MMAP)
+    else free(blk);
+#else
+    else (void)munmap(blk, sz);
+#endif
+}
 static char *co_block_alloc(VM *vm, size_t sz) {
     char *blk;
+    for (int i = co_pool_n - 1; i >= 0; i--) {
+        if (co_pool[i].sz != sz) continue;
+        if (vm->bytes + sz > vm->lim.max_heap_bytes)
+            vm_fatal(vm, RS_MEMORY, "heap limit exceeded (%llu bytes)", (unsigned long long)vm->lim.max_heap_bytes);
+        blk = co_pool[i].blk;
+        co_pool[i] = co_pool[--co_pool_n];
+        vm->bytes += sz;
+        return blk;
+    }
     if (sz < CO_MAP_MIN) {
         blk = vm_mem(vm, NULL, 0, sz);
         memset(blk, 0, sz);
@@ -510,12 +533,20 @@ static char *co_block_alloc(VM *vm, size_t sz) {
 }
 void co_block_free(char *blk, size_t sz) {
     if (blk == NULL) return;
-    if (sz < CO_MAP_MIN) free(blk);
-#if defined(SP_NO_MMAP)
-    else free(blk);
-#else
-    else (void)munmap(blk, sz);
-#endif
+    if (co_pool_n < CO_POOL_MAX) {
+        co_pool[co_pool_n].blk = blk;
+        co_pool[co_pool_n].sz = sz;
+        co_pool_n++;
+        return;
+    }
+    co_block_really_free(blk, sz);
+}
+/* give the pooled blocks back (vm_free) */
+void co_block_pool_drain(void) {
+    while (co_pool_n > 0) {
+        co_pool_n--;
+        co_block_really_free(co_pool[co_pool_n].blk, co_pool[co_pool_n].sz);
+    }
 }
 
 SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t slots) {
