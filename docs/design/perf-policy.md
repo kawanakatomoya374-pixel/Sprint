@@ -250,3 +250,21 @@ Measured: sha256 rounds loop -12 % instructions (callgrind: 14.0M -> 12.3M per 3
 failures, also with SPRINT_JIT_THRESHOLD=1; tests/cases/jit/jit_narrow.sp covers entry values above 2^32, negatives, and a changing mask.
 Remaining sha256 gap (0.029 vs LuaJIT 0.016): ~1/3 of the instructions are the interpreter running the glue between the traces of `block`
 (array loads/stores of h, the `& M` updates) and the trace entries; closing it needs stitching of exits into the next loop's trace.
+
+## GC: major threshold floor (live + 2 nursery windows)
+
+Problem: for a heap smaller than the nursery, `gc_major_next` = max(2*live, 4MB) was already reached after one window (live + 4MB), so
+every collection was a full major one (gc_long: 189 collections, nearly all major, ~29% of run time in GC).
+
+Change: `gc_major_next` is at least `live + 2*gc_nursery` after a major collection, so small heaps alternate cheap minors with rare majors.
+
+| bench | base wall (best) | new wall (best) | RSS base -> new |
+|---|---|---|---|
+| gc_long | 0.295 s | 0.252 s (-15%) | 12.9 -> 14.5 MB |
+| bintrees | 0.543 | 0.540 | 32.5 -> 32.6 MB |
+| splay | 0.221 | 0.228 (noise: identical instruction count 1.007G) | 23.9 -> 24.1 MB |
+| memo / tokenize / oop_alloc | unchanged within noise | | unchanged |
+
+Adopted. Tests: 653 pass, only the 3 known failures; SPRINT_GC_STRESS and SPRINT_GC_VERIFY runs clean.
+
+Not tried / not adopted: inline zeroing in `new_obj_z`, skipping per-collection ic/mc memsets and const re-marking, header/layout shrinking. Not measured, so no claim.
