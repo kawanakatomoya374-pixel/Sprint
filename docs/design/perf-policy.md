@@ -281,3 +281,8 @@ and its loop headers call the traces through the existing htrace bridge (the sam
 short or call-heavy keep the old behaviour (own native loops, no bridge): lifting the reject unconditionally made sudoku +64 % and nbody_obj +190 %.
 sha256: 0.025 -> 0.013 s (-46 %, block() glue was ~4.5k interpreted instructions per call). sudoku, nbody_obj, msort, dijkstra, blur, fannkuch, fib,
 editdist, bfs, bintrees, splay, coro: within +-3 % (noise, checked in both orders). Tests: 653 pass (the 3 known failures), also with SPRINT_JIT_THRESHOLD=1.
+
+## Region JIT: 16-byte slot copies with movups in the mov/movk/ldmod stencils (不採用)
+Copying a 16-byte slot with one movups load/store pair instead of two 8-byte pairs removed 9.5 % of hanoi's instructions (27.47M -> 24.85M) and made hanoi
+5 % faster, but nbody_obj +166 %, richards +177 %, dijkstra +27 %, fannkuch +21 %, ray +16 %: a slot that was just written as two 8-byte stores cannot be
+store-forwarded into a 16-byte load. Slower = bug; reverted. (stencils.h is committed: `make jit-regen` after editing stencils.S.)
