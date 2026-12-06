@@ -585,8 +585,8 @@ extern void opstat_note(unsigned op);
                 SFunc *cf = AS_FUNC(*cfv);
                 Proto *cp = cf->proto;
                 int cn = (int)pc[0];
-                if (cp && cn == cp->nparams && !cp->has_rest && cp->ndefaults == 0 && vm->nframes < vm->max_frames &&
-                    cfv + 1 + cp->nlocals + cp->max_stack + 8 <= vm->stack_end && cn == cp->nrequired) {
+                if (cp && (cp->cfast == cn + 2 || (cp->cfast == 0 && proto_cfast_init(cp) == cn + 2)) && vm->nframes < vm->max_frames &&
+                    cfv + 1 + cp->cneed <= vm->stack_end) {
                     TICK();
                     pc++;
 #if (SP_JIT || SP_JIT_A64) && !RUN_LOOP_RECORDING   /* while a loop is being recorded the callee must run in the interpreter, or its steps are missing from the trace */

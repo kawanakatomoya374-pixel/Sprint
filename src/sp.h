@@ -401,6 +401,10 @@ struct Proto {
     SpValue *consts;
     int nconsts, capconsts;
     int ndefaults;
+    /* OP_CALL's fast-path test in one value, kept next to nparams so a call touches one cache line (they fill the padding after ndefaults, so no offset moves):
+     * cfast: 0 = not computed yet, 1 = the interpreter's plain call does not apply, 2 + n = exactly n arguments and nothing else (no defaults, no rest);
+     * cneed: operand-stack slots a call needs above its first local: nlocals + max_stack + 8 */
+    uint16_t cfast, cneed;
     uint32_t *default_pcs; /* ndefaults + 1 entries */
     uint8_t *code;
     uint32_t code_len, code_cap;
@@ -425,6 +429,10 @@ struct Proto {
     uint32_t jit_off_bytes;
     uint8_t trace_any;     /* at least one TraceJIT trace was compiled for this function */
 };
+
+/* fills Proto.cfast / cneed on a function's first call from the interpreter (the fields are derived from nparams, nrequired, has_rest, ndefaults, nlocals and
+ * max_stack, which are final by then); returns cfast */
+int proto_cfast_init(struct Proto *p);
 
 enum { LINK_PRELUDE = 0, LINK_MOD_EXPORT = 1, LINK_MOD_VALUE = 2 };
 typedef struct Link {

@@ -295,3 +295,12 @@ the quickened instruction has no spare operand bytes, which is why the site is k
 --no-jit (alternating best-of-11): oop_field -11 % wall / -16 % instructions (12.50G -> 10.50G), oop_add -7 %, richards -7 %, ray -11 %, shapes -8 %,
 poly -9 %, oopv_chain -9 %, bst -14 %, splay -10 %. Default (JIT) mode: unchanged within noise (gc_long, bintrees, splay -2..-5 %). Tests: 653 pass
 (3 known failures) also with SPRINT_JIT_THRESHOLD=1.
+
+## Interpreter: OP_CALL checks the callee's shape with one compare (採用)
+The plain-call fast path loaded and compared five Proto fields on every call (nparams, has_rest, ndefaults, nrequired, and nlocals + max_stack + 8 for the stack-room test).
+`Proto.cfast` (0 = not computed, 1 = no plain call, 2 + n = exactly n arguments, no defaults, no rest) and `Proto.cneed` are filled on the first call (`proto_cfast_init`, vm.c) and
+the path now tests `cfast == argc + 2` and `cfast`/`cneed`'s stack room. First version put the two ints at the end of struct Proto: fewer instructions but hanoi +4-5 % wall (a
+call then touches a second cache line). They are now uint16_t fields in the padding after `ndefaults`, next to nparams, so no offset (the JIT stencils bake some) moves.
+--no-jit instructions: tak -3.2 %, fib -3.4 %, ackermann -3.1 %, hanoi -1.7 %. Wall (alternating): fib -6 %, ackermann -2..-5 %, oop_add -5 %, bst -3 %, msort -2 %, sudoku -2 %,
+ray -2 %; tak, richards, queens within noise; hanoi +1.5..2.5 % (5-argument calls; instructions are lower, so this is layout). Default (JIT) mode: within noise
+(dijkstra -11 %, nbody_obj -5 %). Tests: 656 pass with default, SPRINT_JIT_THRESHOLD=1 and SPRINT_JIT=0.

@@ -211,6 +211,14 @@ static int set_index(VM *vm, SpValue o, SpValue k, SpValue v) {
     }
 }
 
+int proto_cfast_init(Proto *p) {
+    const long need = (long)p->nlocals + p->max_stack + 8;
+    const int plain = p->nparams == p->nrequired && !p->has_rest && p->ndefaults == 0 && p->nparams < 250 && need <= 0xFFFF;
+    p->cneed = plain ? (uint16_t)need : 0U;
+    p->cfast = plain ? (uint16_t)(p->nparams + 2) : 1U;
+    return p->cfast;
+}
+
 static inline const ICEnt *ic_find(VM *vm, const SClass *k, const SString *name) {
     ICEnt *e = &vm->ic[(((uintptr_t)k >> 4) ^ ((uintptr_t)name >> 4) ^ str_hash_peek(name)) & (IC_SIZE - 1)];
     if (e->cls == k && e->name == name) return e;
