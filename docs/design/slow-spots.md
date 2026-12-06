@@ -57,12 +57,18 @@
 - escape する場合(`esc_array3` 0.48、`esc_table2` 1.19、`esc_object` 0.37、`esc_string` 0.88、`esc_closure` 1.19)は **同等以上**。**実際の割り当てコストは問題ではない**。
 - 直し方: `NEW_ARRAY`/`NEW_TABLE` をトレース JIT で IR 化、小テーブルの確保を `table_init_small` と `t_rebuild` の 1 回で済ませる(2 段階の再構築をやめる)。
 
-### G. コルーチン(3 本、1.25〜24 倍)
-`co_create_run` 7.8 µs/24 倍、`co_for_in` 7.7 µs/23 倍、`co_resume_yield` 1.25 倍(48 ns、切り替え自体は問題ない)、実ベンチ coro 2.98。
-- 原因(strace): **コルーチン 1 個ごとに `mmap`+`munmap` を各 1 回**(4000 個で mmap 4013 回、munmap 4002 回)。さらにブロック全体を `memset`(命令の 17%)、`intern_sweep` が 10%。
-  `coroutine.status` のようなモジュール関数参照と `resume` の呼び出し(前回測定: 切り替えは全体の 9%)。
-- 直し方: 解放したコルーチンブロックを小さなフリーリスト(例 8 個)に戻して再利用(mmap/munmap と memset を避ける。再利用時は使用範囲だけクリア)、初期スタックを 4096 スロットより小さく。
-  `yield` は JIT 非対応(`unsupported op 0x79`)。
+### G. コルーチン(解決済み: 生成。残り: resume/yield の往復)
+- **生成コスト(解決)**: 以前は `co_create_run` 7.8 µs/24 倍、`co_for_in` 7.7 µs/23 倍。原因はコルーチン 1 個ごとの `mmap`+`munmap`(4000 個で各 4000 回)と全体 `memset`。
+  解放したブロックを最大 64 個のスレッドごとのプールに戻して再利用するようにした(`7fab778`、`perf-policy.md` 参照)。**co_create_run 209 ns(LuaJIT 比 0.82)、co_for_in 229 ns(0.70)**。mmap は 3125 回 → 99 回。
+- **resume/yield の往復(未解決)**: 実ベンチ `coro` は 0.21 s 対 LuaJIT 0.069 s(約 3 倍)のまま。分解すると:
+  - `coroutine.status` の呼び出し単体は LuaJIT と同等(3M 回で 0.117 s 対 0.113 s)。**呼び出し経路は原因ではない**。
+  - `resume`+`yield` の往復は Sprint 77 ns 対 LuaJIT 28 ns(0.232 s 対 0.085 s、3M 往復)。callgrind で 1 往復 710 命令:
+    `run_loop_plain` が 69%(ループ本体、`INVOKE` の復号、`YIELD` の「全フレームの種別を走査する」ループ、JIT フック)、`exec_save`+`exec_load` が各 7.3%(計 104 命令/往復、15 フィールドを 2 組)、
+    `mc_get` 5.8%(`coroutine.resume` のメンバ参照)、`co_resume` 3.1%、`proto_jit_off` 3.1%。
+  - `exec_save`/`exec_load` の inline 化(命令 -0.8%)は不採用済み。個々の小改善は合わせても 15〜25% 程度の見込みで、LuaJIT 並み(往復 28 ns)には届かない。
+- 並みに近づけるには構造の変更が要る: (1) `vm->sp`/`vm->frames` などを `ExecState` へのポインタ参照にして切り替えをポインタ 1 本の差し替えにする(JIT スタンシルが `VM` のオフセットを焼き込んでいるため大工事)、
+  (2) `resume`/`yield` を専用バイトコードにして `INVOKE`+native の経路を通さない、(3) `YIELD` のフレーム種別走査を「FK_NORMAL 以外のフレームを積む時に counter を増やす」方式に変える(O(深さ) → O(1))。
+  3 は小工事で、深いフレームから `yield` する場合に効く。
 
 ### H. 配列の高階関数と走査(8 本、2〜13 倍)
 `arr_each_closure` 11 µs/1000 要素(12.7 倍。クロージャ呼び出しが 11 ns/要素)、`arr_index_of` 5 倍(`value_eq` → `num_cmp` が 1 要素 100 命令)、`arr_reduce` 2.9 倍、`arr_reverse` 2.5 倍、
@@ -85,7 +91,7 @@
 | tbl | 1.43 | `path builder: unsupported` ×12(テーブル操作) | A |
 
 ## 4. 優先順位(効果 = 影響するベンチ数 × 差、工数)
-1. **G コルーチンブロックの再利用**(小工事): coro と `co_*` で 20 倍超を解消できる見込み。
+1. **G コルーチンブロックの再利用**: 完了(生成 25 倍 → 0.8 倍)。残りの resume/yield 往復は構造変更が必要で、後回し。
 2. **A 文字列キーのテーブル参照の quickening + JIT の型ガード**(中工事): テーブルを使う全ベンチ(knuc、hashint、tbl、tokenize、多数の実プログラム)。
 3. **B ネイティブ関数の intrinsic 化と `jh_nat` の軽量化**(中工事): `len`/`type`/`to_int`/`floor`/`abs`/`min`/`max`。
 4. **E 呼び出しの検査集約 + 末尾呼び出し**(中〜大工事): ackermann、hanoi、再帰全般。
