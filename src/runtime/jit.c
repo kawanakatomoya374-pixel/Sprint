@@ -3217,16 +3217,25 @@ static int do_get_index_h(JC *c, uint32_t pc) {
 
 static int do_set_index_h(JC *c) {
     int pv = c->dep - 1, pi = c->dep - 2, pa = c->dep - 3;
+    /* the entry a constant string key sits at now (taken before the operands are materialized): the stencil re-checks it */
+    int64_t he = -1;
+    {
+        const Ent *ha = &c->st[pa], *hi = &c->st[pi];
+        if (ha->hint && ha->hint->type == T_TABLE && hi->kind == EK_K && c->kt[hi->idx].type == T_STRING)
+            he = table_find_sstr(AS_TABLE(*ha->hint), AS_STR(c->kt[hi->idx]));
+    }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pv; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     Ent *a = &c->st[pa], *i = &c->st[pi], *v = &c->st[pv];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
 #if SP_JIT_X86
-    if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
+    if (he >= 0 && he < (1 << 24)) EM(ST_hset_sk, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), (int32_t)he, (uint64_t)(uintptr_t)jh_setidx);
+    else if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else
 #endif
     EM(ST_hset, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
+    (void)he;
     c->dep -= 3;
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;

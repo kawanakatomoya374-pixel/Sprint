@@ -44,3 +44,22 @@ for i in range(3000):
     if s["b"] == "x":
         r += 1
 print(r)
+
+# string-key writes in hot loops
+func put(t, n):
+    for i in range(n):
+        t["b"] = i % 100
+    return t["b"]
+func putv(t, n, v):
+    for i in range(n):
+        t["b"] = v
+    return t["b"]
+let p1 = {"a": 1, "b": 2}
+let p2 = {"x": 0, "y": 0, "b": 5}
+print(put(p1, 3000), put(p2, 3000), put(p1, 3000), p1["a"], p2["x"])
+print(putv(p1, 3000, [1, 2]), putv(p1, 3000, "s"), putv(p1, 3000, 2.5), putv(p1, 3000, true))
+print(put(p1, 3000))
+let p3 = {"a": 1}
+print(putv(p3, 3000, 7), len(p3))      # key absent at first: added
+print(putv(p3, 3000, nil), len(p3))    # nil deletes
+print(put(p3, 3000), len(p3))

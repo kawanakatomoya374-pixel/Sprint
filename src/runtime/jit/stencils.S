@@ -2137,6 +2137,43 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     jz JIT_X
 3:
 
+# table["name"] = scalar where the container was seen to be a table: the entry that held the key at compile time (H4 = its index) is
+# checked to still hold this very string; a scalar needs no write barrier. Anything else goes through the helper.
+ST hset_sk                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H3(%r12),%rax
+    dec %rax
+    cmp $2,%rax
+    ja 9f
+    mov H1+8(%r12),%rdi
+    cmpq $H4,L_TAB_NENT(%rdi)
+    jbe 9f
+    mov $H4,%r8d
+    shl $5,%r8
+    add L_TAB_ENTS(%rdi),%r8
+    cmpq $T_STRING,(%r8)
+    jne 9f
+    mov H2+8(%r12),%rdx
+    cmp %rdx,8(%r8)
+    jne 9f
+    mov H3(%r12),%rax
+    mov H3+8(%r12),%rdx
+    mov %rax,16(%r8)
+    mov %rdx,24(%r8)
+    jmp 3f
+9:  lea H0(%r12),%rax
+    mov %rax,L_VM_SP(%rbx)
+    mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H3(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
+
 ST hset                         # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
     lea H0(%r12),%rax
     mov %rax,L_VM_SP(%rbx)

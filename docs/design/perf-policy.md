@@ -354,3 +354,8 @@ micro (命令/試行): tbl_str_get 305 -> 196 (元 547)、tbl_nested_get 265 -> 
 micro (命令/試行、ns): tbl_str_get 547 -> 64 命令 (37.6 -> 4.4 ns、LuaJIT 1.5 ns)、tbl_nested_get 465 -> 57 命令 (31 -> 3.9 ns)。tsg (`t["b"] + t["c"]` 20 万回): 110.1M -> 13.5M 命令 (-88 %)。
 他ベンチ(命令数): oop/richards/ray/bintrees/hashint/counters/tokenize/json/fannkuch/nbody_obj/sha256 は ±0.02 % 以内、knuc -0.7 %、json -0.03 %。wall は交互計測でノイズ範囲。
 tests: 665 pass (既定、JIT=0、THRESHOLD=1)、新規 table_strkey_jit_inline.sp (別位置、削除→nil、再設定、索引付きテーブル、float 混在、GC_STRESS+VERIFY 一致)。
+
+## 領域 JIT: 定数文字列キーへのスカラー書き込みを JIT 内で直接 (stencil `hset_sk`) (採用)
+`hget_sk` の書き込み版。コンパイル時のエントリ添字(H4)を埋め込み、実行時は T_TABLE、値がスカラー(int/float/bool: 書き込みバリア不要。nil=削除や参照型はヘルパー)、nent > 添字、キーが同じ SString、を確かめて値を直接書く。外れればヘルパー(`jh_setidx`)。
+micro tbl_str_set: 162 -> 49 命令、11.5 ns -> 3.06 ns (LuaJIT 2.70 ns、1.13 倍)。tss (`t["b"] = i % 100` 20 万回): 33.1M -> 10.5M 命令。
+他ベンチ(命令数): 直前の版と同一(knuc/hashint は +数十命令)。tests 665 pass (既定、JIT=0、THRESHOLD=1)、table_strkey_jit_inline.sp に書き込みケース追加(別位置、新規キー、nil 削除、参照型/float/bool、GC_STRESS 一致)。
