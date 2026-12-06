@@ -286,3 +286,12 @@ editdist, bfs, bintrees, splay, coro: within +-3 % (noise, checked in both order
 Copying a 16-byte slot with one movups load/store pair instead of two 8-byte pairs removed 9.5 % of hanoi's instructions (27.47M -> 24.85M) and made hanoi
 5 % faster, but nbody_obj +166 %, richards +177 %, dijkstra +27 %, fannkuch +21 %, ray +16 %: a slot that was just written as two 8-byte stores cannot be
 store-forwarded into a 16-byte load. Slower = bug; reverted. (stencils.h is committed: `make jit-regen` after editing stencils.S.)
+
+## Interpreter: per-site member cache (採用)
+GET_MEMBER / SET_MEMBER / Q_LOCAL_GETM looked up the global (class, name) cache: load the name constant, hash it, probe, compare the name. A second,
+128-entry table keyed by the address of the instruction (`vm->sic`, last member of VM so native-stencil offsets stay put; cleared at every GC with the
+other caches) answers a hit with one index computation and two compares, and falls back to the global cache on a miss. Bytecode is not widened:
+the quickened instruction has no spare operand bytes, which is why the site is keyed by address instead of stored in the instruction.
+--no-jit (alternating best-of-11): oop_field -11 % wall / -16 % instructions (12.50G -> 10.50G), oop_add -7 %, richards -7 %, ray -11 %, shapes -8 %,
+poly -9 %, oopv_chain -9 %, bst -14 %, splay -10 %. Default (JIT) mode: unchanged within noise (gc_long, bintrees, splay -2..-5 %). Tests: 653 pass
+(3 known failures) also with SPRINT_JIT_THRESHOLD=1.

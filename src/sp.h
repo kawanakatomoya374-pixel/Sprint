@@ -636,6 +636,17 @@ typedef struct ICEnt {
 } ICEnt;
 enum { IC_SIZE = 256 };
 
+/* Per-site member cache: keyed by the address of the GET_MEMBER / SET_MEMBER instruction, so a hit needs neither the member name nor its hash.
+ * It holds a copy of the global entry's answer for one class; cleared at every GC like the global cache. */
+typedef struct SICEnt {
+    const uint8_t *site;
+    const SClass *cls;
+    int64_t kind;   /* 1 field, 2 method */
+    int64_t slot;
+    SpValue fn;
+} SICEnt;
+enum { SIC_SIZE = 128 };
+
 /* Direct-mapped (table or module exports, member name) -> entry index cache; cleared at every GC. A hit also
  * needs the entry's key to still be the very string object it was found under, so rebuilds and deletions miss. */
 typedef struct MCEnt {
@@ -796,6 +807,7 @@ struct VM {
     uint32_t hof_bloom;         /* bit (hash & 31) per redirected array method name (each, map, ...): 0 until the Sprint module _hof is loaded */
     int hof_slot[7];            /* module slots of the __hof_* functions */
     SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
+    SICEnt sic[SIC_SIZE];        /* per-site member cache (interpreter): appended last so offsets consumed by native stencils do not move */
 };
 
 

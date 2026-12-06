@@ -411,6 +411,7 @@ static void gc_collect(VM *vm, int major) {
     vm->gc_gray_overflow = 0;
     memset(vm->ic, 0, sizeof vm->ic);
     memset(vm->mc, 0, sizeof vm->mc);
+    memset(vm->sic, 0, sizeof vm->sic);
     if (major) {
         vm->gc_majors++;
         for (size_t i = 0; i < vm->rem_n; i++) vm->rem_buf[i]->marked &= (uint8_t)~GC_REM;

@@ -506,8 +506,10 @@ extern void opstat_note(unsigned op);
             SpValue r;
             if (sp[-1].type == T_INSTANCE) {
                 const SInstance *gi = AS_INSTANCE(sp[-1]);
+                SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                if (se->site == ipc && se->cls == gi->cls) { sp[-1] = se->kind == 1 ? gi->slots[se->slot] : se->fn; NEXT(); }
                 const ICEnt *ce = ic_find(vm, gi->cls, name);
-                if (ce) { sp[-1] = ce->kind == 1 ? gi->slots[ce->slot] : ce->fn; NEXT(); }
+                if (ce) { se->site = ipc; se->cls = gi->cls; se->kind = ce->kind; se->slot = ce->slot; se->fn = ce->fn; sp[-1] = ce->kind == 1 ? gi->slots[ce->slot] : ce->fn; NEXT(); }
             }
             SYNC();   /* a __get hook runs Sprint code above the operand stack */
             if (get_member(vm, sp[-1], name, &r)) RAISE();
@@ -518,8 +520,10 @@ extern void opstat_note(unsigned op);
             SString *name = AS_STR(proto->consts[U16()]);
             if (sp[-2].type == T_INSTANCE) {
                 SInstance *si = AS_INSTANCE(sp[-2]);
+                SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                if (se->site == ipc && se->cls == si->cls && se->kind == 1) { gc_wb(vm, &si->h, sp[-1]); si->slots[se->slot] = sp[-1]; sp -= 2; NEXT(); }
                 const ICEnt *ce = ic_find(vm, si->cls, name);
-                if (ce && ce->kind == 1) { gc_wb(vm, &si->h, sp[-1]); si->slots[ce->slot] = sp[-1]; sp -= 2; NEXT(); }
+                if (ce && ce->kind == 1) { se->site = ipc; se->cls = si->cls; se->kind = 1; se->slot = ce->slot; gc_wb(vm, &si->h, sp[-1]); si->slots[ce->slot] = sp[-1]; sp -= 2; NEXT(); }
             }
             GCP();
             SYNC();   /* a __set hook runs Sprint code above the operand stack */
@@ -1623,8 +1627,10 @@ extern void opstat_note(unsigned op);
             SpValue qo = base[rd16(ipc + 1)];
             if (qo.type == T_INSTANCE) {
                 const SInstance *qi = AS_INSTANCE(qo);
+                SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                if (se->site == ipc && se->cls == qi->cls) { PUSH(se->kind == 1 ? qi->slots[se->slot] : se->fn); pc = ipc + 6; NEXT(); }
                 const ICEnt *ce = ic_find(vm, qi->cls, AS_STR(proto->consts[rd16(ipc + 4)]));
-                if (ce) { PUSH(ce->kind == 1 ? qi->slots[ce->slot] : ce->fn); pc = ipc + 6; NEXT(); }
+                if (ce) { se->site = ipc; se->cls = qi->cls; se->kind = ce->kind; se->slot = ce->slot; se->fn = ce->fn; PUSH(ce->kind == 1 ? qi->slots[ce->slot] : ce->fn); pc = ipc + 6; NEXT(); }
             }
             goto q_deopt;
         }
