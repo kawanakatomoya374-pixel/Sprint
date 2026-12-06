@@ -1769,6 +1769,22 @@ ST alen                         # slot H0 <- len(array(H1))
     movq $T_INT,H0(%r12)
     mov %rax,H0+8(%r12)
 
+ST slen                         # slot H0 <- len(string slot H1); anything else leaves for the interpreter; H3 = offsetof(SString, len)
+    cmpq $T_STRING,H1(%r12)
+    jne JIT_X
+    mov H1+8(%r12),%rax
+    mov H3(%rax),%eax
+    movq $T_INT,H0(%r12)
+    mov %rax,H0+8(%r12)
+
+ST f2i                          # slot H0 <- to_int(float slot H1); NaN, infinity and out of range (cvttsd2si gives INT_MIN) leave for the interpreter
+    cvttsd2si H1+8(%r12),%rax
+    mov %rax,%rdx
+    neg %rdx
+    jo JIT_X
+    movq $T_INT,H0(%r12)
+    mov %rax,H0+8(%r12)
+
 # one step of budget for an inlined call (the interpreter ticks once per call)
 ST tick1                        # H0 = offsetof(VM, ileft)
     subq $1,H0(%rbx)

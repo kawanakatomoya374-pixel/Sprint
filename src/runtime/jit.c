@@ -2629,6 +2629,23 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             const Ent *ae = &c->st[c->dep - 1];
             if (ae->kind != EK_K && ae->kind != EK_MOD && (ae->ty == TY_ARR || (ae->ty == TY_UNK && ae->hint && ae->hint->type == T_ARRAY)))
                 return do_call_len(c, pc, len, skip);
+#if SP_JIT_X86
+            if (ae->kind != EK_K && ae->kind != EK_MOD && ae->ty == TY_UNK && ae->hint && ae->hint->type == T_STRING) {   /* a string (guarded): its length field */
+                if (!flush_regs(c)) return 0;
+                for (int q = c->dep - 1; q <= c->dep - 1; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+                Ent *sa = &c->st[c->dep - 1];
+                c->xe = gexit(c);
+                if (c->xe < 0) FAIL("out of memory");
+                EM(ST_tick1, (int32_t)offsetof(VM, ileft), 0, 0, 0, 0, 0);
+                EM(ST_slen, soff(c, pf), roff(c, sa, c->dep - 1), 0, (int32_t)offsetof(SString, len), 0, 0);
+                c->dep -= 2;
+                Ent *r = push(c, EK_MEM, TY_INT, 0);
+                if (!r) return 0;
+                r->ppc = pc;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                return 1;
+            }
+#endif
             return emit_nat(c, pc, pf, 1, nd, TY_INT);
         }
         /* to_float / to_int never allocate or touch VM state, and an error leaves nothing changed (the interpreter repeats
@@ -2646,11 +2663,40 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             }
             return emit_nat(c, pc, pf, 1, nd, TY_FLT);
         }
+        if (argc == 1 && strcmp(nd->name, "type") == 0 && (c->st[c->dep - 1].ty == TY_INT || c->st[c->dep - 1].ty == TY_FLT || c->st[c->dep - 1].ty == TY_BOOL)) {
+            /* the operand's type is known (guarded): the result is the constant type name */
+            Ent *ae = &c->st[c->dep - 1];
+            int tt = ae->ty == TY_INT ? T_INT : ae->ty == TY_FLT ? T_FLOAT : T_BOOL;
+            if (ae->kind == EK_REG) reg_put(c, reg_is_x(ae), ae->idx);
+            SpValue nv = v_obj(T_STRING, c->vm->type_names[tt]);
+            int ki = kadd(c, nv);
+            if (ki < 0) FAIL("too many constants");
+            c->dep -= 2;
+            Ent *r = push(c, EK_K, ty_of(&nv, 0), ki);
+            if (!r) return 0;
+            r->ppc = pc;
+            r->hint = &c->kt[ki];
+            return 1;
+        }
         if (argc == 1 && strcmp(nd->name, "type") == 0) {   /* the name of the value's type: a preallocated string, nothing else */
             if (!emit_nat(c, pc, pf, 1, nd, TY_UNK)) return 0;
             c->st[c->dep - 1].hint = &g_hint_string;
             return 1;
         }
+#if SP_JIT_X86
+        if (argc == 1 && strcmp(nd->name, "to_int") == 0 && c->st[c->dep - 1].ty == TY_FLT && c->st[c->dep - 1].kind != EK_K) {
+            if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
+            c->xe = gexit(c);
+            if (c->xe < 0) FAIL("out of memory");
+            EM(ST_f2i, soff(c, pf), soff(c, pf + 1), 0, 0, 0, 0);
+            c->dep -= 2;
+            Ent *r = push(c, EK_MEM, TY_INT, 0);
+            if (!r) return 0;
+            r->ppc = pc;
+            c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+            return 1;
+        }
+#endif
         if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat(c, pc, pf, 1, nd, TY_INT);
         if (argc == 1 && strcmp(nd->name, "to_string") == 0) {
             if (!emit_nat_h(c, pc, pf, 1, nd, TY_UNK, jh_tostr)) return 0;

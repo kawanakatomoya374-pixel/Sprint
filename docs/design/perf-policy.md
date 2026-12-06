@@ -359,3 +359,11 @@ tests: 665 pass (既定、JIT=0、THRESHOLD=1)、新規 table_strkey_jit_inline.
 `hget_sk` の書き込み版。コンパイル時のエントリ添字(H4)を埋め込み、実行時は T_TABLE、値がスカラー(int/float/bool: 書き込みバリア不要。nil=削除や参照型はヘルパー)、nent > 添字、キーが同じ SString、を確かめて値を直接書く。外れればヘルパー(`jh_setidx`)。
 micro tbl_str_set: 162 -> 49 命令、11.5 ns -> 3.06 ns (LuaJIT 2.70 ns、1.13 倍)。tss (`t["b"] = i % 100` 20 万回): 33.1M -> 10.5M 命令。
 他ベンチ(命令数): 直前の版と同一(knuc/hashint は +数十命令)。tests 665 pass (既定、JIT=0、THRESHOLD=1)、table_strkey_jit_inline.sp に書き込みケース追加(別位置、新規キー、nil 削除、参照型/float/bool、GC_STRESS 一致)。
+
+## 領域 JIT: len(string) / to_int(float) / type(既知型) の intrinsic 化 (採用)
+B 系。native 呼び出しは `jh_nat`(約 45 命令 + 本体 + 戻り値の再ボックス化)を経由していた。
+- `len(x)`: x が文字列(ヒント)なら stencil `slen`(T_STRING ガード + 長さフィールド読み出し、外れたらインタプリタ)。
+- `to_int(x)`: x が float(型確定)なら stencil `f2i`(cvttsd2si、NaN/無限大/範囲外は INT_MIN になるので `neg; jo` でインタプリタへ戻り、エラーはインタプリタが報告)。
+- `type(x)`: x の型が int/float/bool と確定(ガード済み)なら呼び出しを消して型名の定数文字列(EK_K)にする。
+micro (命令/試行、ns): native_len_string 101.6 -> 23.6 (15.3 -> 2.26 ns)、to_int_float 119.6 -> 30.6 (14.4 -> 2.84 ns)、native_type 138 -> 73 (15.4 -> 6.4 ns。残りは `== "int"` の `jh_eqv`)。
+他ベンチ(命令数): 12 本とも直前の版と同一(±10 命令)。tests 668 pass (既定、JIT=0、THRESHOLD=1)、新規 native_intrinsics_jit.sp(他コンテナで同じ箇所、NaN/inf/範囲外のエラー、GC_STRESS 一致)。
