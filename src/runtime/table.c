@@ -108,9 +108,8 @@ static inline int key_bytes_eq(const char *a, const char *b, size_t n) {
 
 static int64_t t_find_sstr(const STable *t, const SString *key, uint32_t h32,
                            int64_t *slot_out, uint64_t *hash_out) {
-    uint64_t h = mix64(h32);
-    if (hash_out) *hash_out = h;
     if (!t->idx) {
+        if (hash_out) *hash_out = mix64(h32);
         for (int64_t e = 0; e < t->nent; e++) {
             const TEntry *te = &t->ents[e];
             if (te->key.type != T_STRING) continue;
@@ -119,6 +118,8 @@ static int64_t t_find_sstr(const STable *t, const SString *key, uint32_t h32,
         }
         return -1;
     }
+    const uint64_t h = mix64(h32);
+    if (hash_out) *hash_out = h;
     uint64_t mask = (uint64_t)t->idxcap - 1;
     uint64_t i = h & mask;
     for (;;) {

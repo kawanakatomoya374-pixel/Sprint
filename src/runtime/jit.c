@@ -2994,7 +2994,16 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
         const STable *t = AS_TABLE(*o);
         int64_t e;
         if (k->type == T_INT) { e = table_find_int(t, k->as.i); vm->lk_t = t; vm->lk_e = e; vm->lk_k = k->as.i; vm->lk_ver = t->version; }
-        else if (k->type == T_STRING) { e = table_find_sstr(t, AS_STR(*k)); vm->lk_t = t; vm->lk_e = e; vm->lk_ver = UINT64_MAX; }
+        else if (k->type == T_STRING) {
+            const SString *ks = AS_STR(*k);
+            e = -1;
+            if (!t->idx) {   /* small table: the key is nearly always the very string object it was stored under */
+                const TEntry *ents = t->ents;
+                for (int64_t j = 0, n = t->nent; j < n; j++) if (ents[j].key.type == T_STRING && AS_STR(ents[j].key) == ks) { e = j; break; }
+            }
+            if (e < 0) e = table_find_sstr(t, ks);
+            vm->lk_t = t; vm->lk_e = e; vm->lk_ver = UINT64_MAX;
+        }
         else return 0;
         r = e >= 0 ? t->ents[e].val : v_nil();
         break;

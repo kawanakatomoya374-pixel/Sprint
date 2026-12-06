@@ -328,3 +328,15 @@ tools/bench/coro.sp: 2677M -> 1635M 命令 (-39 %)、wall 0.196 s -> 0.121 s。r
 他ベンチへの影響 (base vs new、callgrind): JIT 時の命令数は fib/oop/richards/nbody_obj/fannkuch/tokenize/sha256 でほぼ同一 (±0.00 %)、bintrees +0.4 %、ray -1.4 %。
 --no-jit は ±0.4 % 以内 (richards -2.3 %、oop -1.7 %、fib +0.2 %)。wall は交互計測でノイズ範囲(median 差は run 間の揺れ)。レイアウト起因の退行は見られず。
 tests: 657 pass (既定、SPRINT_JIT_THRESHOLD=1、SPRINT_JIT=0)、新規 tests/cases/lang/coroutine_invoke_quick.sp、GC_STRESS+VERIFY でもコルーチン系の出力一致。
+
+## 文字列キーのテーブル参照: サイト別エントリ位置キャッシュ + 小テーブルのポインタ走査 (採用)
+遅い箇所 A。`t["b"]` 1 回が約 130 命令だった(`get_index` → `table_get` → `t_find_sstr`、`mix64` と型検査込み)。
+(1) インタプリタ `OP_GET_INDEX`/`OP_SET_INDEX`: T_TABLE + T_STRING キーのとき `vm->sic`(kind=4、slot=エントリ位置)に前回見つかった位置を持つ。
+    当該エントリのキーが同じ SString であれば値を直接読む/上書きする(別テーブルでも同じ形なら当たる)。ミスは `table_find_sstr`、キー無し参照は nil。
+    書き込みは既存キーかつ非 nil のみ(新規キー・削除は従来経路)。`sic` は GC ごとにクリアされる。
+(2) `t_find_sstr`: ハッシュ索引の無い小テーブルでは `mix64` を呼ばない。JIT ヘルパー `jh_getidx` は小テーブルで SString ポインタの一致走査を先に行う。
+micro (命令/試行): tbl_str_get 547 -> 305 (-44 %)、tbl_nested_get 465 -> 265 (-43 %)、tbl_var_key_get 216 -> 135 (-38 %)、tbl_str_set 176 -> 162、
+tbl_has_key 439 -> 423、tbl_get_miss 174 -> 185 (+6 %: キー無しの参照は新しい分岐の分だけ増える)。JIT ループ(`acc += t["b"]`)は 33.7M -> 20.5M (-39 %)。
+他ベンチ(命令数): oop/richards/ray/bintrees/hashint/counters/tokenize/json は ±0.02 % 以内、knuc -0.7 %。
+tests: 662 pass (既定、SPRINT_JIT=0、SPRINT_JIT_THRESHOLD=1)、新規 tests/cases/lang/table_strkey_site_cache.sp (削除後の再利用、再構築、別テーブル、キー変化、GC_STRESS+VERIFY で一致)。
+残り: tbl_str_get 等は領域 JIT が "non-numeric operands" で拒否するためインタプリタで動く(305 命令の大半はループ側)。次は JIT に `t[k]` の結果の型フィードバックを足す。

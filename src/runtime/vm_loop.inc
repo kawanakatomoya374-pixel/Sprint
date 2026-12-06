@@ -479,6 +479,19 @@ extern void opstat_note(unsigned op);
                 const SArray *ga = AS_ARRAY(sp[-2]);
                 int64_t gi = sp[-1].as.i;
                 if (gi >= 0 && gi < ga->len) { sp--; sp[-1] = array_get(ga, gi); NEXT(); }
+            } else if (sp[-2].type == T_TABLE && sp[-1].type == T_STRING) {
+                /* string key: the site remembers the entry position the key was last found at; it is valid when that entry still holds this very string */
+                const STable *gt = AS_TABLE(sp[-2]);
+                const SString *gk = AS_STR(sp[-1]);
+                SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                if (se->site == ipc && se->kind == 4 && (uint64_t)se->slot < (uint64_t)gt->nent) {
+                    const TEntry *ge = &gt->ents[se->slot];
+                    if (ge->key.type == T_STRING && AS_STR(ge->key) == gk) { sp--; sp[-1] = ge->val; NEXT(); }
+                }
+                int64_t fe = table_find_sstr(gt, gk);
+                if (fe >= 0) { se->site = ipc; se->cls = NULL; se->kind = 4; se->slot = fe; sp--; sp[-1] = gt->ents[fe].val; NEXT(); }
+                sp--; sp[-1] = v_nil();   /* absent key: nil */
+                NEXT();
             } else if (sp[-2].type == T_NATIVE && typed_peek(sp[-2], sp[-1], &r)) {
                 sp--;
                 sp[-1] = r;
@@ -494,6 +507,19 @@ extern void opstat_note(unsigned op);
                 SArray *sa = AS_ARRAY(sp[-3]);
                 int64_t si = sp[-2].as.i;
                 if (si >= 0 && si < sa->len) { array_set(vm, sa, si, sp[-1]); sp -= 3; NEXT(); }
+            } else if (sp[-3].type == T_TABLE && sp[-2].type == T_STRING && sp[-1].type != T_NIL) {
+                /* overwrite of an existing string key (same per-site entry hint as GET_INDEX); a new key, or nil (delete), takes the general path */
+                STable *st = AS_TABLE(sp[-3]);
+                const SString *sk = AS_STR(sp[-2]);
+                SICEnt *se = &vm->sic[((uintptr_t)ipc >> 1) & (SIC_SIZE - 1)];
+                int64_t fe = -1;
+                if (se->site == ipc && se->kind == 4 && (uint64_t)se->slot < (uint64_t)st->nent &&
+                    st->ents[se->slot].key.type == T_STRING && AS_STR(st->ents[se->slot].key) == sk) fe = se->slot;
+                else {
+                    fe = table_find_sstr(st, sk);
+                    if (fe >= 0) { se->site = ipc; se->cls = NULL; se->kind = 4; se->slot = fe; }
+                }
+                if (fe >= 0) { gc_wb(vm, &st->h, sp[-1]); st->ents[fe].val = sp[-1]; sp -= 3; NEXT(); }
             } else if (sp[-3].type == T_NATIVE && typed_poke(sp[-3], sp[-2], sp[-1])) {
                 sp -= 3;
                 NEXT();
