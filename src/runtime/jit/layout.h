@@ -42,6 +42,7 @@
 #define L_CLS_NF 40
 #define L_CLS_ID 88
 #define L_TAB_ENTS 40
+#define L_TAB_NENT 24
 #define L_TAB_IDX 48
 #define L_TAB_IDXCAP 56
 #define L_TAB_VERSION 64

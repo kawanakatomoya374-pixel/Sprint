@@ -347,3 +347,10 @@ tests: 662 pass (既定、SPRINT_JIT=0、SPRINT_JIT_THRESHOLD=1)、新規 tests/
 micro (命令/試行): tbl_str_get 305 -> 196 (元 547)、tbl_nested_get 265 -> 165 (元 465)。tsg (`acc += t["b"] + t["c"]` 20 万回): 110.1M -> 39.9M 命令、wall 8.8 ms -> 4.5 ms。
 他ベンチ(命令数): oop/richards/ray/bintrees/hashint/counters/tokenize/json/fannkuch/nbody_obj は ±0.02 % 以内、knuc -0.7 %。tests 662 pass (既定、JIT=0、THRESHOLD=1)。
 残り: 参照ごとに `jh_getidx` を呼ぶ(約 80 命令)。JIT 内でエントリ位置をガードして直読みするインライン化が次。
+
+## 領域 JIT: 定数文字列キーの `t[k]` を JIT 内で直読み (stencil `hget_sk`) (採用)
+コンパイル時にキーがあったエントリ位置(H4=添字、H3=バイトオフセット)を stencil に埋め込み、実行時は「T_TABLE か、nent > 添字、そのエントリのキーが T_STRING で同じ SString ポインタか」を確かめて値を直接読む
+(`jh_getidx` 呼び出し無し)。外れたら従来のヘルパー(`jh_getidx`)にフォールバックするので、削除・再構築・別テーブル・キー無しでも結果は同じ。`make jit-regen` で stencils.h を再生成(layout.h に `L_TAB_NENT`)。x86 のみ(`SP_JIT_X86`)。
+micro (命令/試行、ns): tbl_str_get 547 -> 64 命令 (37.6 -> 4.4 ns、LuaJIT 1.5 ns)、tbl_nested_get 465 -> 57 命令 (31 -> 3.9 ns)。tsg (`t["b"] + t["c"]` 20 万回): 110.1M -> 13.5M 命令 (-88 %)。
+他ベンチ(命令数): oop/richards/ray/bintrees/hashint/counters/tokenize/json/fannkuch/nbody_obj/sha256 は ±0.02 % 以内、knuc -0.7 %、json -0.03 %。wall は交互計測でノイズ範囲。
+tests: 665 pass (既定、JIT=0、THRESHOLD=1)、新規 table_strkey_jit_inline.sp (別位置、削除→nil、再設定、索引付きテーブル、float 混在、GC_STRESS+VERIFY 一致)。

@@ -19,7 +19,7 @@
 
 ## 2. 原因の系統(ratio は代表値、ns は Sprint の絶対値)
 
-### A. 文字列キーのテーブル参照が遅い(13 本、5〜38 倍)
+### A. 文字列キーのテーブル参照が遅い(13 本、5〜38 倍) — 参照は解決済み(tbl_str_get 37.6 -> 4.4 ns)。残り: tbl_str_set / tbl_get_miss / tbl_has_key / 変数キー、整数疎キー、float キー
 `tbl_str_get` 39 ns(545 命令/2 回の参照)、`tbl_nested_get` 31 ns、`tbl_has_key` 27 ns、`tbl_get_miss` 19 ns、`tbl_str_set` 12 ns、`tbl_var_key_get` 14 ns、`tbl_insert_delete` 30 ns。
 - 原因(callgrind): `get_index` → `table_get` → `t_find_sstr` を毎回通る(1 回の参照で約 140 命令)。`mc_get` のようなキャッシュ経路に乗らない。
 - 追加の原因: `tbl_str_get` は領域 JIT が "non-numeric operands" で拒否(テーブルから読んだ値の型が不明で `+` をコンパイルできない)。トレース JIT も "path builder: unsupported"。

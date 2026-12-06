@@ -3185,11 +3185,12 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     /* the value the constant string key holds now is the guess for the result's type (every use still guards it at run time);
      * taken before the operands are materialized, which turns the constant into a stack slot */
     const SpValue *rhint = NULL;
+    int64_t he = -1;
     {
         const Ent *ha = &c->st[pa], *hb = &c->st[pb];
         if (ha->hint && ha->hint->type == T_TABLE && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING) {
             const STable *ht = AS_TABLE(*ha->hint);
-            int64_t he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
+            he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
             if (he >= 0) rhint = &ht->ents[he].val;
         }
     }
@@ -3199,10 +3200,12 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
 #if SP_JIT_X86
-    if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
+    if (he >= 0 && he < (1 << 24)) EM(ST_hget_sk, soff(c, pa), roff(c, a, pa), roff(c, b, pb), (int32_t)(he * (int64_t)sizeof(TEntry)), (int32_t)he, (uint64_t)(uintptr_t)jh_getidx);
+    else if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else
 #endif
     EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
+    (void)he;
     c->dep -= 2;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;

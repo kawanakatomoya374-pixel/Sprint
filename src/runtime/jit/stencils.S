@@ -1984,6 +1984,35 @@ ST hget                         # slot H0 <- HQ(vm, slot H1, slot H2): table / s
     test %eax,%eax
     jz JIT_X
 
+# table["name"] where the container was seen to be a table and the key a string: the entry that held the key when the code was compiled
+# (H4 = its index, H3 = its byte offset) is checked to still hold this very string object; any other case goes through the helper.
+ST hget_sk                      # slot H0 <- table(H1)[string(H2)]; HQ = the helper
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    cmpq $H4,L_TAB_NENT(%rdi)
+    jbe 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    cmpq $T_STRING,H3(%rcx)
+    jne 9f
+    mov H2+8(%r12),%rdx
+    cmp %rdx,H3+8(%rcx)
+    jne 9f
+    mov H3+16(%rcx),%rax
+    mov H3+24(%rcx),%rdx
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp 3f
+9:  mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H0(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
+
 # table[int] where the container was seen to be a table: the hash probe of table_find_int inline (the same hash, mask and linear
 # probe); a hit also records the lookup in vm->lk_* like jh_getidx does. A miss, a tombstone-only chain, a key that is not an int,
 # a table without an index, or any other container goes through the helper.
