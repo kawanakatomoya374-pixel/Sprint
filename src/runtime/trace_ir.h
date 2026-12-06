@@ -99,6 +99,7 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
 int sp_tir_elide_bounds(SpTraceIR *ir);
+int sp_tir_narrow(SpTraceIR *ir);   /* 32-bit rotates and redundant masks from bit-width analysis (ISHR with aux == 1 is ror32); entry guards for the loop-carried assumptions */
 int sp_tir_elide_tags(SpTraceIR *ir);
 int sp_tir_emit_sload(SpTraceIR *ir, SpTIRValue string, SpTIRValue index, SpTIRValue *out);
 int sp_tir_emit_leafcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, SpTIRValue a, SpTIRValue b, unsigned argc, SpTIRValue *out);

@@ -367,6 +367,14 @@ static int ta_reg_mov(TraceAsm *a, uint8_t dst, uint8_t src) {
     return ta_stencil(a, ST_tr_reg_mov, &p);
 }
 
+/* dst = zero-extended low 32 bits of src (mov r32, r32) */
+static int ta_mov32(TraceAsm *a, uint8_t dst, uint8_t src) {
+    TracePatch p = ta_patch();
+    p.b[0] = (uint8_t)(0x40U | (src >= 8U ? 0x04U : 0U) | (dst >= 8U ? 0x01U : 0U));
+    p.b[1] = (uint8_t)(0xc0U | ((src & 7U) << 3) | (dst & 7U));
+    return ta_stencil(a, ST_tr_reg_mov, &p);
+}
+
 /* Resolve loop-carried PHI assignments as a parallel copy. Reference locals
  * can flow between PHIs, so emitting moves in source order could clobber a
  * value needed by a later assignment. r10 is intentionally outside the
@@ -487,6 +495,14 @@ static int ta_shift_imm(TraceAsm *a, uint8_t reg, uint8_t ext, uint8_t count) {
     return ta_stencil(a, ST_tr_sar_imm, &p);
 }
 static int ta_sar_imm(TraceAsm *a, uint8_t reg, uint8_t count) { return ta_shift_imm(a, reg, 7U, count); }
+/* ror r32, imm8 (REX without W: the upper half is cleared) */
+static int ta_ror32_imm(TraceAsm *a, uint8_t reg, uint8_t count) {
+    TracePatch p = ta_patch();
+    p.b[0] = (uint8_t)(0x40U | (reg >= 8U ? 0x01U : 0U));
+    p.b[1] = (uint8_t)(0xc0U | (1U << 3) | (reg & 7U));
+    p.b[2] = count;
+    return ta_stencil(a, ST_tr_sar_imm, &p);
+}
 /* r10 <<= cl (ext 4) or r10 >>= cl arithmetic (ext 7), through the generic three-byte register stencil */
 static int ta_r10_shift_cl(TraceAsm *a, uint8_t ext) {
     TracePatch p = ta_patch();
@@ -518,12 +534,14 @@ static int ta_imul_imm(TraceAsm *a, uint8_t dst, uint8_t src, int32_t imm) {
 }
 /* A constant used only as the right operand of + - * and integer comparisons (and small enough for an imm32) needs no register:
  * the operation takes it as an immediate. This saves registers and an instruction per use. */
+static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i);
 static int ta_is_folded(const SpTraceIR *ir, SpTIRValue v) {
     const SpTIRInst *def = NULL;
     int uses = 0;
     for (size_t i = 0U; i < ir->count; i++)
         if (ir->inst[i].dst == v && ir->inst[i].op == SP_TIR_CONST_I64) { def = &ir->inst[i]; break; }
-    if (def == NULL || (int64_t)def->imm < INT32_MIN || (int64_t)def->imm > INT32_MAX) return 0;
+    const int mask32 = def != NULL && def->imm == 0xFFFFFFFFULL;   /* 2^32 - 1: x & mask is a 32-bit register move, and an entry test loads it into r10 */
+    if (def == NULL || (!mask32 && ((int64_t)def->imm < INT32_MIN || (int64_t)def->imm > INT32_MAX))) return 0;
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *in = &ir->inst[i];
         const int arith = in->op == SP_TIR_IADD || in->op == SP_TIR_ISUB || in->op == SP_TIR_IMUL ||
@@ -532,7 +550,11 @@ static int ta_is_folded(const SpTraceIR *ir, SpTIRValue v) {
                           (in->op >= SP_TIR_ICMP_EQ && in->op <= SP_TIR_ICMP_GE);
         if (in->op == SP_TIR_PHI) { if (in->b == v || in->a == v) return 0; continue; }
         if (in->a == v || ((in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) && in->aux == v)) return 0;
-        if (in->b == v) { if (!arith) return 0; uses++; }
+        if (in->b == v) {
+            if (!arith) return 0;
+            if (mask32 && in->op != SP_TIR_IAND && !(in->op == SP_TIR_ICMP_EQ && ta_is_entry_cmp(ir, (size_t)(in - ir->inst)))) return 0;
+            uses++;
+        }
     }
     return uses > 0;
 }
@@ -541,7 +563,6 @@ static int ta_is_folded(const SpTraceIR *ir, SpTIRValue v) {
  * + - * and comparisons does not need a register: those operations take it as a memory operand [r12 + slot]. regs[] marks such
  * a value with TA_MEMREG; its entry guard stays, but there is nothing to load, and exits have nothing to store (the slot never
  * changed). */
-static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i);
 /* is v the entry value of a sunk object's field (a PARAM that loads from the object)? */
 _Static_assert(offsetof(SCell, v) == 16, "sp_tir_forward_fields assumes a cell's value at offset 16");
 static int ta_is_fparam(const SpTraceIR *ir, SpTIRValue v) {
@@ -1452,6 +1473,16 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                  * on side exits or when the budget is exhausted. */
                 if (!ta_load_budget(a) || !ta_label(a, TA_LOOP)) goto done;
             }
+            if (entry && cc != 0U && ra != UINT8_MAX) {
+                int64_t kb = 0;
+                if (!ta_const_i64(ir, in->b, &kb)) kb = 0;
+                if (kb > INT32_MAX) {   /* a 32-bit mask does not fit an immediate: compare against r10 */
+                    if (!ta_reg_imm(a, 10U, (uint64_t)kb)) goto done;
+                    if (ra == TA_MEMREG) { if (in->op != SP_TIR_ICMP_EQ || phi_local[in->a] < 0 || !ta_alu_mem(a, 10U, 0x3bU, (uint32_t)phi_local[in->a])) goto done; }
+                    else if (!ta_reg_cmp(a, ra, 10U)) goto done;
+                    goto cmp_done;
+                }
+            }
             if (ra == TA_MEMREG && entry && cc != 0U && phi_local[in->a] >= 0 && ta_is_folded(ir, in->b)) {
                 int64_t kb = 0;
                 if (!ta_const_i64(ir, in->b, &kb) || !ta_cmp_mem_imm(a, (uint32_t)phi_local[in->a], (int32_t)kb)) goto done;
@@ -1461,6 +1492,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 int64_t kb = 0;
                 if (!ta_const_i64(ir, in->b, &kb) || !ta_alu_imm(a, ra, 7U, (int32_t)kb)) goto done;
             } else if (ra == UINT8_MAX || rb == UINT8_MAX || ra == TA_MEMREG || rb == TA_MEMREG || cc == 0U || !ta_reg_cmp(a, ra, rb)) goto done;
+        cmp_done:
             if (dst == UINT8_MAX) {
                 if (i + 1U >= ir->count || ir->inst[i + 1U].op != SP_TIR_GUARD_TRUE ||
                     ir->inst[i + 1U].a != in->dst) goto done;
@@ -1697,7 +1729,9 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (dst == UINT8_MAX || ra == UINT8_MAX || ra == TA_MEMREG) goto done;
             if (rb == UINT8_MAX && ta_is_folded(ir, in->b)) {
                 int64_t kb = 0;
-                if (!ta_const_i64(ir, in->b, &kb) || !ta_reg_mov(a, dst, ra) || !ta_alu_imm(a, dst, ext, (int32_t)kb)) goto done;
+                if (!ta_const_i64(ir, in->b, &kb)) goto done;
+                if (kb == 0xFFFFFFFFLL && in->op == SP_TIR_IAND) { if (!ta_mov32(a, dst, ra)) goto done; break; }
+                if (!ta_reg_mov(a, dst, ra) || !ta_alu_imm(a, dst, ext, (int32_t)kb)) goto done;
                 break;
             }
             if (rb == UINT8_MAX || rb == TA_MEMREG) goto done;
@@ -1709,6 +1743,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             const uint8_t ext = in->op == SP_TIR_ISHL ? 4U : 7U;
             int64_t kb = 0;
             if (dst == UINT8_MAX || ra == UINT8_MAX || ra == TA_MEMREG) goto done;
+            if (in->op == SP_TIR_ISHR && in->aux == 1U) {   /* ror32 by a constant: the low 32 bits of the operand, zero-extended result */
+                if (!ta_const_i64(ir, in->b, &kb) || kb < 1 || kb > 31 || !ta_mov32(a, dst, ra) || !ta_ror32_imm(a, dst, (uint8_t)kb)) goto done;
+                break;
+            }
             if (ta_const_i64(ir, in->b, &kb)) {
                 if (kb < 0 || kb > 63 || !ta_reg_mov(a, dst, ra) || !ta_shift_imm(a, dst, ext, (uint8_t)kb)) goto done;
                 break;
@@ -2923,7 +2961,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     PathOp path[256];
     unsigned np = 0U;
     uint8_t *used = NULL, *dead = NULL;
-    SpTIRValue *param = NULL, *phi = NULL, *current = NULL, *stack = NULL;
+    SpTIRValue *param = NULL, *phi = NULL, *current = NULL, *stack = NULL, *kmask = NULL;
     int32_t *phi_local = NULL;
     uint32_t slot_count, backedge = 0U, exit_pc = 0U;
     size_t stack_capacity;
@@ -3182,6 +3220,7 @@ walked:
     param = (SpTIRValue *)calloc((size_t)slot_total, sizeof *param);
     phi = (SpTIRValue *)calloc((size_t)slot_total, sizeof *phi);
     current = (SpTIRValue *)calloc((size_t)slot_total, sizeof *current);
+    kmask = (SpTIRValue *)calloc((size_t)slot_total, sizeof *kmask);
     stack = (SpTIRValue *)calloc(stack_capacity, sizeof *stack);
     chint = (const SClass **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *chint);
     khint = (const SClass **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *khint);
@@ -3189,7 +3228,7 @@ walked:
     ihint = (const SInstance **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *ihint);
     vhint = (const SArray **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *vhint);
     mhint = (const SModule **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *mhint);
-    if (!used || !param || !phi || !current || !stack || !vhint || !mhint || !ihint || !fhint || !chint || !khint) goto done;
+    if (!used || !param || !phi || !current || !kmask || !stack || !vhint || !mhint || !ihint || !fhint || !chint || !khint) goto done;
     memset(&fs, 0, sizeof fs);
     memset(vobj, 0, sizeof vobj);
     memset(&gs, 0, sizeof gs);
@@ -3306,6 +3345,13 @@ walked:
             if (!trace_guard_once(ir, &gs, 1, phi[i], (uint64_t)(uintptr_t)AS_CLASS(SLOTV(i)))) goto done;
         } else if (SLOTV(i).type == T_FUNCTION) {
             if (!trace_guard_once(ir, &gs, 1, phi[i], (uint64_t)(uintptr_t)AS_FUNC(SLOTV(i)))) goto done;
+        } else if (SLOTV(i).type == T_INT && SLOTV(i).as.i >= 0xff && (SLOTV(i).as.i & (SLOTV(i).as.i + 1)) == 0 && SLOTV(i).as.i < ((int64_t)1 << 62)) {
+            /* a bit mask (2^k - 1) the loop only reads: it becomes a constant, checked once on entry, so that `x & mask` can be folded
+             * and the mask needs no register (hash and checksum loops) */
+            SpTIRValue kc, eq;
+            if (!sp_tir_emit_const_i64(ir, SLOTV(i).as.i, &kc) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_EQ, phi[i], kc, &eq) ||
+                !sp_tir_emit_guard(ir, eq, 1U, SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_ENTRY)) goto done;
+            kmask[i] = 1U;
         }
     }
     depth = stack_depth;
@@ -3331,6 +3377,11 @@ walked:
                 break;
             }
             if (depth >= stack_capacity || !current[po->arg]) goto done;
+            if (kmask[po->arg]) {   /* the constant is made where it is used: a constant before the loop label would have to survive in its register */
+                if (!sp_tir_emit_const_i64(ir, SLOTV(po->arg).as.i, &r)) goto done;
+                stack[depth++] = r;
+                break;
+            }
             stack[depth++] = current[po->arg];
             break;
         case OP_STORE_LOCAL:
@@ -4047,6 +4098,7 @@ walked:
     for (size_t k = pop_at; pop_at != 0U && k < ir->count; k++)
         if (ir->inst[k].op == SP_TIR_ALOAD || ir->inst[k].op == SP_TIR_ALEN || ir->inst[k].op == SP_TIR_ASTORE) { why = "array access after pop"; goto done; }
     if (sp_tir_hoist_loads(ir) < 0 || sp_tir_elide_bounds(ir) < 0 || sp_tir_elide_tags(ir) < 0) goto done;
+    if (sp_tir_narrow(ir) < 0) goto done;
     /* the loop label is planted at the first comparison, and only its operands live across trips: that comparison must sit at the
      * start of the iteration, with nothing but its own constants before it */
     {
@@ -4096,7 +4148,7 @@ walked:
     p->trace_any = 1;
 done:
     if (!ok && trace_debug_env()) (void)fprintf(stderr, "trace-jit: path builder rejected %s@%u: %s\n", p->name ? p->name : "?", header, why);
-    free(used); free(dead); free(param); free(phi); free(current); free(stack); free(phi_local); free(vhint); free(mhint); free(ihint); free(fhint); free(chint); free(khint); free(cand); free(fpar); free(fphi);
+    free(used); free(dead); free(param); free(phi); free(current); free(kmask); free(stack); free(phi_local); free(vhint); free(mhint); free(ihint); free(fhint); free(chint); free(khint); free(cand); free(fpar); free(fphi);
     if (!ok) sp_tir_destroy(ir);
     return ok;
 #undef SLOTV

@@ -235,3 +235,18 @@ of the function-region code with `rotr` inlined. Everything else in the suite is
 ## GUI: canvas.hash 4-lane FNV (採用)
 - cm_hash は直列 FNV-1a(乗算レイテンシ律速, 画素あたり約4cyc)。画素 i%4 の4レーンに分け最後に畳み込み。命令数 -7% だが wall は gui.sp 0.119→0.078s (-34%)、guidraw 変化なし。
 - ハッシュ値は変わる(等値比較用途のみ。jit_canvas_calls.out の絶対値を更新)。
+
+## Trace JIT: bit-width narrowing (32-bit rotate, redundant masks), constant-aware CSE, load CSE (採用)
+sha256 (V8/Octane-style bench) vs LuaJIT 2.45x; its loops are `((x >> n) | (x << (32 - n))) & M` and `(a + b) & M` on 32-bit words held in 64-bit ints.
+1. A loop-invariant bit mask (2^k - 1, a module variable like `M`) the trace only reads becomes a constant (entry guard `slot == mask`), made at each use
+   (a constant before the loop label would not survive in its register); `x & 0xFFFFFFFF` is a 32-bit register move; the entry test against a
+   mask that does not fit imm32 goes through r10.
+2. `sp_tir_narrow` (trace_ir.c): upper bounds on bit lengths with an optimistic fixpoint for loop-carried phis (a phi stays <= 32 bits when every
+   back-edge value does); `x & (2^k-1)` with width(x) <= k is dropped, and the rotate idiom with width(x) <= 32 becomes ISHR aux=1 (ror32:
+   mov r32 + ror r32,imm). The phis a rewrite relied on get entry guards `0 <= phi <= 0xFFFFFFFF` (a failing guard just leaves to the interpreter).
+3. CSE: equal integer constants are one operand (so `i - 15` repeated matches), and array loads are merged until the next store/leaf call.
+Measured: sha256 rounds loop -12 % instructions (callgrind: 14.0M -> 12.3M per 3000 blocks), total 67.2M -> 65.4M (-2.6 %), wall 0.031 -> 0.029 s
+(alternating best of 21); blur, dijkstra, fft, conv, rc4, navier, perm, oop_alloc, mathfn, bignum, gc_long unchanged (within noise). Tests 650 / 3 known
+failures, also with SPRINT_JIT_THRESHOLD=1; tests/cases/jit/jit_narrow.sp covers entry values above 2^32, negatives, and a changing mask.
+Remaining sha256 gap (0.029 vs LuaJIT 0.016): ~1/3 of the instructions are the interpreter running the glue between the traces of `block`
+(array loads/stores of h, the `& M` updates) and the trace entries; closing it needs stitching of exits into the next loop's trace.
