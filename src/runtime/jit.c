@@ -1346,9 +1346,38 @@ static int branch_info(const uint8_t *code, uint32_t n, uint32_t pc, int *jop, u
 /* `a == b` / `a != b` on values that are not both numbers (strings, nil, bools, objects): value_eq through the table helper stencil */
 static int jh_eqv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
 static int jh_nev(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
+static int jh_slt(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
+static int jh_sle(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
+static int jh_sgt(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
+static int jh_sge(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
+/* `<` `<=` `>` `>=` where an operand is a string (the other is checked at run time: anything but two strings leaves for the interpreter) */
+static int str_order_ok(const JC *c, int cop, int pa, int pb) {
+    if (cop != OP_LT && cop != OP_LE && cop != OP_GT && cop != OP_GE) return 0;
+    for (int k = 0; k < 2; k++) {
+        const Ent *e = &c->st[k ? pb : pa];
+        if (e->kind == EK_K ? c->kt[e->idx].type == T_STRING : (e->ty == TY_UNK && e->hint && e->hint->type == T_STRING)) return 1;
+    }
+    return 0;
+}
 static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+    if (cop != OP_EQ && cop != OP_NE) {   /* a string ordering: not (a < b) on strings is a >= b */
+        if (inv) cop = cop == OP_LT ? OP_GE : cop == OP_LE ? OP_GT : cop == OP_GT ? OP_LE : OP_LT;
+        if (!flush_regs(c)) return 0;
+        for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+        Ent *a = &c->st[pa], *b = &c->st[pb];
+        c->xe = gexit(c);
+        if (c->xe < 0) FAIL("out of memory");
+        EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0,
+           (uint64_t)(uintptr_t)(cop == OP_LT ? jh_slt : cop == OP_LE ? jh_sle : cop == OP_GT ? jh_sgt : jh_sge));
+        c->dep -= 2;
+        Ent *r = push(c, EK_MEM, TY_BOOL, 0);
+        if (!r) return 0;
+        r->ppc = pc;
+        c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+        return 1;
+    }
     if (c->st[pa].kind == EK_K && c->st[pb].kind == EK_K && c->kt[c->st[pa].idx].type == T_STRING && c->kt[c->st[pb].idx].type == T_STRING) {
         /* two constant strings (type(i) == "int" after the type() fold): the answer is known now */
         int eq = value_eq(c->kt[c->st[pa].idx], c->kt[c->st[pb].idx]);
@@ -1381,7 +1410,7 @@ static int do_cmp_branch(JC *c, int cop, int jop, uint32_t tpc, uint32_t jpc, ui
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
     if (!num_types(c, pa, pb)) {
-        if (cop != OP_EQ && cop != OP_NE) FAIL("non-numeric comparison");
+        if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("non-numeric comparison");
         if (!flush_from(c, c->d0, pa) || !do_eq_helper(c, cop, jpc, 0) || !jump_if(c, jop, tpc, jpc)) return 0;
         *skip = extra;
         return 1;
@@ -3136,8 +3165,32 @@ static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
     if (argc == 0 || argv[0].type != T_NATIVE || want >= jh_ncls || AS_NATIVE(argv[0])->cls != jh_cls[want]) return 0;
     return jh_nat(vm, argv, argc, dst, fn, 0xffu);
 }
-static int jh_eqv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; *dst = v_bool(value_eq(*a, *b)); return 1; }
-static int jh_nev(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; *dst = v_bool(!value_eq(*a, *b)); return 1; }
+static int jh_streq(const SpValue *a, const SpValue *b) {   /* two strings: pointer, length and cached hash settle most cases before any byte is read */
+    const SString *x = AS_STR(*a), *y = AS_STR(*b);
+    if (x == y) return 1;
+    if (x->len != y->len) return 0;
+    if (x->hash && y->hash && x->hash != y->hash) return 0;
+    return memcmp(x->dp, y->dp, x->len) == 0;
+}
+static int jh_eqv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) {
+    (void)vm;
+    *dst = v_bool(a->type == T_STRING && b->type == T_STRING ? jh_streq(a, b) : value_eq(*a, *b));
+    return 1;
+}
+static int jh_scmp(const SpValue *a, const SpValue *b, int *r) {
+    if (a->type != T_STRING || b->type != T_STRING) return 0;
+    const SString *x = AS_STR(*a), *y = AS_STR(*b);
+    if (x == y) { *r = 0; return 1; }
+    size_t n = x->len < y->len ? x->len : y->len;
+    int d = memcmp(x->dp, y->dp, n);
+    *r = d != 0 ? (d < 0 ? -1 : 1) : (x->len < y->len ? -1 : x->len > y->len);
+    return 1;
+}
+static int jh_slt(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; int r; if (!jh_scmp(a, b, &r)) return 0; *dst = v_bool(r < 0); return 1; }
+static int jh_sle(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; int r; if (!jh_scmp(a, b, &r)) return 0; *dst = v_bool(r <= 0); return 1; }
+static int jh_sgt(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; int r; if (!jh_scmp(a, b, &r)) return 0; *dst = v_bool(r > 0); return 1; }
+static int jh_sge(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; int r; if (!jh_scmp(a, b, &r)) return 0; *dst = v_bool(r >= 0); return 1; }
+static int jh_nev(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { (void)vm; *dst = v_bool(!(a->type == T_STRING && b->type == T_STRING ? jh_streq(a, b) : value_eq(*a, *b))); return 1; }
 /* s.slice(a, b) with plain in-range integer bounds on a character boundary: the string is built right here; anything else (an
  * error, a one-argument call) is left to the interpreter */
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
@@ -3993,7 +4046,7 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
     if (!c->reg_on || !num_types(c, pa, pb)) {
-        if (cop != OP_EQ && cop != OP_NE) FAIL("comparison used as a value");
+        if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("comparison used as a value");
         if (!flush_from(c, c->d0, pa)) return 0;
         return do_eq_helper(c, cop, pc, inv);
     }

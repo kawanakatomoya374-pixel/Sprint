@@ -372,3 +372,10 @@ micro (命令/試行、ns): native_len_string 101.6 -> 23.6 (15.3 -> 2.26 ns)、
 `type(i) == "int"` は type() の畳み込み後に「定数文字列 == 定数文字列」になるため、`do_eq_helper` で両方 EK_K の文字列なら結果の bool 定数を push する(`jh_eqv` 呼び出し無し)。
 micro native_type: 73 -> 約 30 命令(b_type 20 万回: 28.3M -> 5.9M 命令、元 138 命令/回)。他ベンチ 14 本は命令数が完全に同一。tests 668 pass(3 モード)、native_intrinsics_jit.sp に ==/!= の真偽両方を追加。
 メモ: abs/min/max は領域 JIT が既に専用 stencil を持つ(約 25 命令/回)。floor は 30 命令/回。これ以上は IR 化(トレース JIT)側の課題。
+
+## 領域 JIT: 文字列の順序比較 (< <= > >=) と文字列 ==/!= の高速化 (採用)
+C 系。領域 JIT は文字列の `<` を "non-numeric comparison" で拒否し、ループごとインタプリタで動いた(`compare` + memcmp、約 280 命令/回)。
+片方が文字列(定数または文字列ヒント)のとき、`do_eq_helper` が `jh_slt/sle/sgt/sge`(両方 T_STRING でなければ 0 を返してインタプリタへ)を呼ぶ。`not (a < b)` は `a >= b`。
+`jh_eqv/jh_nev` は文字列同士なら ポインタ一致 → 長さ → 双方にあるハッシュ → memcmp の順で判定(`value_eq` を介さない)。
+micro: str_cmp_lt 280 -> 104 命令 (17.1 -> 8.1 ns)。st.sp (==, <, starts_with を含むループ) 138.1M -> 61.6M 命令。str_eq の jh 部分 約 106 -> 89 命令/回(内容が等しい場合は memcmp が必要)。
+他ベンチ(命令数): 14 本とも ±40 命令以内。tests 671 pass (3 モード)、新規 string_order_jit.sp(4 演算 x 境界、定数、バブルソート、型違いのエラー、==/!= の長さ・ハッシュ違い、GC_STRESS 一致)。
