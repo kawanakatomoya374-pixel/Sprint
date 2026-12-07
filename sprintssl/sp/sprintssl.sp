@@ -57,12 +57,13 @@ export class TcpTransport:
     func close(self):
         self.st.tcp_close(self.c)
 
-export func connect(transport, host, roots, now, alpn = nil, suites = nil):
+export func connect(transport, host, roots, now, alpn = nil, suites = nil, session = nil):
     let c = ssltls.Conn("client", transport)
     c.server_name = host
     c.roots = roots
     c.now = now
     c.alpn = alpn
+    c.session = session
     if suites != nil:
         c.offer = suites
     c.handshake()

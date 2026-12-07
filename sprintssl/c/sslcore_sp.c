@@ -239,6 +239,21 @@ static int sc_ecdh(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = r ? v_nil() : typed_u8_from(vm, out, curve == 256 ? 32 : 48);
     return 0;
 }
+static int sc_ecdsa_sign(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int64_t curve;
+    if (need_int(vm, argv[0], "curve", &curve)) return 1;
+    NEED(priv, 1, "private key");
+    bytes_arg dg;
+    if (get_bytes(vm, argv[2], "digest", &dg)) { DONE(priv); return 1; }
+    uint8_t out[96];
+    size_t q = curve == 256 ? 32 : 48;
+    int r = (curve == 256 || curve == 384) ? ssl_ecdsa_sign((int)curve, out, out + q, priv.p, priv.n, dg.p, dg.n) : -1;
+    DONE(priv); DONE(dg);
+    *ret = r ? v_nil() : typed_u8_from(vm, out, 2 * q);
+    memset(out, 0, sizeof out);
+    return 0;
+}
 static int sc_ec_pub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     int64_t curve;
@@ -412,7 +427,7 @@ const NativeDesc lib_sslcore_fns[] = {
     {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},
     {"ed25519_pub", 1, 1, sc_ed_pub}, {"ed25519_sign", 2, 2, sc_ed_sign}, {"ed25519_verify", 3, 3, sc_ed_verify},
-    {"rsa_public", 3, 3, sc_rsa_public}, {"ecdsa_verify", 5, 5, sc_ecdsa_verify}, {"ecdh", 3, 3, sc_ecdh}, {"ec_pub", 2, 2, sc_ec_pub},
+    {"rsa_public", 3, 3, sc_rsa_public}, {"ecdsa_verify", 5, 5, sc_ecdsa_verify}, {"ecdh", 3, 3, sc_ecdh}, {"ecdsa_sign", 3, 3, sc_ecdsa_sign}, {"ec_pub", 2, 2, sc_ec_pub},
     {"random", 1, 1, sc_random}, {"seed", 1, 1, sc_seed}, {"allow_weak_random", 0, 0, sc_allow_weak},
     {"concat", 1, 1, sc_concat}, {"eq", 2, 2, sc_eq}, {"hex", 1, 1, sc_hex}, {"unhex", 1, 1, sc_unhex}, {"from_str", 1, 1, sc_from_str}, {"to_str", 1, 1, sc_to_str},
     {NULL, 0, 0, NULL}};

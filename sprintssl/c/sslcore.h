@@ -52,6 +52,7 @@ int ssl_ed25519_verify(const uint8_t sig[64], const uint8_t *msg, size_t n, cons
 int ssl_rsa_public(const uint8_t *n, size_t nl, const uint8_t *e, size_t el, const uint8_t *in, size_t il, uint8_t *out); /* out has nl bytes; 0 on success */
 int ssl_ecdsa_verify(int curve, const uint8_t *pub, size_t pl, const uint8_t *hash, size_t hl, const uint8_t *r, size_t rl, const uint8_t *s, size_t sl); /* curve 256 or 384; pub is 04||X||Y; 0 when valid */
 int ssl_ecdh(int curve, uint8_t *out, const uint8_t *pub, size_t pl, const uint8_t *priv, size_t vl);   /* out: the X coordinate; 0 on success */
+int ssl_ecdsa_sign(int curve_id, uint8_t *r, uint8_t *s, const uint8_t *priv, size_t pl, const uint8_t *hash, size_t hl);   /* RFC 6979, constant time; r and s are curve-size bytes */
 int ssl_ec_pub(int curve, uint8_t *out, const uint8_t *priv, size_t vl);                                /* out: 04||X||Y */
 
 /* ---- random numbers ---- */

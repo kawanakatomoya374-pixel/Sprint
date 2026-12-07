@@ -18,6 +18,14 @@ int main(void) {
         VALGRIND_MAKE_MEM_DEFINED(sh, L); VALGRIND_MAKE_MEM_DEFINED(pub, 1 + 2 * L);   /* outputs are public */
         printf("P-%d %d %d\n", id, r1, r2);
     }
+    {   /* ECDSA signing: secret key marked undefined, signature public */
+        uint8_t d[32], h[32] = {9, 8, 7}, r[32], sg[32];
+        memset(d, 0x6b, 32); d[0] = 0x21;
+        VALGRIND_MAKE_MEM_UNDEFINED(d, 32);
+        int rc = ssl_ecdsa_sign(256, r, sg, d, 32, h, 32);
+        VALGRIND_MAKE_MEM_DEFINED(d, 32); VALGRIND_MAKE_MEM_DEFINED(r, 32); VALGRIND_MAKE_MEM_DEFINED(sg, 32); VALGRIND_MAKE_MEM_DEFINED(&rc, sizeof rc);
+        printf("ecdsa sign %d\n", rc);
+    }
     (void)peer256;
     return 0;
 }

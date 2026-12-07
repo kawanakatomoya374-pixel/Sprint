@@ -22,6 +22,13 @@ static int bn_load(uint32_t *r, size_t n, const uint8_t *b, size_t len) {
     for (size_t i = 0; i < len; i++) r[i / 4] |= (uint32_t)b[len - 1 - i] << (8 * (i % 4));
     return 0;
 }
+/* fixed-length load for secrets: no skipping of leading zero bytes, so the work does not depend on the value */
+static int bn_loadf(uint32_t *r, size_t n, const uint8_t *b, size_t len) {
+    if (len > 4 * n) return -1;
+    memset(r, 0, n * 4);
+    for (size_t i = 0; i < len; i++) r[i / 4] |= (uint32_t)b[len - 1 - i] << (8 * (i % 4));
+    return 0;
+}
 static void bn_store(uint8_t *out, size_t len, const uint32_t *a) {
     for (size_t i = 0; i < len; i++) out[len - 1 - i] = (uint8_t)(a[i / 4] >> (8 * (i % 4)));
 }
@@ -54,6 +61,12 @@ static void ct_reduce(uint32_t *o, uint32_t top, const uint32_t *m, size_t n) {
     uint32_t br = bn_sub(d, o, m, n);
     uint32_t mask = 0 - (top | (br ^ 1));
     for (size_t i = 0; i < n; i++) o[i] = (d[i] & mask) | (o[i] & ~mask);
+}
+/* 1 when a >= b, without branching on the values */
+static int ct_geq(const uint32_t *a, const uint32_t *b, size_t n) {
+    uint64_t br = 0;
+    for (size_t i = 0; i < n; i++) br = ((uint64_t)a[i] - b[i] - br) >> 63;
+    return (int)(br ^ 1);
 }
 static int bn_iszero(const uint32_t *a, size_t n) {
     uint32_t x = 0;
@@ -478,6 +491,108 @@ static void jmul_ct(const curve *c, jpt *r, const jpt *p, const uint8_t *k, size
     ssl_wipe(tab, sizeof tab);
     ssl_wipe(&sel, sizeof sel);
     ssl_wipe(&acc, sizeof acc);
+}
+
+/* ---- ECDSA signing (deterministic nonce, RFC 6979; all secret-dependent arithmetic is constant time) ---- */
+static void o_add(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
+    uint32_t car = bn_add(r, a, b, c->n);
+    ct_reduce(r, car, c->o.m, c->n);
+}
+static void hmac_(int alg, const uint8_t *key, size_t kl, const uint8_t *a, size_t al, uint8_t b0, int has_b0, const uint8_t *x, size_t xl, const uint8_t *h, size_t hl, uint8_t *out) {
+    uint8_t buf[48 + 1 + 48 + 48];
+    size_t n = 0;
+    memcpy(buf, a, al); n = al;
+    if (has_b0) buf[n++] = b0;
+    if (xl) { memcpy(buf + n, x, xl); n += xl; }
+    if (hl) { memcpy(buf + n, h, hl); n += hl; }
+    ssl_hmac(alg, key, kl, buf, n, out);
+}
+/* r, s: c->bytes each. hash: the message digest (any length). Returns 0, or -1 for a bad key. */
+int ssl_ecdsa_sign(int curve_id, uint8_t *rout, uint8_t *sout, const uint8_t *priv, size_t pl, const uint8_t *hash, size_t hl) {
+    curve c;
+    if (curve_init(&c, curve_id) || pl != c.bytes) return -1;
+    size_t n = c.n, q = c.bytes;
+    int alg = curve_id == 256 ? 256 : 384;
+    uint32_t dv[12], zv[12], kv[12];
+    bn_loadf(dv, n, priv, q);
+    int dbad = bn_iszero(dv, n) | ct_geq(dv, c.o.m, n);
+    DECLASSIFY(&dbad, sizeof dbad);                        /* whether the key is in range is not secret */
+    if (dbad) return -1;
+    uint8_t h1[48] = {0}, h1o[48];
+    size_t cl = hl < q ? hl : q;
+    memcpy(h1 + (q - cl), hash, cl);                    /* bits2int: the leftmost qlen bytes, as a big-endian integer */
+    uint32_t hv[12];
+    bn_loadf(hv, n, h1, q);
+    memcpy(zv, hv, n * 4);
+    if (bn_cmp(hv, c.o.m, n) >= 0) bn_sub(hv, hv, c.o.m, n);
+    bn_store(h1o, q, hv);                               /* bits2octets */
+    uint8_t K[48], V[48], T[48];
+    size_t vl = alg == 256 ? 32 : 48;
+    memset(V, 1, vl); memset(K, 0, vl);
+    hmac_(alg, K, vl, V, vl, 0, 1, priv, q, h1o, q, K);
+    ssl_hmac(alg, K, vl, V, vl, V);
+    hmac_(alg, K, vl, V, vl, 1, 1, priv, q, h1o, q, K);
+    ssl_hmac(alg, K, vl, V, vl, V);
+    int rc = -1;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        size_t got = 0;
+        while (got < q) {
+            ssl_hmac(alg, K, vl, V, vl, V);
+            size_t take = q - got < vl ? q - got : vl;
+            memcpy(T + got, V, take);
+            got += take;
+        }
+        bn_loadf(kv, n, T, q);
+        int kok = !bn_iszero(kv, n) & !ct_geq(kv, c.o.m, n);      /* RFC 6979: rejecting an out-of-range candidate leaks nothing useful */
+        DECLASSIFY(&kok, sizeof kok);
+        if (kok) {
+            uint8_t kb[48];
+            memcpy(kb, T, q);
+            jpt g, rp;
+            memcpy(g.x, c.gx, n * 4); memcpy(g.y, c.gy, n * 4);
+            uint32_t one[12] = {1};
+            to_mont(&c.f, g.z, one);
+            jmul_ct(&c, &rp, &g, kb, q);
+            DECLASSIFY(rp.z, sizeof rp.z);
+            uint8_t xb[48];
+            int inf = jis_inf(&c, &rp);
+            if (!inf) {
+                jaffine(&c, xb, NULL, &rp);
+                DECLASSIFY(xb, q);                               /* r is half of the public signature */
+                uint32_t rv[12], rm[12], dm[12], km[12], zm[12], t[12], sm[12], kinv[12];
+                bn_load(rv, n, xb, q);
+                if (bn_cmp(rv, c.o.m, n) >= 0) bn_sub(rv, rv, c.o.m, n);
+                int rok = !bn_iszero(rv, n);
+                DECLASSIFY(&rok, sizeof rok);
+                if (rok) {
+                    to_mont(&c.o, km, kv);
+                    to_mont(&c.o, dm, dv);
+                    to_mont(&c.o, rm, rv);
+                    uint32_t zr[12];
+                    memcpy(zr, zv, n * 4);
+                    to_mont(&c.o, zm, zr);
+                    mexp(&c.o, kinv, km, c.nm2, q);
+                    mmul(&c.o, t, rm, dm);                     /* r d */
+                    o_add(&c, t, t, zm);                       /* z + r d */
+                    mmul(&c.o, sm, kinv, t);
+                    from_mont(&c.o, sm, sm);
+                    int sok = !bn_iszero(sm, n);
+                    DECLASSIFY(&sok, sizeof sok);
+                    if (sok) {
+                        bn_store(rout, q, rv);
+                        bn_store(sout, q, sm);
+                        rc = 0;
+                    }
+                }
+            }
+            memset(kb, 0, sizeof kb);
+            if (rc == 0) break;
+        }
+        hmac_(alg, K, vl, V, vl, 0, 1, NULL, 0, NULL, 0, K);
+        ssl_hmac(alg, K, vl, V, vl, V);
+    }
+    ssl_wipe(K, sizeof K); ssl_wipe(V, sizeof V); ssl_wipe(T, sizeof T); ssl_wipe(kv, sizeof kv); ssl_wipe(dv, sizeof dv);
+    return rc;
 }
 
 int ssl_ec_pub(int curve_id, uint8_t *out, const uint8_t *priv, size_t vl) {

@@ -15,18 +15,23 @@ def ignorable(chunk, off, v12=False):
         if chunk[pos] == 22 and pos + 5 <= off < pos + n and chunk[pos + 5] == 2 and off in range(pos + 5 + 4 + 2 + 32, pos + 5 + 4 + 2 + 32 + 1 + chunk[pos + 5 + 4 + 2 + 32]): return True   # the echoed session id (TLS 1.2)
         pos += n
     return False
-def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="interop.test", rootpem="root.pem", client_alpn="-", offer="-", corrupt=None):
+def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="interop.test", rootpem="root.pem", client_alpn="-", offer="-", corrupt=None, mode="-", client_cert="-", require_client=False):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(os.path.join(data, cert), os.path.join(data, key))
+    if require_client:
+        ctx.verify_mode = ssl.CERT_REQUIRED; ctx.load_verify_locations(cafile=os.path.join(data, "clientca.pem"))
     if version: ctx.minimum_version = ctx.maximum_version = version
     if groups: ctx.set_ecdh_curve(groups)
     if alpn: ctx.set_alpn_protocols(alpn)
     if ciphers: ctx.set_ciphers(ciphers)
-    inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
-    s = ctx.wrap_bio(inc, out, server_side=True)
+    def fresh():
+        i, o = ssl.MemoryBIO(), ssl.MemoryBIO()
+        return i, o, ctx.wrap_bio(i, o, server_side=True)
+    inc, out, s = fresh()
+    reused = []
     p = subprocess.Popen([sprint, "run", "--allow-read=" + os.path.join(root, "sprintssl"), os.path.join(root, "sprintssl", "tests", "interop", "client.sp")],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=root)
-    p.stdin.write(f"{os.path.join(data, rootpem)}\n{host}\n{client_alpn}\n{offer}\n"); p.stdin.flush()
+    p.stdin.write(f"{os.path.join(data, rootpem)}\n{host}\n{client_alpn}\n{offer}\n{mode}\n{client_cert}\n"); p.stdin.flush()
     nth = [0]; applied = [False]
     timer = threading.Timer(60, p.kill); timer.start()
     handshook = False; served = False; result = None; err = None
@@ -35,7 +40,7 @@ def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="i
         try:
             if not handshook:
                 s.do_handshake(); handshook = True
-            if handshook and not served:
+            if handshook:
                 try:
                     req = s.read(4096)
                     if req:
@@ -46,7 +51,10 @@ def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="i
         except ssl.SSLError as e: err = str(e)
     for line in p.stdout:
         line = line.rstrip("\n")
-        if line.startswith("W "):
+        if line == "CONN":
+            if handshook: reused.append(s.session_reused)
+            inc, out, s = fresh(); handshook = False; served = False
+        elif line.startswith("W "):
             if os.environ.get("INTEROP_DEBUG"): print("C->S", len(line) // 2 - 1, line[2:80])
             inc.write(bytes.fromhex(line[2:])); pump()
         elif line == "N":
@@ -59,7 +67,7 @@ def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="i
         elif line.startswith("RESULT"):
             result = line; break
     timer.cancel(); p.kill(); p.wait()
-    return result, err, applied[0], s.cipher()[0] if handshook else None
+    return result, err, applied[0], (s.cipher()[0] if handshook else None) + (" reused" if s.session_reused else "") if handshook else None
 CASES = [
     ("default (X25519)",              dict(cert="ec.pem", key="ec.key")),
     ("only P-256 -> HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="prime256v1")),
@@ -79,14 +87,24 @@ CASES = [
     ("TLS 1.2 with P-256 key exchange", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", groups="prime256v1")),
     ("TLS 1.2 ALPN",                    dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", alpn=["http/1.1"], client_alpn="http/1.1")),
     ("TLS 1.2 wrong host is refused",   dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", host="other.example"), "error"),
+    ("TLS 1.3 resumption (PSK)",       dict(cert="ec.pem", key="ec.key", mode="resume"), "ok", " reused"),
+    ("TLS 1.3 resumption after HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="prime256v1", mode="resume"), "ok", " reused"),
+    ("TLS 1.3 KeyUpdate (both directions)", dict(cert="ec.pem", key="ec.key", mode="keyupdate")),
+    ("client certificate ECDSA P-256 (TLS 1.3)", dict(cert="ec.pem", key="ec.key", client_cert="ec256", require_client=True)),
+    ("client certificate ECDSA P-384 (TLS 1.3)", dict(cert="ec.pem", key="ec.key", client_cert="ec384", require_client=True)),
+    ("client certificate Ed25519 (TLS 1.3)", dict(cert="ec.pem", key="ec.key", client_cert="ed", require_client=True)),
+    ("client certificate ECDSA P-256 (TLS 1.2)", dict(cert="ec.pem", key="ec.key", client_cert="ec256", require_client=True, version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256")),
+    ("client certificate Ed25519 (TLS 1.2)", dict(cert="ec.pem", key="ec.key", client_cert="ed", require_client=True, version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256")),
+    ("a missing client certificate is refused", dict(cert="ec.pem", key="ec.key", require_client=True), "error"),
     ("wrong host name is refused",    dict(cert="ec.pem", key="ec.key", host="other.example"), "error"),
 ]
 bad = 0
 for c in CASES:
-    name, kw = c[0], c[1]; want = c[2] if len(c) > 2 else "ok"
+    name, kw = c[0], c[1]; want = c[2] if len(c) > 2 else "ok"; need = c[3] if len(c) > 3 else None
     res, err, _, cip = serve(**kw)
     good = res is not None and res.startswith("RESULT " + want)
     if want == "ok": good = good and " 200 " in res
+    if need: good = good and need in (cip or "")
     print(("ok   " if good else "FAIL ") + name, "->", res, cip or "", err or "")
     bad += not good
 # corrupted server flights: every mutation must end in a clean TLS error (never success, a crash or a hang)

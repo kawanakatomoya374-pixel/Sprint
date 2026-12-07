@@ -153,4 +153,20 @@ try:
 catch e:
     r6 = to_string(e)
 check(r6.find("CertificateVerify", 0) >= 0, "a server that does not own the certificate's key fails: " .. r6)
+
+# the server signs with an ECDSA key (P-256 and P-384): the client checks the CertificateVerify against the certificate
+for name in ["ec256", "ec384"]:
+    let ders = []
+    for d in x509.pem_certs(sslcore.to_str(fs.read_bytes(DIR .. "interop/client_" .. name .. ".pem"))):
+        ders.append(d)
+    let priv = sslcore.unhex(sslcore.to_str(fs.read_bytes(DIR .. "interop/client_" .. name .. ".key.hex")).trim())
+    let tw = run("ecdsa server", (c, sv) => nil)
+    tw[1].chain = ders
+    tw[1].ed_seed = nil
+    tw[1].server_key = {kind: "ecdsa", curve: 256 if name == "ec256" else 384, priv: priv}
+    tw[0].verify = false
+    tw[0].handshake()
+    tw[0].write(sslcore.from_str("ping"))
+    check(sslcore.to_str(tw[0].read(100, 1000)) == "ping", "a server with an ECDSA " .. name .. " key: handshake and data")
+    tw[0].close()
 print(fails == 0)

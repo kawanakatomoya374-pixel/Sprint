@@ -3,9 +3,10 @@
 set -e
 cd "$(dirname "$0")"
 python3 -I ec_ct_test.py
+python3 -I ecdsa_sign_test.py
 if command -v valgrind >/dev/null 2>&1; then
   T=$(mktemp -d)
-  cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c
+  cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c ../c/hash.c ../c/aead.c ../c/accel.c
   valgrind -q --error-exitcode=9 "$T/ct_ec"
   rm -rf "$T"
 fi

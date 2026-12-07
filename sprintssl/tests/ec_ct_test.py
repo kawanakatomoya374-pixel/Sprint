@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives import serialization as S
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.join(here, "..", "..")
 exe = os.path.join(tempfile.mkdtemp(), "ec_cmp")
 subprocess.check_call(["cc", "-O2", "-I" + os.path.join(here, "..", "c"), "-I" + os.path.join(root, "src"), "-o", exe,
-                       os.path.join(here, "ec_cmp.c"), os.path.join(here, "..", "c", "bn.c")])
+                       os.path.join(here, "ec_cmp.c"), os.path.join(here, "..", "c", "bn.c"), os.path.join(here, "..", "c", "hash.c"), os.path.join(here, "..", "c", "aead.c"), os.path.join(here, "..", "c", "accel.c")])
 ORD = {256: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551,
        384: 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973}
 CURVE = {256: ec.SECP256R1(), 384: ec.SECP384R1()}
