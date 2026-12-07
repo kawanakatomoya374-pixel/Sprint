@@ -434,3 +434,8 @@ Not done: units for rest functions, and `call_spread` (~480 instr/call, generic 
 These INVOKEs went through jh_strmethod -> jh_nat -> the library method (argument checks, error plumbing) and produced an untyped result.
 Dedicated helpers (`jh_sstarts/jh_sends/jh_scontains/jh_sfind`) check both operands are strings (else the interpreter repeats the call and reports the error), do the compare inline, and the result is typed BOOL/INT so the following branch needs no tag test.
 200k-iteration loop on a 30-byte string: contains 55.3M -> 41.9M instructions (-24%; the remainder is find_bytes), starts_with 30.9M -> 17.5M (-43%). Test: str_search_jit.
+
+## A/C rest: tbl_get_miss and str_to_int (adopted)
+
+- `jh_getidx`: after the pointer scan fails on a tiny index-less table (<=4 entries) and the key is hashed, one pass over the entries rules out a hit when every string entry has a hash that differs (or a different length); only a candidate or an unhashed key goes to `table_find_sstr`. Miss loop (200k): 37.7M -> 27.9M (-26%). knuc 1185.98M -> 1184.32M, wordfreq 773.75M -> 772.75M (no regression; the earlier rejected variant ran on every lookup, this one only after the pointer scan missed).
+- `parse_int_text`: fast path for an optional '-' and 1..18 plain decimal digits; everything else (prefixes, '_', overflow range, errors) takes the general path. `to_int("12345")` loop: 51.0M -> 35.8M (-30%). Test: str_to_int_fast.

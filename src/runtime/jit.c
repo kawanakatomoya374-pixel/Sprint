@@ -3114,7 +3114,20 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
                 const TEntry *ents = t->ents;
                 for (int64_t j = 0, n = t->nent; j < n; j++) if (ents[j].key.type == T_STRING && AS_STR(ents[j].key) == ks) { e = j; break; }
             }
-            if (e < 0) e = table_find_sstr(t, ks);
+            if (e < 0) {
+                if (!t->idx && t->nent <= 4 && ks->hash) {   /* tiny table, hashed key: every string entry with a hash and a different length or hash is a plain miss */
+                    int64_t j = 0, n = t->nent;
+                    for (; j < n; j++) {
+                        const TEntry *te = &t->ents[j];
+                        if (te->key.type != T_STRING) continue;
+                        const SString *ek = AS_STR(te->key);
+                        if (!ek->hash || (ek->hash == ks->hash && ek->len == ks->len)) break;   /* unhashed, or a candidate: the full search decides */
+                    }
+                    if (j == n) goto tiny_miss;
+                }
+                e = table_find_sstr(t, ks);
+            }
+        tiny_miss:
             vm->lk_t = t; vm->lk_e = e; vm->lk_ver = UINT64_MAX;
         }
         else return 0;

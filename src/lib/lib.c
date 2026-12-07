@@ -110,6 +110,19 @@ static int n_to_string(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 static int parse_int_text(const char *s, size_t n, int64_t *out) {
+    {   /* the common case: an optional '-' and 1..18 plain decimal digits (cannot overflow); anything else takes the general path */
+        size_t j = n > 0 && s[0] == '-' ? 1 : 0;
+        if (n > j && n - j <= 18) {
+            int64_t v = 0;
+            size_t k = j;
+            for (; k < n; k++) {
+                unsigned d = (unsigned)(unsigned char)s[k] - '0';
+                if (d > 9) break;
+                v = v * 10 + (int64_t)d;
+            }
+            if (k == n) { *out = j ? -v : v; return 1; }
+        }
+    }
     size_t i = 0;
     int neg = 0;
     if (i < n && (s[i] == '+' || s[i] == '-')) { neg = s[i] == '-'; i++; }
