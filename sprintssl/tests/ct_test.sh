@@ -8,13 +8,13 @@ python3 -I ecdsa_sign_test.py
 python3 -I rsa_test.py
 if command -v valgrind >/dev/null 2>&1; then
   T=$(mktemp -d)
-  cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c ../c/curve25519.c ../c/hash.c ../c/aead.c ../c/accel.c
+  cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c ../c/curve25519.c ../c/hash.c ../c/legacy.c ../c/aead.c ../c/accel.c
   valgrind -q --error-exitcode=9 "$T/ct_ec"
   rm -rf "$T"
 fi
 if command -v valgrind >/dev/null 2>&1; then
   T=$(mktemp -d)
-  cc -g -O1 -DSSL_NO_ACCEL -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_aes" ct_aes.c ../c/aead.c ../c/accel.c ../c/hash.c
+  cc -g -O1 -DSSL_NO_ACCEL -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_aes" ct_aes.c ../c/aead.c ../c/accel.c ../c/hash.c ../c/legacy.c
   valgrind -q --error-exitcode=9 "$T/ct_aes"
   rm -rf "$T"
 fi

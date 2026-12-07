@@ -17,7 +17,7 @@ int main(void) { char cv[8], a[200], b[200]; while (scanf("%7s %199s %199s", cv,
   ssl_ec_pub(id, pub, d, dl); printf(" "); for (size_t i = 0; i < 1 + 2 * dl; i++) printf("%02x", pub[i]); printf(" %d\n",
     ssl_ecdsa_verify(id, pub, 1 + 2 * dl, h, hl, r, dl, s, dl)); } return 0; }
 ''')
-subprocess.check_call(["cc", "-O2", "-I" + c, "-I" + os.path.join(here, "..", "..", "src"), "-o", exe, os.path.join(os.path.dirname(exe), "sg.c"), os.path.join(c, "bn.c"), os.path.join(c, "hash.c"), os.path.join(c, "aead.c"), os.path.join(c, "accel.c")])
+subprocess.check_call(["cc", "-O2", "-I" + c, "-I" + os.path.join(here, "..", "..", "src"), "-o", exe, os.path.join(os.path.dirname(exe), "sg.c"), os.path.join(c, "bn.c"), os.path.join(c, "hash.c"), os.path.join(c, "legacy.c"), os.path.join(c, "aead.c"), os.path.join(c, "accel.c")])
 rnd = random.Random(3); cases = []
 for bits, hs in ((256, hashes.SHA256), (384, hashes.SHA384), (256, hashes.SHA384), (384, hashes.SHA256), (256, hashes.SHA512), (521, hashes.SHA512), (521, hashes.SHA256)):
     curve = {256: ec.SECP256R1(), 384: ec.SECP384R1(), 521: ec.SECP521R1()}[bits]

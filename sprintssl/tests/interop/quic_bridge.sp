@@ -18,17 +18,35 @@ let mode = io.read_line().trim()
 let T = [0]
 func clk():
     return T[0]
-let c = sslquic.Connection(role, ["h3"], clk)
+let TKEY = sslcore.unhex("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+let replay = {}
+let zrtt = mode == "zrtt"
+let chain = []
+let skey = nil
+let roots = nil
 if role == "server":
-    let chain = []
     for d in x509.pem_certs(sslcore.to_str(fs.read_bytes(a))):
         chain.append(d)
-    c.tls.chain = chain
-    c.tls.server_key = sslkey.load(sslcore.to_str(fs.read_bytes(b)))
+    skey = sslkey.load(sslcore.to_str(fs.read_bytes(b)))
 else:
-    c.tls.server_name = host
-    c.tls.roots = sprintssl.load_roots(sslcore.to_str(fs.read_bytes(a)))
-    c.connect()
+    roots = sprintssl.load_roots(sslcore.to_str(fs.read_bytes(a)))
+func mk_conn(session):
+    let k = sslquic.Connection(role, ["h3"], clk)
+    if role == "server":
+        k.tls.chain = chain
+        k.tls.server_key = skey
+        if zrtt:
+            k.tls.ticket_key = TKEY
+            k.zero_rtt = true
+            k.early_replay = replay
+    else:
+        k.tls.server_name = host
+        k.tls.roots = roots
+        if session != nil:
+            k.session = session
+        k.connect()
+    return k
+let c = mk_conn(nil)
 func h3_handler(req):
     if req.path == "/echo":
         return {status: 200, headers: [["content-type", "application/octet-stream"], ["x-method", req.method]], body: req.body}
@@ -58,7 +76,7 @@ func pump():
     if h3 != nil:
         pump_h3()
         return nil
-    if role == "client" and c.established and sid == nil:
+    if role == "client" and sid == nil and (c.established or c.session != nil):
         sid = c.stream_open(true)
         let body = []
         for i in range(5000):
@@ -74,6 +92,8 @@ func pump():
         if role == "client" and id == sid and c.stream_done(id) and not done:
             done = true
             print("RESULT " .. to_string(len(acc[id])))
+            if c.session != nil:
+                print("EARLY " .. to_string(c.early_accepted()))
     emit()
 
 func emit():
@@ -93,10 +113,24 @@ while true:
         break
     l = l.trim()
     let parts = l.split(" ")
+    if parts[0] == "X":
+        # next connection of a 0-RTT run: a client resumes with the ticket of the previous one
+        let sess = nil
+        if role == "client" and len(c.tls.tickets) > 0:
+            sess = c.tls.tickets[0]
+        T[0] = to_int(parts[1])
+        c = mk_conn(sess)
+        sid = nil
+        acc = {}
+        done = false
+        reported[0] = false
+        print("TICKET " .. to_string(sess != nil))
+        pump()
+        continue
     T[0] = to_int(parts[1])
     if parts[0] == "R":
         c.receive(sslcore.unhex(parts[2]), T[0])
     c.take_pending() if false else nil
     pump()
-    if c.closed and done:
+    if c.closed and done and not zrtt:
         break

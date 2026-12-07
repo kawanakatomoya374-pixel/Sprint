@@ -14,6 +14,6 @@ int port_hash(int alg, const uint8_t *p, size_t n, uint8_t *out);
 int port_accel_sha256(void) { return 0; }
 int port_ssl_hash_sha256(const uint8_t *p, size_t n, uint8_t *out) { return port_hash(256, p, n, out); }
 EOS
-cc -O2 -Isprintssl/c -o "$T/accel_cmp" sprintssl/tests/accel_cmp.c "$T/shim.c" sprintssl/c/aead.c sprintssl/c/hash.c sprintssl/c/accel.c "$T/aead_port.o" "$T/hash_port.o"
+cc -O2 -Isprintssl/c -o "$T/accel_cmp" sprintssl/tests/accel_cmp.c "$T/shim.c" sprintssl/c/aead.c sprintssl/c/hash.c sprintssl/c/legacy.c sprintssl/c/accel.c "$T/aead_port.o" "$T/hash_port.o"
 "$T/accel_cmp"
 rm -rf "$T"

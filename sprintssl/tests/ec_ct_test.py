@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives import serialization as S
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.join(here, "..", "..")
 exe = os.path.join(tempfile.mkdtemp(), "ec_cmp")
 subprocess.check_call(["cc", "-O2", "-I" + os.path.join(here, "..", "c"), "-I" + os.path.join(root, "src"), "-o", exe,
-                       os.path.join(here, "ec_cmp.c"), os.path.join(here, "..", "c", "bn.c"), os.path.join(here, "..", "c", "hash.c"), os.path.join(here, "..", "c", "aead.c"), os.path.join(here, "..", "c", "accel.c")])
+                       os.path.join(here, "ec_cmp.c"), os.path.join(here, "..", "c", "bn.c"), os.path.join(here, "..", "c", "hash.c"), os.path.join(here, "..", "c", "legacy.c"), os.path.join(here, "..", "c", "aead.c"), os.path.join(here, "..", "c", "accel.c")])
 ORD = {256: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551,
        384: 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973,
        521: 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409}

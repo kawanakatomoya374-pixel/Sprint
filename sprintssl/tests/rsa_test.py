@@ -7,7 +7,7 @@ T = tempfile.mkdtemp()
 def build(name, extra):
     exe = os.path.join(T, name)
     subprocess.check_call(["cc", "-g", "-O1", *extra, "-I" + os.path.join(here, "..", "c"), "-I" + os.path.join(here, "..", "..", "src"), "-o", exe, os.path.join(here, "rsa_cmp.c")] +
-                          [os.path.join(here, "..", "c", f) for f in ("bn.c", "hash.c", "aead.c", "accel.c")])
+                          [os.path.join(here, "..", "c", f) for f in ("bn.c", "hash.c", "legacy.c", "aead.c", "accel.c")])
     return exe
 exe = build("rsa", [])
 valgrind = shutil.which("valgrind")

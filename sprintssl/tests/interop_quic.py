@@ -169,7 +169,92 @@ async def h3_client_test():  # Sprint HTTP/3 client -> aioquic HTTP/3 server
     ok = br.result == "RESULT 200 30000 POST"
     print("Sprint h3 client -> aioquic h3 server:", "ok" if ok else "FAIL %s" % br.result); return ok
 
+async def zrtt_client_test():  # Sprint client -> aioquic server: connection 1 yields a ticket, connection 2 sends its request as 0-RTT
+    cfg = QuicConfiguration(is_client=False, alpn_protocols=["h3"]); cfg.load_cert_chain(D + "/leaf.pem", D + "/leaf.key")
+    store = {}; early = []
+    class S(QuicConnectionProtocol):
+        def quic_event_received(s, ev):
+            if not hasattr(s, "got"): s.got = {}
+            if isinstance(ev, StreamDataReceived):
+                s.got[ev.stream_id] = s.got.get(ev.stream_id, b"") + ev.data
+                if ev.end_stream:
+                    s._quic.send_stream_data(ev.stream_id, b"echo:" + s.got[ev.stream_id], end_stream=True); s.transmit()
+    srv = await serve("127.0.0.1", 0, configuration=cfg, create_protocol=S,
+                      session_ticket_fetcher=lambda t: store.get(t), session_ticket_handler=lambda t: store.__setitem__(t.ticket, t))
+    port = srv._transport.get_extra_info("sockname")[1]
+    br = Bridge("client", D + "/ca.pem", "-", "interop.test", "zrtt")
+    loop = asyncio.get_running_loop()
+    class P(asyncio.DatagramProtocol):
+        def connection_made(s, t): s.t = t
+        def datagram_received(s, data, addr):
+            for d in br.step("R %d %s" % (br.ms(), data.hex())): s.t.sendto(d, ("127.0.0.1", port))
+    tr, _ = await loop.create_datagram_endpoint(P, local_addr=("127.0.0.1", 0))
+    async def run():
+        for d in br.read(): tr.sendto(d, ("127.0.0.1", port))
+        for _ in range(600):
+            await asyncio.sleep(0.02)
+            for d in br.step("P %d" % br.ms()): tr.sendto(d, ("127.0.0.1", port))
+            if br.result: break
+    await run(); r1 = br.result
+    for _ in range(10):
+        await asyncio.sleep(0.02)
+        for d in br.step("P %d" % br.ms()): tr.sendto(d, ("127.0.0.1", port))
+    br.result = None
+    for d in br.step("X %d" % br.ms()): tr.sendto(d, ("127.0.0.1", port))
+    for _ in range(600):
+        await asyncio.sleep(0.02)
+        for d in br.step("P %d" % br.ms()): tr.sendto(d, ("127.0.0.1", port))
+        if br.result: break
+    r2 = br.result
+    tr.close(); br.p.kill(); srv.close()
+    ok = r1 == "RESULT 5005" and r2 == "RESULT 5005" and len(store) > 0
+    print("Sprint client 0-RTT -> aioquic server:", "ok" if ok else "FAIL %s %s" % (r1, r2)); return ok
+
+async def zrtt_server_test():  # aioquic client -> Sprint server: second connection with 0-RTT data
+    br = Bridge("server", D + "/leaf.pem", D + "/leaf.key", "-", "zrtt"); br.read()
+    loop = asyncio.get_running_loop()
+    cport = [0]
+    class P(asyncio.DatagramProtocol):
+        def connection_made(s, t): s.t = t
+        def datagram_received(s, data, addr):
+            for d in br.step("R %d %s" % (br.ms(), data.hex())): s.t.sendto(d, addr)
+    tr, pr = await loop.create_datagram_endpoint(P, local_addr=("127.0.0.1", 0))
+    port = tr.get_extra_info("sockname")[1]
+    async def ticker():
+        while True:
+            await asyncio.sleep(0.02)
+            for d in br.step("P %d" % br.ms()): tr.sendto(d, ("127.0.0.1", cport[0]))
+    tk = asyncio.ensure_future(ticker())
+    tickets = []
+    async def one(ticket):
+        cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"], session_ticket=ticket)
+        cfg.load_verify_locations(D + "/ca.pem"); cfg.server_name = "interop.test"
+        data = b"z" * 20000
+        async with connect("127.0.0.1", port, configuration=cfg, session_ticket_handler=tickets.append, wait_connected=False) as cl:
+            cport[0] = cl._transport.get_extra_info("sockname")[1]
+            sid = cl._quic.get_next_available_stream_id()
+            cl._quic.send_stream_data(sid, data, end_stream=True); cl.transmit()
+            got = b""
+            fut = loop.create_future()
+            def h(ev):
+                nonlocal got
+                if isinstance(ev, StreamDataReceived) and ev.stream_id == sid:
+                    got += ev.data
+                    if ev.end_stream and not fut.done(): fut.set_result(got)
+            cl.quic_event_received = h
+            r = await asyncio.wait_for(fut, 15)
+            await asyncio.sleep(0.3)
+            return r == b"echo:" + data, cl._quic.tls.early_data_accepted
+    ok1, _ = await one(None)
+    ok = ok1 and len(tickets) > 0
+    acc = False
+    if ok:
+        br.step("X %d" % br.ms())
+        ok2, acc = await one(tickets[-1]); ok = ok2 and acc
+    tk.cancel(); tr.close(); br.p.kill()
+    print("aioquic client 0-RTT -> Sprint server:", "ok" if ok else "FAIL (early accepted=%s)" % acc); return ok
+
 async def main():
-    rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test()]
+    rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test(), await zrtt_client_test(), await zrtt_server_test()]
     sys.exit(0 if all(rs) else 1)
 asyncio.run(main())

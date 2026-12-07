@@ -223,6 +223,7 @@ class QStream:
     let reset_recv = nil
     let reset_sent = false
     let hi = 0
+    let early = false            # data arrived in 0-RTT packets (replayable: see Connection.zero_rtt)
     func hi_seen(self):
         return self.hi
     func note_hi(self, v):
@@ -321,6 +322,19 @@ export class Connection:
     let sent_with_phase = nil
     let ticket_ready = false
     let stats = nil
+    # 0-RTT (RFC 9001 4.6). Client: set `session` (a ticket from tls.tickets) before connect(); stream data written before the handshake ends goes out in 0-RTT packets; early_accepted()
+    # says afterwards whether the server took it (when not, the data is sent again in 1-RTT packets by itself). Server: set zero_rtt = true and share one early_replay dict
+    # between connections (the anti-replay store); streams with `early` set carry data that can be replayed: only act on idempotent requests until confirmed.
+    let session = nil
+    let zero_rtt = false
+    let early_replay = nil
+    let early_w = nil
+    let early_r = nil
+    let early_hp = "aes"
+    let zrtt_used = false
+    let zrtt_done = false
+    let in_zrtt = false
+    let rx_early = false
 
     func init(self, role, alpn, clock):
         self.role = role
@@ -397,6 +411,42 @@ export class Connection:
         else:
             sp.keys_w = k
 
+    # keys of the 0-RTT packets: the client writes with them, the server reads
+    func on_early_keys(self, is_read, secret, suite):
+        let k = keys_from_secret(suite.hash, secret, suite.klen)
+        self.early_hp = "chacha" if suite.aead == "chacha" else "aes"
+        if is_read:
+            self.early_r = k
+        else:
+            self.early_w = k
+
+    func early_accepted(self):
+        return self.tls.early_accepted
+
+    # the limits the server announced on the connection a ticket came from: usable for 0-RTT until the real ones arrive
+    func apply_remembered(self, p):
+        self.peer = p
+        self.peer_max_data = p[4] ?? 0
+        self.peer_max_bidi = p[8] ?? 0
+        self.peer_max_uni = p[9] ?? 0
+        for id in self.order:
+            self.init_stream_limits(self.streams[id])
+
+    # the server did not take the early data: every 0-RTT packet counts as lost (without slowing down) and its frames go out again in 1-RTT packets
+    func reject_zrtt(self):
+        self.zrtt_done = true
+        let sp = self.spaces[2]
+        let keep = []
+        for r in sp.sent:
+            if r.zrtt == true and not r.acked and not r.lost:
+                r.lost = true
+                if r.inflight:
+                    self.in_flight -= r.size
+                self.requeue(r)
+            else:
+                keep.append(r)
+        sp.sent = keep
+
     func crypto_out(self, level, data):
         let sp = self.spaces[level]
         sp.cpending.append([len(sp.cbuf), len(data)])
@@ -412,6 +462,18 @@ export class Connection:
 
     func start_tls(self):
         self.tls.quic_tp = self.tp_bytes()
+        if self.role == "server" and self.zero_rtt:
+            self.tls.max_early_data = 0xffffffff
+            self.tls.early_replay = self.early_replay
+            self.tls.early_ctx = sslcore.hash(256, cat([vi(self.local_max_data), vi(1048576), vi(1048576), vi(1048576), vi(self.local_max_bidi), vi(self.local_max_uni), vi(4)]))
+        if self.role == "client" and self.session != nil:
+            self.tls.session = self.session
+            self.tls.quic_early = true
+            if self.session.quic_tp != nil:
+                try:
+                    self.apply_remembered(self.parse_tp(self.session.quic_tp))
+                catch e:
+                    self.tls.quic_early = false
         self.co = coroutine.create(() => self.tls_main(), 60000)
         self.run_tls()
 
@@ -443,6 +505,10 @@ export class Connection:
             catch e:
                 self.fail_conn(E_TRANSPORT_PARAM, to_string(e))
                 return nil
+            if self.zrtt_used and not self.zrtt_done and not self.tls.early_accepted:
+                self.reject_zrtt()
+            self.early_w = nil
+            self.early_r = nil
             if self.role == "server":
                 self.handshake_done_pending = true
                 self.confirmed = true
@@ -577,8 +643,10 @@ export class Connection:
             if ver != 1:
                 return nil
             let type = (b0 >> 4) & 3
-            if type == 3 or type == 1:
-                return nil                                             # Retry and 0-RTT are not supported
+            if type == 3:
+                return nil                                             # Retry is not supported
+            if type == 1 and self.role != "server":
+                return nil
             if type == 0:
                 let tl = read_varint(dg, p)
                 if tl == nil:
@@ -589,7 +657,7 @@ export class Connection:
                 return nil
             p += ln[1]
             let end = p + ln[0]
-            let level = 0 if type == 0 else 1
+            let level = 0 if type == 0 else (2 if type == 1 else 1)
             if self.role == "server" and level == 0 and self.odcid == nil:
                 if len(dg) < 1200 or not first:
                     return nil
@@ -598,9 +666,25 @@ export class Connection:
                 self.got_peer_cid = true
                 self.install_initial(dcid)
                 self.start_tls()
-            if not sslcore.eq(dcid, self.scid) and not (self.role == "server" and level == 0 and sslcore.eq(dcid, self.odcid)):
+            if not sslcore.eq(dcid, self.scid) and not (self.role == "server" and (level == 0 or type == 1) and sslcore.eq(dcid, self.odcid)):
                 return end - o
             let sp = self.spaces[level]
+            if type == 1:
+                # 0-RTT: only with early keys (the ClientHello that earned them is processed first, even in the same datagram)
+                if self.early_r == nil or self.spaces[2].keys_r != nil:
+                    return end - o
+                let zr = unprotect(self.early_r, self.early_hp, dg.slice(o, end), p - o, sp.largest_recv)
+                if zr == nil:
+                    return end - o
+                self.rx_early = true
+                try:
+                    self.process_payload(2, zr.pn, zr.payload)
+                catch e:
+                    self.rx_early = false
+                    throw e
+                self.rx_early = false
+                self.run_tls()
+                return end - o
             if sp.keys_r == nil:
                 return end - o
             let pkt = dg.slice(o, end)
@@ -698,6 +782,8 @@ export class Connection:
             if ft == 1:
                 eliciting = true
                 continue
+            if self.rx_early and (ft == 2 or ft == 3 or ft == 6 or ft == 7 or ft == 0x1e or ft == 0x1b or ft == 0x19):
+                fail("a frame that is not allowed in 0-RTT packets")
             if ft == 2 or ft == 3:
                 o = self.on_ack(sp, payload, o, ft == 3)
                 continue
@@ -860,6 +946,8 @@ export class Connection:
         let st = self.get_stream(id[0], true)
         if st == nil:
             fail("STREAM frame on a stream that was never opened")
+        if self.rx_early:
+            st.early = true
         let end = off[0] + len_
         if end > st.local_max:
             fail("stream flow control exceeded")
@@ -1151,10 +1239,10 @@ export class Connection:
         let payload = cat(frames)
         let header = nil
         let pn_bytes = [(pn >> 24) & 255, (pn >> 16) & 255, (pn >> 8) & 255, pn & 255]
-        let long = sp.level < 2
+        let long = sp.level < 2 or self.in_zrtt
         let overhead = 0
         if long:
-            let type = 0 if sp.level == 0 else 2
+            let type = 1 if self.in_zrtt else (0 if sp.level == 0 else 2)
             let tok = [0] if sp.level == 0 else []
             let hlen = 1 + 4 + 1 + len(self.dcid) + 1 + len(self.scid) + len(tok) + 2 + 4
             overhead = hlen + 16
@@ -1167,10 +1255,14 @@ export class Connection:
             if pad_to > 0 and len(payload) + overhead < pad_to:
                 payload = cat([payload, self.zeros(pad_to - overhead - len(payload))])
             header = cat([[0x40 | (self.key_phase << 2) | 3], self.dcid, pn_bytes])
-        let pkt = protect(sp.keys_w, sp.hp, pn, header, payload)
+        let pkt = nil
+        if self.in_zrtt:
+            pkt = protect(self.early_w, self.early_hp, pn, header, payload)
+        else:
+            pkt = protect(sp.keys_w, sp.hp, pn, header, payload)
         sp.next_pn = sp.next_pn
         if eliciting or len(frames) > 0:
-            let rec = {pn: pn, t: self.now, size: len(pkt), eliciting: eliciting, inflight: eliciting or true, frames: rec_frames, acked: false, lost: false, level: sp.level}
+            let rec = {pn: pn, t: self.now, size: len(pkt), eliciting: eliciting, inflight: eliciting or true, frames: rec_frames, acked: false, lost: false, level: sp.level, zrtt: self.in_zrtt}
             if eliciting:
                 sp.last_eliciting = self.now
                 self.in_flight += len(pkt)
@@ -1216,19 +1308,27 @@ export class Connection:
         let initial_eliciting = false
         for lvl in range(3):
             let sp = self.spaces[lvl]
+            self.in_zrtt = false
             if sp.keys_w == nil:
-                continue
-            let room = limit - total - (60 if lvl < 2 else 40)
+                if lvl == 2 and self.role == "client" and self.early_w != nil and not self.closed and not self.zrtt_done:
+                    self.in_zrtt = true                    # no 1-RTT keys yet: application data goes out as 0-RTT
+                else:
+                    continue
+            let room = limit - total - (60 if lvl < 2 or self.in_zrtt else 40)
             if room < 30:
+                self.in_zrtt = false
                 break
             let fr = self.collect(sp, room)
             if fr == nil:
+                self.in_zrtt = false
                 continue
-            let last = lvl == 2 or self.spaces[2].keys_w == nil
             let pad = 0
             if self.role == "client" and lvl == 0 and fr[2]:
                 initial_eliciting = true
+            if self.in_zrtt:
+                self.zrtt_used = true
             let pkt = self.make_packet(sp, fr[0], fr[1], 0, fr[2])
+            self.in_zrtt = false
             parts.append(pkt)
             total += len(pkt)
         if len(parts) == 0:
@@ -1292,7 +1392,7 @@ export class Connection:
                     keep.append(c)
             self.ctrl = keep
             # STREAM data
-            if self.established or self.role == "server":
+            if self.established or self.role == "server" or self.in_zrtt:
                 for id in self.order:
                     if room - used < 40:
                         break

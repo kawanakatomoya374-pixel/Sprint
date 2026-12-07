@@ -5,7 +5,7 @@ here = os.path.dirname(os.path.abspath(__file__)); c = os.path.join(here, "..", 
 vec = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("WYCHEPROOF", "")
 if not vec or not os.path.isdir(vec): print("wycheproof_test: no vectors (set WYCHEPROOF=dir), skipped"); sys.exit(0)
 tmp = tempfile.mkdtemp()
-srcs = [os.path.join(here, "wy_cmp.c")] + [os.path.join(c, f) for f in ("bn.c", "aead.c", "hash.c", "accel.c", "curve25519.c")]
+srcs = [os.path.join(here, "wy_cmp.c")] + [os.path.join(c, f) for f in ("bn.c", "aead.c", "hash.c", "legacy.c", "accel.c", "curve25519.c")]
 exe = {"accel": os.path.join(tmp, "wy"), "portable": os.path.join(tmp, "wy_port")}
 subprocess.check_call(["cc", "-O2"] + inc + ["-o", exe["accel"]] + srcs)
 subprocess.check_call(["cc", "-O2", "-DSSL_NO_ACCEL"] + inc + ["-o", exe["portable"]] + srcs)
