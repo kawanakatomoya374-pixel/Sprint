@@ -414,3 +414,11 @@ tests 686 pass(3 モード)、新規 array_index_of_reverse.sp(packed int/float�
 `emit_nat_h(..., TY_BOOL, jh_has)`: テーブル + 文字列(小テーブルはポインタ走査 → `table_find_sstr`)または int キーを直接引き、他の型・非テーブルはインタプリタへ(エラーはそちらが報告)。
 micro tbl_has_key: 423 -> 82 命令 (27.7 -> 4.1 ns)。hk.sp (20 万回) 85.3M -> 16.9M。他ベンチの命令数は不変。tests 686 pass(3 モード)、table_strkey_jit_inline.sp に has() と不在キー参照のケース追加。
 不採用: `jh_getidx` の小テーブル走査を 1 パス化(ポインタ + 長さ/ハッシュ/memcmp を同時に)。不在キーの参照は 37.7M -> 24.1M (-36 %) になったが、knuc +1.6 %、wordfreq +0.8 %(内容は同じでもポインタが違うキーが多く、`key_bytes_eq` の短文字列比較を使う `table_find_sstr` より memcmp 呼び出しの方が遅い)。2 パス目だけインライン化する版も knuc +0.9 %。元の「ポインタ走査 → table_find_sstr」に戻した。
+
+## D: literal default arguments (adopted)
+
+`func f(x, y = 10)` called as `f(i)` ran the default prologue in the interpreter and kept the callee out of compiled code (units required full arity).
+`proto_const_defaults` recognises prologues whose every default is a single literal (SMALLINT/CONST/NIL/TRUE/FALSE + STORE_LOCAL) and caches the values in `Proto.defk`.
+The interpreter call stores them directly and enters at the body (`default_pcs[ndefaults]`); `jit_call_hot` compiles such functions as units starting at the body; the JIT `do_call` materialises the missing defaults after its exit point and uses the ordinary unit call.
+`call_default_arg` loop (200k calls): 90.1M -> 11.2M instructions. fib/sc unchanged. Tests: call_default_literal_jit. Non-literal defaults, rest parameters and self-calls keep the old path.
+Remaining in D: varargs (`call_varargs`), spread (`call_spread`).

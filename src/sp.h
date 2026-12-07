@@ -428,11 +428,16 @@ struct Proto {
     uint8_t *jit_off;      /* bit set of loop headers neither JIT can take (trace rejected, region failed): the back edge skips the JIT hook */
     uint32_t jit_off_bytes;
     uint8_t trace_any;     /* at least one TraceJIT trace was compiled for this function */
+    uint8_t defk_state;    /* 0 = not analysed, 1 = every default argument is a literal (defk holds them), 2 = not */
+    SpValue *defk;         /* the literal defaults, one per optional parameter (see proto_const_defaults) */
 };
 
 /* fills Proto.cfast / cneed on a function's first call from the interpreter (the fields are derived from nparams, nrequired, has_rest, ndefaults, nlocals and
  * max_stack, which are final by then); returns cfast */
 int proto_cfast_init(struct Proto *p);
+/* 1 when every default of a function (no rest parameter) is a literal (a small int, a constant, nil, true, false): a call with fewer arguments can then store
+ * the literals itself and enter at the end of the default prologue (default_pcs[ndefaults]), so the function runs as if called with all arguments */
+int proto_const_defaults(struct Proto *p);
 
 enum { LINK_PRELUDE = 0, LINK_MOD_EXPORT = 1, LINK_MOD_VALUE = 2 };
 typedef struct Link {

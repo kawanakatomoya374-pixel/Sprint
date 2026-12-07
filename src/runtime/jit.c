@@ -42,7 +42,7 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
     if (!p->jcall) p->jcall = vm->jit_on ? vm->jit_thresh : 0x3fffffff;
     if (!vm->jit_on || p->jcall > 1) return NULL;
     p->jcall = 0x3fffffff;
-    if (!p->pure) p->pure = jit_pure_compile(vm, p);
+    if (!p->pure && p->ndefaults == 0) p->pure = jit_pure_compile(vm, p);
     if (getenv("SPRINT_PURE_DEBUG")) (void)fprintf(stderr, "pure %s: %s\n", p->name ? p->name : "?", p->pure ? "compiled" : "no");
     return NULL;
 }
@@ -2762,7 +2762,17 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     c->xe = x;
     uint64_t retpc = (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len);
     const Proto *kp = (f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
-    if (kp && kp->nparams == argc && kp->nrequired == argc && !kp->has_rest && kp->ndefaults == 0) {
+    if (kp && kp->ndefaults > 0 && kp != c->p && kp->junit && kp->defk_state == 1 && !kp->has_rest && argc >= kp->nrequired && argc < kp->nparams) {
+        /* literal defaults: the call stores them in the callee's argument slots (after the exit above, which still re-runs the CALL as written) */
+        for (int i = argc; i < kp->nparams; i++) {
+            int ki = kadd(c, kp->defk[i - kp->nrequired]);
+            if (ki < 0) FAIL("too many constants");
+            Ent *e = push(c, EK_K, ty_of(&kp->defk[i - kp->nrequired], 0), ki);
+            if (!e || !materialize(c, c->dep - 1)) return 0;
+        }
+        argc = kp->nparams;
+    }
+    if (kp && kp->nparams == argc && (kp->nrequired == argc || kp->defk_state == 1) && !kp->has_rest && (kp->ndefaults == 0 || kp->junit)) {
         int64_t need = ((int64_t)kp->nlocals + kp->max_stack + 8) * 16;
         if (kp == c->p && c->unit) {                   /* the function calls itself */
             c->hq2 = (uint64_t)(uintptr_t)kp;
@@ -5167,13 +5177,14 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
     if (!p->pure) p->pure = jit_pure_compile(vm, p);
     if (getenv("SPRINT_PURE_DEBUG")) (void)fprintf(stderr, "pure %s: %s\n", p->name ? p->name : "?", p->pure ? "compiled" : "no");
                          /* a pure recursive integer function gets a frameless native version */
-    if (p->nparams != p->nrequired || p->has_rest || p->ndefaults != 0) return NULL;
+    if (p->has_rest) return NULL;
+    if (p->ndefaults != 0 ? (p->nparams == p->nrequired || !proto_const_defaults(p) || p->defk_state != 1) : p->nparams != p->nrequired) return NULL;
     struct JitProto *jp = jit_proto(p);
     if (!jp || jp->unit) return NULL;
     JRegion *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->unit = 1;
-    r->hdr = 0;
+    r->hdr = p->ndefaults ? p->default_pcs[p->ndefaults] : 0;
     if (!compile_region(vm, p, r, fn, base, 0)) {
         free(r);
         return NULL;

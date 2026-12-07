@@ -1880,6 +1880,12 @@ extern void opstat_note(unsigned op);
                 vm_fatal(vm, RS_MEMORY, "operand stack limit exceeded");
             }
             int filled = nargs < p->nparams ? nargs : p->nparams;
+            int lit_defaults = 0;   /* every missing argument has a literal default: store them here and enter after the default prologue */
+            if (nargs < p->nparams && p->ndefaults > 0 && (p->defk_state == 1 || (p->defk_state == 0 && proto_const_defaults(p)))) {
+                for (int i = nargs; i < p->nparams; i++) nb[i] = p->defk[i - p->nrequired];
+                filled = p->nparams;
+                lit_defaults = 1;
+            }
             if (p->has_rest) {
                 int extra = nargs > p->nparams ? nargs - p->nparams : 0;
                 /* the in-flight error of a deferred call is only in a C local until the frame exists */
@@ -1903,7 +1909,8 @@ extern void opstat_note(unsigned op);
             call_kind = FK_NORMAL;
             call_uev = v_nil();
             uint32_t entry = 0;
-            if (p->ndefaults > 0) {
+            if (lit_defaults) entry = p->default_pcs[p->ndefaults];
+            else if (p->ndefaults > 0) {
                 int k = nargs - p->nrequired;
                 if (k > p->ndefaults) k = p->ndefaults;
                 entry = p->default_pcs[k];
@@ -1911,7 +1918,8 @@ extern void opstat_note(unsigned op);
             nf->pc = p->code + entry;
             sp = nb + p->nlocals;
 #if SP_JIT && !RUN_LOOP_RECORDING
-            if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR) && nargs == p->nparams && !p->has_rest && p->ndefaults == 0) {
+            if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR) && !p->has_rest &&
+                ((nargs == p->nparams && p->ndefaults == 0) || (p->ndefaults > 0 && (lit_defaults || (nargs == p->nparams && p->defk_state == 1))))) {
                 JitUnit *ju = p->junit;     /* methods and constructors reach compiled code here */
                 if (!ju) {
                     if (p->jcall > 1) p->jcall--;

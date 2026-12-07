@@ -121,6 +121,7 @@ static void proto_free(Proto *p) {
     free(p->upvals);
     free(p->consts);
     free(p->default_pcs);
+    free(p->defk);
     jit_free_proto(p);
     free(p->trace_settled);
     free(p->jit_off);

@@ -219,6 +219,37 @@ int proto_cfast_init(Proto *p) {
     return p->cfast;
 }
 
+int proto_const_defaults(Proto *p) {
+    if (p->defk_state) return p->defk_state == 1;
+    p->defk_state = 2;
+    if (p->has_rest || p->ndefaults <= 0 || !p->default_pcs) return 0;
+    const uint8_t *code = p->ocode ? p->ocode : p->code;
+    SpValue *dk = malloc(sizeof *dk * (size_t)p->ndefaults);
+    if (!dk) return 0;
+    for (int i = 0; i < p->ndefaults; i++) {
+        uint32_t pc = p->default_pcs[i];
+        const uint32_t end = p->default_pcs[i + 1];
+        if (pc >= end || end > p->code_len) goto no;
+        SpValue v;
+        switch (code[pc]) {
+        case OP_SMALLINT: v = v_int((int16_t)(uint16_t)((unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8))); pc += 3; break;
+        case OP_CONST: { const unsigned k = (unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8); if ((int)k >= p->nconsts) goto no; v = p->consts[k]; pc += 3; break; }
+        case OP_NIL: v = v_nil(); pc += 1; break;
+        case OP_TRUE: v = v_bool(1); pc += 1; break;
+        case OP_FALSE: v = v_bool(0); pc += 1; break;
+        default: goto no;
+        }
+        if (pc + 3 != end || code[pc] != OP_STORE_LOCAL) goto no;   /* exactly: literal; STORE_LOCAL slot */
+        dk[i] = v;
+    }
+    p->defk = dk;
+    p->defk_state = 1;
+    return 1;
+no:
+    free(dk);
+    return 0;
+}
+
 static inline const ICEnt *ic_find(VM *vm, const SClass *k, const SString *name) {
     ICEnt *e = &vm->ic[(((uintptr_t)k >> 4) ^ ((uintptr_t)name >> 4) ^ str_hash_peek(name)) & (IC_SIZE - 1)];
     if (e->cls == k && e->name == name) return e;
