@@ -514,6 +514,22 @@ static int sc_deflate(VM *vm, int argc, SpValue *argv, SpValue *ret) {   /* byte
     return 0;
 }
 
+static int sc_decomp(VM *vm, int argc, SpValue *argv, SpValue *ret, int brotli) {
+    NEED(d, 0, "data");
+    int64_t max = 1 << 24;
+    if (argc > 1 && need_int(vm, argv[1], "max", &max)) { DONE(d); return 1; }
+    uint8_t *out = NULL;
+    size_t n = 0;
+    int r = brotli ? ssl_brotli_decompress(d.p, d.n, &out, &n, (size_t)max) : ssl_zstd_decompress(d.p, d.n, &out, &n, (size_t)max);
+    DONE(d);
+    if (r) { *ret = v_nil(); return 0; }
+    *ret = typed_u8_from(vm, out, n);
+    free(out);
+    return 0;
+}
+static int sc_zstd(VM *vm, int argc, SpValue *argv, SpValue *ret) { return sc_decomp(vm, argc, argv, ret, 0); }
+static int sc_brotli(VM *vm, int argc, SpValue *argv, SpValue *ret) { return sc_decomp(vm, argc, argv, ret, 1); }
+
 /* bytes -> string, keeping valid UTF-8 and replacing every byte that is not part of a valid sequence by '?' */
 static int sc_to_text(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
@@ -544,7 +560,7 @@ static int sc_to_text(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 const NativeDesc lib_sslcore_fns[] = {
     {"to_text", 1, 1, sc_to_text},
-    {"inflate", 1, 2, sc_inflate}, {"deflate", 1, 1, sc_deflate},
+    {"inflate", 1, 2, sc_inflate}, {"deflate", 1, 1, sc_deflate}, {"zstd_decode", 1, 2, sc_zstd}, {"brotli_decode", 1, 2, sc_brotli},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
     {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
     {"aes_block", 2, 2, sc_aes_block}, {"cbc_seal", 3, 3, sc_cbc_seal}, {"cbc_record_open", 6, 6, sc_cbc_record_open}, {"chacha_hp", 2, 2, sc_chacha_hp},

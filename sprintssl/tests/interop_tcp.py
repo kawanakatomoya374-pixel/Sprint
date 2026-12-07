@@ -112,8 +112,12 @@ gos = [
 ] if goserver and os.path.exists(goserver) else []
 h2s = [case("HTTP/2: Sprint client against Go net/http (GET, 50 KB echo, 300 KB download, concurrent)", "ec.pem", "ec.key", peer="goh2", mode="h2", client_alpn="h2")] if goh2 and os.path.exists(goh2) else []
 oss = [
-    case("OpenSSL 3.5 TLS 1.3 certificate compression (zlib, RFC 8879)", "ec.pem", "ec.key", peer="ossl", mode="certcomp", need="compressed-cert"),
-    case("OpenSSL 3.5 TLS 1.3 certificate compression, RSA chain", "rsa.pem", "rsa.key", peer="ossl", mode="certcomp", need="compressed-cert"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression (zlib, RFC 8879)", "ec.pem", "ec.key", peer="ossl", mode="certcomp:zlib", need="cert-alg=1"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression (brotli)", "ec.pem", "ec.key", peer="ossl", mode="certcomp:brotli", need="cert-alg=2"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression (zstd)", "ec.pem", "ec.key", peer="ossl", mode="certcomp:zstd", need="cert-alg=3"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression, RSA chain (brotli)", "rsa.pem", "rsa.key", peer="ossl", mode="certcomp:brotli", need="cert-alg=2"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression, RSA chain (zstd)", "rsa.pem", "rsa.key", peer="ossl", mode="certcomp:zstd", need="cert-alg=3"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression, all three offered", "ec.pem", "ec.key", peer="ossl", mode="certcomp", need="compressed-cert"),
     case("OpenSSL 3.5 TLS 1.3 0-RTT early data accepted", "ec.pem", "ec.key", peer="ossl", mode="early", need="early-accepted", go=["-early_data"]),
 ] if ossl and os.path.exists(ossl) else []
 ECHD = os.path.join(root, "sprintssl", "tests", "data", "ech")

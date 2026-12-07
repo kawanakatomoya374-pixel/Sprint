@@ -326,7 +326,9 @@ export class Conn:
     let sr12 = nil
     let hs_done = false
     # QUIC (RFC 9001): when quic is set, handshake messages travel in CRYPTO frames of the QUIC connection instead of TLS records
-    let cert_compress = false    # RFC 8879: offer / accept / send zlib compressed certificate chains (TLS 1.3)
+    let cert_compress = false    # RFC 8879: offer / accept compressed certificate chains (TLS 1.3); the server sends zlib
+    let cert_alg_used = 0        # the algorithm of the CompressedCertificate that was received (0: none)
+    let cert_algs = [2, 3, 1]    # client: the algorithms to offer, preferred first (1 zlib, 2 brotli, 3 zstd: all three can be decompressed)
     let cert_was_compressed = false
     # 0-RTT (RFC 8446 2.3). Client: set early_data (bytes) before handshake() when session is a ticket that allows it; early_accepted tells whether the server took it
     # (if not, send the data again). Server: set max_early_data > 0 and early_replay (a dict shared by all connections: the anti-replay store); the data arrives in early_received.
@@ -531,12 +533,19 @@ export class Conn:
         let alg = rd16(b, 0)
         let ulen = rd24(b, 2)
         let clen = rd24(b, 5)
-        if alg != 1 or len(b) != 8 + clen or ulen > 1048576:
+        if not self.cert_algs.contains(alg) or len(b) != 8 + clen or ulen > 1048576:
             fail("bad CompressedCertificate")
-        let body = sslcore.inflate(b.slice(8), ulen)
+        let body = nil
+        if alg == 1:
+            body = sslcore.inflate(b.slice(8), ulen)
+        elif alg == 2:
+            body = sslcore.brotli_decode(b.slice(8), ulen)
+        else:
+            body = sslcore.zstd_decode(b.slice(8), ulen)
         if body == nil or len(body) != ulen:
             fail("bad certificate compression data")
         self.cert_was_compressed = true
+        self.cert_alg_used = alg
         return [H_CERT, body, nil]
 
     # ---- handshake message reading ----
@@ -697,7 +706,10 @@ export class Conn:
         if self.quic_tp != nil:
             exts.append(ext(0x39, self.quic_tp))
         if self.cert_compress:
-            exts.append(ext(27, [2, 0, 1]))                        # compress_certificate: zlib
+            let calgs = []
+            for a in self.cert_algs:
+                calgs.append(u16(a))
+            exts.append(ext(27, vec8(sslcore.concat(calgs))))      # compress_certificate
         exts.append(ext(10, vec16(sslcore.concat([u16(0x11ec), u16(29), u16(23), u16(24), u16(25)] if self.pq else [u16(29), u16(23), u16(24), u16(25)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         let has13 = false
