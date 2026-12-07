@@ -346,7 +346,7 @@ typedef struct {
     int nex, capex;
     JIctx *ic;                           /* inlined calls seen so far (exit contexts) */
     int64_t inl_extent;                  /* loop regions: the highest byte above r12 an inlined call reaches */
-    int has_try;                         /* the region contains a try block: no user code runs from compiled code (its errors must find the handler through the interpreter's frames) */
+    int has_try;                         /* the region contains a try block: a unit cannot return from inside it (the interpreter's RETURN pops the handlers) */
     int nest;                            /* inlined calls the translated code is inside of (0: the region itself) */
     int nic, capic, cur_ic;              /* cur_ic: 0, or 1 + the inlined call being translated */
     int32_t bias;                        /* byte offset of the translated frame's base from r12 */
@@ -1988,7 +1988,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (c->dep - 1 - argc >= c->d0) {
         const Ent *re = &c->st[c->dep - 1 - argc];
         const SClass *rk = inst_class(re);
-        if (rk) { if (c->has_try) FAIL("method call inside a try region"); return do_invoke_inst(c, pc, len, rk, AS_STR(c->p->consts[kix]), argc); }
+        if (rk) return do_invoke_inst(c, pc, len, rk, AS_STR(c->p->consts[kix]), argc);
     }
     int pb = c->dep - 1, pm = c->dep - 1 - argc;
     /* Zero-argument methods (upper(), trim(), char_count(), etc.) still
@@ -2803,7 +2803,6 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             return emit_ffcall(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, &fi);
         return emit_nat_h(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, TY_UNK, jh_ffi);
     }
-    if (c->has_try) FAIL("call of user code inside a try region");
     if (f->kind != EK_K && f->hint && f->hint->type == T_CLASS) return do_construct(c, pc, len, argc, AS_CLASS(*f->hint));
     if (!flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);

@@ -102,3 +102,76 @@ try:
     print(uncaught(100))
 catch e:
     print("outer", e)
+
+# user code called from inside a try in a compiled loop: errors raised in the callee reach the handler of the caller
+func leaf(x):
+    return 100 // x
+func mid(x):
+    return leaf(x) + 1
+func deep(n):
+    if n == 0:
+        return 1 // 0
+    return deep(n - 1)
+class Acc:
+    let total = 0
+    func add(self, v):
+        self.total += 10 // v
+        return self.total
+    func init(self, v):
+        self.total = 10 // v
+func ucalls(n):
+    let r = 0
+    let errs = 0
+    let a = Acc(1)
+    for i in range(n):
+        try:
+            r += mid(i % 4)
+            r += a.add(i % 3 + 1)
+        catch e:
+            errs += 1
+    return [r, errs, a.total]
+print(ucalls(4000))
+func rec(n):
+    let c = 0
+    for i in range(n):
+        try:
+            c += deep(i % 5)
+        catch e:
+            c += 1
+    return c
+print(rec(1000))
+func ctor(n):
+    let c = 0
+    for i in range(n):
+        try:
+            let o = Acc(i % 3)
+            c += o.total
+        catch e:
+            c += 1000
+    return c
+print(ctor(3000))
+func inner_try(x):
+    try:
+        return 10 // x
+    catch e:
+        return -1
+func nested_calls(n):
+    let c = 0
+    for i in range(n):
+        try:
+            c += inner_try(i % 4)
+            c += leaf(i % 5)
+        catch e:
+            c += 7
+    return c
+print(nested_calls(3000))
+func after(n):
+    let c = 0
+    for i in range(n):
+        try:
+            c += leaf(1)
+            c += [1, 2][i % 3]
+        catch e:
+            c += 1
+    return c
+print(after(3000))
