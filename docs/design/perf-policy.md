@@ -475,3 +475,8 @@ MAKE_CELL (0x12), LOAD_CELL, STORE_CELL and CLOSURE made any loop that creates a
 Closure objects with up to 64 upvalues keep the upvalue pointers in their own block (`Obj.icap` = count; one allocation instead of two; the GC sweep returns such blocks, and functions without upvalues, straight to the pool).
 `closure_create` (300k): 285.3M -> 118.4M (-58%); `esc_closure`: 380.9M -> 151.4M (-60%). knuc 1182.5M, wordfreq 771.9M (unchanged). Test: closure_jit (loop-variable capture, shared mutable capture, nested closures, >3 upvalues, 50k closures with GC, closures inside try). The sanitizer run (`make test-san`) was still going when this was committed.
 Next: coroutine ops and for-in over a coroutine.
+
+## to_int helper and BridgeCell ownership (adopted)
+
+- `jh_toint` (int passes, in-range float truncates, string parses with `sp_parse_int_text`; everything else and every error leaves for the interpreter): `to_int("12345")` loop 35.8M -> 29.8M (-17%).
+- The sanitizer suite (`make test-san`) failed 51 tests before this work, all from one LeakSanitizer report: the re-entry cells of traced inner loops (`BridgeCell`, calloc'd in `walk`, once per fixpoint round) were never freed. They are now owned by the compile (`bridge_cell_new`) and handed to the region, which frees them in `region_reset` / `region_free`.

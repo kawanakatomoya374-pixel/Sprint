@@ -162,6 +162,8 @@ static int parse_int_text(const char *s, size_t n, int64_t *out) {
     return 1;
 }
 
+int sp_parse_int_text(const char *s, size_t n, int64_t *out) { return parse_int_text(s, n, out); }   /* the JIT's to_int helper */
+
 static int n_to_int(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     SpValue v = argv[0];

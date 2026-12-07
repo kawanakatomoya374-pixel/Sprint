@@ -16,6 +16,7 @@ int need_int(VM *vm, SpValue v, const char *what, int64_t *out);
 int need_str(VM *vm, SpValue v, const char *what);
 int need_num(VM *vm, SpValue v, const char *what, double *out);
 SpValue vstr(VM *vm, const char *s, size_t n);
+int sp_parse_int_text(const char *s, size_t n, int64_t *out);
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);
 const IterClass *str_codepoints_class(void);
 void sink_stdout(void *ud, const char *s, size_t n);

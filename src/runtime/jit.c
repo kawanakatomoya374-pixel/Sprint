@@ -72,6 +72,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) { (void)p; (void)m
 #include <math.h>
 #include <stddef.h>
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);   /* lib.c */
+int sp_parse_int_text(const char *s, size_t n, int64_t *out);                       /* lib.c */
 const IterClass *str_codepoints_class(void);                                         /* lib_str.c */
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
@@ -158,6 +159,8 @@ typedef struct JRegion {
     int nexits;
     JIctx *ictx;
     int nictx;
+    BridgeCell **bcs;        /* the re-entry cells of the traced-loop bridges in the code (owned) */
+    int nbcs;
     int unit;                /* a whole function (hdr = 0) rather than a loop */
     int nent;                /* loop regions: entries and the steps they ran (a region that is left at once is dropped) */
     uint64_t work;
@@ -246,6 +249,11 @@ void jit_configure(VM *vm) {
     vm->jit_new = jit_new_inst;
 }
 
+static void bcs_free(BridgeCell **b, int n) {
+    for (int i = 0; i < n; i++) free(b[i]);
+    free(b);
+}
+
 static void pics_free(JPic **pics, int n) {
     for (int i = 0; i < n; i++) free(pics[i]);
     free(pics);
@@ -258,6 +266,8 @@ static void region_reset(JRegion *r) {
     free(r->kt);
     free(r->exits);
     free(r->ictx);
+    bcs_free(r->bcs, r->nbcs);
+    r->bcs = NULL; r->nbcs = 0;
     r->pics = NULL; r->npics = 0; r->mem = NULL; r->msize = 0; r->kt = NULL; r->exits = NULL; r->nexits = 0;
     r->ictx = NULL; r->nictx = 0; r->nk0 = r->nk = 0; r->fn = NULL; r->inl_extent = 0; r->nent = 0; r->work = 0; r->cnt = 0;
 }
@@ -269,6 +279,7 @@ static void region_free(JRegion *r) {
     free(r->kt);
     free(r->exits);
     free(r->ictx);
+    bcs_free(r->bcs, r->nbcs);
     free(r);
 }
 
@@ -346,6 +357,8 @@ typedef struct {
     int nex, capex;
     JIctx *ic;                           /* inlined calls seen so far (exit contexts) */
     int64_t inl_extent;                  /* loop regions: the highest byte above r12 an inlined call reaches */
+    BridgeCell **bcs;                    /* cells allocated while compiling (every round); handed to the region on success */
+    int nbcs, cbcs;
     int has_try;                         /* the region contains a try block: a unit cannot return from inside it (the interpreter's RETURN pops the handlers) */
     int nest;                            /* inlined calls the translated code is inside of (0: the region itself) */
     int nic, capic, cur_ic;              /* cur_ic: 0, or 1 + the inlined call being translated */
@@ -1939,6 +1952,7 @@ static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2788,7 +2802,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         }
 #endif
         if (argc == 2 && strcmp(nd->name, "has") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_has);
-        if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat(c, pc, pf, 1, nd, TY_INT);
+        if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat_h(c, pc, pf, 1, nd, TY_INT, jh_toint);
         if (argc == 1 && strcmp(nd->name, "to_string") == 0) {
             if (!emit_nat_h(c, pc, pf, 1, nd, TY_UNK, jh_tostr)) return 0;
             c->st[c->dep - 1].hint = &g_hint_string;
@@ -3283,6 +3297,28 @@ static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn 
     *dst = array_get(a, a->len - 1);
     a->len--;
     return 1;
+}
+/* to_int(x): an int passes, a float in range truncates, a string parses; anything else (and every error) leaves for the interpreter, which raises it */
+static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 1) return 0;
+    switch (argv[0].type) {
+    case T_INT: *dst = argv[0]; return 1;
+    case T_STRING: {
+        int64_t r;
+        const SString *s = AS_STR(argv[0]);
+        if (!sp_parse_int_text(s->dp, s->len, &r)) return 0;
+        *dst = v_int(r);
+        return 1;
+    }
+    case T_FLOAT: {
+        const double f = argv[0].as.f;
+        if (isnan(f) || isinf(f) || f >= 9223372036854775808.0 || f < -9223372036854775808.0) return 0;
+        *dst = v_int((int64_t)f);
+        return 1;
+    }
+    default: return 0;
+    }
 }
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     (void)vm; (void)fn; (void)want;
@@ -4374,6 +4410,22 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     return 1;
 }
 
+/* a re-entry cell for a traced inner loop's bridge, owned by the compile (and then by the region) */
+static BridgeCell *bridge_cell_new(JC *c) {
+    if (c->nbcs == c->cbcs) {
+        const int nc = c->cbcs ? c->cbcs * 2 : 4;
+        BridgeCell **nb = realloc(c->bcs, (size_t)nc * sizeof *nb);
+        if (!nb) return NULL;
+        c->bcs = nb; c->cbcs = nc;
+    }
+    BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc);
+    if (!bc) return NULL;
+    bc->pending = UINT32_MAX;
+    bc->fast = jit_trace_bridge;
+    c->bcs[c->nbcs++] = bc;
+    return bc;
+}
+
 /* ---- a traced loop inside the region: at its back edge the region calls its trace --------------------------------------------------
  * The TraceJIT keeps values in registers across the loop's iterations, which the region's slot-based code cannot. At the loop's back edge
  * (where the interpreter calls jit_trace_site too, so the state is the one the trace expects) the stencil htrace runs the trace: when it
@@ -4431,7 +4483,7 @@ static int do_jump(JC *c, uint32_t pc) {
             int bx = exit_for(c, UINT32_MAX, c->dep);
             if (bx < 0 || !set_target(c, c->bridge[bi].exit, pc, 0)) FAIL("traced inner loop");
             c->xe = bx;
-            { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); bc->pending = UINT32_MAX; bc->fast = jit_trace_bridge; c->hq2 = (uint64_t)(uintptr_t)bc; }
+            { BridgeCell *bc = bridge_cell_new(c); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
             EM(ST_htrace, (int32_t)tpc, c->dep, (int32_t)c->bridge[bi].exit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             break;
@@ -4680,7 +4732,7 @@ static int walk(JC *c) {
                 int bx = exit_for(c, UINT32_MAX, c->dep);
                 if (bx < 0 || !set_target(c, bexit, pc, 0)) FAIL("traced inner loop");
                 c->xe = bx;
-                { BridgeCell *bc = (BridgeCell *)calloc(1, sizeof *bc); if (!bc) FAIL("out of memory"); bc->pending = UINT32_MAX; bc->fast = jit_trace_bridge; c->hq2 = (uint64_t)(uintptr_t)bc; }
+                { BridgeCell *bc = bridge_cell_new(c); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
                 EM(ST_htrace, (int32_t)pc, c->dep, (int32_t)bexit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
                 c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
                 if (!do_exit_here(c)) return 0;
@@ -4848,6 +4900,7 @@ static void jc_free(JC *c) {
     free(c->vt); free(c->vk); free(c->vlive); free(c->lt); free(c->lhint); free(c->lsample); free(c->lvalid); free(c->ldep); free(c->lmap); free(c->isins); free(c->rnext_unit); free(c->st);
     free(c->lrd); free(c->cb); free(c->fx); free(c->pcaddr); free(c->ex); free(c->kt); free(c->ic);
     pics_free(c->pics, c->npics);
+    bcs_free(c->bcs, c->nbcs);
 }
 
 static int jc_setup(JC *c, uint32_t len) {
@@ -5154,6 +5207,8 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     r->ictx = c->ic;
     c->ic = NULL;
     r->nictx = c->nic;
+    r->bcs = c->bcs; r->nbcs = c->nbcs;
+    c->bcs = NULL; c->nbcs = c->cbcs = 0;
     r->inv_inst = c->inv_inst;
     r->pics = c->pics;
     r->npics = c->npics;
