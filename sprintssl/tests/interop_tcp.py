@@ -118,6 +118,7 @@ oss = [
 ECHD = os.path.join(root, "sprintssl", "tests", "data", "ech")
 echs = [
     case("Go TLS 1.3 ECH accepted (Sprint client, X25519MLKEM768 share)", "ec.pem", "ec.key", peer="go", mode="ech=" + os.path.join(ECHD, "list.bin"), need="ech-accepted", go={"echconfig": os.path.join(ECHD, "config.bin"), "echkey": os.path.join(ECHD, "sk.bin")}),
+    case("Go TLS 1.3 ECH across a HelloRetryRequest (Sprint client)", "ec.pem", "ec.key", peer="go", mode="ech=" + os.path.join(ECHD, "list.bin"), need="ech-accepted", go={"curves": "P256", "echconfig": os.path.join(ECHD, "config.bin"), "echkey": os.path.join(ECHD, "sk.bin")}),
 ] if goserver and os.path.exists(goserver) else []
 res = bear + gos + h2s + oss + echs
 print("interop_tcp:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)

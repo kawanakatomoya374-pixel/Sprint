@@ -261,6 +261,26 @@ func ech_hybrid(c, s):
 let erh = connect((c, s) => ech_hybrid(c, s))
 check(erh.err == nil and erh.c.ech_accepted and erh.c.kx_group == 0x11ec, "ECH with the hybrid key share")
 
+func ech_hrr(c, s):
+    ech_ok(c, s)
+    s.groups = [23]
+let ehr = connect((c, s) => ech_hrr(c, s))
+check(ehr.err == nil and ehr.got == "ping" and ehr.c.ech_accepted and ehr.s.ech_accepted and ehr.c.kx_group == 23, "ECH across a HelloRetryRequest: " .. to_string(ehr.err) .. to_string(ehr.serr))
+func ech_hrr_ref(c, s):
+    ech_wrong(c, s)
+    s.groups = [23]
+let ehf = connect((c, s) => ech_hrr_ref(c, s))
+check(ehf.err != nil and ehf.err.find("ECH was rejected", 0) >= 0, "ECH refused after a HelloRetryRequest")
+func grease(c, s):
+    c.ech_grease = true
+let eg = connect((c, s) => grease(c, s))
+check(eg.err == nil and eg.got == "ping" and not eg.c.ech_accepted, "GREASE ECH: a server without keys ignores it")
+func grease_keys(c, s):
+    grease(c, s)
+    s.ech_keys = [{config: ech_cfg, sk: ech_sk}]
+let eg2 = connect((c, s) => grease_keys(c, s))
+check(eg2.err == nil and eg2.got == "ping" and not eg2.s.ech_accepted, "GREASE ECH: a server with keys declines it and the handshake continues")
+
 # 0-RTT (early data)
 let store = {}
 func early_srv(c, s):
