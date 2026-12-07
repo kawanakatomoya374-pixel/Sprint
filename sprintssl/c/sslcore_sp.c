@@ -466,6 +466,20 @@ static int sc_inflate(VM *vm, int argc, SpValue *argv, SpValue *ret) {   /* zlib
     return 0;
 }
 
+static int sc_deflate(VM *vm, int argc, SpValue *argv, SpValue *ret) {   /* bytes -> zlib stream */
+    (void)argc;
+    NEED(d, 0, "data");
+    size_t cap = d.n + d.n / 2 + 64;
+    uint8_t *out = malloc(cap);
+    if (!out) { DONE(d); return vm_set_error(vm, E_MEMORY, "out of memory"); }
+    size_t n = ssl_zlib_deflate(d.p, d.n, out, cap);
+    DONE(d);
+    if (n == 0) { free(out); return vm_set_error(vm, E_VALUE, "deflate failed"); }
+    *ret = typed_u8_from(vm, out, n);
+    free(out);
+    return 0;
+}
+
 /* bytes -> string, keeping valid UTF-8 and replacing every byte that is not part of a valid sequence by '?' */
 static int sc_to_text(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
@@ -496,7 +510,7 @@ static int sc_to_text(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 const NativeDesc lib_sslcore_fns[] = {
     {"to_text", 1, 1, sc_to_text},
-    {"inflate", 1, 2, sc_inflate},
+    {"inflate", 1, 2, sc_inflate}, {"deflate", 1, 1, sc_deflate},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
     {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
     {"aes_block", 2, 2, sc_aes_block}, {"chacha_hp", 2, 2, sc_chacha_hp},

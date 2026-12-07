@@ -191,3 +191,77 @@ int ssl_zlib_inflate(const uint8_t *in, size_t n, uint8_t **out, size_t *outlen,
     *outlen = s.outlen;
     return 0;
 }
+
+/* ---- compression: zlib stream with one fixed-Huffman block, greedy LZ77 over a 3-byte hash (RFC 1950 / 1951) ---- */
+typedef struct { uint8_t *o; size_t n, cap; uint32_t acc; int nb; int err; } bw_t;
+static void bw_put(bw_t *w, uint32_t v, int n) {            /* LSB first */
+    w->acc |= v << w->nb;
+    w->nb += n;
+    while (w->nb >= 8) {
+        if (w->n >= w->cap) { w->err = 1; return; }
+        w->o[w->n++] = (uint8_t)w->acc;
+        w->acc >>= 8;
+        w->nb -= 8;
+    }
+}
+static void bw_huff(bw_t *w, uint32_t code, int len) {        /* Huffman codes go MSB first */
+    uint32_t r = 0;
+    for (int i = 0; i < len; i++) r |= ((code >> i) & 1u) << (len - 1 - i);
+    bw_put(w, r, len);
+}
+static void put_lit(bw_t *w, int sym) {                       /* fixed code for literal/length symbols 0..287 */
+    if (sym < 144) bw_huff(w, (uint32_t)(0x30 + sym), 8);
+    else if (sym < 256) bw_huff(w, (uint32_t)(0x190 + sym - 144), 9);
+    else if (sym < 280) bw_huff(w, (uint32_t)(sym - 256), 7);
+    else bw_huff(w, (uint32_t)(0xc0 + sym - 280), 8);
+}
+
+size_t ssl_zlib_deflate(const uint8_t *in, size_t n, uint8_t *out, size_t cap) {   /* bytes written, 0 when cap is too small */
+    bw_t w = {out, 0, cap, 0, 0, 0};
+    bw_put(&w, 0x78, 8); bw_put(&w, 0x9c, 8);
+    bw_put(&w, 1, 1); bw_put(&w, 1, 2);                         /* BFINAL, BTYPE=01 */
+    static const int HB = 15;
+    int32_t *head = malloc(sizeof(int32_t) << HB);
+    if (!head) return 0;
+    for (size_t i = 0; i < ((size_t)1 << HB); i++) head[i] = -1;
+    size_t i = 0;
+    while (i < n && !w.err) {
+        size_t best = 0, bd = 0;
+        if (i + 3 <= n) {
+            uint32_t h = (((uint32_t)in[i] << 16 | (uint32_t)in[i + 1] << 8 | in[i + 2]) * 2654435761u) >> (32 - HB);
+            int32_t c = head[h];
+            head[h] = (int32_t)i;
+            if (c >= 0 && i - (size_t)c <= 32768) {
+                size_t l = 0, mx = n - i < 258 ? n - i : 258;
+                while (l < mx && in[(size_t)c + l] == in[i + l]) l++;
+                if (l >= 3) { best = l; bd = i - (size_t)c; }
+            }
+        }
+        if (best >= 3) {
+            int s = 28;
+            while (LBASE[s] > best) s--;
+            put_lit(&w, 257 + s);
+            bw_put(&w, (uint32_t)(best - LBASE[s]), LEXT[s]);
+            int d = 29;
+            while (DBASE[d] > bd) d--;
+            bw_huff(&w, (uint32_t)d, 5);
+            bw_put(&w, (uint32_t)(bd - DBASE[d]), DEXT[d]);
+            for (size_t k = 1; k < best && i + k + 3 <= n; k++) {
+                uint32_t h = (((uint32_t)in[i + k] << 16 | (uint32_t)in[i + k + 1] << 8 | in[i + k + 2]) * 2654435761u) >> (32 - HB);
+                head[h] = (int32_t)(i + k);
+            }
+            i += best;
+        } else {
+            put_lit(&w, in[i]);
+            i++;
+        }
+    }
+    free(head);
+    put_lit(&w, 256);
+    if (w.nb > 0) bw_put(&w, 0, 8 - w.nb);
+    uint32_t a = 1, b = 0;
+    for (size_t k = 0; k < n; k++) { a = (a + in[k]) % 65521; b = (b + a) % 65521; }
+    uint32_t ad = (b << 16) | a;
+    for (int k = 3; k >= 0; k--) bw_put(&w, (ad >> (8 * k)) & 255, 8);
+    return w.err ? 0 : w.n;
+}

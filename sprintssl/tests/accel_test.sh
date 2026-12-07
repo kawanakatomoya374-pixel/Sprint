@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/../.."
 T=$(mktemp -d)
 cc -O2 -fno-stack-protector -DSSL_NO_ACCEL -Dssl_aes_gcm_seal=port_ssl_aes_gcm_seal -Dssl_aes_gcm_open=port_ssl_aes_gcm_open \
-   -Dssl_chacha_seal=port_ssl_chacha_seal -Dssl_chacha_open=port_ssl_chacha_open -Isprintssl/c -c sprintssl/c/aead.c -o "$T/aead_port.o"
+   -Dssl_chacha_seal=port_ssl_chacha_seal -Dssl_chacha_open=port_ssl_chacha_open -Dssl_aes_block=port_ssl_aes_block -Dssl_chacha_hp=port_ssl_chacha_hp -Isprintssl/c -c sprintssl/c/aead.c -o "$T/aead_port.o"
 cc -O2 -fno-stack-protector -DSSL_NO_ACCEL -Dssl_sha256_init=port_sha256_init -Dssl_sha256_update=port_sha256_update -Dssl_sha256_final=port_sha256_final \
    -Dssl_sha512_init=port_sha512_init -Dssl_sha512_update=port_sha512_update -Dssl_sha512_final=port_sha512_final -Dssl_hash_len=port_hash_len -Dssl_hash=port_hash \
    -Dssl_hmac=port_hmac -Dssl_hkdf_extract=port_hkdf_extract -Dssl_hkdf_expand=port_hkdf_expand -Dssl_accel_sha256=port_accel_sha256 -Isprintssl/c -c sprintssl/c/hash.c -o "$T/hash_port.o"

@@ -471,7 +471,30 @@ static inline __attribute__((always_inline)) void fsub_n(const curve *c, uint64_
     u128_t cy = 0;
     _Pragma("GCC unroll 9") for (size_t i = 0; i < N; i++) { cy += (u128_t)s[i] + (c->p[i] & mask); r[i] = (uint64_t)cy; cy >>= 64; }
 }
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(SSL_NO_ADX)
+#include "bn_adx.inc"
+static int adx_state = -1;                                    /* 1: MULX + ADCX/ADOX available (BMI2, ADX) */
+static inline int have_adx(void) {
+    if (__builtin_expect(adx_state < 0, 0)) { __builtin_cpu_init(); adx_state = __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("adx"); }
+    return adx_state;
+}
+static inline __attribute__((always_inline)) void fmul_adx_n(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b, const size_t N) {
+    uint64_t t[7];
+    if (N == 4) mont_adx4(t, a, b, c->p, c->n0); else mont_adx6(t, a, b, c->p, c->n0);
+    const uint64_t *md = c->p;
+    uint64_t d[6], br = 0;
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) { u128_t x = (u128_t)t[i] - md[i] - br; d[i] = (uint64_t)x; br = (uint64_t)(x >> 64) & 1; }
+    uint64_t mask = 0 - (t[N] | (br ^ 1));
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) r[i] = (d[i] & mask) | (t[i] & ~mask);
+}
+static inline void fmul_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    if (c->N == 4) { if (have_adx()) fmul_adx_n(c, r, a, b, 4); else fmul_n(c, r, a, b, 4); }
+    else if (c->N == 6) { if (have_adx()) fmul_adx_n(c, r, a, b, 6); else fmul_n(c, r, a, b, 6); }
+    else fmul_n(c, r, a, b, 9);
+}
+#else
 static inline void fmul_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) { if (c->N == 4) fmul_n(c, r, a, b, 4); else if (c->N == 6) fmul_n(c, r, a, b, 6); else fmul_n(c, r, a, b, 9); }
+#endif
 static inline void fadd_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) { if (c->N == 4) fadd_n(c, r, a, b, 4); else if (c->N == 6) fadd_n(c, r, a, b, 6); else fadd_n(c, r, a, b, 9); }
 static inline void fsub_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) { if (c->N == 4) fsub_n(c, r, a, b, 4); else if (c->N == 6) fsub_n(c, r, a, b, 6); else fsub_n(c, r, a, b, 9); }
 static void fto_mont(const curve *c, fe r, const fe a) { fmul_(c, r, a, c->rr); }

@@ -151,6 +151,19 @@ func pq_hrr(c, s):
 func hybrid(name, cfg, want):
     let r = connect(cfg)
     check(r.err == nil and r.got == "ping" and r.c.kx_group == want and r.s.kx_group == want, name .. " (" .. to_string(r.c.kx_group) .. ", " .. to_string(r.err) .. ")")
+func cc(c, s):
+    c.cert_compress = true
+    s.cert_compress = true
+func cc_client_only(c, s):
+    c.cert_compress = true
+func cc_12(c, s):
+    cc(c, s)
+    s.versions = [0x0303]
+let rcc = ok("TLS 1.3 compressed certificate (RFC 8879)", cc, "TLS 1.3")
+check(rcc.c.cert_was_compressed and rcc.s.cert_was_compressed, "the chain really travelled compressed")
+rcc = ok("compression offered, server without it", cc_client_only, "TLS 1.3")
+check(not rcc.c.cert_was_compressed, "server without compression sends it plain")
+ok("TLS 1.2 ignores certificate compression", cc_12, "TLS 1.2")
 hybrid("X25519MLKEM768 hybrid key exchange", pq, 0x11ec)
 hybrid("hybrid-only server", pq_only, 0x11ec)
 hybrid("hybrid client, server without it (HelloRetryRequest to X25519)", pq_hrr, 29)

@@ -41,6 +41,7 @@ const H_SERVER_HELLO = 2
 const H_NEW_TICKET = 4
 const H_ENC_EXT = 8
 const H_CERT = 11
+const H_COMP_CERT = 25
 const H_CERT_REQ = 13
 const H_CERT_VERIFY = 15
 const H_FINISHED = 20
@@ -137,7 +138,7 @@ func u32v(b):
 # a ClientHello body, parsed
 func parse_ch(b):
     let ch = {ver: rd16(b, 0), random: b.slice(2, 34), sid: nil, suites: [], versions: [], groups: [], sigalgs: [], shares: [], alpn: [], sni: nil, ems: false, reneg: false, ec_formats: false,
-              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil}
+              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil, cert_algs: []}
     let o = 34
     ch.sid = b.slice(o + 1, o + 1 + b[o])
     o += 1 + b[o]
@@ -193,6 +194,9 @@ func parse_ch(b):
             ch.status_request = true
         elif t == 0x39:
             ch.quic_tp = v
+        elif t == 27:
+            for i in range(1, l - 1, 2):
+                ch.cert_algs.append(rd16(v, i))
         elif t == 35:
             ch.ticket_ext = true
             ch.ticket = v
@@ -295,6 +299,8 @@ export class Conn:
     let sr12 = nil
     let hs_done = false
     # QUIC (RFC 9001): when quic is set, handshake messages travel in CRYPTO frames of the QUIC connection instead of TLS records
+    let cert_compress = false    # RFC 8879: offer / accept / send zlib compressed certificate chains (TLS 1.3)
+    let cert_was_compressed = false
     let quic = nil               # object with on_keys(is_read, level, secret, suite), crypto_out(level, bytes) and pull(level) -> bytes or nil
     let quic_tp = nil            # our transport parameters (extension 0x39)
     let peer_tp = nil            # the peer's
@@ -424,6 +430,21 @@ export class Conn:
             fail("bad record MAC")
         return [type, pt]
 
+    # RFC 8879: a CompressedCertificate body -> the Certificate message [type, body, raw] it stands for
+    func decompress_cert(self, b):
+        if len(b) < 8:
+            fail("short CompressedCertificate")
+        let alg = rd16(b, 0)
+        let ulen = rd24(b, 2)
+        let clen = rd24(b, 5)
+        if alg != 1 or len(b) != 8 + clen or ulen > 1048576:
+            fail("bad CompressedCertificate")
+        let body = sslcore.inflate(b.slice(8), ulen)
+        if body == nil or len(body) != ulen:
+            fail("bad certificate compression data")
+        self.cert_was_compressed = true
+        return [H_CERT, body, nil]
+
     # ---- handshake message reading ----
     # the next whole handshake message [type, body, raw]
     func read_hs(self, ms):
@@ -510,6 +531,8 @@ export class Conn:
             exts.append(ext(5, [1, 0, 0, 0, 0]))                  # status_request: ocsp, no responder ids, no extensions
         if self.quic_tp != nil:
             exts.append(ext(0x39, self.quic_tp))
+        if self.cert_compress:
+            exts.append(ext(27, [2, 0, 1]))                        # compress_certificate: zlib
         exts.append(ext(10, vec16(sslcore.concat([u16(0x11ec), u16(29), u16(23), u16(24), u16(25)] if self.pq else [u16(29), u16(23), u16(24), u16(25)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         let has13 = false
@@ -743,11 +766,14 @@ export class Conn:
                     eo += 4 + el2
                 self.transcript.append(msg[2])
                 msg = self.read_hs(10000)
+            let cmsg = msg
+            if msg[0] == H_COMP_CERT and self.cert_compress:
+                msg = self.decompress_cert(msg[1])
             if msg[0] != H_CERT:
                 fail("expected Certificate")
             self.peer_chain = self.parse_certs(msg[1])
             self.check_staple()
-            self.transcript.append(msg[2])
+            self.transcript.append(cmsg[2])
             let th_cert = self.th()
             msg = self.read_hs(10000)
             if msg[0] != H_CERT_VERIFY:
@@ -1436,6 +1462,11 @@ export class Conn:
                 first = false
                 entries.append(sslcore.concat([vec24(der), vec16(sslcore.concat(xs))]))
             let cert = hs_msg(H_CERT, sslcore.concat([vec8([]), vec24(sslcore.concat(entries))]))
+            if self.cert_compress and ch.cert_algs.contains(1):
+                let z = sslcore.deflate(cert.slice(4))
+                if len(z) + 12 < len(cert) - 4:
+                    cert = hs_msg(H_COMP_CERT, sslcore.concat([u16(1), u24(len(cert) - 4), vec24(z)]))
+                    self.cert_was_compressed = true
             self.send_record(T_HS, cert)
             self.transcript.append(cert)
             let ctx = sslcore.concat([sslcore.from_str("                                                                "), sslcore.from_str("TLS 1.3, server CertificateVerify"), [0], self.th()])
