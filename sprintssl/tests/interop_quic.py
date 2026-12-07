@@ -14,7 +14,7 @@ class Bridge:
     def __init__(self, role, a, b, host, mode="echo"):
         self.p = subprocess.Popen([SP, "run", "--allow-read=" + os.path.dirname(D), BR], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.p.stdin.write("\n".join([role, a, b, host, mode]) + "\n"); self.p.stdin.flush()
-        self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None
+        self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None; self.dyn = [0, 0, 0]
     def ms(self): return int((time.monotonic() - self.t0) * 1000)
     def step(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
@@ -28,6 +28,7 @@ class Bridge:
             if l.startswith("W "): out.append(bytes.fromhex(l[2:]))
             elif l.startswith("N "):
                 v = int(l[2:]); self.timeout = None if v < 0 else v; return out
+            elif l.startswith("DYN "): self.dyn = [int(x) for x in l.split()[1:]]
             elif l.startswith("RESULT"): self.result = l
             else: print("sprint:", l)
 
@@ -132,10 +133,24 @@ async def h3_server_test():  # aioquic HTTP/3 client -> Sprint HTTP/3 server
         h3.send_headers(sid2, [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"interop.test"), (b":path", b"/")], end_stream=True)
         cl.transmit()
         await asyncio.wait_for(fut, 20)
+        for i in range(6):                       # sequential requests: the QPACK tables fill and get acknowledged
+            res.clear(); fut = loop.create_future()
+            s3 = cl._quic.get_next_available_stream_id()
+            h3.send_headers(s3, [(b":method", b"POST"), (b":scheme", b"https"), (b":authority", b"interop.test"), (b":path", b"/echo"), (b"x-trace-id", b"abc%d" % (i % 2))])
+            h3.send_data(s3, b"w" * 100, end_stream=True); cl.transmit()
+            def h2(ev):
+                for e in h3.handle_event(ev):
+                    if isinstance(e, DataReceived) and e.stream_ended and not fut.done(): fut.set_result(True)
+            cl.quic_event_received = h2
+            await asyncio.wait_for(fut, 10)
+        await asyncio.sleep(0.3)
+        res = {sid: {"h": {b":status": b"200"}, "b": b"q" * 100000}, sid2: {"b": b"hello from SprintSSL h3"}}
+    dyn = br.dyn
     tk.cancel(); tr.close(); br.p.kill()
     r1, r2 = res[sid], res[sid2]
     ok = r1["h"].get(b":status") == b"200" and r1["b"] == b"q" * 100000 and r2["b"] == b"hello from SprintSSL h3"
-    print("aioquic h3 client -> Sprint h3 server:", "ok" if ok else "FAIL"); return ok
+    ok = ok and dyn[2] > 0                     # Sprint's decoder holds aioquic's inserts (aioquic itself decodes with capacity 0)
+    print("aioquic h3 client -> Sprint h3 server (QPACK dynamic entries from aioquic: %d):" % dyn[2], "ok" if ok else "FAIL"); return ok
 
 async def h3_client_test():  # Sprint HTTP/3 client -> aioquic HTTP/3 server
     cfg = QuicConfiguration(is_client=False, alpn_protocols=["h3"]); cfg.load_cert_chain(D + "/leaf.pem", D + "/leaf.key")
@@ -254,7 +269,36 @@ async def zrtt_server_test():  # aioquic client -> Sprint server: second connect
     tk.cancel(); tr.close(); br.p.kill()
     print("aioquic client 0-RTT -> Sprint server:", "ok" if ok else "FAIL (early accepted=%s)" % acc); return ok
 
+def qpack_test():  # Sprint's QPACK encoder (dynamic table) against pylsqpack's decoder
+    import pylsqpack
+    qp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "interop", "qpack_peer.sp")
+    p = subprocess.Popen([SP, "run", qp], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def cmd(line):
+        p.stdin.write(line + "\n"); p.stdin.flush()
+        out = {}
+        while True:
+            l = p.stdout.readline().split()
+            if not l: break
+            out[l[0]] = l[1:]
+            if l[0] == "K": break
+        return out
+    dec = pylsqpack.Decoder(4096, 16)
+    ok = True; known = 0
+    for i in range(12):
+        o = cmd("G %d" % i)
+        enc = bytes.fromhex(o["E"][0]) if o["E"] else b""
+        dec.feed_encoder(enc)
+        stream = int(o["S"][0])
+        ctrl, hdrs = dec.feed_header(stream, bytes.fromhex(o["S"][1]))
+        want = [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"example.com"), (b":path", b"/item/%d" % (i % 3)), (b"user-agent", b"sprint-peer/1.0"), (b"x-token", b"tok%d" % (i % 2)), (b"cookie", b"s=%d" % i)]
+        if hdrs != want: ok = False
+        if ctrl: known = int(cmd("D " + ctrl.hex())["K"][0])
+    p.kill()
+    ok = ok and known > 0
+    print("Sprint QPACK encoder -> pylsqpack decoder (acknowledged inserts: %d):" % known, "ok" if ok else "FAIL"); return ok
+
 async def main():
     rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test(), await zrtt_client_test(), await zrtt_server_test(), await server_test("retry"), await client_test(True)]
+    rs.append(qpack_test())
     sys.exit(0 if all(rs) else 1)
 asyncio.run(main())

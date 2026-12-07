@@ -98,6 +98,8 @@ func pump():
     emit()
 
 func emit():
+    if h3 != nil:
+        print("DYN " .. to_string(h3.qenc.table.count()) .. " " .. to_string(h3.qenc.known) .. " " .. to_string(h3.qdec.table.count()))
     for dg in c.poll(T[0]):
         print("W " .. sslcore.hex(dg))
     if c.closed and not reported[0]:

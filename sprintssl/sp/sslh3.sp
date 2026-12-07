@@ -26,6 +26,9 @@ const E_MISSING_SETTINGS = 0x10a
 const E_MESSAGE_ERROR = 0x10e
 const E_QPACK_DECOMPRESSION = 0x200
 const E_QPACK_ENCODER = 0x201
+const E_QPACK_DECODER = 0x202
+const QPACK_CAP = 4096
+const QPACK_BLOCKED = 16
 const MAX_FRAME = 1048576
 const MAX_HEADERS = 65536
 const HOP = {connection: true, "keep-alive": true, "proxy-connection": true, "transfer-encoding": true, upgrade: true, host: true}
@@ -46,6 +49,7 @@ class Req:
     let done = false
     let answered = false
     let bad = false
+    let blocked = false          # its field section waits for QPACK inserts
     let early = false            # some of it arrived in 0-RTT packets (replayable)
     func init(self, id):
         self.id = id
@@ -66,6 +70,11 @@ export class H3:
     let local_goaway = false
     let served = 0
     let ctrl_id = nil
+    let enc_id = nil
+    let dec_id = nil
+    let finished = nil           # request streams that are complete (late duplicates of their data are ignored)
+    let qenc = nil
+    let qdec = nil
 
     func init(self, conn, role, handler = nil):
         self.conn = conn
@@ -74,6 +83,9 @@ export class H3:
         self.reqs = {}
         self.uni = {}
         self.results = {}
+        self.finished = {}
+        self.qenc = sslqpack.Encoder()
+        self.qdec = sslqpack.Decoder(QPACK_CAP, QPACK_BLOCKED)
 
     let err_code = 0
     func raise(self, code, why):
@@ -91,7 +103,9 @@ export class H3:
         if ctrl == nil or enc == nil or dec == nil:
             return nil
         self.ctrl_id = ctrl
-        let st = cat([sslquic.varint(1), sslquic.varint(0), sslquic.varint(7), sslquic.varint(0), sslquic.varint(6), sslquic.varint(MAX_HEADERS)])
+        self.enc_id = enc
+        self.dec_id = dec
+        let st = cat([sslquic.varint(1), sslquic.varint(QPACK_CAP), sslquic.varint(7), sslquic.varint(QPACK_BLOCKED), sslquic.varint(6), sslquic.varint(MAX_HEADERS)])
         c.stream_write(ctrl, cat([[0], frame(T_SETTINGS, st)]), false)
         c.stream_write(enc, [2], false)
         c.stream_write(dec, [3], false)
@@ -125,7 +139,7 @@ export class H3:
         let sid = self.conn.stream_open(true)
         if sid == nil:
             throw error("EH3", "the peer's stream limit is reached")
-        let parts = [frame(T_HEADERS, sslqpack.encode(list))]
+        let parts = [frame(T_HEADERS, self.encode_headers(list, sid))]
         if data != nil and len(data) > 0:
             parts.append(frame(T_DATA, data))
         self.conn.stream_write(sid, cat(parts), true)
@@ -139,6 +153,22 @@ export class H3:
         self.results[sid] = nil
         return r
 
+    # a field section for `stream`; new dynamic table entries go out on the encoder stream first
+    func encode_headers(self, list, stream):
+        if self.peer_settings != nil and self.started:
+            self.qenc.configure(self.peer_settings[1] ?? 0, self.peer_settings[7] ?? 0)
+        let blk = self.qenc.encode(list, stream)
+        self.flush_qpack()
+        return blk
+
+    func flush_qpack(self):
+        let eo = self.qenc.take_out()
+        if len(eo) > 0 and self.enc_id != nil:
+            self.conn.stream_write(self.enc_id, eo, false)
+        let dd = self.qdec.take_out()
+        if len(dd) > 0 and self.dec_id != nil:
+            self.conn.stream_write(self.dec_id, dd, false)
+
     # ---- processing ----
     func process(self):
         let c = self.conn
@@ -150,6 +180,20 @@ export class H3:
             catch e:
                 self.fail(self.err_code if self.err_code != 0 else E_GENERAL, to_string(e))
                 return nil
+        # sections that waited for encoder-stream data
+        let nb = 0
+        for id in self.reqs:
+            let rq = self.reqs[id]
+            if rq != nil and rq.blocked:
+                nb += 1
+                try:
+                    self.on_stream(id)
+                catch e:
+                    self.fail(self.err_code if self.err_code != 0 else E_GENERAL, to_string(e))
+                    return nil
+        if nb > QPACK_BLOCKED:
+            self.fail(E_QPACK_DECOMPRESSION, "too many blocked streams")
+        self.flush_qpack()
         if self.role == "server":
             self.serve_ready()
 
@@ -183,6 +227,8 @@ export class H3:
         if (id & 1) == 1:
             self.raise(E_STREAM_CREATION, "server initiated bidirectional stream")
         let rq = self.reqs[id]
+        if rq == nil and self.finished[id] == true:
+            return nil
         if rq == nil:
             if self.role == "client":
                 self.raise(E_STREAM_CREATION, "data on an unknown stream")
@@ -194,6 +240,8 @@ export class H3:
             rq.buf = cat([rq.buf, data])
         self.on_request_frames(rq)
         if c.stream_done(id) and not rq.done:
+            if rq.blocked:
+                return nil
             if len(rq.buf) != 0:
                 self.raise(E_FRAME_ERROR, "truncated frame at the end of a stream")
             if rq.headers == nil:
@@ -235,13 +283,21 @@ export class H3:
                         self.raise(E_FRAME_ERROR, "bad GOAWAY")
                     self.goaway = v[0]
         elif u.kind == 2:
-            # encoder stream: only "Set Dynamic Table Capacity 0" is acceptable while our capacity is 0
-            while len(u.buf) > 0:
-                if (u.buf[0] & 0xe0) != 0x20 or (u.buf[0] & 0x1f) != 0:
-                    self.raise(E_QPACK_ENCODER, "dynamic table instruction")
-                u.buf = u.buf.slice(1)
+            let n = 0
+            try:
+                n = self.qdec.encoder_data(u.buf)
+            catch e:
+                self.raise(E_QPACK_ENCODER, to_string(e))
+            u.buf = u.buf.slice(n)
+        elif u.kind == 3:
+            let n = 0
+            try:
+                n = self.qenc.decoder_data(u.buf)
+            catch e:
+                self.raise(E_QPACK_DECODER, to_string(e))
+            u.buf = u.buf.slice(n)
         else:
-            u.buf = cat([[]])                                      # decoder stream and unknown types: ignored
+            u.buf = cat([[]])                                      # unknown types: ignored
 
     func parse_settings(self, b):
         let o = 0
@@ -263,20 +319,25 @@ export class H3:
         return out
 
     func on_request_frames(self, rq):
+        rq.blocked = false
         while true:
             let f = self.next_frame(rq.buf, MAX_FRAME)
             if f == nil:
                 break
-            rq.buf = rq.buf.slice(f[2])
             let t = f[0]
+            let list = nil
             if t == T_HEADERS:
                 if len(f[1]) > MAX_HEADERS:
                     self.raise(E_EXCESSIVE_LOAD, "field section too large")
-                let list = nil
                 try:
-                    list = sslqpack.decode(f[1], MAX_HEADERS)
+                    list = self.qdec.decode_section(f[1], rq.id, MAX_HEADERS)
                 catch e:
                     self.raise(E_QPACK_DECOMPRESSION, to_string(e))
+                if list == nil:
+                    rq.blocked = true                              # waits for inserts; the frame stays in the buffer
+                    break
+            rq.buf = rq.buf.slice(f[2])
+            if t == T_HEADERS:
                 if rq.headers == nil:
                     if self.role == "client" and len(list) > 0 and list[0][0] == ":status" and list[0][1].starts_with("1"):
                         continue                                    # informational response
@@ -308,6 +369,7 @@ export class H3:
                 hd[h[0]] = hd[h[0]] .. (("; " if h[0] == "cookie" else ", ") .. h[1])
         self.results[rq.id] = {status: status, headers: hd, header_list: rq.headers, body: cat(rq.parts), trailers: rq.trailers}
         self.reqs[rq.id] = nil
+        self.finished[rq.id] = true
 
     # ---- server ----
     func serve_ready(self):
@@ -324,6 +386,7 @@ export class H3:
                 dead.append(id)
         for id in dead:
             self.reqs[id] = nil
+            self.finished[id] = true
 
     func respond(self, rq):
         let method = nil
@@ -386,7 +449,7 @@ export class H3:
             body = sslcore.from_str(body)
         if not has_cl:
             list.append(["content-length", to_string(len(body))])
-        let parts = [frame(T_HEADERS, sslqpack.encode(list))]
+        let parts = [frame(T_HEADERS, self.encode_headers(list, rq.id))]
         let o = 0
         while o < len(body):
             let n = 16384 if len(body) - o > 16384 else len(body) - o

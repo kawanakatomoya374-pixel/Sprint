@@ -99,7 +99,7 @@ r = net.get("GET", "/big", nil)
 check(r != nil and r.status == 200 and len(r.body) == 300000, "300000 byte response")
 let n2 = Net(7)
 r = n2.get("POST", "/echo", pb)
-check(r != nil and r.status == 200 and sslcore.eq(r.body, pb), "POST echo with ~14% loss")
+check(r != nil and r.status == 200 and sslcore.eq(r.body, pb), "POST echo with ~14% loss (also covers late duplicates on finished streams)")
 # a peer that sends a header block referencing the dynamic table
 let n3 = Net(0)
 for i in range(200):
@@ -126,4 +126,22 @@ check(r != nil and r.status == 425, "0-RTT h3: a POST in early data gets 425 Too
 let z4 = Net(0, tk, nil)
 r = z4.get("POST", "/echo", pb)
 check(r != nil and r.status == 200 and sslcore.eq(r.body, pb) and not z4.cl.early_accepted(), "0-RTT h3: a server without 0-RTT gets the request again in 1-RTT")
+# QPACK dynamic table over a real connection: repeated requests start referencing table entries
+let q1 = Net(0)
+let okq = true
+for i in range(12):
+    let rr = q1.get("GET", "/nothing", nil)
+    q1.get("POST", "/echo", sslcore.from_str("x"))
+    if rr == nil or rr.status != 404:
+        okq = false
+check(okq, "QPACK dynamic table: 12 requests answered")
+check(q1.hc.qenc.table.count() > 0 and q1.hc.qenc.known > 0, "QPACK dynamic table: the client inserted entries and the server acknowledged them")
+check(q1.hs.qenc.table.count() > 0 and q1.hs.qenc.known > 0, "QPACK dynamic table: so did the server (response headers)")
+let q2 = Net(7)
+okq = true
+for i in range(8):
+    let rr = q2.get("POST", "/echo", sslcore.from_str("body" .. to_string(i)))
+    if rr == nil or rr.status != 200:
+        okq = false
+check(okq and q2.hc.qenc.known > 0, "QPACK dynamic table with ~14% loss (also covers late duplicates on finished streams)")
 print(fails == 0)
