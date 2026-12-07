@@ -454,7 +454,7 @@ test-sprintssl: all
 	sh sprintssl/tests/ct_test.sh
 	GOMLKEM=$(GOMLKEM) python3 sprintssl/tests/mlkem_test.py
 	python3 sprintssl/tests/interop.py
-	python3 sprintssl/tests/interop_server.py $(if $(GOCLIENT),--goclient $(GOCLIENT)) $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOH2),--goh2 $(GOH2))
-	@if [ -n "$(BRSSL)$(GOSERVER)$(GOH2)" ]; then python3 sprintssl/tests/interop_tcp.py $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOSERVER),--goserver $(GOSERVER)) $(if $(GOH2),--goh2 $(GOH2)); else echo "interop_tcp: set BRSSL=/path/to/brssl and/or GOSERVER=/path/to/goserver to run the BearSSL / Go peers"; fi
+	python3 sprintssl/tests/interop_server.py $(if $(GOCLIENT),--goclient $(GOCLIENT)) $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOH2),--goh2 $(GOH2)) $(if $(OPENSSL35),--openssl35 $(OPENSSL35))
+	@if [ -n "$(BRSSL)$(GOSERVER)$(GOH2)$(OPENSSL35)" ]; then python3 sprintssl/tests/interop_tcp.py $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOSERVER),--goserver $(GOSERVER)) $(if $(GOH2),--goh2 $(GOH2)) $(if $(OPENSSL35),--openssl $(OPENSSL35)); else echo "interop_tcp: set BRSSL=/path/to/brssl and/or GOSERVER=/path/to/goserver to run the BearSSL / Go peers"; fi
 	@if python3 -c "import aioquic" 2>/dev/null; then python3 sprintssl/tests/interop_quic.py build/sprint; else echo "interop_quic: pip install aioquic to run the QUIC peer"; fi
 .PHONY: test-sprintssl

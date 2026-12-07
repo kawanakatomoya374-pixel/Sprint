@@ -98,7 +98,10 @@ def pyclient(host="interop.test", version=None, ciphers=None, ciphersuites=None,
 def procclient(cmd, stdin=b"GET / HTTP/1.0\r\n\r\n", timeout=30, tail=6000):
     def f(port, n, prev):
         c = [a.replace("{port}", str(port)).replace("{data}", data) for a in cmd]
-        r = subprocess.run(c, input=stdin, capture_output=True, timeout=timeout)
+        env = dict(os.environ)
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(c[0]))), "lib")
+        if os.path.isdir(lib) and os.sep + "bin" + os.sep in os.path.abspath(c[0]): env["LD_LIBRARY_PATH"] = lib
+        r = subprocess.run(c, input=stdin, capture_output=True, timeout=timeout, env=env)
         return (r.stdout + r.stderr).decode(errors="replace").replace("\n", " ")[-tail:] + f" rc={r.returncode}"
     return f
 
@@ -157,6 +160,11 @@ def resuming(*a):
         r = subprocess.run(cmd, input=b"GET / HTTP/1.0\r\n\r\n", capture_output=True, timeout=30)
         return ("Reused" if b"Reused," in r.stdout else "New") + " " + r.stdout.decode(errors="replace").split("\r\n\r\n")[-1][:80].replace("\n", " ")
     return f
+o35 = opt("--openssl35")
+if o35 and os.path.exists(o35):
+    ok35 = [run("OpenSSL 3.5 s_client compressed certificate (zlib)", auth="none+cc", client=procclient([o35, "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-ign_eof", "-tls1_3", "-msg"]), expect=["hello from sprint", "CompressedCertificate"])]
+    print("openssl 3.5 cert compression:", "ok" if all(ok35) else "FAILED")
+    if not all(ok35): sys.exit(1)
 if shutil.which("openssl"):
     sc = lambda *a: procclient(["openssl", "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-quiet", "-ign_eof", *a])
     sck = lambda v: procclient(["openssl", "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", v, "-keymatexport", "EXPORTER-sprintssl-test", "-keymatexportlen", "16", "-ign_eof"])

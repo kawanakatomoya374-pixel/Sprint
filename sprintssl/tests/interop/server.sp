@@ -57,6 +57,9 @@ if suites_s != "-":
     c.server_suites = ints(suites_s)
 if groups_s != "-":
     c.groups = ints(groups_s)
+if auth.ends_with("+cc"):
+    c.cert_compress = true
+    auth = auth.slice(0, len(auth) - 3)
 c.client_auth = auth
 if croots != "-":
     c.client_roots = sprintssl.load_roots(sslcore.to_str(fs.read_bytes(croots)))

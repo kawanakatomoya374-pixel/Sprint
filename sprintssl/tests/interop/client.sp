@@ -72,6 +72,7 @@ func once(session):
     c.server_name = host
     c.roots = roots
     c.pq = true
+    c.cert_compress = mode == "certcomp"
     c.alpn = alpn
     c.session = session
     if suites != nil:
@@ -104,7 +105,7 @@ try:
     if mode == "keyupdate":
         c.key_update()
         r = sprintssl.http_get(c, host, "/")
-    print("RESULT ok " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(c.negotiated_alpn))
+    print("RESULT ok " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(c.negotiated_alpn) .. (" compressed-cert" if c.cert_was_compressed else ""))
 catch e:
     print("RESULT error " .. to_string(e))
 io.flush()

@@ -6,9 +6,9 @@ import os, socket, subprocess, sys, threading, time
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 def opt(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
-brssl, goserver, goh2 = opt("--brssl"), opt("--goserver"), opt("--goh2")
+brssl, goserver, goh2, ossl = opt("--brssl"), opt("--goserver"), opt("--goh2"), opt("--openssl")
 sprint = opt("--sprint") or os.path.join(root, "build", "sprint")
-if not (brssl and os.path.exists(brssl)) and not (goserver and os.path.exists(goserver)) and not (goh2 and os.path.exists(goh2)): print("interop_tcp: no peer binaries given, skipped"); sys.exit(0)
+if not (brssl and os.path.exists(brssl)) and not (goserver and os.path.exists(goserver)) and not (goh2 and os.path.exists(goh2)) and not (ossl and os.path.exists(ossl)): print("interop_tcp: no peer binaries given, skipped"); sys.exit(0)
 data = os.path.join(root, "sprintssl", "tests", "data", "interop")
 port = 14433
 def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok", alpn=None, client_alpn="-", client_cert="-", ca=None, anon=False,
@@ -19,6 +19,9 @@ def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok",
         if alpn: cmd += ["-alpn", alpn]
         if ca: cmd += ["-CA", os.path.join(data, ca)] + (["-anon_ok"] if anon else [])
         stdin = subprocess.PIPE
+    elif peer == "ossl":
+        cmd = [ossl, "s_server", "-accept", str(port), "-cert", os.path.join(data, cert), "-cert_chain", os.path.join(data, cert), "-key", os.path.join(data, key), "-tls1_3", "-cert_comp", "-www"] + ([] if os.environ.get("OSSL_DBG") else ["-quiet"]) + (["-msg"] if os.environ.get("OSSL_DBG") else []) + (go or [])
+        stdin = subprocess.PIPE
     elif peer == "goh2":
         cmd = [goh2, "server", "-port", str(port), "-cert", os.path.join(data, cert), "-key", os.path.join(data, key)]
         stdin = None
@@ -28,13 +31,16 @@ def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok",
         if ca: cmd += ["-clientca", os.path.join(data, ca)]
         if alpn: cmd += ["-alpn", alpn]
         stdin = None
-    srv = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    env = dict(os.environ)
+    if peer == "ossl": env["LD_LIBRARY_PATH"] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ossl))), "lib")
+    srv = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=(open("/tmp/claude-0/s/233515370875/scratchpad/ossl.err","wb") if os.environ.get("OSSL_DBG") else subprocess.PIPE), env=env)
     time.sleep(0.4)
     got = bytearray()
     def feed():          # BearSSL's brssl is a terminal: answer the HTTP request that shows up on its stdout
         while True:
             b = srv.stdout.read1(4096)
             if not b: return
+            if os.environ.get("OSSL_DBG"): open("/tmp/claude-0/s/233515370875/scratchpad/ossl.out", "ab").write(b)
             if peer != "bear": continue
             got.extend(b)
             if b"\r\n\r\n" in got:
@@ -101,5 +107,9 @@ gos = [
     case("Go TLS 1.2 P-384 key exchange", "ec.pem", "ec.key", peer="go", go={"max": "1.2", "curves": "P384"}),
 ] if goserver and os.path.exists(goserver) else []
 h2s = [case("HTTP/2: Sprint client against Go net/http (GET, 50 KB echo, 300 KB download, concurrent)", "ec.pem", "ec.key", peer="goh2", mode="h2", client_alpn="h2")] if goh2 and os.path.exists(goh2) else []
-res = bear + gos + h2s
+oss = [
+    case("OpenSSL 3.5 TLS 1.3 certificate compression (zlib, RFC 8879)", "ec.pem", "ec.key", peer="ossl", mode="certcomp", need="compressed-cert"),
+    case("OpenSSL 3.5 TLS 1.3 certificate compression, RSA chain", "rsa.pem", "rsa.key", peer="ossl", mode="certcomp", need="compressed-cert"),
+] if ossl and os.path.exists(ossl) else []
+res = bear + gos + h2s + oss
 print("interop_tcp:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)
