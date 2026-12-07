@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Interop: the Sprint TLS client (interop/client.sp, over a stdin/stdout hex bridge) against python's ssl (OpenSSL) as the server, in several configurations.
+usage: python3 interop.py [path/to/sprint]    (run from the Sprint tree root)"""
+import os, random, ssl, subprocess, sys, threading
+root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sprint = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "build", "sprint")
+data = os.path.join(root, "sprintssl", "tests", "data", "interop")
+def ignorable(chunk, off):
+    """a flip that TLS 1.3 clients must ignore: the middlebox-compatibility ChangeCipherSpec record (type 20) and the legacy version of a plain record"""
+    pos = 0
+    while pos + 5 <= len(chunk):
+        n = 5 + int.from_bytes(chunk[pos + 3:pos + 5], "big")
+        if chunk[pos] == 20 and pos <= off < pos + n: return True
+        if chunk[pos] in (22, 20) and pos + 1 <= off < pos + 3: return True
+        pos += n
+    return False
+def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="interop.test", rootpem="root.pem", client_alpn="-", offer="-", corrupt=None):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(os.path.join(data, cert), os.path.join(data, key))
+    if version: ctx.minimum_version = ctx.maximum_version = version
+    if groups: ctx.set_ecdh_curve(groups)
+    if alpn: ctx.set_alpn_protocols(alpn)
+    if ciphers: ctx.set_ciphers(ciphers)
+    inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    s = ctx.wrap_bio(inc, out, server_side=True)
+    p = subprocess.Popen([sprint, "run", "--allow-read=" + os.path.join(root, "sprintssl"), os.path.join(root, "sprintssl", "tests", "interop", "client.sp")],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=root)
+    p.stdin.write(f"{os.path.join(data, rootpem)}\n{host}\n{client_alpn}\n{offer}\n"); p.stdin.flush()
+    nth = [0]; applied = [False]
+    timer = threading.Timer(60, p.kill); timer.start()
+    handshook = False; served = False; result = None; err = None
+    def pump():
+        nonlocal handshook, served, err
+        try:
+            if not handshook:
+                s.do_handshake(); handshook = True
+            if handshook and not served:
+                try:
+                    req = s.read(4096)
+                    if req:
+                        body = b"hello from python " + (s.selected_alpn_protocol() or "").encode()
+                        s.write(b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body); served = True
+                except ssl.SSLWantReadError: pass
+        except ssl.SSLWantReadError: pass
+        except ssl.SSLError as e: err = str(e)
+    for line in p.stdout:
+        line = line.rstrip("\n")
+        if line.startswith("W "):
+            if os.environ.get("INTEROP_DEBUG"): print("C->S", len(line) // 2 - 1, line[2:80])
+            inc.write(bytes.fromhex(line[2:])); pump()
+        elif line == "N":
+            d = out.read()
+            if corrupt and d:
+                nth[0] += 1
+                if nth[0] == corrupt[0]:
+                    b = bytearray(d); b[corrupt[1] % len(b)] ^= corrupt[2]; d = bytes(b); off = corrupt[1] % len(d); applied[0] = not ignorable(d, off)
+            p.stdin.write(("D " + d.hex() if d else "T") + "\n"); p.stdin.flush()
+        elif line.startswith("RESULT"):
+            result = line; break
+    timer.cancel(); p.kill(); p.wait()
+    return result, err, applied[0], s.cipher()[0] if handshook else None
+CASES = [
+    ("default (X25519)",              dict(cert="ec.pem", key="ec.key")),
+    ("only P-256 -> HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="prime256v1")),
+    ("only P-384 -> HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="secp384r1")),
+    ("RSA certificate",               dict(cert="rsa.pem", key="rsa.key")),
+    ("Ed25519 certificate",           dict(cert="ed.pem", key="ed.key")),
+    ("ALPN h2/http1.1",               dict(cert="ec.pem", key="ec.key", alpn=["http/1.1", "h2"], client_alpn="http/1.1")),
+    ("ChaCha20-Poly1305",             dict(cert="ec.pem", key="ec.key", offer="4867")),
+    ("AES-128-GCM-SHA256",            dict(cert="ec.pem", key="ec.key", offer="4865")),
+    ("wrong host name is refused",    dict(cert="ec.pem", key="ec.key", host="other.example"), "error"),
+]
+bad = 0
+for c in CASES:
+    name, kw = c[0], c[1]; want = c[2] if len(c) > 2 else "ok"
+    res, err, _, cip = serve(**kw)
+    good = res is not None and res.startswith("RESULT " + want)
+    if want == "ok": good = good and " 200 " in res
+    print(("ok   " if good else "FAIL ") + name, "->", res, cip or "", err or "")
+    bad += not good
+# corrupted server flights: every mutation must end in a clean TLS error (never success, a crash or a hang)
+rng = random.Random(7)
+for i in range(int(os.environ.get("INTEROP_FUZZ", "40"))):
+    mut = (rng.randint(1, 4), rng.randrange(4096), rng.randint(1, 255))
+    res, err, applied, _ = serve(cert="ec.pem", key="ec.key", corrupt=mut)
+    good = res is not None and (res.startswith("RESULT error <ETLS") or not applied)
+    if not good: print("FAIL corrupt", mut, res); bad += 1
+print(f"corrupted flights: {40 if 'INTEROP_FUZZ' not in os.environ else os.environ['INTEROP_FUZZ']} cases done")
+print("interop:", "all passed" if not bad else f"{bad} failed"); sys.exit(1 if bad else 0)

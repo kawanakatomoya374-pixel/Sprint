@@ -445,3 +445,12 @@ asm-check: $(BUILD)/sprint
 boot-test: $(BUILD)/sprint
 	@SPRINT=$(BUILD)/sprint sh tests/boot/run.sh
 .PHONY: boot-test
+
+# SprintSSL: known answers, X.509, loopback, constant-time/Wycheproof, hardware-vs-portable, and interop with python's ssl (OpenSSL)
+test-sprintssl: all
+	@for t in kat_test x509_test tls_loopback cosapps_test; do build/sprint run --allow-read=sprintssl sprintssl/tests/$$t.sp | grep -E '^(FAIL|ok.*FAIL)' && exit 1; done; true
+	sh sprintssl/tests/accel_test.sh
+	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_test.sp | grep -q "^true"
+	sh sprintssl/tests/ct_test.sh
+	python3 sprintssl/tests/interop.py
+.PHONY: test-sprintssl

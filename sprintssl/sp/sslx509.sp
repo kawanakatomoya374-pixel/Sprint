@@ -17,6 +17,14 @@ const OID_BC = "2.5.29.19"
 const OID_KU = "2.5.29.15"
 const OID_EKU = "2.5.29.37"
 const OID_CN = "2.5.4.3"
+const OID_NC = "2.5.29.30"
+const OID_SERVER_AUTH = "1.3.6.1.5.5.7.3.1"
+const OID_ANY_EKU = "2.5.29.37.0"
+# extensions this library understands (or that may be ignored even when critical): anything else marked critical makes the certificate unusable
+const KNOWN_EXT = {
+    "2.5.29.19": true, "2.5.29.15": true, "2.5.29.17": true, "2.5.29.37": true, "2.5.29.30": true,
+    "2.5.29.14": true, "2.5.29.35": true, "2.5.29.32": true, "2.5.29.31": true, "1.3.6.1.5.5.7.1.1": true
+}
 
 # signature algorithm OID -> [kind, hash]
 const SIGALGS = {
@@ -95,7 +103,10 @@ export func pem_certs(text):
         let b = text.find(tail, a)
         if b < 0:
             break
-        out.append(b64decode(text.slice(a + len(head), b)))
+        try:
+            out.append(b64decode(text.slice(a + len(head), b)))
+        catch e:
+            pass                       # a damaged block is skipped, the rest of the bundle still loads
         pos = b + len(tail)
     return out
 
@@ -119,7 +130,9 @@ export func parse(der):
     let i = 0
     if f[0].cls == 2:             # [0] version
         i = 1
-    let c = {der: der, tbs: asn1.raw(der, tbs), serial: asn1.uint_bytes(der, f[i]), ca: false, path_len: -1, key_usage: nil, san_dns: [], san_ip: [], eku: nil}
+    let c = {der: der, tbs: asn1.raw(der, tbs), serial: asn1.uint_bytes(der, f[i]), ca: false, path_len: -1, key_usage: nil, san_dns: [], san_ip: [], eku: nil, bad_critical: nil, nc_permitted: nil, nc_excluded: nil}
+    if not sslcore.eq(asn1.raw(der, f[i + 1]), asn1.raw(der, parts[1])):
+        fail("the two signature algorithm fields differ")      # RFC 5280 4.1.1.2
     let sa = asn1.children(der, f[i + 1])
     c.sig_oid = asn1.oid(der, sa[0])
     c.sig_params = asn1.raw(der, sa[1]) if len(sa) > 1 else nil
@@ -147,6 +160,23 @@ export func parse(der):
             let id = asn1.oid(der, e[0])
             let v = e[len(e) - 1]
             let body = asn1.read(der, v.s)
+            if len(e) == 3 and der[e[1].s] != 0 and KNOWN_EXT[id] == nil:
+                c.bad_critical = id
+            if id == OID_NC:
+                for sub in asn1.children(der, body):
+                    let list = []
+                    for gs in asn1.children(der, sub):
+                        let base = asn1.children(der, gs)[0]
+                        if base.cls == 2 and base.tag == 2:
+                            list.append(["dns", sslcore.to_str(asn1.content(der, base)).lower()])
+                        elif base.cls == 2 and base.tag == 7:
+                            list.append(["ip", asn1.content(der, base)])
+                        else:
+                            list.append(["other", nil])
+                    if sub.cls == 2 and sub.tag == 0:
+                        c.nc_permitted = list
+                    elif sub.cls == 2 and sub.tag == 1:
+                        c.nc_excluded = list
             if id == OID_BC:
                 for p in asn1.children(der, body):
                     if p.tag == asn1.T_BOOL:
@@ -313,7 +343,7 @@ export func name_matches(pattern, host):
     let h = host.lower()
     if p == h:
         return true
-    if len(p) > 2 and p.slice(0, 2) == "*.":
+    if len(p) > 2 and p.slice(0, 2) == "*." and p.slice(2).find(".", 0) > 0:      # "*.com" is not a certificate name
         let dot = h.find(".", 0)
         if dot > 0 and h.slice(dot) == p.slice(1):
             return true
@@ -353,6 +383,66 @@ export func host_matches(c, host):
 func same_bytes(a, b):
     return sslcore.eq(a, b)
 
+# a DNS name is inside a constraint when it equals it or is a subdomain of it (RFC 5280 4.2.1.10)
+func dns_in(name, base):
+    let n = name.lower()
+    if base == "" or n == base:
+        return true
+    let b = base if base[0] != 46 else base.slice(1)
+    return len(n) > len(b) and n.slice(len(n) - len(b) - 1) == "." .. b
+
+func ip_in(ip, base):
+    if len(base) != 2 * len(ip):
+        return false
+    for i in range(len(ip)):
+        if (ip[i] & base[len(ip) + i]) != (base[i] & base[len(ip) + i]):
+            return false
+    return true
+
+# the leaf's DNS and IP names against a CA's name constraints; returns nil or a reason
+func check_constraints(ca, leaf):
+    if ca.nc_permitted == nil and ca.nc_excluded == nil:
+        return nil
+    for n in leaf.san_dns:
+        let hit = false
+        let has = false
+        if ca.nc_permitted != nil:
+            for p in ca.nc_permitted:
+                if p[0] == "dns":
+                    has = true
+                    if dns_in(n, p[1]):
+                        hit = true
+        if has and not hit:
+            return "name " .. n .. " is outside the permitted subtrees"
+        if ca.nc_excluded != nil:
+            for p in ca.nc_excluded:
+                if p[0] == "dns" and dns_in(n, p[1]):
+                    return "name " .. n .. " is excluded"
+    for ip in leaf.san_ip:
+        let hit = false
+        let has = false
+        if ca.nc_permitted != nil:
+            for p in ca.nc_permitted:
+                if p[0] == "ip":
+                    has = true
+                    if ip_in(ip, p[1]):
+                        hit = true
+        if has and not hit:
+            return "an IP address is outside the permitted subtrees"
+        if ca.nc_excluded != nil:
+            for p in ca.nc_excluded:
+                if p[0] == "ip" and ip_in(ip, p[1]):
+                    return "an IP address is excluded"
+    return nil
+
+func eku_ok(c):
+    if c.eku == nil:
+        return true
+    for o in c.eku:
+        if o == OID_SERVER_AUTH or o == OID_ANY_EKU:
+            return true
+    return false
+
 # Validate a chain (leaf first). `roots` is an array of parsed certificates that are trusted; `now` seconds since 1970 (nil: do not check dates).
 # Returns nil when the chain is good, else a string saying why not. host nil: no name check.
 export func verify_chain(chain, roots, host, now):
@@ -361,6 +451,12 @@ export func verify_chain(chain, roots, host, now):
     let leaf = chain[0]
     if host != nil and not host_matches(leaf, host):
         return "the certificate is not valid for " .. host
+    if leaf.bad_critical != nil:
+        return "the certificate has an unsupported critical extension " .. leaf.bad_critical
+    if not eku_ok(leaf):
+        return "the certificate is not for server authentication"
+    if leaf.key_usage != nil and (leaf.key_usage & 128) == 0:
+        return "the certificate may not be used for signatures"
     let cur = leaf
     for depth in range(10):
         if now != nil and (now < cur.not_before or now > cur.not_after):
@@ -371,6 +467,9 @@ export func verify_chain(chain, roots, host, now):
             if same_bytes(r.subject, cur.issuer) and signed_by(cur, r):
                 if now != nil and (now < r.not_before or now > r.not_after):
                     return "the root certificate has expired"
+                let why = check_constraints(r, leaf)
+                if why != nil:
+                    return "name constraints: " .. why
                 return nil
         # a root that was sent with the chain and is trusted by itself
         let next = nil
@@ -382,6 +481,13 @@ export func verify_chain(chain, roots, host, now):
             return "no trusted issuer for " .. (cur.cn ?? "?")
         if not next.ca:
             return "an intermediate is not a CA"
+        if next.bad_critical != nil:
+            return "a CA certificate has an unsupported critical extension " .. next.bad_critical
+        if not eku_ok(next):
+            return "a CA certificate is not for server authentication"
+        let why = check_constraints(next, leaf)
+        if why != nil:
+            return "name constraints: " .. why
         if next.path_len >= 0 and depth > next.path_len:
             return "path length exceeded"
         cur = next

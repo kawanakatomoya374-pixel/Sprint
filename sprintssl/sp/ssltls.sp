@@ -93,6 +93,7 @@ export class Conn:
     let now = nil
     let verify = true
     let alpn = nil
+    let offer = [4865, 4866, 4867]       # cipher suites offered (TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256)
     # server side
     let chain = nil              # the certificate chain to send (DER, leaf first)
     let ed_seed = nil            # the Ed25519 seed of the leaf key
@@ -234,24 +235,38 @@ export class Conn:
         return sslcore.hmac(h, fk, thash)
 
     # ---- the client ----
-    func client_hello(self, priv):
-        let rnd = sslcore.random(32)
-        let sid = sslcore.random(32)
-        let pub = sslcore.x25519_base(priv)
+    # a fresh key share for a group: [private, public]
+    func make_share(self, group):
+        if group == 29:
+            let priv = sslcore.random(32)
+            return [priv, sslcore.x25519_base(priv)]
+        let curve = 256 if group == 23 else 384
+        let priv = sslcore.random(curve // 8)
+        let pub = sslcore.ec_pub(curve, priv)
+        if pub == nil:
+            fail("could not make a key share")
+        return [priv, pub]
+
+    func client_hello(self, rnd, sid, group, pub, cookie):
         let exts = []
         if self.server_name != nil:
             exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
-        exts.append(ext(10, vec16(u16(29))))
+        exts.append(ext(10, vec16(sslcore.concat([u16(29), u16(23), u16(24)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         exts.append(ext(43, vec8([3, 4])))
-        exts.append(ext(51, vec16(sslcore.concat([u16(29), vec16(pub)]))))
+        exts.append(ext(51, vec16(sslcore.concat([u16(group), vec16(pub)]))))
+        if cookie != nil:
+            exts.append(ext(44, vec16(cookie)))
         if self.alpn != nil:
             let names = []
             for a in self.alpn:
                 names.append(vec8(sslcore.from_str(a)))
             exts.append(ext(16, vec16(sslcore.concat(names))))
-        let body = sslcore.concat([[3, 3], rnd, vec8(sid), vec16(sslcore.concat([u16(4865), u16(4866), u16(4867)])), [1, 0], vec16(sslcore.concat(exts))])
-        return [hs_msg(H_CLIENT_HELLO, body), sid]
+        let offered = []
+        for id in self.offer:
+            offered.append(u16(id))
+        let body = sslcore.concat([[3, 3], rnd, vec8(sid), vec16(sslcore.concat(offered)), [1, 0], vec16(sslcore.concat(exts))])
+        return hs_msg(H_CLIENT_HELLO, body)
 
     func handshake(self):
         if self.role == "client":
@@ -260,48 +275,58 @@ export class Conn:
             self.handshake_server()
 
     func handshake_client(self):
-        let priv = sslcore.random(32)
-        let ch = self.client_hello(priv)
-        self.send_record(T_HS, ch[0])
+        let rnd = sslcore.random(32)
+        let sid = sslcore.random(32)
+        let group = 29
+        let share = self.make_share(group)
+        let ch = self.client_hello(rnd, sid, group, share[1], nil)
+        self.send_record(T_HS, ch)
         # the ServerHello is read before the hash is known: keep the raw messages until the suite is chosen
         let sh = self.read_hs(10000)
         if sh[0] != H_SERVER_HELLO:
             fail("expected a ServerHello")
-        let b = sh[1]
-        if len(b) < 38:
-            fail("short ServerHello")
-        if sslcore.hex(b.slice(2, 34)) == HRR_RANDOM:
-            fail("the server asked for a HelloRetryRequest (only X25519 is offered)")
-        let o = 34
-        let sidlen = b[o]
-        o += 1 + sidlen
-        let cs = rd16(b, o)
-        o += 3
-        self.suite = SUITES[cs]
-        if self.suite == nil:
-            fail("the server chose an unsupported cipher suite")
-        let elen = rd16(b, o)
-        o += 2
-        let end = o + elen
-        let version = 0
-        let share = nil
-        while o < end:
-            let t = rd16(b, o)
-            let l = rd16(b, o + 2)
-            let v = b.slice(o + 4, o + 4 + l)
-            if t == 43:
-                version = rd16(v, 0)
-            elif t == 51:
-                if rd16(v, 0) != 29 or rd16(v, 2) != 32:
-                    fail("the server chose a key exchange group that was not offered")
-                share = v.slice(4, 36)
-            o += 4 + l
-        if version != 0x0304:
+        let retried = false
+        let transcript = nil
+        if len(sh[1]) >= 34 and sslcore.hex(sh[1].slice(2, 34)) == HRR_RANDOM:
+            # HelloRetryRequest (RFC 8446 4.1.4): the server wants another group; start over with the same random and session id
+            let hrr = self.parse_server_hello(sh[1])
+            if hrr.group == nil or hrr.group == group or not (hrr.group == 23 or hrr.group == 24):
+                fail("the HelloRetryRequest asks for a group we cannot use")
+            if hrr.version != 0x0304:
+                fail("the server does not speak TLS 1.3")
+            self.suite = hrr.suite
+            group = hrr.group
+            share = self.make_share(group)
+            let ch2 = self.client_hello(rnd, sid, group, share[1], hrr.cookie)
+            let h0 = self.suite.hash
+            let hl0 = 32 if h0 == 256 else 48
+            transcript = [sslcore.concat([[254, 0, 0, hl0], sslcore.hash(h0, ch)]), sh[2], ch2]
+            self.send_record(T_HS, ch2)
+            retried = true
+            sh = self.read_hs(10000)
+            if sh[0] != H_SERVER_HELLO:
+                fail("expected a ServerHello")
+            if len(sh[1]) >= 34 and sslcore.hex(sh[1].slice(2, 34)) == HRR_RANDOM:
+                fail("a second HelloRetryRequest")
+        else:
+            transcript = [ch]
+        let sv = self.parse_server_hello(sh[1])
+        if retried and sv.suite != self.suite:
+            fail("the cipher suite changed after the HelloRetryRequest")
+        self.suite = sv.suite
+        if sv.version != 0x0304:
             fail("the server does not speak TLS 1.3")
-        if share == nil:
-            fail("no key share in the ServerHello")
-        self.transcript = [ch[0], sh[2]]
-        let shared = sslcore.x25519(priv, share)
+        if sv.group != group or sv.share == nil:
+            fail("the server chose a key exchange group that was not offered")
+        transcript.append(sh[2])
+        self.transcript = transcript
+        let shared = nil
+        if group == 29:
+            if len(sv.share) != 32:
+                fail("bad key share")
+            shared = sslcore.x25519(share[0], sv.share)
+        else:
+            shared = sslcore.ecdh(256 if group == 23 else 384, sv.share, share[0])
         if shared == nil:
             fail("bad key share")
         let h = self.suite.hash
@@ -366,6 +391,46 @@ export class Conn:
         self.set_dir(self.rd, self.secret_r)
         self.set_dir(self.wr, self.secret_w)
         self.hsbuf = sslcore.concat([[]])
+
+    # ServerHello / HelloRetryRequest body -> {suite, version, group, share, cookie}
+    func parse_server_hello(self, b):
+        if len(b) < 38:
+            fail("short ServerHello")
+        let o = 34
+        let sidlen = b[o]
+        o += 1 + sidlen
+        if o + 5 > len(b):
+            fail("short ServerHello")
+        let cs = rd16(b, o)
+        o += 3
+        let r = {suite: SUITES[cs], version: 0, group: nil, share: nil, cookie: nil}
+        if r.suite == nil:
+            fail("the server chose an unsupported cipher suite")
+        let elen = rd16(b, o)
+        o += 2
+        let end = o + elen
+        if end > len(b):
+            fail("bad ServerHello extensions")
+        while o + 4 <= end:
+            let t = rd16(b, o)
+            let l = rd16(b, o + 2)
+            if o + 4 + l > end:
+                fail("bad ServerHello extension")
+            let v = b.slice(o + 4, o + 4 + l)
+            if t == 43 and l == 2:
+                r.version = rd16(v, 0)
+            elif t == 51:
+                if l == 2:
+                    r.group = rd16(v, 0)             # HelloRetryRequest: just the selected group
+                elif l >= 4:
+                    r.group = rd16(v, 0)
+                    if rd16(v, 2) != l - 4:
+                        fail("bad key share")
+                    r.share = v.slice(4, l)
+            elif t == 44:
+                r.cookie = v.slice(2, l)
+            o += 4 + l
+        return r
 
     func parse_enc_ext(self, b):
         let o = 2

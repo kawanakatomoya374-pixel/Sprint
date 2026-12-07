@@ -13,6 +13,7 @@ import sslx509 as x509
 import sslasn1 as asn1
 import ssltls
 import typed
+import fs
 
 export func load_roots(pem_text):
     let out = []
@@ -22,6 +23,17 @@ export func load_roots(pem_text):
         catch e:
             pass         # a certificate this library cannot read (e.g. a P-521 root) is skipped
     return out
+
+# the operating system's CA bundle (first readable of the usual places), or [] when there is none / reading is not permitted
+export func system_roots():
+    for path in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"]:
+        try:
+            let roots = load_roots(sslcore.to_str(fs.read_bytes(path)))
+            if len(roots) > 0:
+                return roots
+        catch e:
+            pass
+    return []
 
 # seconds since 1970 for [year, month, day, hour, minute, second] (UTC)
 export func unix_time(t):
@@ -45,12 +57,14 @@ export class TcpTransport:
     func close(self):
         self.st.tcp_close(self.c)
 
-export func connect(transport, host, roots, now, alpn = nil):
+export func connect(transport, host, roots, now, alpn = nil, suites = nil):
     let c = ssltls.Conn("client", transport)
     c.server_name = host
     c.roots = roots
     c.now = now
     c.alpn = alpn
+    if suites != nil:
+        c.offer = suites
     c.handshake()
     return c
 
