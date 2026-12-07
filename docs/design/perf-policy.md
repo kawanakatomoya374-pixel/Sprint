@@ -493,4 +493,10 @@ Next: coroutine ops and for-in over a coroutine.
 
 - `f(x, ...arr)` of a function known when compiled (no rest/defaults, `junit` present): `jh_spread` checks the callee, the array type, `len == nparams - nb`, and every guard of the `ucall_k` stencil that follows (tick, frame limit, stack need), then copies the elements into the argument slots; a failed check leaves for the interpreter, which repeats the instruction. The checks come first because the first element overwrites the array's slot, so a later exit could not be repeated.
 - `f3(...a3)` loop 486M -> 202M instructions per 1M calls (-58%). knuc 1182.5M, wordfreq 771.9M (unchanged). 713 tests, gc-stress pass.
-- Not done: `call_varargs` (rest array allocation at callee entry; units with `has_rest` are not compiled).
+
+## call_varargs in compiled code (adopted)
+
+- Functions with a rest parameter (no defaults) now get a unit (`jit_call_hot`), and the interpreter enters it when `nargs >= nparams` (the rest array and nil locals are built first, as for a plain call).
+- Calls from compiled code to a known rest function: `jh_mkrest` (callee check, the same pre-checks as `jh_spread`, GC check, `array_from` into the first extra slot), then an ordinary `ucall_k` with `nparams + 1` arguments.
+- `va(i, 1, 2)` loop 813.8M -> 369.0M instructions per 1M calls (-55%). knuc 1182.5M, wordfreq 771.9M (unchanged); 716 tests also with `SPRINT_JIT_THRESHOLD=1`, gc-stress pass.
+- Left: the remaining ~340 instructions per call are the array allocation and its collection.

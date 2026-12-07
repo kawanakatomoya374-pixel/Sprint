@@ -1917,8 +1917,9 @@ extern void opstat_note(unsigned op);
             nf->pc = p->code + entry;
             sp = nb + p->nlocals;
 #if SP_JIT && !RUN_LOOP_RECORDING
-            if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR) && !p->has_rest &&
-                ((nargs == p->nparams && p->ndefaults == 0) || (p->ndefaults > 0 && (lit_defaults || (nargs == p->nparams && p->defk_state == 1))))) {
+            if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR) &&
+                (p->has_rest ? (p->ndefaults == 0 && nargs >= p->nparams)    /* the rest array is built above, as the unit expects */
+                             : ((nargs == p->nparams && p->ndefaults == 0) || (p->ndefaults > 0 && (lit_defaults || (nargs == p->nparams && p->defk_state == 1)))))) {
                 JitUnit *ju = p->junit;     /* methods and constructors reach compiled code here */
                 if (!ju) {
                     if (p->jcall > 1) p->jcall--;

@@ -1955,6 +1955,7 @@ static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2758,6 +2759,34 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
     return after_call(c, pc + (uint32_t)len);
 }
 
+/* a call of a function with a rest parameter: the extra arguments are gathered by jh_mkrest, then the call is an ordinary one with nparams + 1 arguments */
+static int do_call_rest(JC *c, uint32_t pc, int len, int argc, int pf, const Proto *kp) {
+    int na = kp->nparams + 1;
+    if (kp == c->p || !kp->junit || kp->ndefaults != 0 || argc < kp->nparams || argc > 12 || kp->nlocals - na > 8 || kp->nlocals < na) FAIL("call of a rest function");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = (uint64_t)(uintptr_t)kp;
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), kp->nparams, (uint64_t)(uintptr_t)jh_mkrest);
+    c->dep = pf + 1;
+    for (int i = 0; i < na; i++) {
+        Ent *e = push(c, EK_MEM, TY_UNK, 0);
+        if (!e) return 0;
+    }
+    int64_t need = ((int64_t)kp->nlocals + kp->max_stack + 8) * 16;
+    uint64_t retpc = (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len);
+    c->hq2 = (uint64_t)(uintptr_t)kp->junit;
+    if (kp->nlocals > na) EM(ucall_f_tab(1, kp->nlocals - na), soff(c, pf), na, kp->nlocals, (int32_t)need, na * 16, retpc);
+    else EM(ST_ucall_k, soff(c, pf), na, kp->nlocals, (int32_t)need, 0, retpc);
+    c->dep -= na + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    r->hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+
 static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     int argc = c->code[pc + 1];
     int pf = c->dep - 1 - argc;
@@ -2854,6 +2883,8 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         return emit_nat_h(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, TY_UNK, jh_ffi);
     }
     if (f->kind != EK_K && f->hint && f->hint->type == T_CLASS) return do_construct(c, pc, len, argc, AS_CLASS(*f->hint));
+    if (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->proto && AS_FUNC(*f->hint)->proto->has_rest && c->cur_ic == 0)
+        return do_call_rest(c, pc, len, argc, pf, AS_FUNC(*f->hint)->proto);
     if (!flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
     if (x < 0) FAIL("out of memory");
@@ -3347,6 +3378,19 @@ static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
     if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
     if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
     for (int64_t i = 0; i < a->len; i++) argv[nb + (unsigned)i] = array_get(a, i);
+    return 1;
+}
+/* f(a, b, x, y, z) of a function with a rest parameter (nparams = 2): build the rest array [x, y, z] in the slot of the first extra argument, after
+ * the same pre-checks as jh_spread (the slot is overwritten, so the call that follows must not leave). argv[-1] = callee, fn = its Proto, want = nparams. */
+static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst;
+    const Proto *kp = (const Proto *)(uintptr_t)fn;
+    if (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != kp || argc < want) return 0;
+    if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 + (size_t)argc * 16 > (const char *)vm->stack_end) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    SArray *ra = array_from(vm, argv + want, (int64_t)(argc - want));
+    argv[want] = v_obj(T_ARRAY, ra);
     return 1;
 }
 /* to_int(x): an int passes, a float in range truncates, a string parses; anything else (and every error) leaves for the interpreter, which raises it */
@@ -5520,7 +5564,7 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
     if (!p->pure) p->pure = jit_pure_compile(vm, p);
     if (getenv("SPRINT_PURE_DEBUG")) (void)fprintf(stderr, "pure %s: %s\n", p->name ? p->name : "?", p->pure ? "compiled" : "no");
                          /* a pure recursive integer function gets a frameless native version */
-    if (p->has_rest) return NULL;
+    if (p->has_rest && p->ndefaults != 0) return NULL;
     if (p->ndefaults != 0 ? (p->nparams == p->nrequired || !proto_const_defaults(p) || p->defk_state != 1) : p->nparams != p->nrequired) return NULL;
     struct JitProto *jp = jit_proto(p);
     if (!jp || jp->unit) return NULL;
