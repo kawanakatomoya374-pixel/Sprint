@@ -536,7 +536,12 @@ export class Conn:
                 self.handshake_server()
             self.hs_done = true
         catch e:
-            self.fatal_alert(to_string(e))
+            let why = to_string(e)
+            if why.find("ETLS", 0) < 0:
+                why = "<ETLS: malformed handshake message (" .. why .. ")>"
+                self.fatal_alert(why)
+                throw error("ETLS", "malformed handshake message (" .. to_string(e) .. ")")
+            self.fatal_alert(why)
             throw e
 
     # tell the peer we are giving up (best effort), with the closest alert description
