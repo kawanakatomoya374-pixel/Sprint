@@ -47,6 +47,9 @@ const H_FINISHED = 20
 const H_KEY_UPDATE = 24
 const HRR_RANDOM = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
 
+func qyield():
+    yield nil
+
 func curve_of(group):
     return 256 if group == 23 else (384 if group == 24 else 521)
 
@@ -134,7 +137,7 @@ func u32v(b):
 # a ClientHello body, parsed
 func parse_ch(b):
     let ch = {ver: rd16(b, 0), random: b.slice(2, 34), sid: nil, suites: [], versions: [], groups: [], sigalgs: [], shares: [], alpn: [], sni: nil, ems: false, reneg: false, ec_formats: false,
-              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0}
+              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil}
     let o = 34
     ch.sid = b.slice(o + 1, o + 1 + b[o])
     o += 1 + b[o]
@@ -188,6 +191,8 @@ func parse_ch(b):
             ch.ec_formats = true
         elif t == 5:
             ch.status_request = true
+        elif t == 0x39:
+            ch.quic_tp = v
         elif t == 35:
             ch.ticket_ext = true
             ch.ticket = v
@@ -289,6 +294,13 @@ export class Conn:
     let cr12 = nil
     let sr12 = nil
     let hs_done = false
+    # QUIC (RFC 9001): when quic is set, handshake messages travel in CRYPTO frames of the QUIC connection instead of TLS records
+    let quic = nil               # object with on_keys(is_read, level, secret, suite), crypto_out(level, bytes) and pull(level) -> bytes or nil
+    let quic_tp = nil            # our transport parameters (extension 0x39)
+    let peer_tp = nil            # the peer's
+    let rd_level = 0
+    let wr_level = 0
+    let last_alert = 0
     let negotiated_alpn = nil
     func init(self, role, io):
         self.role = role
@@ -303,9 +315,15 @@ export class Conn:
 
     # ---- records ----
     func send_plain(self, type, body):
+        if self.quic != nil:
+            return nil
         self.io.send(sslcore.concat([[type, 3, 3], u16(len(body)), body]))
 
     func send_record(self, type, body):
+        if self.quic != nil:
+            if type == T_HS:
+                self.quic.crypto_out(self.wr_level, body)
+            return nil
         if not self.wr.on:
             self.send_plain(type, body)
             return nil
@@ -416,6 +434,13 @@ export class Conn:
                     let raw = self.hsbuf.slice(0, 4 + n)
                     self.hsbuf = self.hsbuf.slice(4 + n)
                     return [raw[0], raw.slice(4), raw]
+            if self.quic != nil:
+                let d = self.quic.pull(self.rd_level)
+                while d == nil:
+                    qyield()
+                    d = self.quic.pull(self.rd_level)
+                self.hsbuf = sslcore.concat([self.hsbuf, d])
+                continue
             let r = self.read_record(ms)
             if r == nil:
                 fail("handshake timed out")
@@ -447,6 +472,13 @@ export class Conn:
         dir.seq = 0
         dir.aead = self.suite.aead
         dir.on = true
+        if self.quic != nil:
+            let is_read = dir == self.rd
+            if is_read:
+                self.rd_level += 1
+            else:
+                self.wr_level += 1
+            self.quic.on_keys(is_read, self.rd_level if is_read else self.wr_level, secret, self.suite)
 
     func fin_data(self, secret, thash):
         let h = self.suite.hash
@@ -476,6 +508,8 @@ export class Conn:
             exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
         if self.ocsp != nil:
             exts.append(ext(5, [1, 0, 0, 0, 0]))                  # status_request: ocsp, no responder ids, no extensions
+        if self.quic_tp != nil:
+            exts.append(ext(0x39, self.quic_tp))
         exts.append(ext(10, vec16(sslcore.concat([u16(0x11ec), u16(29), u16(23), u16(24), u16(25)] if self.pq else [u16(29), u16(23), u16(24), u16(25)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         let has13 = false
@@ -576,6 +610,7 @@ export class Conn:
             d = 10
         elif why.find("signature", 0) >= 0 or why.find("Finished", 0) >= 0:
             d = 51
+        self.last_alert = d
         try:
             self.send_record(T_ALERT, [2, d])
         catch e2:
@@ -591,7 +626,7 @@ export class Conn:
             if ss.server_name != self.server_name or stale:
                 self.session = nil
         let rnd = sslcore.random(32)
-        let sid = sslcore.random(32)
+        let sid = sslcore.random(32) if self.quic == nil else sslcore.concat([[]])
         let group = 0x11ec if self.pq else 29
         let share = self.make_share(group)
         let ch = self.client_hello(rnd, sid, group, share[1], nil)
@@ -1035,6 +1070,8 @@ export class Conn:
             if t == 16 and l >= 4:
                 let v = b.slice(o + 4, o + 4 + l)
                 self.negotiated_alpn = sslcore.to_str(v.slice(3, 3 + v[2]))
+            elif t == 0x39:
+                self.peer_tp = b.slice(o + 4, o + 4 + l)
             o += 4 + l
 
     func parse_certs(self, b, v12 = false):
@@ -1137,6 +1174,7 @@ export class Conn:
             ch = parse_ch(msg[1])
         catch e:
             fail("malformed ClientHello")
+        self.peer_tp = ch.quic_tp
         if self.server_key == nil and self.ed_seed != nil:
             self.server_key = {kind: "ed25519", seed: self.ed_seed}
         let chain = self.chain
@@ -1378,6 +1416,8 @@ export class Conn:
         if self.negotiated_alpn != nil:
             let an = sslcore.from_str(self.negotiated_alpn)
             ee_exts.append(ext(16, vec16(vec8(an))))
+        if self.quic_tp != nil:
+            ee_exts.append(ext(0x39, self.quic_tp))
         let ee = hs_msg(H_ENC_EXT, vec16(sslcore.concat(ee_exts)))
         self.send_record(T_HS, ee)
         self.transcript.append(ee)
