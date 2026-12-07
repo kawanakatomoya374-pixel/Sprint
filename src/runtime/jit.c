@@ -3136,12 +3136,14 @@ static int jh_tnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     if (st[0].type != T_TABLE || st[1].type != T_INT || st[1].as.i < 0 || st[2].type != T_INT) return 0;
     STable *t = AS_TABLE(st[0]);
     if ((int64_t)t->version != st[2].as.i) return 0;                 /* "modified during iteration": the interpreter reports it */
-    SpValue k, v;
-    int64_t nx = table_next(t, st[1].as.i, &k, &v);
-    if (nx < 0) return 2;
-    st[1] = v_int(nx);
-    dst[0] = k;
-    if (n == 2) dst[1] = v;
+    const TEntry *e = t->ents;
+    int64_t cur = st[1].as.i;
+    const int64_t ne = t->nent;
+    while (cur < ne && e[cur].key.type == T_NIL) cur++;   /* deleted entries */
+    if (cur >= ne) return 2;
+    st[1].as.i = cur + 1;
+    dst[0] = e[cur].key;
+    if (n == 2) dst[1] = e[cur].val;
     return 1;
 }
 

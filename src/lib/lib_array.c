@@ -11,6 +11,11 @@ static int am_extend(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     SArray *a = AS_ARRAY(argv[0]), *b = AS_ARRAY(argv[1]);
     int64_t n = b->len;
     array_reserve(vm, a, a->len + n);
+    if (n > 0 && a->len > 0 && array_packed(a) && array_packed(b) && a->h.xt == b->h.xt) {   /* same packed element type: one copy (a.extend(a) too: the source is the old half) */
+        memcpy((char *)a->data + (size_t)a->len * sizeof(int64_t), b->data, (size_t)n * sizeof(int64_t));
+        a->len += n;
+        return 0;
+    }
     for (int64_t i = 0; i < n; i++) (void)array_push(vm, a, array_get(b, i));   /* n was read first: a.extend(a) adds the old elements once */
     return 0;
 }

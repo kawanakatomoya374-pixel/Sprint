@@ -533,3 +533,9 @@ Next: coroutine ops and for-in over a coroutine.
 - When the array holds only ints and the comparator is a leaf integer predicate (`func(x, y): x > y`, compiled by `jit_leaf_compile`), the same merge sort runs on plain ints and calls the compiled predicate directly; a call the predicate cannot answer (overflow) abandons that attempt and the general path sorts as before (the predicate has no side effects, so the result is the same): 615M -> 104M (-83% in total, 6.5x). Test: `tests/cases/lang/sort_leaf_cmp.sp` (stability, overflow, non-int arrays, erroring comparator; identical with `--no-jit`).
 - knuc 1182.6M, wordfreq 772.0M (unchanged); 728 tests, gc-stress pass.
 - Re-measured the 130 micros afterwards (ns per trip, Sprint only; luajit is not installed here). What is left is spread thin: HOF callbacks 3-7 ns per element (`arr_each_closure` 110 instructions per call, `arr_reduce` 57), `tbl_for_in` 5 ns per entry, `recursion_fib` 4 ns per call, `try_throw` 0.6 us, coroutines 0.15 us per switch; no single spot above ~3x LuaJIT remains by estimate.
+
+## extend with packed arrays, table iteration step (adopted)
+
+- `a.extend(b)` where both arrays are packed with the same element type copies the elements in one `memcpy` (it pushed them one by one, 34 instructions each): `arr_extend_copy` 1076M -> 72M (-93%). Test: `tests/cases/lang/array_extend_fast.sp` (self-extend, float / bool / mixed / string / empty receivers).
+- `jh_tnext` (the compiled `for k, v in table` step) walks the entry array itself instead of going through `table_next` with two temporaries: `tbl_for_in` 1955M -> 1275M (-35%). knuc 1180.2M (-0.2%), wordfreq 771.9M; 731 tests, gc-stress pass.
+- HOF callbacks (`each`, `reduce`, `map`): profiled, all time is in compiled code (the `_hof` loop and the lambda, ~55 instructions per call each), i.e. the Frame-based call floor noted under E; nothing to trim in C.
