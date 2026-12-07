@@ -6,9 +6,9 @@ import os, socket, subprocess, sys, threading, time
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 def opt(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
-brssl, goserver = opt("--brssl"), opt("--goserver")
+brssl, goserver, goh2 = opt("--brssl"), opt("--goserver"), opt("--goh2")
 sprint = opt("--sprint") or os.path.join(root, "build", "sprint")
-if not (brssl and os.path.exists(brssl)) and not (goserver and os.path.exists(goserver)): print("interop_tcp: no peer binaries given, skipped"); sys.exit(0)
+if not (brssl and os.path.exists(brssl)) and not (goserver and os.path.exists(goserver)) and not (goh2 and os.path.exists(goh2)): print("interop_tcp: no peer binaries given, skipped"); sys.exit(0)
 data = os.path.join(root, "sprintssl", "tests", "data", "interop")
 port = 14433
 def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok", alpn=None, client_alpn="-", client_cert="-", ca=None, anon=False,
@@ -19,6 +19,9 @@ def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok",
         if alpn: cmd += ["-alpn", alpn]
         if ca: cmd += ["-CA", os.path.join(data, ca)] + (["-anon_ok"] if anon else [])
         stdin = subprocess.PIPE
+    elif peer == "goh2":
+        cmd = [goh2, "server", "-port", str(port), "-cert", os.path.join(data, cert), "-key", os.path.join(data, key)]
+        stdin = None
     else:
         cmd = [goserver, "-port", str(port), "-cert", os.path.join(data, cert), "-key", os.path.join(data, key)]
         for k, v in (go or {}).items(): cmd += ["-" + k, v]
@@ -74,7 +77,7 @@ bear = [
     case("BearSSL TLS 1.2 ALPN", "ec.pem", "ec.key", "ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", alpn="http/1.1", client_alpn="http/1.1"),
     case("BearSSL TLS 1.2 wrong host is refused", "ec.pem", "ec.key", "ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", host="other.example", want="error"),
     case("BearSSL TLS 1.2 client certificate", "ec.pem", "ec.key", "ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", client_cert="ec256", ca="clientca.pem"),
-]
+] if brssl and os.path.exists(brssl) else []
 gos = [
     case("Go TLS 1.3 default", "ec.pem", "ec.key", peer="go"),
     case("Go TLS 1.3 X25519MLKEM768 only", "ec.pem", "ec.key", peer="go", go={"min": "1.3", "curves": "X25519MLKEM768"}),
@@ -97,5 +100,6 @@ gos = [
     case("Go TLS 1.2 client certificate", "ec.pem", "ec.key", peer="go", go={"max": "1.2"}, client_cert="ec256", ca="clientca.pem"),
     case("Go TLS 1.2 P-384 key exchange", "ec.pem", "ec.key", peer="go", go={"max": "1.2", "curves": "P384"}),
 ] if goserver and os.path.exists(goserver) else []
-res = bear + gos
+h2s = [case("HTTP/2: Sprint client against Go net/http (GET, 50 KB echo, 300 KB download, concurrent)", "ec.pem", "ec.key", peer="goh2", mode="h2", client_alpn="h2")] if goh2 and os.path.exists(goh2) else []
+res = bear + gos + h2s
 print("interop_tcp:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)

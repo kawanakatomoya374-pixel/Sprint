@@ -7,7 +7,7 @@ root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 data = os.path.join(root, "sprintssl", "tests", "data", "interop")
 def opt(n): return sys.argv[sys.argv.index(n) + 1] if n in sys.argv else None
 sprint = opt("--sprint") or os.path.join(root, "build", "sprint")
-goclient, brssl = opt("--goclient"), opt("--brssl")
+goclient, brssl, goh2 = opt("--goclient"), opt("--brssl"), opt("--goh2")
 TICKET_KEY = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 LAST = [None]
@@ -206,6 +206,17 @@ if goclient and os.path.exists(goclient):
         run("Go TLS 1.2 P-384 key exchange (RSA certificate)", cert="rsa.pem", key="rsa.key", client=goc("-max", "1.2", "-curves", "P384"), expect=["version=303"]),
         run("Go TLS 1.2 client certificate", auth="require", croots="clientca.pem", client=goc("-max", "1.2", "-cert", data + "/client_ec256.pem", "-key", data + "/client_ec256.key"), expect=["client ec256"]),
     ]
+CURL_H2 = ["curl", "-sS", "--noproxy", "*", "--http2", "--resolve", "interop.test:{port}:127.0.0.1", "--cacert", "{data}/root.pem"]
+if shutil.which("curl"):
+    res += [
+        run("HTTP/2: curl GET", alpn="h2,http/1.1", client=procclient(CURL_H2 + ["-w", " proto=%{http_version}", "https://interop.test:{port}/hello"], b""), expect=["hello from sprint h2 GET /hello", "proto=2"]),
+        run("HTTP/2: curl POST echo", alpn="h2,http/1.1", client=procclient(CURL_H2 + ["--data-binary", "payload-123", "https://interop.test:{port}/echo"], b""), expect=["payload-123"]),
+        run("HTTP/2: curl, 300 KB download", alpn="h2,http/1.1", client=procclient(CURL_H2 + ["-o", "/dev/null", "-w", "size=%{size_download}", "https://interop.test:{port}/big"], b""), expect=["size=300000"]),
+        run("HTTP/2: curl, three requests on one connection", alpn="h2,http/1.1", client=procclient(CURL_H2 + ["https://interop.test:{port}/a", "https://interop.test:{port}/b", "https://interop.test:{port}/echo", "-w", " conns=%{num_connects}"], b""), expect=["GET /a", "GET /b", "conns=0"]),
+        run("HTTP/2: curl over TLS 1.2 (RSA certificate)", cert="rsa.pem", key="rsa.key", alpn="h2,http/1.1", client=procclient(CURL_H2 + ["--tls-max", "1.2", "https://interop.test:{port}/hello"], b""), expect=["hello from sprint h2"]),
+    ]
+if goh2 and os.path.exists(goh2):
+    res += [run("HTTP/2: Go net/http client (GET, 200 KB echo, 300 KB download, 8 concurrent)", alpn="h2,http/1.1", client=procclient([goh2, "client", "-addr", "127.0.0.1:{port}", "-ca", "{data}/root.pem"], b""), expect=["RESULT ok 200 proto=HTTP/2.0"])]
 if brssl and os.path.exists(brssl):
     bc = lambda *a: procclient([brssl, "client", "127.0.0.1:{port}", "-sni", "interop.test", "-CA", "{data}/root.pem", *a])
     res += [

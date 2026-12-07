@@ -5,6 +5,7 @@ import fs
 import io
 import sslcore
 import sprintssl
+import sslh2
 import ssltls
 import sslkey
 import sslx509 as x509
@@ -63,16 +64,31 @@ if tkey != "-":
     c.ticket_key = sslcore.unhex(tkey)
 if now_s != "-":
     c.now = to_int(now_s)
+func h2_handler(req, c):
+    if req.path == "/echo":
+        return {status: 200, headers: [["content-type", "application/octet-stream"]], body: req.body}
+    if req.path == "/big":
+        let b = []
+        for i in range(300000):
+            b.append(i & 255)
+        return {status: 200, headers: [], body: sslcore.concat([b])}
+    return {status: 200, headers: [["content-type", "text/plain"]], body: "hello from sprint h2 " .. req.method .. " " .. req.path}
+
 try:
     c.handshake()
-    let req = c.read(4096, 5000)
-    let who = "-"
-    if c.peer_chain != nil and len(c.peer_chain) > 0:
-        who = c.peer_chain[0].cn ?? "?"
-    let body = sslcore.from_str("hello from sprint " .. to_string(c.negotiated_alpn) .. " sni=" .. to_string(c.server_name) .. " client=" .. who)
-    c.write(sslcore.concat([sslcore.from_str("HTTP/1.0 200 OK\r\nContent-Length: " .. to_string(len(body)) .. "\r\n\r\n"), body]))
-    print("RESULT ok " .. ("12" if c.v12 else "13") .. " " .. to_string(c.suite.name) .. " resumed=" .. to_string(c.resumed) .. " alpn=" .. to_string(c.negotiated_alpn) .. " client=" .. who .. " exp=" .. sslcore.hex(c.export_keying_material("EXPORTER-sprintssl-test", nil, 16)))
-    c.close()
+    if c.negotiated_alpn == "h2":
+        let n = sslh2.Server(c, (req) => h2_handler(req, c)).serve(5000)
+        print("RESULT ok h2 " .. to_string(n) .. " alpn=h2 exp=" .. sslcore.hex(c.export_keying_material("EXPORTER-sprintssl-test", nil, 16)))
+        io.flush()
+    else:
+        let req = c.read(4096, 5000)
+        let who = "-"
+        if c.peer_chain != nil and len(c.peer_chain) > 0:
+            who = c.peer_chain[0].cn ?? "?"
+        let body = sslcore.from_str("hello from sprint " .. to_string(c.negotiated_alpn) .. " sni=" .. to_string(c.server_name) .. " client=" .. who)
+        c.write(sslcore.concat([sslcore.from_str("HTTP/1.0 200 OK\r\nContent-Length: " .. to_string(len(body)) .. "\r\n\r\n"), body]))
+        print("RESULT ok " .. ("12" if c.v12 else "13") .. " " .. to_string(c.suite.name) .. " resumed=" .. to_string(c.resumed) .. " alpn=" .. to_string(c.negotiated_alpn) .. " client=" .. who .. " exp=" .. sslcore.hex(c.export_keying_material("EXPORTER-sprintssl-test", nil, 16)))
+        c.close()
 catch e:
     print("RESULT error " .. to_string(e))
 io.flush()

@@ -21,7 +21,7 @@ export func load_roots(pem_text):
         try:
             out.append(x509.parse(der))
         catch e:
-            pass         # a certificate this library cannot read (e.g. a P-521 root) is skipped
+            pass         # a certificate this library cannot read is skipped
     return out
 
 # the operating system's CA bundle (first readable of the usual places), or [] when there is none / reading is not permitted

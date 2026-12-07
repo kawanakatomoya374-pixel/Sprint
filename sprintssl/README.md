@@ -10,6 +10,7 @@ The speed-critical primitives are C; everything else is Sprint.
 | `sp/sslx509.sp` | X.509 | parsing, PEM, signature verification (RSA PKCS#1 v1.5 and PSS, ECDSA, Ed25519), chain building and validation against trusted roots, dates, host names (SAN, wildcards, IP addresses), CA / path-length checks |
 | `sp/ssltls.sp` | TLS 1.3 / 1.2 | record layer, key schedules, client and server for both versions (AES-GCM, ChaCha20-Poly1305; X25519, P-256, P-384; HelloRetryRequest), PSK resumption (1.3) and RFC 5077 tickets (1.2), client certificates, ALPN, SNI, OCSP staple field, exporter, NSS key log, KeyUpdate |
 | `sp/sslkey.sp` | private keys | PEM / DER (PKCS#8, PKCS#1, SEC1), signing with RSA-PSS, RSA PKCS#1 v1.5, ECDSA, Ed25519 |
+| `sp/sslhpack.sp`, `sp/sslh2.sp` | HTTP/2 | HPACK (RFC 7541) and an HTTP/2 client and server (RFC 9113): streams, flow control, concurrent requests, trailers, abuse limits; see the header of `sslh2.sp` |
 | `sp/sprintssl.sp` | front door | `connect(transport, host, roots, now)`, the netstack transport, a small HTTPS client (`http_get`: Content-Length, chunked or until close) |
 | `tests/` | | `kat_test.sp` (RFC vectors), `x509_test.sp` (chains over ECDSA / RSA / Ed25519, names, dates), `tls_loopback.sp` (client and server in memory), `gen_pki.py` (makes the certificates in `tests/data`) |
 
@@ -20,6 +21,8 @@ let conn = sprintssl.connect(transport, "example.com", roots, sprintssl.unix_tim
 let r = sprintssl.http_get(conn, "example.com", "/")        # {status, headers, body}
 conn.close()
 ```
+
+HTTP/2: `let conn = sprintssl.connect(t, host, roots, now, ["h2", "http/1.1"])`, then `if conn.negotiated_alpn == "h2"` use `sslh2.Client(conn).request("GET", host, "/")` (several `submit` / `wait` at once are multiplexed); a server runs `sslh2.Server(conn, handler).serve()` with `conn.alpn = ["h2", "http/1.1"]`. Tested against curl (nghttp2) and Go's net/http in both directions. No server push, no HTTP/3.
 
 A transport is any object with `send(bytes)` and `recv(max, ms)` (bytes, `nil` on timeout, empty at the end). Over the SprintOS network stack use `sprintssl.TcpTransport(stack, tcp_connection)`.
 
