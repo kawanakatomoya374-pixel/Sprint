@@ -422,3 +422,9 @@ micro tbl_has_key: 423 -> 82 命令 (27.7 -> 4.1 ns)。hk.sp (20 万回) 85.3M -
 The interpreter call stores them directly and enters at the body (`default_pcs[ndefaults]`); `jit_call_hot` compiles such functions as units starting at the body; the JIT `do_call` materialises the missing defaults after its exit point and uses the ordinary unit call.
 `call_default_arg` loop (200k calls): 90.1M -> 11.2M instructions. fib/sc unchanged. Tests: call_default_literal_jit. Non-literal defaults, rest parameters and self-calls keep the old path.
 Remaining in D: varargs (`call_varargs`), spread (`call_spread`).
+
+## D: rest-parameter array built with array_from (adopted)
+
+The call path built the rest array with vm_new_array + one array_push per extra argument. `array_from` fills it in one pass (packed when the types agree).
+`call_varargs` loop (200k calls, 3 extra args): 191.7M -> 164.5M instructions (-14%). Still ~820 instr/call: the callee has no compiled unit (rest functions stay on the interpreter call path), so the remaining cost is the generic call plus the allocation.
+Not done: units for rest functions, and `call_spread` (~480 instr/call, generic CALL_SPREAD path). Both need a JIT-side call form; left for later.

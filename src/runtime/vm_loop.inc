@@ -1892,8 +1892,7 @@ extern void opstat_note(unsigned op);
                 vm->pend_obj = call_uev;
                 GCP();
                 vm->pend_obj = v_nil();
-                SArray *ra = vm_new_array(vm, extra);
-                for (int i = 0; i < extra; i++) (void)array_push(vm, ra, nb[p->nparams + i]);
+                SArray *ra = array_from(vm, nb + p->nparams, extra);
                 for (int i = filled; i < p->nlocals; i++) nb[i] = v_nil();
                 nb[p->nparams] = v_obj(T_ARRAY, ra);
             } else {
