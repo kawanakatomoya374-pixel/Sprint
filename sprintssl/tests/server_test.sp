@@ -5,6 +5,7 @@ import sslcore
 import sslx509 as x509
 import sslkey
 import sprintssl
+import sslech
 import ssltls
 import coroutine
 
@@ -228,6 +229,38 @@ func resume(c, s):
     c.session = saved
 let second = connect((c, s) => resume(c, s))
 check(second.err == nil and second.c.resumed and second.s.resumed and second.got == "ping", "TLS 1.3 resumption")
+# Encrypted Client Hello
+let ech_sk = sslcore.random(32)
+let ech_cfg = sslech.make_config(7, sslcore.x25519_base(ech_sk), "interop.test", 48)
+let ech_list = sslech.make_list([ech_cfg])
+func ech_ok(c, s):
+    c.ech_config_list = ech_list
+    s.ech_keys = [{config: ech_cfg, sk: ech_sk}]
+let er = connect((c, s) => ech_ok(c, s))
+check(er.err == nil and er.got == "ping" and er.c.ech_accepted and er.s.ech_accepted and er.s.server_name == "interop.test", "ECH accepted: " .. to_string(er.err))
+func ech_chacha(c, s):
+    ech_ok(c, s)
+    c.ech_config_list = sslech.make_list([sslech.make_config(7, sslcore.x25519_base(ech_sk), "interop.test", 48, [[1, 3]])])
+    s.ech_keys = [{config: sslech.make_config(7, sslcore.x25519_base(ech_sk), "interop.test", 48, [[1, 3]]), sk: ech_sk}]
+let erc = connect((c, s) => ech_chacha(c, s))
+check(erc.err == nil and erc.got == "ping" and erc.c.ech_accepted, "ECH with ChaCha20-Poly1305 HPKE")
+let other_sk = sslcore.random(32)
+let other_cfg = sslech.make_config(9, sslcore.x25519_base(other_sk), "interop.test", 48)
+func ech_wrong(c, s):
+    c.ech_config_list = ech_list
+    s.ech_keys = [{config: other_cfg, sk: other_sk}]
+let erw = connect((c, s) => ech_wrong(c, s))
+check(erw.err != nil and erw.err.find("ECH was rejected", 0) >= 0 and erw.c.ech_retry != nil and sslcore.eq(erw.c.ech_retry, sslech.make_list([other_cfg])), "ECH refused: the retry configs come back")
+func ech_none(c, s):
+    c.ech_config_list = ech_list
+let ern = connect((c, s) => ech_none(c, s))
+check(ern.err != nil, "a server without ECH keys makes the ECH client give up")
+func ech_hybrid(c, s):
+    ech_ok(c, s)
+    c.pq = true
+let erh = connect((c, s) => ech_hybrid(c, s))
+check(erh.err == nil and erh.c.ech_accepted and erh.c.kx_group == 0x11ec, "ECH with the hybrid key share")
+
 # 0-RTT (early data)
 let store = {}
 func early_srv(c, s):

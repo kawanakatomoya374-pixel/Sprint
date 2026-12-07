@@ -10,6 +10,7 @@ The speed-critical primitives are C; everything else is Sprint.
 | `sp/sslx509.sp` | X.509 | parsing, PEM, signature verification (RSA PKCS#1 v1.5 and PSS, ECDSA, Ed25519), chain building and validation against trusted roots, dates, host names (SAN, wildcards, IP addresses), CA / path-length checks |
 | `sp/ssltls.sp` | TLS 1.3 / 1.2 | record layer, key schedules, client and server for both versions (AES-GCM, ChaCha20-Poly1305; X25519, P-256, P-384; HelloRetryRequest), PSK resumption (1.3) and RFC 5077 tickets (1.2), client certificates, ALPN, SNI, OCSP staple field, exporter, NSS key log, KeyUpdate |
 | `sp/sslkey.sp` | private keys | PEM / DER (PKCS#8, PKCS#1, SEC1), signing with RSA-PSS, RSA PKCS#1 v1.5, ECDSA, Ed25519 |
+| `sp/sslech.sp` | ECH | HPKE (RFC 9180, DHKEM X25519 / HKDF-SHA256 / AES-128-GCM or ChaCha20-Poly1305) and ECHConfig handling for Encrypted Client Hello; ssltls does the handshake part, as client (`ech_config_list`) and server (`ech_keys`) |
 | `sp/sslquic.sp`, `sp/sslqpack.sp`, `sp/sslh3.sp` | HTTP/3 | QUIC v1 (RFC 9000/9001/9002): packet protection, TLS 1.3 over CRYPTO frames, ACK ranges, loss detection, PTO, NewReno, streams, flow control, anti-amplification; QPACK with the dynamic table off (RFC 9204); HTTP/3 client and server (RFC 9114). Event driven: the caller moves datagrams (`receive` / `poll` / `next_timeout`) |
 | `sp/sslhpack.sp`, `sp/sslh2.sp` | HTTP/2 | HPACK (RFC 7541) and an HTTP/2 client and server (RFC 9113): streams, flow control, concurrent requests, trailers, abuse limits; see the header of `sslh2.sp` |
 | `sp/sprintssl.sp` | front door | `connect(transport, host, roots, now)`, the netstack transport, a small HTTPS client (`http_get`: Content-Length, chunked or until close) |
@@ -67,3 +68,10 @@ Measured on one core of an x86-64 machine with AES-NI, PCLMULQDQ, SHA extensions
 
 The hardware paths are chosen at run time (CPUID); on a CPU without the instructions the portable C code is used. `sprintssl/tests/accel_test.sh` compares both on
 7000 random inputs. The big-number code multiplies with 64-bit limbs (Montgomery, R = 2^(32 n) as before) and sets up its constants with about eleven multiplications instead of 64 n doublings.
+
+## Newer TLS features
+
+- **Certificate compression (RFC 8879)**: `c.cert_compress = true` on both ends; zlib only (no brotli / zstd). Verified against OpenSSL 3.5 both ways.
+- **0-RTT (RFC 8446 2.3)**: the server sets `max_early_data` and a shared `early_replay` dict (the anti-replay store: without it early data is refused and skipped); the client sets `session` (a ticket that allows it) and `early_data` before `handshake()` and reads `early_accepted` afterwards (re-send the data when false); the server reads `early_received`. Not for QUIC (no 0-RTT packets). Verified against OpenSSL 3.5 both ways.
+- **ECH**: client: `c.ech_config_list = <ECHConfigList bytes>` (needs `server_name`; resumption and HelloRetryRequest are off with ECH); after a refusal `c.ech_retry` holds the server's new configs and the handshake fails with `ECH was rejected`. Server: `s.ech_keys = [{config: <ECHConfig>, sk: <32-byte X25519 key>}]`. `sslech.make_config` / `make_list` build configs. Verified against Go 1.24 crypto/tls both ways with configs made by an independent generator (`tests/gen_ech.py`).
+- **MULX / ADX**: P-256 and P-384 field multiplication uses BMI2 + ADX (two carry chains) when the CPU has them (`tools/gen_adx.py` generates `c/bn_adx.inc`); `-DSSL_NO_ADX` turns it off. About 15 to 25 % faster ECDH.

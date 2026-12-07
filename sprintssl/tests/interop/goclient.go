@@ -25,6 +25,7 @@ func main() {
 	key := flag.String("key", "", "")
 	alpn := flag.String("alpn", "", "")
 	n := flag.Int("n", 1, "connections (the second resumes the first)")
+	echlist := flag.String("echlist", "", "ECHConfigList file")
 	flag.Parse()
 	ver := map[string]uint16{"1.2": tls.VersionTLS12, "1.3": tls.VersionTLS13}
 	pool := x509.NewCertPool()
@@ -60,6 +61,10 @@ func main() {
 		}
 		cfg.Certificates = []tls.Certificate{c}
 	}
+	if *echlist != "" {
+		l, _ := os.ReadFile(*echlist)
+		cfg.EncryptedClientHelloConfigList = l
+	}
 	rc := 0
 	for i := 0; i < *n; i++ {
 		conn, err := tls.Dial("tcp", *addr, cfg)
@@ -72,6 +77,9 @@ func main() {
 		body, _ := io.ReadAll(conn)
 		st := conn.ConnectionState()
 		fmt.Printf("RESULT ok version=%x suite=%s resumed=%v alpn=%s body=%q\n", st.Version, tls.CipherSuiteName(st.CipherSuite), st.DidResume, st.NegotiatedProtocol, string(body))
+		if *echlist != "" {
+			fmt.Printf("ECH accepted=%v\n", st.ECHAccepted)
+		}
 		conn.Close()
 	}
 	os.Exit(rc)

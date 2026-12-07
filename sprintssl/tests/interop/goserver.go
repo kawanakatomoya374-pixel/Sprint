@@ -26,6 +26,8 @@ func main() {
 	suites := flag.String("suites", "", "")
 	clientca := flag.String("clientca", "", "")
 	alpn := flag.String("alpn", "", "")
+	echcfg := flag.String("echconfig", "", "ECHConfig file")
+	echkey := flag.String("echkey", "", "ECH private key file")
 	flag.Parse()
 	kp, err := tls.LoadX509KeyPair(*cert, *key)
 	if err != nil {
@@ -56,6 +58,11 @@ func main() {
 	}
 	if *alpn != "" {
 		cfg.NextProtos = []string{*alpn}
+	}
+	if *echcfg != "" {
+		c, _ := os.ReadFile(*echcfg)
+		k, _ := os.ReadFile(*echkey)
+		cfg.EncryptedClientHelloKeys = []tls.EncryptedClientHelloKey{{Config: c, PrivateKey: k, SendAsRetry: true}}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:"+*port)
 	if err != nil {

@@ -33,7 +33,7 @@ def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok",
         stdin = None
     env = dict(os.environ)
     if peer == "ossl": env["LD_LIBRARY_PATH"] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ossl))), "lib")
-    srv = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=(open("/tmp/claude-0/s/233515370875/scratchpad/ossl.err","wb") if os.environ.get("OSSL_DBG") else subprocess.PIPE), env=env)
+    srv = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=(open("/tmp/claude-0/s/233515370875/scratchpad/ossl.err","wb") if (os.environ.get("OSSL_DBG") or os.environ.get("GO_DBG")) else subprocess.PIPE), env=env)
     time.sleep(0.4)
     got = bytearray()
     seen = bytearray()
@@ -115,5 +115,9 @@ oss = [
     case("OpenSSL 3.5 TLS 1.3 certificate compression, RSA chain", "rsa.pem", "rsa.key", peer="ossl", mode="certcomp", need="compressed-cert"),
     case("OpenSSL 3.5 TLS 1.3 0-RTT early data accepted", "ec.pem", "ec.key", peer="ossl", mode="early", need="early-accepted", go=["-early_data"]),
 ] if ossl and os.path.exists(ossl) else []
-res = bear + gos + h2s + oss
+ECHD = os.path.join(root, "sprintssl", "tests", "data", "ech")
+echs = [
+    case("Go TLS 1.3 ECH accepted (Sprint client, X25519MLKEM768 share)", "ec.pem", "ec.key", peer="go", mode="ech=" + os.path.join(ECHD, "list.bin"), need="ech-accepted", go={"echconfig": os.path.join(ECHD, "config.bin"), "echkey": os.path.join(ECHD, "sk.bin")}),
+] if goserver and os.path.exists(goserver) else []
+res = bear + gos + h2s + oss + echs
 print("interop_tcp:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)

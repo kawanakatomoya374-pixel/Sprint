@@ -15,6 +15,7 @@ import sslcore
 import sslx509 as x509
 import sslocsp
 import sslkey
+import sslech
 
 const SUITES = {
     4865: {name: "TLS_AES_128_GCM_SHA256", hash: 256, klen: 16, aead: "gcm"},
@@ -138,7 +139,7 @@ func u32v(b):
 # a ClientHello body, parsed
 func parse_ch(b):
     let ch = {ver: rd16(b, 0), random: b.slice(2, 34), sid: nil, suites: [], versions: [], groups: [], sigalgs: [], shares: [], alpn: [], sni: nil, ems: false, reneg: false, ec_formats: false,
-              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil, cert_algs: [], early: false}
+              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil, cert_algs: [], early: false, ech: nil, ext_list: []}
     let o = 34
     ch.sid = b.slice(o + 1, o + 1 + b[o])
     o += 1 + b[o]
@@ -161,6 +162,13 @@ func parse_ch(b):
             fail("a repeated extension")
         seen[t] = true
         let v = b.slice(o + 4, o + 4 + l)
+        ch.ext_list.append([t, b.slice(o, o + 4 + l)])
+        if t == 0xfe0d and l >= 1:
+            if v[0] == 0 and l >= 10:
+                let el = rd16(v, 6)
+                ch.ech = {type: 0, kdf: rd16(v, 1), aead: rd16(v, 3), id: v[5], enc: v.slice(8, 8 + el), poff: o + 4 + 8 + el + 2, payload: v.slice(10 + el, 10 + el + rd16(v, 8 + el))}
+            elif v[0] == 1:
+                ch.ech = {type: 1}
         if t == 0:
             if l >= 5 and v[2] == 0:
                 ch.sni = sslcore.to_str(v.slice(5, 5 + rd16(v, 3)))
@@ -305,6 +313,17 @@ export class Conn:
     let cert_was_compressed = false
     # 0-RTT (RFC 8446 2.3). Client: set early_data (bytes) before handshake() when session is a ticket that allows it; early_accepted tells whether the server took it
     # (if not, send the data again). Server: set max_early_data > 0 and early_replay (a dict shared by all connections: the anti-replay store); the data arrives in early_received.
+    # ECH (RFC 9849). Client: set ech_config_list (an ECHConfigList) before handshake(); ech_accepted tells the outcome, and when the server refuses, ech_retry holds its new configs.
+    # Server: ech_keys = [{config: ECHConfig bytes, sk: 32-byte X25519 private key}]; ech_accepted is true when a ClientHelloInner was decrypted.
+    let ech_config_list = nil
+    let ech_keys = nil
+    let ech_accepted = false
+    let ech_retry = nil
+    let ech_phase = nil
+    let ech_public_name = nil
+    let ech_outer_ext = nil
+    let verify_name = nil
+    let ech_rejected_offer = false
     let early_data = nil
     let early_accepted = false
     let early_offered = false
@@ -555,8 +574,13 @@ export class Conn:
 
     func client_hello(self, rnd, sid, group, pub, cookie, prefix = []):
         let exts = []
-        if self.server_name != nil:
-            exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
+        let sni_name = self.ech_public_name if self.ech_phase == "outer" else self.server_name
+        if sni_name != nil:
+            exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(sni_name))]))))
+        if self.ech_phase == "inner":
+            exts.append(ext(0xfe0d, [1]))
+        elif self.ech_phase == "outer":
+            exts.append(self.ech_outer_ext)
         if self.ocsp != nil:
             exts.append(ext(5, [1, 0, 0, 0, 0]))                  # status_request: ocsp, no responder ids, no extensions
         if self.quic_tp != nil:
@@ -664,6 +688,8 @@ export class Conn:
             d = 70
         elif why.find("malformed", 0) >= 0 or why.find("bad ", 0) >= 0 and why.find("signature", 0) < 0:
             d = 50
+        elif why.find("ECH was rejected", 0) >= 0:
+            d = 121
         elif why.find("expected", 0) >= 0:
             d = 10
         elif why.find("signature", 0) >= 0 or why.find("Finished", 0) >= 0:
@@ -674,7 +700,71 @@ export class Conn:
         catch e2:
             pass
 
+    # the ECHConfig to use: the first one with X25519, HKDF-SHA256 and a supported AEAD
+    func ech_select(self):
+        let cfgs = sslech.parse_list(self.ech_config_list)
+        for c in cfgs:
+            if c.kem != sslech.KEM_X25519 or len(c.pk) != 32:
+                continue
+            for su in c.suites:
+                if su[0] == sslech.KDF_SHA256 and (su[1] == sslech.AEAD_AES128 or su[1] == sslech.AEAD_CHACHA):
+                    return {cfg: c, kdf: su[0], aead: su[1]}
+        return nil
+
+    # ClientHelloOuter carrying the encrypted ClientHelloInner (RFC 9849 6.1)
+    func ech_make_outer(self, ech, inner, sid, group, pub):
+        let body = inner.slice(4)
+        let sl = body[34]
+        let enc_body = sslcore.concat([body.slice(0, 34), [0], body.slice(35 + sl)])
+        let pad = ech.cfg.max_name - len(self.server_name) if len(self.server_name) < ech.cfg.max_name else 0
+        pad += (32 - (len(enc_body) + pad) % 32) % 32
+        let zeros = []
+        for i in range(pad):
+            zeros.append(0)
+        let encoded = sslcore.concat([enc_body, zeros])
+        let r = sslech.setup_sender(ech.cfg.pk, sslech.info_for(ech.cfg.config), ech.kdf, ech.aead)
+        let plen = len(encoded) + 16
+        let pz = []
+        for i in range(plen):
+            pz.append(0)
+        let mk = (payload) => ext(0xfe0d, sslcore.concat([[0], u16(ech.kdf), u16(ech.aead), [ech.cfg.id], vec16(r[0]), vec16(payload)]))
+        self.ech_phase = "outer"
+        self.ech_public_name = ech.cfg.public_name
+        self.ech_outer_ext = mk(pz)
+        let orand = sslcore.random(32)
+        let outer0 = self.client_hello(orand, sid, group, pub, nil)
+        let ct = sslech.seal(r[1], outer0.slice(4), encoded)
+        self.ech_outer_ext = mk(ct)
+        let outer = self.client_hello(orand, sid, group, pub, nil)
+        self.ech_phase = nil
+        return outer
+
+    # the accept_confirmation of RFC 9849 7.2: does the ServerHello sh confirm the ClientHelloInner?
+    func ech_confirm(self, inner, sh, h):
+        let hl = 32 if h == 256 else 48
+        let zeros = []
+        for i in range(8):
+            zeros.append(0)
+        let zsh = sslcore.concat([sh.slice(0, 30), zeros, sh.slice(38)])
+        let sec = sslcore.hkdf_extract(h, [], inner.slice(6, 38))
+        let conf = expand_label(h, sec, "ech accept confirmation", sslcore.hash(h, sslcore.concat([inner, zsh])), 8)
+        return sslcore.eq(conf, sh.slice(30, 38))
+
     func handshake_client(self):
+        let ech = nil
+        if self.ech_config_list != nil:
+            ech = self.ech_select()
+            if ech == nil:
+                fail("no usable ECHConfig")
+            if self.server_name == nil:
+                fail("ECH needs a server_name")
+            self.session = nil
+            self.early_data = nil
+            let only13 = []
+            for id in self.offer:
+                if SUITES[id] != nil and SUITES[id].v12 != true:
+                    only13.append(id)
+            self.offer = only13                                      # the ClientHelloInner must not offer TLS 1.2
         let ss = self.session
         if ss != nil:
             # a ticket is only good for the same server name, and only while its lifetime lasts (a week at most)
@@ -687,7 +777,15 @@ export class Conn:
         let sid = sslcore.random(32) if self.quic == nil else sslcore.concat([[]])
         let group = 0x11ec if self.pq else 29
         let share = self.make_share(group)
-        let ch = self.client_hello(rnd, sid, group, share[1], nil)
+        let ch = nil
+        let ch_inner = nil
+        if ech != nil:
+            self.ech_phase = "inner"
+            ch_inner = self.client_hello(rnd, sid, group, share[1], nil)
+            self.ech_phase = nil
+            ch = self.ech_make_outer(ech, ch_inner, sid, group, share[1])
+        else:
+            ch = self.client_hello(rnd, sid, group, share[1], nil)
         self.send_record(T_HS, ch)
         let early_dir = nil
         if self.early_offered:
@@ -707,6 +805,8 @@ export class Conn:
         let retried = false
         let transcript = nil
         if len(sh[1]) >= 34 and sslcore.hex(sh[1].slice(2, 34)) == HRR_RANDOM:
+            if ech != nil:
+                fail("a HelloRetryRequest with ECH is not supported")
             # HelloRetryRequest (RFC 8446 4.1.4): the server wants another group; start over with the same random and session id
             let hrr = self.parse_server_hello(sh[1])
             if hrr.group == nil or hrr.group == group or not (hrr.group == 23 or hrr.group == 24 or hrr.group == 25 or hrr.group == 29):
@@ -745,6 +845,11 @@ export class Conn:
             fail("the server does not speak TLS 1.3")
         if sv.group != group or sv.share == nil:
             fail("the server chose a key exchange group that was not offered")
+        if ech != nil:
+            self.ech_accepted = self.ech_confirm(ch_inner, sh[2], sv.suite.hash)
+            transcript = [ch_inner if self.ech_accepted else ch]
+            if not self.ech_accepted:
+                self.verify_name = ech.cfg.public_name
         transcript.append(sh[2])
         self.transcript = transcript
         self.kx_group = group
@@ -833,6 +938,8 @@ export class Conn:
             fail("expected Finished")
         if not sslcore.eq(msg[1], self.fin_data(s_hs, th_cv)):
             fail("bad Finished from the server")
+        if ech != nil and not self.ech_accepted:
+            fail("ECH was rejected by the server")
         self.transcript.append(msg[2])
         let th_sf = self.th()
         if self.early_accepted and early_dir != nil:
@@ -1153,6 +1260,8 @@ export class Conn:
                 self.peer_tp = b.slice(o + 4, o + 4 + l)
             elif t == 42 and self.early_offered:
                 self.early_accepted = true
+            elif t == 0xfe0d:
+                self.ech_retry = b.slice(o + 4, o + 4 + l)
             o += 4 + l
 
     func parse_certs(self, b, v12 = false):
@@ -1188,7 +1297,7 @@ export class Conn:
         if self.verify:
             if self.roots == nil:
                 fail("no trusted roots were given (set roots, or verify = false)")
-            let why = x509.verify_chain(chain, self.roots, self.server_name, self.now)
+            let why = x509.verify_chain(chain, self.roots, self.verify_name ?? self.server_name, self.now)
             if why != nil:
                 fail("certificate rejected: " .. why)
         return chain
@@ -1246,6 +1355,73 @@ export class Conn:
 
     # ---- the server ----
     # Everything a server needs to decide is in the ClientHello: protocol version, cipher suite, group, signature scheme, ALPN, a resumption ticket.
+    # RFC 9849 7: decrypt ClientHelloOuter's payload with one of our keys; [inner message, parsed inner] or nil
+    func ech_decrypt(self, msg, ch):
+        let e = ch.ech
+        for k in self.ech_keys:
+            let cfg = sslech.parse_list(sslcore.concat([u16(len(k.config)), k.config]))
+            if len(cfg) != 1 or cfg[0].id != e.id:
+                continue
+            let ctx = nil
+            try:
+                ctx = sslech.setup_receiver(e.enc, k.sk, sslech.info_for(k.config), e.kdf, e.aead)
+            catch x:
+                continue
+            let body = msg[1]
+            let zeros = []
+            for i in range(len(e.payload)):
+                zeros.append(0)
+            let aad = sslcore.concat([body.slice(0, e.poff), zeros, body.slice(e.poff + len(e.payload))])
+            let pt = sslech.open(ctx, aad, e.payload)
+            if pt == nil:
+                continue
+            let inner_body = self.ech_expand(ch, pt)
+            let ich = parse_ch(inner_body)
+            if ich.ech == nil or ich.ech.type != 1:
+                fail("the ClientHelloInner lacks the inner ECH extension")
+            return [[H_CLIENT_HELLO, inner_body, hs_msg(H_CLIENT_HELLO, inner_body)], ich]
+        return nil
+
+    # EncodedClientHelloInner -> ClientHello body: the outer session id back in, ech_outer_extensions expanded, zero padding removed
+    func ech_expand(self, outer, pt):
+        if len(pt) < 40 or pt[34] != 0:
+            fail("bad EncodedClientHelloInner")
+        let o = 35
+        let csl = rd16(pt, o)
+        let suites_end = o + 2 + csl
+        let comp_end = suites_end + 1 + pt[suites_end]
+        let el = rd16(pt, comp_end)
+        let ext_end = comp_end + 2 + el
+        if ext_end > len(pt):
+            fail("bad EncodedClientHelloInner")
+        for i in range(ext_end, len(pt)):
+            if pt[i] != 0:
+                fail("bad ClientHelloInner padding")
+        let exts = []
+        let p = comp_end + 2
+        while p + 4 <= ext_end:
+            let t = rd16(pt, p)
+            let l = rd16(pt, p + 2)
+            if p + 4 + l > ext_end:
+                fail("bad ClientHelloInner extension")
+            if t == 0xfd00:
+                let n = pt[p + 4]
+                for i in range(0, n, 2):
+                    let want = rd16(pt, p + 5 + i)
+                    let found = nil
+                    for oe in outer.ext_list:
+                        if oe[0] == want:
+                            found = oe[1]
+                            break
+                    if found == nil or want == 0xfe0d:
+                        fail("ech_outer_extensions names an extension the outer hello lacks")
+                    exts.append(found)
+            else:
+                exts.append(pt.slice(p, p + 4 + l))
+            p += 4 + l
+        let eb = sslcore.concat(exts)
+        return sslcore.concat([pt.slice(0, 34), vec8(outer.sid), pt.slice(o, comp_end), u16(len(eb)), eb])
+
     func handshake_server(self):
         let msg = self.read_hs(15000)
         if msg[0] != H_CLIENT_HELLO:
@@ -1255,6 +1431,14 @@ export class Conn:
             ch = parse_ch(msg[1])
         catch e:
             fail("malformed ClientHello")
+        if self.ech_keys != nil and ch.ech != nil and ch.ech.type == 0:
+            let dec = self.ech_decrypt(msg, ch)
+            if dec == nil:
+                self.ech_rejected_offer = true                       # carried on with the outer hello; the retry configs go out in EncryptedExtensions
+            else:
+                msg = dec[0]
+                ch = dec[1]
+                self.ech_accepted = true
         self.peer_tp = ch.quic_tp
         if self.server_key == nil and self.ed_seed != nil:
             self.server_key = {kind: "ed25519", seed: self.ed_seed}
@@ -1388,6 +1572,8 @@ export class Conn:
         let transcript = [msg[2]]
         let prefix = []
         if group == nil:
+            if self.ech_accepted:
+                fail("a HelloRetryRequest with ECH is not supported")
             let want = nil
             for g in self.groups:
                 if ch.groups.contains(g):
@@ -1487,7 +1673,18 @@ export class Conn:
         let sh_exts = [ext(43, u16(0x0304)), ext(51, sslcore.concat([u16(group), vec16(pub)]))]
         if psk != nil:
             sh_exts.append(ext(41, u16(tk_index)))
-        let sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, 3], sslcore.random(32), vec8(ch.sid), u16(cs), [0], vec16(sslcore.concat(sh_exts))]))
+        let srnd = sslcore.random(32)
+        let sh = nil
+        if self.ech_accepted:
+            let z8 = []
+            for i in range(8):
+                z8.append(0)
+            let sh0 = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, 3], srnd.slice(0, 24), z8, vec8(ch.sid), u16(cs), [0], vec16(sslcore.concat(sh_exts))]))
+            let sec = sslcore.hkdf_extract(h, [], ch.random)
+            let conf = expand_label(h, sec, "ech accept confirmation", sslcore.hash(h, sslcore.concat([msg[2], sh0])), 8)
+            sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, 3], srnd.slice(0, 24), conf, vec8(ch.sid), u16(cs), [0], vec16(sslcore.concat(sh_exts))]))
+        else:
+            sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, 3], srnd, vec8(ch.sid), u16(cs), [0], vec16(sslcore.concat(sh_exts))]))
         self.transcript = transcript
         self.transcript.append(sh)
         self.send_record(T_HS, sh)
@@ -1506,6 +1703,11 @@ export class Conn:
         let ee_exts = []
         if accept_early:
             ee_exts.append(ext(42, []))
+        if self.ech_rejected_offer:
+            let cs_list = []
+            for k in self.ech_keys:
+                cs_list.append(k.config)
+            ee_exts.append(ext(0xfe0d, sslech.make_list(cs_list)))
         if self.negotiated_alpn != nil:
             let an = sslcore.from_str(self.negotiated_alpn)
             ee_exts.append(ext(16, vec16(vec8(an))))
