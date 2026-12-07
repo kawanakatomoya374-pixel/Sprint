@@ -228,6 +228,44 @@ func resume(c, s):
     c.session = saved
 let second = connect((c, s) => resume(c, s))
 check(second.err == nil and second.c.resumed and second.s.resumed and second.got == "ping", "TLS 1.3 resumption")
+# 0-RTT (early data)
+let store = {}
+func early_srv(c, s):
+    tickets(c, s)
+    s.max_early_data = 16384
+    s.early_replay = store
+let e1 = connect((c, s) => early_srv(c, s))
+check(e1.err == nil and len(e1.c.tickets) > 0 and e1.c.tickets[0].max_early == 16384, "the ticket advertises max_early_data")
+let eticket = e1.c.tickets[0]
+func early_go(c, s):
+    early_srv(c, s)
+    c.session = eticket
+    c.early_data = sslcore.from_str("early hello")
+let e2 = connect((c, s) => early_go(c, s))
+check(e2.err == nil and e2.c.resumed and e2.c.early_accepted and e2.s.early_accepted and e2.got == "ping" and sslcore.to_str(e2.s.early_received) == "early hello", "0-RTT data accepted and delivered")
+let big = []
+for i in range(40000):
+    big.append(97 + (i % 20))
+func early_big(c, s):
+    early_srv(c, s)
+    s.max_early_data = 100000
+    c.session = eticket
+    c.early_data = sslcore.concat([big])
+let e2b = connect((c, s) => early_big(c, s))
+check(e2b.err == nil and not e2b.c.early_accepted and e2b.got == "ping", "early data larger than the ticket allows is not offered")
+func early_norep(c, s):
+    tickets(c, s)
+    s.max_early_data = 16384
+    c.session = eticket
+    c.early_data = sslcore.from_str("early hello")
+let e3 = connect((c, s) => early_norep(c, s))
+check(e3.err == nil and e3.c.resumed and not e3.c.early_accepted and not e3.s.early_accepted and e3.got == "ping", "without an anti-replay store the server refuses early data and skips it")
+func early_off(c, s):
+    tickets(c, s)
+    c.session = eticket
+    c.early_data = sslcore.from_str("early hello")
+let e4 = connect((c, s) => early_off(c, s))
+check(e4.err == nil and e4.c.resumed and not e4.c.early_accepted and e4.got == "ping", "a server that never allowed early data falls back to 1-RTT")
 func tickets12(c, s):
     tickets(c, s)
     c.offer = [0xc02b]

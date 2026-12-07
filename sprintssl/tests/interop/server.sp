@@ -60,6 +60,10 @@ if groups_s != "-":
 if auth.ends_with("+cc"):
     c.cert_compress = true
     auth = auth.slice(0, len(auth) - 3)
+if auth.ends_with("+early"):
+    c.max_early_data = 16384
+    c.early_replay = {}
+    auth = auth.slice(0, len(auth) - 6)
 c.client_auth = auth
 if croots != "-":
     c.client_roots = sprintssl.load_roots(sslcore.to_str(fs.read_bytes(croots)))
@@ -88,7 +92,7 @@ try:
         let who = "-"
         if c.peer_chain != nil and len(c.peer_chain) > 0:
             who = c.peer_chain[0].cn ?? "?"
-        let body = sslcore.from_str("hello from sprint " .. to_string(c.negotiated_alpn) .. " sni=" .. to_string(c.server_name) .. " client=" .. who)
+        let body = sslcore.from_str("hello from sprint " .. to_string(c.negotiated_alpn) .. " sni=" .. to_string(c.server_name) .. " client=" .. who .. " early=" .. (sslcore.to_str(c.early_received) if c.early_received != nil else "-"))
         c.write(sslcore.concat([sslcore.from_str("HTTP/1.0 200 OK\r\nContent-Length: " .. to_string(len(body)) .. "\r\n\r\n"), body]))
         print("RESULT ok " .. ("12" if c.v12 else "13") .. " " .. to_string(c.suite.name) .. " resumed=" .. to_string(c.resumed) .. " alpn=" .. to_string(c.negotiated_alpn) .. " client=" .. who .. " exp=" .. sslcore.hex(c.export_keying_material("EXPORTER-sprintssl-test", nil, 16)))
         c.close()

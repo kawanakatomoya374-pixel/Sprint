@@ -65,7 +65,7 @@ func h2_run(c):
     h.close()
     return {status: 200, headers: {}, body: sslcore.from_str("h2 ok")}
 
-func once(session):
+func once(session, early = nil):
     print("CONN")
     io.flush()
     let c = ssltls.Conn("client", Bridge())
@@ -75,6 +75,8 @@ func once(session):
     c.cert_compress = mode == "certcomp"
     c.alpn = alpn
     c.session = session
+    if early != nil:
+        c.early_data = sslcore.from_str(early)
     if suites != nil:
         c.offer = suites
     if cert_name != "-":
@@ -94,6 +96,14 @@ try:
     let a = once(nil)
     let c = a[0]
     let r = a[1]
+    if mode == "early":
+        if len(c.tickets) == 0:
+            throw error("ETLS", "the server sent no ticket")
+        let b = once(c.tickets[len(c.tickets) - 1], "early-data-test")
+        c = b[0]
+        r = b[1]
+        if not c.resumed:
+            throw error("ETLS", "the second connection was not resumed")
     if mode == "resume":
         if len(c.tickets) == 0:
             throw error("ETLS", "the server sent no ticket")
@@ -105,7 +115,7 @@ try:
     if mode == "keyupdate":
         c.key_update()
         r = sprintssl.http_get(c, host, "/")
-    print("RESULT ok " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(c.negotiated_alpn) .. (" compressed-cert" if c.cert_was_compressed else ""))
+    print("RESULT ok " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(c.negotiated_alpn) .. (" compressed-cert" if c.cert_was_compressed else "") .. (" early-accepted" if c.early_accepted else ""))
 catch e:
     print("RESULT error " .. to_string(e))
 io.flush()

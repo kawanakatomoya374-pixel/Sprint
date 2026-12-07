@@ -160,9 +160,19 @@ def resuming(*a):
         r = subprocess.run(cmd, input=b"GET / HTTP/1.0\r\n\r\n", capture_output=True, timeout=30)
         return ("Reused" if b"Reused," in r.stdout else "New") + " " + r.stdout.decode(errors="replace").split("\r\n\r\n")[-1][:80].replace("\n", " ")
     return f
+import tempfile
 o35 = opt("--openssl35")
 if o35 and os.path.exists(o35):
     ok35 = [run("OpenSSL 3.5 s_client compressed certificate (zlib)", auth="none+cc", client=procclient([o35, "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-ign_eof", "-tls1_3", "-msg"]), expect=["hello from sprint", "CompressedCertificate"])]
+    EF = os.path.join(tempfile.mkdtemp(), "early.txt"); open(EF, "w").write("zero-rtt-payload")
+    def early_client(port, n, prev):
+        cmd = [o35, "s_client", "-connect", f"127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", os.path.join(data, "root.pem"), "-ign_eof", "-tls1_3", "-sess_out", SESS35]
+        if n > 0: cmd += ["-sess_in", SESS35, "-early_data", EF]
+        env = dict(os.environ); env["LD_LIBRARY_PATH"] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(o35))), "lib")
+        r = subprocess.run(cmd, input=b"GET / HTTP/1.0\r\n\r\n", capture_output=True, timeout=30, env=env)
+        return ("Early data was accepted" if b"Early data was accepted" in r.stdout + r.stderr else "Early data NOT accepted") + " " + r.stdout.decode(errors="replace").replace("\n", " ")[-3000:]
+    SESS35 = os.path.join(tempfile.mkdtemp(), "s35.pem")
+    ok35.append(run("OpenSSL 3.5 s_client 0-RTT early data", auth="none+early", tkey="00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", runs=2, client=early_client, expect=["Early data was accepted", "early=zero-rtt-payload"]))
     print("openssl 3.5 cert compression:", "ok" if all(ok35) else "FAILED")
     if not all(ok35): sys.exit(1)
 if shutil.which("openssl"):

@@ -138,7 +138,7 @@ func u32v(b):
 # a ClientHello body, parsed
 func parse_ch(b):
     let ch = {ver: rd16(b, 0), random: b.slice(2, 34), sid: nil, suites: [], versions: [], groups: [], sigalgs: [], shares: [], alpn: [], sni: nil, ems: false, reneg: false, ec_formats: false,
-              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil, cert_algs: []}
+              status_request: false, ticket_ext: false, ticket: nil, psk: false, psk_dhe: false, psk_ids: [], psk_binders: [], binders_off: 0, quic_tp: nil, cert_algs: [], early: false}
     let o = 34
     ch.sid = b.slice(o + 1, o + 1 + b[o])
     o += 1 + b[o]
@@ -194,6 +194,8 @@ func parse_ch(b):
             ch.status_request = true
         elif t == 0x39:
             ch.quic_tp = v
+        elif t == 42:
+            ch.early = true
         elif t == 27:
             for i in range(1, l - 1, 2):
                 ch.cert_algs.append(rd16(v, i))
@@ -301,6 +303,16 @@ export class Conn:
     # QUIC (RFC 9001): when quic is set, handshake messages travel in CRYPTO frames of the QUIC connection instead of TLS records
     let cert_compress = false    # RFC 8879: offer / accept / send zlib compressed certificate chains (TLS 1.3)
     let cert_was_compressed = false
+    # 0-RTT (RFC 8446 2.3). Client: set early_data (bytes) before handshake() when session is a ticket that allows it; early_accepted tells whether the server took it
+    # (if not, send the data again). Server: set max_early_data > 0 and early_replay (a dict shared by all connections: the anti-replay store); the data arrives in early_received.
+    let early_data = nil
+    let early_accepted = false
+    let early_offered = false
+    let early_received = nil
+    let max_early_data = 0
+    let early_replay = nil
+    let skip_early = false
+    let skipped = 0
     let quic = nil               # object with on_keys(is_read, level, secret, suite), crypto_out(level, bytes) and pull(level) -> bytes or nil
     let quic_tp = nil            # our transport parameters (extension 0x39)
     let peer_tp = nil            # the peer's
@@ -403,6 +415,10 @@ export class Conn:
         else:
             pt = sslcore.chacha_open(self.rd.key, nonce, hdr, body)
         if pt == nil:
+            if self.skip_early and self.skipped < 65536 + 16384:
+                self.skipped += ln
+                self.rd.seq -= 1
+                return [T_CCS, []]                       # a 0-RTT record the server could not read (RFC 8446 4.2.10)
             fail("bad record MAC")
         let i = len(pt) - 1
         while i >= 0 and pt[i] == 0:
@@ -486,6 +502,20 @@ export class Conn:
         return sslcore.hash(self.suite.hash, sslcore.concat(self.transcript))
 
     # ---- keys ----
+    # the client_early_traffic_secret direction (RFC 8446 7.1) for a PSK of ss (client) or a ticket tk (server) and the ClientHello message ch
+    func early_dir(self, ss, ch):
+        let h = ss.hash
+        let hl = 32 if h == 256 else 48
+        let early = sslcore.hkdf_extract(h, [], ss.psk)
+        let c_e = expand_label(h, early, "c e traffic", sslcore.hash(h, ch), hl)
+        let d = Dir()
+        d.key = expand_label(h, c_e, "key", [], ss.suite.klen)
+        d.iv = expand_label(h, c_e, "iv", [], 12)
+        d.seq = 0
+        d.aead = ss.suite.aead
+        d.on = true
+        return d
+
     func set_dir(self, dir, secret):
         let h = self.suite.hash
         dir.key = expand_label(h, secret, "key", [], self.suite.klen)
@@ -569,6 +599,11 @@ export class Conn:
             ss = nil                                                         # a TLS 1.2 ticket is offered in its own extension, not as a PSK
         let hl = 0
         exts.append(ext(45, vec8([1])))                                      # psk_key_exchange_modes: psk_dhe_ke (always: servers only issue tickets when asked)
+        if ss != nil and self.early_data != nil and cookie == nil and (ss.max_early ?? 0) >= len(self.early_data) and len(self.early_data) > 0 and ss.suite != nil and self.quic == nil:
+            exts.append(ext(42, []))
+            self.early_offered = true
+        elif cookie != nil:
+            self.early_offered = false
         if ss != nil:
             hl = 32 if ss.hash == 256 else 48
             let age = 0
@@ -654,6 +689,17 @@ export class Conn:
         let share = self.make_share(group)
         let ch = self.client_hello(rnd, sid, group, share[1], nil)
         self.send_record(T_HS, ch)
+        let early_dir = nil
+        if self.early_offered:
+            early_dir = self.early_dir(self.session, ch)
+            let save = self.wr
+            self.wr = early_dir
+            let o = 0
+            while o < len(self.early_data):
+                let n = 16384 if len(self.early_data) - o > 16384 else len(self.early_data) - o
+                self.send_record(T_APP, self.early_data.slice(o, o + n))
+                o += n
+            self.wr = save
         # the ServerHello is read before the hash is known: keep the raw messages until the suite is chosen
         let sh = self.read_hs(10000)
         if sh[0] != H_SERVER_HELLO:
@@ -789,6 +835,13 @@ export class Conn:
             fail("bad Finished from the server")
         self.transcript.append(msg[2])
         let th_sf = self.th()
+        if self.early_accepted and early_dir != nil:
+            let eoed = hs_msg(5, [])
+            let save = self.wr
+            self.wr = early_dir
+            self.send_record(T_HS, eoed)
+            self.wr = save
+            self.transcript.append(eoed)
         # our flight
         self.wr.on = true
         if cert_req:
@@ -1098,6 +1151,8 @@ export class Conn:
                 self.negotiated_alpn = sslcore.to_str(v.slice(3, 3 + v[2]))
             elif t == 0x39:
                 self.peer_tp = b.slice(o + 4, o + 4 + l)
+            elif t == 42 and self.early_offered:
+                self.early_accepted = true
             o += 4 + l
 
     func parse_certs(self, b, v12 = false):
@@ -1243,7 +1298,7 @@ export class Conn:
         let pt = sslcore.gcm_open(self.ticket_key, t.slice(0, 12), sslcore.from_str("sprintssl ticket 1"), t.slice(12))
         if pt == nil or len(pt) < 14 or pt[0] != 1:
             return nil
-        let r = {suite: rd16(pt, 1), created: (pt[3] << 24) | (pt[4] << 16) | (pt[5] << 8) | pt[6], age_add: (pt[7] << 24) | (pt[8] << 16) | (pt[9] << 8) | pt[10], alpn: nil, sni: nil, psk: nil}
+        let r = {early: false, suite: rd16(pt, 1), created: (pt[3] << 24) | (pt[4] << 16) | (pt[5] << 8) | pt[6], age_add: (pt[7] << 24) | (pt[8] << 16) | (pt[9] << 8) | pt[10], alpn: nil, sni: nil, psk: nil}
         let o = 11
         let al = pt[o]
         r.alpn = sslcore.to_str(pt.slice(o + 1, o + 1 + al)) if al > 0 else nil
@@ -1252,6 +1307,7 @@ export class Conn:
         r.sni = sslcore.to_str(pt.slice(o + 1, o + 1 + sl)) if sl > 0 else nil
         o += 1 + sl
         r.psk = pt.slice(o + 1, o + 1 + pt[o])
+        r.early = len(pt) > o + 1 + pt[o] and pt[o + 1 + pt[o]] == 1
         if SUITES[r.suite] == nil:
             return nil
         if self.now != nil and (self.now - r.created > self.ticket_lifetime or self.now < r.created):
@@ -1262,7 +1318,7 @@ export class Conn:
         let alpn = sslcore.from_str(self.negotiated_alpn) if self.negotiated_alpn != nil else []
         let sni = sslcore.from_str(self.server_name) if self.server_name != nil else []
         let created = self.now if self.now != nil else 0
-        let pt = sslcore.concat([[1], u16(suite), u32(created), u32(age_add), vec8(alpn), vec8(sni), vec8(psk)])
+        let pt = sslcore.concat([[1], u16(suite), u32(created), u32(age_add), vec8(alpn), vec8(sni), vec8(psk), [1 if self.max_early_data > 0 else 0]])
         let nonce = sslcore.random(12)
         return sslcore.concat([nonce, sslcore.gcm_seal(self.ticket_key, nonce, sslcore.from_str("sprintssl ticket 1"), pt)])
 
@@ -1328,6 +1384,7 @@ export class Conn:
                     break
             if group != nil:
                 break
+        let first_early = ch.early
         let transcript = [msg[2]]
         let prefix = []
         if group == nil:
@@ -1381,6 +1438,14 @@ export class Conn:
                 fail("bad PSK binder")
             psk = tk.psk
             self.resumed = true
+        let accept_early = false
+        if psk != nil and ch.early and len(prefix) == 0 and tk_index == 0 and tk.early and self.max_early_data > 0 and self.early_replay != nil:
+            let rkey = sslcore.hex(ch.psk_binders[tk_index])
+            if self.early_replay[rkey] == nil:
+                self.early_replay[rkey] = true
+                accept_early = true
+        if first_early and not accept_early:
+            self.skip_early = true                     # the client sent early data we cannot read: skip those records
         # the signature scheme (only needed for a full handshake)
         let scheme = nil
         if psk == nil:
@@ -1439,6 +1504,8 @@ export class Conn:
         let s_hs = expand_label(h, hs, "s hs traffic", t1, hl)
         self.set_dir(self.wr, s_hs)
         let ee_exts = []
+        if accept_early:
+            ee_exts.append(ext(42, []))
         if self.negotiated_alpn != nil:
             let an = sslcore.from_str(self.negotiated_alpn)
             ee_exts.append(ext(16, vec16(vec8(an))))
@@ -1478,6 +1545,30 @@ export class Conn:
         self.transcript.append(fin)
         let th_sf = self.th()
         let master = sslcore.hkdf_extract(h, expand_label(h, hs, "derived", empty_hash, hl), zeros)
+        if accept_early:
+            let ed = self.early_dir({hash: h, psk: psk, suite: self.suite}, msg[2])
+            self.rd = ed
+            self.early_received = sslcore.concat([[]])
+            let got_end = false
+            while not got_end:
+                let rr = self.read_record(15000)
+                if rr == nil:
+                    fail("timed out waiting for EndOfEarlyData")
+                if rr[0] == T_CCS:
+                    continue
+                if rr[0] == T_APP:
+                    if len(self.early_received) + len(rr[1]) > self.max_early_data:
+                        fail("too much early data")
+                    self.early_received = sslcore.concat([self.early_received, rr[1]])
+                elif rr[0] == T_HS:
+                    if len(rr[1]) != 4 or rr[1][0] != 5:
+                        fail("expected EndOfEarlyData")
+                    self.transcript.append(rr[1])
+                    got_end = true
+                else:
+                    fail("unexpected record while reading early data")
+            self.early_accepted = true
+            self.rd = Dir()
         self.set_dir(self.rd, c_hs)
         # the client's flight: [Certificate, CertificateVerify], Finished
         let m2 = self.read_hs(15000)
@@ -1504,6 +1595,7 @@ export class Conn:
             fail("expected the client's Finished")
         if not sslcore.eq(m2[1], self.fin_data(c_hs, self.th())):
             fail("bad Finished from the client")
+        self.skip_early = false
         self.transcript.append(m2[2])
         self.secret_w = expand_label(h, master, "s ap traffic", th_sf, hl)
         self.secret_r = expand_label(h, master, "c ap traffic", th_sf, hl)
@@ -1523,7 +1615,7 @@ export class Conn:
                 let nonce = sslcore.random(8)
                 let age_add = u32v(sslcore.random(4))
                 let tpsk = expand_label(h, self.res_master, "resumption", nonce, hl)
-                let body = sslcore.concat([u32(self.ticket_lifetime), u32(age_add), vec8(nonce), vec16(self.make_ticket(cs, tpsk, age_add)), vec16([])])
+                let body = sslcore.concat([u32(self.ticket_lifetime), u32(age_add), vec8(nonce), vec16(self.make_ticket(cs, tpsk, age_add)), vec16(ext(42, u32(self.max_early_data)) if self.max_early_data > 0 else [])])
                 self.send_record(T_HS, hs_msg(H_NEW_TICKET, body))
 
     func parse_client_certs13(self, b):
@@ -1867,8 +1959,17 @@ export class Conn:
             return nil
         let h = self.suite.hash
         let hl = 32 if h == 256 else 48
+        let max_early = 0
+        let eo = 11 + nl + tl
+        if eo + 2 <= len(b):
+            let end = eo + 2 + rd16(b, eo)
+            eo += 2
+            while eo + 4 <= end and end <= len(b):
+                if rd16(b, eo) == 42 and rd16(b, eo + 2) == 4:
+                    max_early = (b[eo + 4] << 24) | (b[eo + 5] << 16) | (b[eo + 6] << 8) | b[eo + 7]
+                eo += 4 + rd16(b, eo + 2)
         self.tickets.append({ticket: b.slice(11 + nl, 11 + nl + tl), psk: expand_label(h, self.res_master, "resumption", nonce, hl), age_add: age_add,
-                             lifetime: lifetime, hash: h, received: self.now, server_name: self.server_name, alpn: self.negotiated_alpn})
+                             lifetime: lifetime, hash: h, received: self.now, server_name: self.server_name, alpn: self.negotiated_alpn, suite: self.suite, max_early: max_early})
 
     # NSS key log line (SSLKEYLOGFILE format) for the secrets of this connection; a no-op without a keylog callback
     func log_secret(self, label, cr, secret):
