@@ -18,6 +18,7 @@ const OID_ED25519 = "1.3.101.112"
 
 # DigestInfo prefixes for PKCS#1 v1.5 signatures
 const DI = {
+    1: "3021300906052b0e03021a05000414",
     256: "3031300d060960864801650304020105000420",
     384: "3041300d060960864801650304020205000430",
     512: "3051300d060960864801650304020305000440"
@@ -122,6 +123,14 @@ export func load(src):
         return ec_from(der, top, nil)              # a bare SEC1 key
     fail("an unrecognised private key format")
 
+# the signature a TLS 1.0/1.1 ServerKeyExchange carries: RSA over MD5 || SHA-1 (pseudo scheme 0xff01), ECDSA over SHA-1 (0x0203)
+export func legacy_scheme(k):
+    if k.kind == "ecdsa":
+        return 0x0203
+    if k.kind == "rsa":
+        return 0xff01
+    return nil
+
 # the TLS signature schemes this key can sign with, best first
 export func schemes(k, v13):
     if k.kind == "ed25519":
@@ -161,6 +170,8 @@ func bit_length(n):
     return (len(n) - i - 1) * 8 + b
 
 func hash_of(scheme):
+    if scheme == 0x0203:
+        return 1
     if scheme == 0x0804 or scheme == 0x0401 or scheme == 0x0403:
         return 256
     if scheme == 0x0805 or scheme == 0x0501 or scheme == 0x0503:
@@ -181,7 +192,7 @@ export func sign(k, scheme, data):
         return sslcore.ed25519_sign(k.seed, data)
     if k.kind == "ecdsa":
         let h = hash_of(scheme)
-        if scheme != 0x0403 and scheme != 0x0503 and scheme != 0x0603:
+        if scheme != 0x0403 and scheme != 0x0503 and scheme != 0x0603 and scheme != 0x0203:
             fail("an ECDSA key cannot sign with this scheme")
         let rs = sslcore.ecdsa_sign(k.curve, k.priv, sslcore.hash(h, data))
         if rs == nil:
@@ -189,6 +200,13 @@ export func sign(k, scheme, data):
         return ecdsa_der(rs)
     let h = hash_of(scheme)
     let klen = len(k.n)
+    if scheme == 0xff01:
+        # TLS 1.0/1.1 (RFC 4346 7.4.3): PKCS#1 v1.5 over MD5(data) || SHA1(data) with no DigestInfo
+        let t = sslcore.concat([sslcore.hash(5, data), sslcore.hash(1, data)])
+        let ff = []
+        for i in range(klen - len(t) - 3):
+            ff.append(255)
+        return rsa_raw(k, sslcore.concat([[0, 1], ff, [0], t]))
     if scheme == 0x0804 or scheme == 0x0805 or scheme == 0x0806:
         # EMSA-PSS (RFC 8017 9.1.1), salt as long as the hash
         let mhash = sslcore.hash(h, data)

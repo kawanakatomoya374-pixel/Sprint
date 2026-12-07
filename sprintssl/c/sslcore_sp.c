@@ -48,7 +48,7 @@ static int sc_hash(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t alg;
     if (need_int(vm, argv[0], "alg", &alg)) return 1;
     int hl = ssl_hash_len((int)alg);
-    if (!hl) return vm_set_error(vm, E_VALUE, "sslcore.hash: alg must be 256, 384 or 512");
+    if (!hl) return vm_set_error(vm, E_VALUE, "sslcore.hash: alg must be 256, 384, 512 (or 1/5 for SHA-1/MD5)");
     NEED(d, 1, "data");
     uint8_t out[64];
     ssl_hash((int)alg, d.p, d.n, out);
@@ -61,7 +61,7 @@ static int sc_hmac(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t alg;
     if (need_int(vm, argv[0], "alg", &alg)) return 1;
     int hl = ssl_hash_len((int)alg);
-    if (!hl) return vm_set_error(vm, E_VALUE, "sslcore.hmac: alg must be 256, 384 or 512");
+    if (!hl) return vm_set_error(vm, E_VALUE, "sslcore.hmac: alg must be 256, 384, 512 (or 1/5 for SHA-1/MD5)");
     NEED(k, 1, "key");
     bytes_arg d;
     if (get_bytes(vm, argv[2], "data", &d)) { DONE(k); return 1; }
@@ -208,6 +208,40 @@ static int sc_aes_block(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int r = ssl_aes_block(k.p, k.n, b.p, out);
     DONE(k); DONE(b);
     *ret = r ? v_nil() : typed_u8_from(vm, out, 16);
+    return 0;
+}
+static int sc_cbc_seal(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(k, 0, "key");
+    bytes_arg iv;
+    if (get_bytes(vm, argv[1], "iv", &iv)) { DONE(k); return 1; }
+    bytes_arg d;
+    if (get_bytes(vm, argv[2], "data", &d)) { DONE(k); DONE(iv); return 1; }
+    if (iv.n != 16 || d.n % 16 || (k.n != 16 && k.n != 32)) { DONE(k); DONE(iv); DONE(d); return vm_set_error(vm, E_VALUE, "cbc_seal: bad sizes"); }
+    uint8_t *out = malloc(d.n ? d.n : 1);
+    if (!out) { DONE(k); DONE(iv); DONE(d); return vm_set_error(vm, E_VALUE, "out of memory"); }
+    ssl_cbc_seal(k.p, k.n, iv.p, d.p, d.n, out);
+    *ret = typed_u8_from(vm, out, d.n);
+    free(out); DONE(k); DONE(iv); DONE(d);
+    return 0;
+}
+/* cbc_record_open(key, mac_key, iv, hdr13, explicit_iv, ct): the plaintext, or nil for any failure */
+static int sc_cbc_record_open(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(k, 0, "key");
+    bytes_arg mk, iv, hd, ct;
+    if (get_bytes(vm, argv[1], "mac_key", &mk)) { DONE(k); return 1; }
+    if (get_bytes(vm, argv[2], "iv", &iv)) { DONE(k); DONE(mk); return 1; }
+    if (get_bytes(vm, argv[3], "hdr", &hd)) { DONE(k); DONE(mk); DONE(iv); return 1; }
+    if (get_bytes(vm, argv[5], "ct", &ct)) { DONE(k); DONE(mk); DONE(iv); DONE(hd); return 1; }
+    int64_t ex = 0;
+    need_int(vm, argv[4], "explicit", &ex);
+    long r = -1;
+    uint8_t *out = NULL;
+    if (mk.n == 20 && iv.n == 16 && hd.n == 13 && (k.n == 16 || k.n == 32) && (out = malloc(ct.n + 1)) != NULL)
+        r = ssl_cbc_record_open(k.p, k.n, mk.p, iv.p, hd.p, (int)ex, ct.p, ct.n, out);
+    *ret = r < 0 ? v_nil() : typed_u8_from(vm, out, (size_t)r);
+    free(out); DONE(k); DONE(mk); DONE(iv); DONE(hd); DONE(ct);
     return 0;
 }
 static int sc_chacha_hp(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -513,7 +547,7 @@ const NativeDesc lib_sslcore_fns[] = {
     {"inflate", 1, 2, sc_inflate}, {"deflate", 1, 1, sc_deflate},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
     {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
-    {"aes_block", 2, 2, sc_aes_block}, {"chacha_hp", 2, 2, sc_chacha_hp},
+    {"aes_block", 2, 2, sc_aes_block}, {"cbc_seal", 3, 3, sc_cbc_seal}, {"cbc_record_open", 6, 6, sc_cbc_record_open}, {"chacha_hp", 2, 2, sc_chacha_hp},
     {"mlkem_keygen", 1, 1, sc_mlkem_keygen}, {"mlkem_encaps", 2, 2, sc_mlkem_encaps}, {"mlkem_decaps", 2, 2, sc_mlkem_decaps},
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},
     {"ed25519_pub", 1, 1, sc_ed_pub}, {"ed25519_sign", 2, 2, sc_ed_sign}, {"ed25519_verify", 3, 3, sc_ed_verify},

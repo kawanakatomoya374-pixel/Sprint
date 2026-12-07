@@ -74,7 +74,10 @@ func connect(cfg):
     try:
         cl.handshake()
         cl.write(sslcore.from_str("ping"))
-        r.got = sslcore.to_str(cl.read(100, 1000))
+        let got = ""
+        while len(got) < 4:                       # (TLS 1.0 splits application data 1/n-1, so the echo can come in two records)
+            got = got .. sslcore.to_str(cl.read(100, 1000))
+        r.got = got
     catch e:
         r.err = to_string(e)
     return r
@@ -120,6 +123,31 @@ func rsa(c, s):
     s.chain = ders("rsa.pem")
     s.server_key = sslkey.load(read("rsa.key"))
 ok("TLS 1.3 RSA key (RSA-PSS)", rsa, "TLS 1.3")
+# opt-in legacy: TLS 1.0 / 1.1 / 1.2 with AES-CBC and HMAC-SHA1
+func legacy(c, s, ver, suite, rsa_key):
+    if rsa_key:
+        rsa(c, s)
+    c.offer = [suite]
+    c.min_version = 0x0301
+    s.versions = [ver]
+    s.server_suites = [suite]
+for ver in [0x0301, 0x0302, 0x0303]:
+    let nm = "TLS 1.0" if ver == 0x0301 else ("TLS 1.1" if ver == 0x0302 else "TLS 1.2")
+    for suite in [0xc009, 0xc00a]:
+        ok(nm .. " CBC ECDSA suite " .. to_string(suite), (c, s) => legacy(c, s, ver, suite, false), nm)
+    for suite in [0xc013, 0xc014]:
+        ok(nm .. " CBC RSA suite " .. to_string(suite), (c, s) => legacy(c, s, ver, suite, true), nm)
+func legacy_big(c, s):
+    legacy(c, s, 0x0301, 0xc013, true)
+refused("TLS 1.0 server, default client (min_version 1.2)", (c, s) => legacy_off(c, s))
+func legacy_off(c, s):
+    legacy(c, s, 0x0301, 0xc009, false)
+    c.min_version = 0x0303
+refused("TLS 1.1 server with client certificates required", (c, s) => legacy_ca(c, s))
+func legacy_ca(c, s):
+    legacy(c, s, 0x0302, 0xc009, false)
+    s.client_auth = "require"
+    s.client_roots = client_roots
 ok("TLS 1.2 RSA key", (c, s) => rsa12(c, s), "TLS 1.2")
 func rsa12(c, s):
     rsa(c, s)

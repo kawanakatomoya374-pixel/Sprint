@@ -25,6 +25,13 @@ void ssl_sha512_final(ssl_sha512_ctx *c, uint8_t *out); /* 64 bytes (48 for SHA-
 int ssl_hash_len(int alg);                               /* 0 for an unknown alg */
 int ssl_hash(int alg, const uint8_t *p, size_t n, uint8_t *out);
 int ssl_hmac(int alg, const uint8_t *key, size_t kl, const uint8_t *msg, size_t ml, uint8_t *out);
+/* legacy (TLS 1.0/1.1): alg 1 = SHA-1, alg 5 = MD5 */
+int ssl_legacy_hash_len(int alg);
+int ssl_legacy_hash(int alg, const uint8_t *p, size_t n, uint8_t *out);
+int ssl_legacy_hmac(int alg, const uint8_t *key, size_t kl, const uint8_t *msg, size_t ml, uint8_t *out);
+int ssl_cbc_seal(const uint8_t *key, size_t kl, const uint8_t iv[16], const uint8_t *in, size_t n, uint8_t *out);
+int ssl_cbc_open(const uint8_t *key, size_t kl, const uint8_t iv[16], const uint8_t *in, size_t n, uint8_t *out);
+long ssl_cbc_record_open(const uint8_t *key, size_t kl, const uint8_t *mac_key, const uint8_t iv[16], const uint8_t hdr13[13], int explicit_iv, const uint8_t *ct, size_t n, uint8_t *out);
 int ssl_hkdf_extract(int alg, const uint8_t *salt, size_t sl, const uint8_t *ikm, size_t il, uint8_t *out);
 int ssl_hkdf_expand(int alg, const uint8_t *prk, size_t pl, const uint8_t *info, size_t nl, uint8_t *out, size_t olen);
 

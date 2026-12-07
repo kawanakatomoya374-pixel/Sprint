@@ -27,12 +27,18 @@ const SUITES = {
     0xc02f: {name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", hash: 256, klen: 16, aead: "gcm", v12: true, kx: "rsa"},
     0xc030: {name: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", hash: 384, klen: 32, aead: "gcm", v12: true, kx: "rsa"},
     0xcca9: {name: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha", v12: true, kx: "ec"},
-    0xcca8: {name: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha", v12: true, kx: "rsa"}
+    0xcca8: {name: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha", v12: true, kx: "rsa"},
+    # opt-in legacy: AES-CBC with HMAC-SHA1 (TLS 1.0 to 1.2). They are in neither default list; add them to offer / server_suites.
+    0xc009: {name: "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", hash: 256, klen: 16, aead: "cbc", v12: true, kx: "ec"},
+    0xc00a: {name: "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA", hash: 256, klen: 32, aead: "cbc", v12: true, kx: "ec"},
+    0xc013: {name: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", hash: 256, klen: 16, aead: "cbc", v12: true, kx: "rsa"},
+    0xc014: {name: "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", hash: 256, klen: 32, aead: "cbc", v12: true, kx: "rsa"}
 }
 const H_SERVER_KEY_EXCHANGE = 12
 const H_SERVER_HELLO_DONE = 14
 const H_CLIENT_KEY_EXCHANGE = 16
 const DOWNGRADE_12 = "444f574e47524401"
+const DOWNGRADE_11 = "444f574e47524400"
 const T_CCS = 20
 const T_ALERT = 21
 const T_HS = 22
@@ -94,6 +100,13 @@ func expand_label(h, secret, label, ctx, n):
 # TLS 1.2 PRF (RFC 5246 5): P_hash(secret, label + seed)
 func prf(h, secret, label, seed, n):
     let ls = sslcore.concat([sslcore.from_str(label), seed])
+    if h == 0:
+        # TLS 1.0/1.1 (RFC 2246 5): P_MD5 over the first half of the secret XOR P_SHA-1 over the second half (they share the middle byte when the length is odd)
+        let half = (len(secret) + 1) // 2
+        return x509.xor_bytes(p_hash(5, secret.slice(0, half), ls, n), p_hash(1, secret.slice(len(secret) - half), ls, n))
+    return p_hash(h, secret, ls, n)
+
+func p_hash(h, secret, ls, n):
     let chunks = []
     let a = ls
     let total = 0
@@ -243,6 +256,7 @@ class Dir:
     let aead = "gcm"
     let on = false
     let pending = false          # TLS 1.2: keys are ready, switched on by the peer's ChangeCipherSpec
+    let mac = nil                # AES-CBC suites: the HMAC-SHA1 key (iv then holds the chained IV of TLS 1.0, or nothing)
 
 func xor_seq(iv, seq):
     let n = []
@@ -262,7 +276,10 @@ export class Conn:
     let alpn = nil
     # cipher suites offered: TLS 1.3 (4865 4866 4867) and TLS 1.2 ECDHE + AEAD (0xc02b 0xc02f 0xcca9 0xcca8 0xc02c 0xc030). Offer only one family to pin the version.
     let offer = [4865, 4866, 4867, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc02c, 0xc030]
-    let v12 = false              # the connection runs TLS 1.2
+    let v12 = false              # the connection runs TLS 1.2 or older (see pver)
+    let pver = 0x0304            # the protocol version in use (0x0301 TLS 1.0, 0x0302 TLS 1.1, 0x0303 TLS 1.2, 0x0304 TLS 1.3)
+    let rminor = 3               # the minor version number records carry
+    let min_version = 0x0303     # client: the oldest version to accept (0x0301 allows TLS 1.0/1.1; the CBC suites 0xc013 ... must be in offer)
     let require_ems = false      # TLS 1.2: refuse servers without extended master secret (RFC 7627)
     # client certificate: DER chain (leaf first) and the key {kind: "ed25519", seed} or {kind: "ecdsa", curve: 256 | 384, priv}
     let client_chain = nil
@@ -359,7 +376,35 @@ export class Conn:
     func send_plain(self, type, body):
         if self.quic != nil:
             return nil
-        self.io.send(sslcore.concat([[type, 3, 3], u16(len(body)), body]))
+        self.io.send(sslcore.concat([[type, 3, self.rminor], u16(len(body)), body]))
+
+    # AES-CBC record (MAC then encrypt): TLS 1.1+ prefixes a random IV, TLS 1.0 chains the last ciphertext block and splits application data 1/n-1 against BEAST
+    func send_cbc(self, type, body):
+        if self.pver == 0x0301 and type == T_APP and len(body) > 1:
+            self.send_cbc1(type, body.slice(0, 1))
+            self.send_cbc1(type, body.slice(1))
+            return nil
+        self.send_cbc1(type, body)
+
+    func send_cbc1(self, type, body):
+        let seq = self.wr.seq
+        self.wr.seq += 1
+        let mac = sslcore.hmac(1, self.wr.mac, sslcore.concat([seq8(seq), [type, 3, self.rminor], u16(len(body)), body]))
+        let data = sslcore.concat([body, mac])
+        let padn = 16 - (len(data) % 16)
+        let pad = []
+        for i in range(padn):
+            pad.append(padn - 1)
+        let plain = sslcore.concat([data, pad])
+        let payload = nil
+        if self.pver == 0x0301:
+            let ct = sslcore.cbc_seal(self.wr.key, self.wr.iv, plain)
+            self.wr.iv = ct.slice(len(ct) - 16)
+            payload = ct
+        else:
+            let iv = sslcore.random(16)
+            payload = sslcore.concat([iv, sslcore.cbc_seal(self.wr.key, iv, plain)])
+        self.io.send(sslcore.concat([[type, 3, self.rminor], u16(len(payload)), payload]))
 
     func send_record(self, type, body):
         if self.quic != nil:
@@ -368,6 +413,9 @@ export class Conn:
             return nil
         if not self.wr.on:
             self.send_plain(type, body)
+            return nil
+        if self.v12 and self.wr.aead == "cbc":
+            self.send_cbc(type, body)
             return nil
         if self.v12:
             let seq = self.wr.seq
@@ -379,7 +427,7 @@ export class Conn:
                 payload = sslcore.concat([sb, sslcore.gcm_seal(self.wr.key, sslcore.concat([self.wr.iv, sb]), aad, body)])
             else:
                 payload = sslcore.chacha_seal(self.wr.key, xor_seq(self.wr.iv, seq), aad, body)
-            self.io.send(sslcore.concat([[type, 3, 3], u16(len(payload)), payload]))
+            self.io.send(sslcore.concat([[type, 3, self.rminor], u16(len(payload)), payload]))
             return nil
         let inner = sslcore.concat([body, [type]])
         let n = len(inner) + 16
@@ -455,7 +503,13 @@ export class Conn:
         let seq = self.rd.seq
         self.rd.seq += 1
         let pt = nil
-        if self.rd.aead == "gcm":
+        if self.rd.aead == "cbc":
+            let ex = self.pver != 0x0301
+            let hdr = sslcore.concat([seq8(seq), [type, 3, self.rminor, 0, 0]])
+            pt = sslcore.cbc_record_open(self.rd.key, self.rd.mac, self.rd.iv, hdr, 1 if ex else 0, body)
+            if not ex and len(body) >= 16:
+                self.rd.iv = body.slice(len(body) - 16)
+        elif self.rd.aead == "gcm":
             if len(body) < 24:
                 fail("short record")
             let ct = body.slice(8)
@@ -523,7 +577,56 @@ export class Conn:
         fail("alert " .. to_string(d) .. " from the peer")
 
     func th(self):
+        if self.v12 and self.pver < 0x0303:
+            let t = sslcore.concat(self.transcript)
+            return sslcore.concat([sslcore.hash(5, t), sslcore.hash(1, t)])        # TLS 1.0/1.1: MD5 || SHA-1
         return sslcore.hash(self.suite.hash, sslcore.concat(self.transcript))
+
+    # the PRF hash of a TLS 1.2 connection (0 selects the MD5/SHA-1 PRF of TLS 1.0/1.1)
+    func ph(self):
+        return 0 if self.pver < 0x0303 else self.suite.hash
+
+    # TLS 1.2 and older: the traffic keys from the master secret (client says which end we are); the read side waits for the peer's ChangeCipherSpec
+    func keys12(self, master, crnd, srnd, client):
+        let h = self.ph()
+        let kl = self.suite.klen
+        let wk = nil
+        let wiv = nil
+        let rk = nil
+        let riv = nil
+        if self.suite.aead == "cbc":
+            let il = 16 if self.pver == 0x0301 else 0
+            let kb = prf(h, master, "key expansion", sslcore.concat([srnd, crnd]), 40 + 2 * kl + 2 * il)
+            let ck = kb.slice(40, 40 + kl)
+            let sk = kb.slice(40 + kl, 40 + 2 * kl)
+            let civ = kb.slice(40 + 2 * kl, 40 + 2 * kl + il) if il > 0 else sslcore.concat([[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]])
+            let siv = kb.slice(40 + 2 * kl + il, 40 + 2 * kl + 2 * il) if il > 0 else civ
+            self.wr.mac = kb.slice(0, 20) if client else kb.slice(20, 40)
+            self.rd.mac = kb.slice(20, 40) if client else kb.slice(0, 20)
+            wk = ck if client else sk
+            wiv = civ if client else siv
+            rk = sk if client else ck
+            riv = siv if client else civ
+        else:
+            let il = 4 if self.suite.aead == "gcm" else 12
+            let kb = prf(h, master, "key expansion", sslcore.concat([srnd, crnd]), 2 * kl + 2 * il)
+            let ck = kb.slice(0, kl)
+            let sk = kb.slice(kl, 2 * kl)
+            let civ = kb.slice(2 * kl, 2 * kl + il)
+            let siv = kb.slice(2 * kl + il, 2 * kl + 2 * il)
+            wk = ck if client else sk
+            wiv = civ if client else siv
+            rk = sk if client else ck
+            riv = siv if client else civ
+        self.wr.key = wk
+        self.wr.iv = wiv
+        self.wr.aead = self.suite.aead
+        self.wr.seq = 0
+        self.rd.key = rk
+        self.rd.iv = riv
+        self.rd.aead = self.suite.aead
+        self.rd.seq = 0
+        self.rd.pending = true
 
     # ---- keys ----
     # the client_early_traffic_secret direction (RFC 8446 7.1) for a PSK of ss (client) or a ticket tk (server) and the ClientHello message ch
@@ -609,6 +712,10 @@ export class Conn:
             vers.extend([3, 4])
         if has12:
             vers.extend([3, 3])
+            if self.min_version <= 0x0302:
+                vers.extend([3, 2])
+            if self.min_version <= 0x0301:
+                vers.extend([3, 1])
         exts.append(ext(43, vec8(vers)))
         exts.append(ext(51, vec16(sslcore.concat([u16(group), vec16(pub)]))))
         if has12:
@@ -873,7 +980,9 @@ export class Conn:
         else:
             transcript = [ch]
         let sv = self.parse_server_hello(sh[1])
-        if sv.version != 0x0304 and sv.legacy == 0x0303 and sv.suite.v12 == true:
+        if sv.version != 0x0304 and sv.legacy < 0x0303 and sv.legacy >= 0x0301 and sv.legacy < self.min_version:
+            fail("the server does not speak TLS 1.2 (it chose " .. to_string(sv.legacy) .. ")")
+        if sv.version != 0x0304 and sv.legacy >= 0x0301 and sv.legacy <= 0x0303 and sv.suite.v12 == true:
             if retried:
                 fail("the server changed the protocol version after the HelloRetryRequest")
             self.handshake_client12(ch, rnd, sid, sh, sv, group, share)
@@ -1087,7 +1196,14 @@ export class Conn:
     func handshake_client12(self, ch, rnd, sid, sh, sv, group, share):
         self.v12 = true
         self.suite = sv.suite
+        self.pver = sv.legacy
+        self.rminor = sv.legacy & 255
         let srnd = sh[1].slice(2, 34)
+        if self.pver < 0x0303:
+            if self.suite.aead != "cbc":
+                fail("an AEAD cipher suite below TLS 1.2")
+            if sslcore.hex(srnd.slice(24, 32)) == DOWNGRADE_12 or sslcore.hex(srnd.slice(24, 32)) == DOWNGRADE_11:
+                fail("TLS downgrade detected")
         let offered13 = false
         for id in self.offer:
             if SUITES[id] != nil and SUITES[id].v12 != true:
@@ -1099,7 +1215,7 @@ export class Conn:
         if not sv.reneg_ok:
             fail("bad renegotiation_info")
         self.negotiated_alpn = sv.alpn
-        let h = self.suite.hash
+        let h = self.ph()
         self.transcript = [ch, sh[2]]
         let ss = self.session
         if ss != nil and ss.v12 == true and len(sv.sid) > 0 and sslcore.eq(sv.sid, sid):
@@ -1108,22 +1224,11 @@ export class Conn:
                 fail("the server resumed a session with different parameters")
             self.resumed = true
             let master = ss.master
-            let kl = self.suite.klen
-            let il = 4 if self.suite.aead == "gcm" else 12
-            let kb = prf(h, master, "key expansion", sslcore.concat([srnd, rnd]), 2 * kl + 2 * il)
             self.master12 = master
             self.cr12 = rnd
             self.sr12 = srnd
             self.log_secret("CLIENT_RANDOM", rnd, master)
-            self.wr.key = kb.slice(0, kl)
-            self.wr.iv = kb.slice(2 * kl, 2 * kl + il)
-            self.wr.aead = self.suite.aead
-            self.wr.seq = 0
-            self.rd.key = kb.slice(kl, 2 * kl)
-            self.rd.iv = kb.slice(2 * kl + il, 2 * kl + 2 * il)
-            self.rd.aead = self.suite.aead
-            self.rd.seq = 0
-            self.rd.pending = true
+            self.keys12(master, rnd, srnd, true)
             let m = self.read_hs(10000)
             if m[0] == H_NEW_TICKET:
                 self.take_ticket12(m[1], master, sv.ems)
@@ -1173,11 +1278,17 @@ export class Conn:
         if 4 + plen + 4 > len(ske):
             fail("short ServerKeyExchange")
         let spoint = ske.slice(4, 4 + plen)
-        let scheme = rd16(ske, 4 + plen)
-        let siglen = rd16(ske, 6 + plen)
-        if 8 + plen + siglen != len(ske):
+        let so = 4 + plen
+        let scheme = 0
+        if self.pver < 0x0303:
+            scheme = 0xff01 if (leaf.key_alg == "1.2.840.113549.1.1.1") else 0x0203       # no signature_algorithms field: RSA over MD5 || SHA-1, ECDSA over SHA-1
+        else:
+            scheme = rd16(ske, so)
+            so += 2
+        let siglen = rd16(ske, so)
+        if so + 2 + siglen != len(ske):
             fail("bad ServerKeyExchange")
-        let sig = ske.slice(8 + plen)
+        let sig = ske.slice(so + 2)
         self.check_ske_sig(leaf, scheme, sslcore.concat([rnd, srnd, ske.slice(0, 4 + plen)]), sig)
         if sgroup != 29 and sgroup != 23 and sgroup != 24 and sgroup != 25:
             fail("the server chose a group that was not offered")
@@ -1203,7 +1314,7 @@ export class Conn:
         let signing = false
         if cert_req:
             let entries = []
-            if self.client_chain != nil and self.client_key != nil:
+            if self.client_chain != nil and self.client_key != nil and self.pver >= 0x0303:      # (no client certificates below TLS 1.2)
                 for der in self.client_chain:
                     entries.append(sslcore.concat([u24(len(der)), der]))
                 signing = true
@@ -1238,24 +1349,13 @@ export class Conn:
             # servers without RFC 7627 (BearSSL 0.6, old embedded stacks): the classic master secret. The attacks it allows need session
             # resumption or renegotiation, and this client does neither in TLS 1.2; set require_ems = true to refuse such servers anyway.
             master = prf(h, pre, "master secret", sslcore.concat([rnd, srnd]), 48)
-        let kl = self.suite.klen
-        let il = 4 if self.suite.aead == "gcm" else 12
-        let kb = prf(h, master, "key expansion", sslcore.concat([srnd, rnd]), 2 * kl + 2 * il)
         self.master12 = master
         self.cr12 = rnd
         self.sr12 = srnd
         self.log_secret("CLIENT_RANDOM", rnd, master)
         self.send_plain(T_CCS, [1])
-        self.wr.key = kb.slice(0, kl)
-        self.wr.iv = kb.slice(2 * kl, 2 * kl + il)
-        self.wr.aead = self.suite.aead
-        self.wr.seq = 0
+        self.keys12(master, rnd, srnd, true)
         self.wr.on = true
-        self.rd.key = kb.slice(kl, 2 * kl)
-        self.rd.iv = kb.slice(2 * kl + il, 2 * kl + 2 * il)
-        self.rd.aead = self.suite.aead
-        self.rd.seq = 0
-        self.rd.pending = true
         let fin = hs_msg(H_FINISHED, prf(h, master, "client finished", self.th(), 12))
         self.send_record(T_HS, fin)
         self.transcript.append(fin)
@@ -1280,7 +1380,11 @@ export class Conn:
         let hid = scheme >> 8
         let alg = scheme & 255
         let hash = 256 if hid == 4 else (384 if hid == 5 else (512 if hid == 6 else 0))
-        if scheme == 0x0807:
+        if scheme == 0xff01 and self.pver < 0x0303:
+            ok = x509.verify_with(leaf, "rsa-md5sha1", 0, data, sig)
+        elif scheme == 0x0203 and self.pver < 0x0303:
+            ok = x509.verify_with(leaf, "ecdsa", 1, data, sig)
+        elif scheme == 0x0807:
             ok = x509.verify_with(leaf, "ed25519", 0, data, sig)
         elif scheme == 0x0804 or scheme == 0x0805 or scheme == 0x0806:
             ok = x509.verify_with(leaf, "rsa-pss", 256 if scheme == 0x0804 else (384 if scheme == 0x0805 else 512), data, sig)
@@ -1520,10 +1624,17 @@ export class Conn:
         let v13 = self.versions.contains(0x0304) and ch.versions.contains(0x0304)
         if v13:
             self.server13(msg, ch, chain, key)
-        elif self.versions.contains(0x0303) and ch.ver >= 0x0303 and (len(ch.versions) == 0 or ch.versions.contains(0x0303)):
+        elif self.pick_ver12(ch) != 0:
             self.server12(msg, ch, chain, key)
         else:
             fail("no common protocol version")
+
+    # the TLS 1.2 or older version to run: the highest this server accepts that the client's version allows (0 for none)
+    func pick_ver12(self, ch):
+        for v in [0x0303, 0x0302, 0x0301]:
+            if self.versions.contains(v) and ch.ver >= v and (v != 0x0303 or len(ch.versions) == 0 or ch.versions.contains(0x0303)):
+                return v
+        return 0
 
     # the ALPN protocol to answer with (nil when there is no overlap or nothing was offered)
     func pick_alpn(self, ch):
@@ -1927,16 +2038,19 @@ export class Conn:
 
     func server12(self, msg, ch, chain, key):
         self.v12 = true
+        let pv = self.pick_ver12(ch)
+        self.pver = pv
+        self.rminor = pv & 255
         let kx = "rsa" if key.kind == "rsa" else "ec"
         let cs = 0
         for s in self.server_suites:
-            if SUITES[s] != nil and SUITES[s].v12 == true and SUITES[s].kx == kx and ch.suites.contains(s):
+            if SUITES[s] != nil and SUITES[s].v12 == true and SUITES[s].kx == kx and ch.suites.contains(s) and (pv >= 0x0303 or SUITES[s].aead == "cbc"):
                 cs = s
                 break
         if cs == 0:
             fail("no common cipher suite")
         self.suite = SUITES[cs]
-        let h = self.suite.hash
+        let h = self.ph()
         let group = nil
         for g in self.groups:
             if g != 0x11ec and (ch.groups.contains(g) or (len(ch.groups) == 0 and g == 23)):
@@ -1944,19 +2058,27 @@ export class Conn:
                 break
         if group == nil:
             fail("no common key exchange group")
-        let algs = ch.sigalgs
-        if len(algs) == 0:
-            algs = [0x0401, 0x0403]                    # RFC 5246 7.4.1.4.1: SHA-1 is the default, which we do not sign with; SHA-256 is the closest
-        let scheme = self.pick_scheme(key, algs, false)
-        if scheme == nil:
-            fail("the client accepts no signature scheme that matches the server key")
+        let scheme = nil
+        if pv < 0x0303:
+            scheme = sslkey.legacy_scheme(key)           # TLS 1.0/1.1 signs with MD5 || SHA-1 (RSA) or SHA-1 (ECDSA) and says nothing about it
+            if scheme == nil:
+                fail("this key cannot sign for TLS 1.0/1.1")
+        else:
+            let algs = ch.sigalgs
+            if len(algs) == 0:
+                algs = [0x0401, 0x0403]                    # RFC 5246 7.4.1.4.1: SHA-1 is the default, which we do not sign with; SHA-256 is the closest
+            scheme = self.pick_scheme(key, algs, false)
+            if scheme == nil:
+                fail("the client accepts no signature scheme that matches the server key")
         self.negotiated_alpn = self.pick_alpn(ch)
         let srnd = sslcore.random(32)
-        if self.versions.contains(0x0304):
+        if pv < 0x0303 and (self.versions.contains(0x0303) or self.versions.contains(0x0304)):
+            srnd = sslcore.concat([srnd.slice(0, 24), sslcore.unhex(DOWNGRADE_11)])
+        elif self.versions.contains(0x0304):
             srnd = sslcore.concat([srnd.slice(0, 24), sslcore.unhex(DOWNGRADE_12)])
         # a ticket we issued earlier: abbreviated handshake (RFC 5077)
         let rt = nil
-        if ch.ticket_ext and ch.ticket != nil and len(ch.ticket) > 0 and len(ch.sid) > 0 and self.ticket_key != nil:
+        if pv >= 0x0303 and ch.ticket_ext and ch.ticket != nil and len(ch.ticket) > 0 and len(ch.sid) > 0 and self.ticket_key != nil:
             rt = self.open_ticket12(ch.ticket)
             if rt != nil and (not ch.suites.contains(rt.suite) or rt.ems != ch.ems or rt.alpn != self.negotiated_alpn or (rt.sni != nil and rt.sni != ch.sni)):
                 rt = nil
@@ -1964,7 +2086,8 @@ export class Conn:
             self.server12_resume(msg, ch, rt, srnd)
             return nil
         let exts = []
-        if ch.ticket_ext and self.ticket_key != nil:
+        let tickets_ok = pv >= 0x0303 and ch.ticket_ext and self.ticket_key != nil
+        if tickets_ok:
             exts.append(ext(35, []))
         if ch.reneg:
             exts.append(ext(0xff01, vec8([])))
@@ -1976,7 +2099,7 @@ export class Conn:
             exts.append(ext(11, vec8([0])))
         if self.negotiated_alpn != nil:
             exts.append(ext(16, vec16(vec8(sslcore.from_str(self.negotiated_alpn)))))
-        let sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, 3], srnd, vec8([]), u16(cs), [0], vec16(sslcore.concat(exts))]))
+        let sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, pv & 255], srnd, vec8([]), u16(cs), [0], vec16(sslcore.concat(exts))]))
         self.transcript = [msg[2], sh]
         self.send_record(T_HS, sh)
         let entries = []
@@ -2003,10 +2126,14 @@ export class Conn:
             fail("could not make a key share")
         let params = sslcore.concat([[3], u16(group), vec8(pub)])
         let sig = sslkey.sign(key, scheme, sslcore.concat([ch.random, srnd, params]))
-        let ske = hs_msg(H_SERVER_KEY_EXCHANGE, sslcore.concat([params, u16(scheme), vec16(sig)]))
+        let ske = hs_msg(H_SERVER_KEY_EXCHANGE, sslcore.concat([params, vec16(sig)]) if pv < 0x0303 else sslcore.concat([params, u16(scheme), vec16(sig)]))
         self.send_record(T_HS, ske)
         self.transcript.append(ske)
         let asked = self.client_auth != "none"
+        if pv < 0x0303:
+            if self.client_auth == "require":
+                fail("client certificates need TLS 1.2")
+            asked = false
         if asked:
             let cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([64, 1, 80]), vec16(sslcore.concat([u16(0x0807), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0804), u16(0x0805), u16(0x0806), u16(0x0401), u16(0x0501), u16(0x0601)])), vec16([])]))
             self.send_record(T_HS, cr)
@@ -2065,22 +2192,11 @@ export class Conn:
             master = prf(h, pre, "extended master secret", sess_hash, 48)
         else:
             master = prf(h, pre, "master secret", sslcore.concat([ch.random, srnd]), 48)
-        let kl = self.suite.klen
-        let il = 4 if self.suite.aead == "gcm" else 12
-        let kb = prf(h, master, "key expansion", sslcore.concat([srnd, ch.random]), 2 * kl + 2 * il)
         self.master12 = master
         self.cr12 = ch.random
         self.sr12 = srnd
         self.log_secret("CLIENT_RANDOM", ch.random, master)
-        self.rd.key = kb.slice(0, kl)
-        self.rd.iv = kb.slice(2 * kl, 2 * kl + il)
-        self.rd.aead = self.suite.aead
-        self.rd.seq = 0
-        self.rd.pending = true
-        self.wr.key = kb.slice(kl, 2 * kl)
-        self.wr.iv = kb.slice(2 * kl + il, 2 * kl + 2 * il)
-        self.wr.aead = self.suite.aead
-        self.wr.seq = 0
+        self.keys12(master, ch.random, srnd, false)
         m = self.read_hs(15000)
         if m[0] != H_FINISHED:
             fail("expected the client's Finished")
@@ -2089,7 +2205,7 @@ export class Conn:
         if not sslcore.eq(m[1], prf(h, master, "client finished", self.th(), 12)):
             fail("bad Finished from the client")
         self.transcript.append(m[2])
-        if ch.ticket_ext and self.ticket_key != nil:
+        if tickets_ok:
             let nt = hs_msg(H_NEW_TICKET, sslcore.concat([u32(self.ticket_lifetime), vec16(self.make_ticket12(cs, master, ch.ems))]))
             self.send_record(T_HS, nt)
             self.transcript.append(nt)
@@ -2116,22 +2232,11 @@ export class Conn:
         self.transcript = [msg[2], sh]
         self.send_record(T_HS, sh)
         let master = rt.master
-        let kl = self.suite.klen
-        let il = 4 if self.suite.aead == "gcm" else 12
-        let kb = prf(h, master, "key expansion", sslcore.concat([srnd, ch.random]), 2 * kl + 2 * il)
         self.master12 = master
         self.cr12 = ch.random
         self.sr12 = srnd
         self.log_secret("CLIENT_RANDOM", ch.random, master)
-        self.rd.key = kb.slice(0, kl)
-        self.rd.iv = kb.slice(2 * kl, 2 * kl + il)
-        self.rd.aead = self.suite.aead
-        self.rd.seq = 0
-        self.rd.pending = true
-        self.wr.key = kb.slice(kl, 2 * kl)
-        self.wr.iv = kb.slice(2 * kl + il, 2 * kl + 2 * il)
-        self.wr.aead = self.suite.aead
-        self.wr.seq = 0
+        self.keys12(master, ch.random, srnd, false)
         self.send_plain(T_CCS, [1])
         self.wr.on = true
         let fin = hs_msg(H_FINISHED, prf(h, master, "server finished", self.th(), 12))
@@ -2213,7 +2318,7 @@ export class Conn:
 
     # a TLS 1.2 NewSessionTicket (RFC 5077): lifetime, ticket
     func take_ticket12(self, b, master, ems):
-        if len(b) < 6:
+        if len(b) < 6 or self.pver < 0x0303:
             return nil
         let tl = rd16(b, 4)
         if tl == 0 or 6 + tl > len(b):
@@ -2261,7 +2366,7 @@ export class Conn:
             let seed = sslcore.concat([self.cr12, self.sr12])
             if context != nil:
                 seed = sslcore.concat([seed, u16(len(context)), context])
-            return prf(self.suite.hash, self.master12, label, seed, n)
+            return prf(self.ph(), self.master12, label, seed, n)
         if self.exp_master == nil:
             fail("no keying material yet")
         let h = self.suite.hash
@@ -2270,7 +2375,9 @@ export class Conn:
         return expand_label(h, es, "exporter", sslcore.hash(h, context if context != nil else []), n)
 
     func version_name(self):
-        return "TLS 1.2" if self.v12 else "TLS 1.3"
+        if self.v12:
+            return "TLS 1.0" if self.pver == 0x0301 else ("TLS 1.1" if self.pver == 0x0302 else "TLS 1.2")
+        return "TLS 1.3"
 
     # ask the peer to update its sending keys too (RFC 8446 4.6.3) and rotate ours
     func key_update(self):

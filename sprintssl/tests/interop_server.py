@@ -244,4 +244,18 @@ if brssl and os.path.exists(brssl):
         run("BearSSL TLS 1.2 ECDHE-RSA AES-256-GCM", cert="rsa.pem", key="rsa.key", client=bc("-vmax", "TLS12", "-cs", "ECDHE_RSA_WITH_AES_256_GCM_SHA384"), expect=["Handshake completed"]),
         run("BearSSL TLS 1.2 ECDHE-ECDSA ChaCha20", client=bc("-vmax", "TLS12", "-cs", "ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"), expect=["Handshake completed"]),
     ]
+
+# opt-in legacy: TLS 1.0 / 1.1 with AES-CBC and HMAC-SHA1
+legacy = []
+for vn, vs, ov, bv in (("TLS 1.0", "10", "-tls1", "TLS10"), ("TLS 1.1", "11", "-tls1_1", "TLS11")):
+    for nm, cert, key, sid, osn, bs, gs in (("ECDHE-ECDSA AES-128-CBC-SHA", "ec.pem", "ec.key", "49161", "ECDHE-ECDSA-AES128-SHA", "ECDHE_ECDSA_WITH_AES_128_CBC_SHA", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA"),
+                                            ("ECDHE-RSA AES-256-CBC-SHA", "rsa.pem", "rsa.key", "49172", "ECDHE-RSA-AES256-SHA", "ECDHE_RSA_WITH_AES_256_CBC_SHA", "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA")):
+        for tool, exe in (("openssl", "openssl"), ("openssl 3.5", o35)):
+            if exe and (shutil.which(exe) or os.path.exists(exe)):
+                legacy.append(run(f"{tool} s_client {vn} {nm}", cert=cert, key=key, versions=vs, suites=sid, client=procclient([exe, "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-quiet", "-ign_eof", ov, "-cipher", osn + ":@SECLEVEL=0"]), expect=["hello from sprint"]))
+        if brssl and os.path.exists(brssl):
+            legacy.append(run(f"BearSSL {vn} {nm}", cert=cert, key=key, versions=vs, suites=sid, client=procclient([brssl, "client", "127.0.0.1:{port}", "-sni", "interop.test", "-CA", "{data}/root.pem", "-vmin", bv, "-vmax", bv, "-cs", bs]), expect=["Handshake completed"]))
+        if goclient and os.path.exists(goclient):
+            legacy.append(run(f"Go {vn} {nm}", cert=cert, key=key, versions=vs, suites=sid, client=goc("-min", vn[4:], "-max", vn[4:], "-suites", gs), expect=["hello from sprint"]))
+res += legacy
 print("interop_server:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)

@@ -12,15 +12,15 @@ if not (brssl and os.path.exists(brssl)) and not (goserver and os.path.exists(go
 data = os.path.join(root, "sprintssl", "tests", "data", "interop")
 port = 14433
 def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok", alpn=None, client_alpn="-", client_cert="-", ca=None, anon=False,
-         peer="bear", go=None, mode="-", offer="-", need=None, server_need=None):
+         peer="bear", go=None, mode="-", offer="-", need=None, server_need=None, vmin=None, env_extra=None):
     if peer == "bear":
-        cmd = [brssl, "server", "-q", "-p", str(port), "-cert", os.path.join(data, cert), "-key", os.path.join(data, key), "-vmax", vmax, "-mono"]
+        cmd = [brssl, "server", "-q", "-p", str(port), "-cert", os.path.join(data, cert), "-key", os.path.join(data, key), "-vmax", vmax, "-mono"] + (["-vmin", vmin] if vmin else [])
         if cs: cmd += ["-cs", cs]
         if alpn: cmd += ["-alpn", alpn]
         if ca: cmd += ["-CA", os.path.join(data, ca)] + (["-anon_ok"] if anon else [])
         stdin = subprocess.PIPE
     elif peer == "ossl":
-        cmd = [ossl, "s_server", "-accept", str(port), "-cert", os.path.join(data, cert), "-cert_chain", os.path.join(data, cert), "-key", os.path.join(data, key), "-tls1_3", "-cert_comp", "-www"] + ([] if (os.environ.get("OSSL_DBG") or "-early_data" in (go or [])) else ["-quiet"]) + (["-msg"] if os.environ.get("OSSL_DBG") else []) + (go or [])
+        cmd = [ossl, "s_server", "-accept", str(port), "-cert", os.path.join(data, cert), "-cert_chain", os.path.join(data, cert), "-key", os.path.join(data, key)] + (["-tls1_3"] if mode != "legacy" else []) + ["-cert_comp", "-www"] + ([] if (os.environ.get("OSSL_DBG") or "-early_data" in (go or [])) else ["-quiet"]) + (["-msg"] if os.environ.get("OSSL_DBG") else []) + (go or [])
         stdin = subprocess.PIPE
     elif peer == "goh2":
         cmd = [goh2, "server", "-port", str(port), "-cert", os.path.join(data, cert), "-key", os.path.join(data, key)]
@@ -32,6 +32,7 @@ def case(name, cert, key, cs=None, vmax="TLS12", host="interop.test", want="ok",
         if alpn: cmd += ["-alpn", alpn]
         stdin = None
     env = dict(os.environ)
+    env.update(env_extra or {})
     if peer == "ossl": env["LD_LIBRARY_PATH"] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ossl))), "lib")
     srv = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=(open("/tmp/claude-0/s/233515370875/scratchpad/ossl.err","wb") if (os.environ.get("OSSL_DBG") or os.environ.get("GO_DBG")) else subprocess.PIPE), env=env)
     time.sleep(0.4)
@@ -120,5 +121,16 @@ echs = [
     case("Go TLS 1.3 ECH accepted (Sprint client, X25519MLKEM768 share)", "ec.pem", "ec.key", peer="go", mode="ech=" + os.path.join(ECHD, "list.bin"), need="ech-accepted", go={"echconfig": os.path.join(ECHD, "config.bin"), "echkey": os.path.join(ECHD, "sk.bin")}),
     case("Go TLS 1.3 ECH across a HelloRetryRequest (Sprint client)", "ec.pem", "ec.key", peer="go", mode="ech=" + os.path.join(ECHD, "list.bin"), need="ech-accepted", go={"curves": "P256", "echconfig": os.path.join(ECHD, "config.bin"), "echkey": os.path.join(ECHD, "sk.bin")}),
 ] if goserver and os.path.exists(goserver) else []
-res = bear + gos + h2s + oss + echs
+LEG = {"TLS10": "TLS 1.0", "TLS11": "TLS 1.1"}
+legs = []
+for vn, vv in (("TLS10", "TLS 1.0"), ("TLS11", "TLS 1.1")):
+    for nm, cert, key, suite, bs, gs, osn in (("ECDHE-ECDSA AES-128-CBC-SHA", "ec.pem", "ec.key", 49161, "ECDHE_ECDSA_WITH_AES_128_CBC_SHA", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", "ECDHE-ECDSA-AES128-SHA"),
+                                              ("ECDHE-RSA AES-256-CBC-SHA", "rsa.pem", "rsa.key", 49172, "ECDHE_RSA_WITH_AES_256_CBC_SHA", "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", "ECDHE-RSA-AES256-SHA")):
+        if brssl and os.path.exists(brssl):
+            legs.append(case(f"BearSSL {vv} {nm}", cert, key, bs, vmax=vn, vmin="TLS10", mode="legacy", offer=str(suite), need="ver=" + vv))
+        if goserver and os.path.exists(goserver):
+            legs.append(case(f"Go {vv} {nm}", cert, key, peer="go", mode="legacy", offer=str(suite), need="ver=" + vv, go={"min": vv[4:], "max": vv[4:], "suites": gs}, env_extra={"GODEBUG": "tls10server=1"}))
+        if ossl and os.path.exists(ossl):
+            legs.append(case(f"OpenSSL 3.5 {vv} {nm}", cert, key, peer="ossl", mode="legacy", offer=str(suite), need="ver=" + vv, go=["-tls1" if vn == "TLS10" else "-tls1_1", "-cipher", osn + ":@SECLEVEL=0"]))
+res = bear + gos + h2s + oss + echs + legs
 print("interop_tcp:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)

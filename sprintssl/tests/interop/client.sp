@@ -73,6 +73,8 @@ func once(session, early = nil):
     c.roots = roots
     c.pq = true
     c.cert_compress = mode == "certcomp"
+    if mode == "legacy":
+        c.min_version = 0x0301
     if mode.starts_with("ech="):
         c.ech_config_list = fs.read_bytes(mode.slice(4))
     c.alpn = alpn
@@ -117,7 +119,7 @@ try:
     if mode == "keyupdate":
         c.key_update()
         r = sprintssl.http_get(c, host, "/")
-    print("RESULT ok " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(c.negotiated_alpn) .. (" compressed-cert" if c.cert_was_compressed else "") .. (" early-accepted" if c.early_accepted else "") .. (" ech-accepted" if c.ech_accepted else ""))
+    print("RESULT ok " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(c.negotiated_alpn) .. (" compressed-cert" if c.cert_was_compressed else "") .. (" early-accepted" if c.early_accepted else "") .. (" ech-accepted" if c.ech_accepted else "") .. " ver=" .. c.version_name())
 catch e:
     print("RESULT error " .. to_string(e))
 io.flush()

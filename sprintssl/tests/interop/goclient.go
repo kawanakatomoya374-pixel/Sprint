@@ -27,7 +27,7 @@ func main() {
 	n := flag.Int("n", 1, "connections (the second resumes the first)")
 	echlist := flag.String("echlist", "", "ECHConfigList file")
 	flag.Parse()
-	ver := map[string]uint16{"1.2": tls.VersionTLS12, "1.3": tls.VersionTLS13}
+	ver := map[string]uint16{"1.0": tls.VersionTLS10, "1.1": tls.VersionTLS11, "1.2": tls.VersionTLS12, "1.3": tls.VersionTLS13}
 	pool := x509.NewCertPool()
 	pem, err := os.ReadFile(*ca)
 	if err != nil || !pool.AppendCertsFromPEM(pem) {

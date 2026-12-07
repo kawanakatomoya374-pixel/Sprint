@@ -38,6 +38,7 @@ const SIGALGS = {
 
 # DigestInfo prefixes for PKCS#1 v1.5
 const DI = {
+    1: "3021300906052b0e03021a05000414",
     256: "3031300d060960864801650304020105000420",
     384: "3041300d060960864801650304020205000430",
     512: "3051300d060960864801650304020305000440"
@@ -294,6 +295,17 @@ export func verify_with(k, scheme, h, msg, sig):
         catch e:
             return false
         return sslcore.ecdsa_verify(curve, k.key, sslcore.hash(h, msg), rs[0], rs[1])
+    if scheme == "rsa-md5sha1":
+        if k.key_alg != OID_RSA:
+            return false
+        let nk = rsa_key(k)
+        let em = sslcore.rsa_public(nk[0], nk[1], sig)
+        if em == nil or len(em) < 36 + 11:
+            return false
+        let ones = []
+        for i in range(len(em) - 36 - 3):
+            ones.append(255)
+        return sslcore.eq(em, sslcore.concat([[0, 1], ones, [0], sslcore.hash(5, msg), sslcore.hash(1, msg)]))
     if scheme == "rsa-pkcs1" or scheme == "rsa-pss":
         if k.key_alg != OID_RSA and k.key_alg != OID_PSS:
             return false

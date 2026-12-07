@@ -145,7 +145,7 @@ void ssl_sha512_final(ssl_sha512_ctx *c, uint8_t *out) {
         for (int j = 0; j < 8; j++) out[8 * i + j] = (uint8_t)(c->h[i] >> (56 - 8 * j));
 }
 
-int ssl_hash_len(int alg) { return alg == 256 ? 32 : alg == 384 ? 48 : alg == 512 ? 64 : 0; }
+int ssl_hash_len(int alg) { return alg == 256 ? 32 : alg == 384 ? 48 : alg == 512 ? 64 : ssl_legacy_hash_len(alg); }
 int ssl_hash(int alg, const uint8_t *p, size_t n, uint8_t *out) {
     if (alg == 256) {
         ssl_sha256_ctx c;
@@ -157,12 +157,13 @@ int ssl_hash(int alg, const uint8_t *p, size_t n, uint8_t *out) {
         ssl_sha512_init(&c, alg == 384); ssl_sha512_update(&c, p, n); ssl_sha512_final(&c, out);
         return 0;
     }
-    return -1;
+    return ssl_legacy_hash(alg, p, n, out);
 }
 
 int ssl_hmac(int alg, const uint8_t *key, size_t kl, const uint8_t *msg, size_t ml, uint8_t *out) {
     int hl = ssl_hash_len(alg);
     if (!hl) return -1;
+    if (alg == 1 || alg == 5) return ssl_legacy_hmac(alg, key, kl, msg, ml, out);
     size_t bl = alg == 256 ? 64 : 128;
     uint8_t k[128] = {0}, ipad[128 + 1], opad[128 + 64], inner[64];
     if (kl > bl) ssl_hash(alg, key, kl, k);

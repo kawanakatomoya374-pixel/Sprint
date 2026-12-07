@@ -51,7 +51,7 @@ if alpn_s != "-":
     c.alpn = alpn_s.split(",")
 let vs = []
 for v in versions_s.split(","):
-    vs.append(0x0304 if v == "13" else 0x0303)
+    vs.append({"13": 0x0304, "12": 0x0303, "11": 0x0302, "10": 0x0301}[v])
 c.versions = vs
 if suites_s != "-":
     c.server_suites = ints(suites_s)
