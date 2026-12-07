@@ -18,21 +18,21 @@ static const int PI[24] = {10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19
 static void keccakf(uint64_t s[25]) {
     for (int r = 0; r < 24; r++) {
         uint64_t bc[5], t;
-        for (int i = 0; i < 5; i++) bc[i] = s[i] ^ s[i + 5] ^ s[i + 10] ^ s[i + 15] ^ s[i + 20];
-        for (int i = 0; i < 5; i++) {
+        _Pragma("GCC unroll 5") for (int i = 0; i < 5; i++) bc[i] = s[i] ^ s[i + 5] ^ s[i + 10] ^ s[i + 15] ^ s[i + 20];
+        _Pragma("GCC unroll 5") for (int i = 0; i < 5; i++) {
             t = bc[(i + 4) % 5] ^ ROL64(bc[(i + 1) % 5], 1);
-            for (int j = 0; j < 25; j += 5) s[j + i] ^= t;
+            _Pragma("GCC unroll 5") for (int j = 0; j < 25; j += 5) s[j + i] ^= t;
         }
         t = s[1];
-        for (int i = 0; i < 24; i++) {
+        _Pragma("GCC unroll 24") for (int i = 0; i < 24; i++) {
             int j = PI[i];
             uint64_t b = s[j];
             s[j] = ROL64(t, ROT[i]);
             t = b;
         }
-        for (int j = 0; j < 25; j += 5) {
-            for (int i = 0; i < 5; i++) bc[i] = s[j + i];
-            for (int i = 0; i < 5; i++) s[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
+        _Pragma("GCC unroll 5") for (int j = 0; j < 25; j += 5) {
+            _Pragma("GCC unroll 5") for (int i = 0; i < 5; i++) bc[i] = s[j + i];
+            _Pragma("GCC unroll 5") for (int i = 0; i < 5; i++) s[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
         }
         s[0] ^= RC[r];
     }
