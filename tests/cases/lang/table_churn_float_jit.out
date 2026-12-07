@@ -1,0 +1,5 @@
+[639504, 32, 496099]
+[72, 3000, 23964, 2944, 2943, 2995, 2995]
+33000
+error <ValueError: table key cannot be NaN>
+[1, 5, nil]

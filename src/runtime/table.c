@@ -178,15 +178,27 @@ static void t_idx_insert_h(STable *t, int32_t e, uint64_t h) {
 }
 
 static void t_idx_insert(STable *t, int32_t e) {
-    t_idx_insert_h(t, e, hash_value(t->ents[e].key));
+    const SpValue k = t->ents[e].key;
+    t_idx_insert_h(t, e, k.type == T_INT ? hash_int(k.as.i) : hash_value(k));
 }
 
 static void t_rebuild(VM *vm, STable *t, int64_t newcap) {
     if ((uint64_t)newcap > vm->lim.max_table_entries) vm_fatal(vm, RS_MEMORY, "table size limit exceeded");
     int64_t icap = 0;
     if (newcap > TABLE_SMALL) { icap = 8; while (icap < newcap * 2) icap <<= 1; }
-    int32_t *ni = icap ? vm_mem(vm, NULL, 0, (size_t)icap * sizeof(int32_t)) : NULL;
     int64_t n = 0;
+    if (t->ents && newcap == t->cap && t->nent != t->count && icap == t->idxcap) {
+        /* only dead entries to drop: compact the entry array and refill the index where they are (no allocation) */
+        for (int64_t i = 0; i < t->nent; i++)
+            if (t->ents[i].key.type != T_NIL) { if (n != i) t->ents[n] = t->ents[i]; n++; }
+        t->nent = n;
+        if (t->idx) {
+            for (int64_t i = 0; i < icap; i++) t->idx[i] = -1;
+            for (int64_t i = 0; i < n; i++) t_idx_insert(t, (int32_t)i);
+        }
+        return;
+    }
+    int32_t *ni = icap ? vm_mem(vm, NULL, 0, (size_t)icap * sizeof(int32_t)) : NULL;
     if (t->ents && t->nent == t->count && newcap >= t->cap && !table_inline(t)) {
         /* no dead entries: grow the entry array where it is (no second copy of a big table alive at once) */
         t->ents = vm_mem(vm, t->ents, (size_t)t->cap * sizeof(TEntry), (size_t)newcap * sizeof(TEntry));
@@ -315,6 +327,18 @@ int table_set(VM *vm, STable *t, SpValue key, SpValue val) {
     t->count++;
     t->version++;
     return 0;
+}
+
+/* t[key] = nil for an integer key: the same as table_set without the generic key dispatch */
+void table_delete_int(STable *t, int64_t key) {
+    int64_t slot = -1;
+    const int64_t e = t_find_int(t, key, hash_int(key), &slot);
+    if (e < 0) return;
+    t->ents[e].key = v_nil();
+    t->ents[e].val = v_nil();
+    if (t->idx) t->idx[slot] = -2;
+    t->count--;
+    t->version++;
 }
 
 /* the tail of table_set for a new integer key: the JIT's helper has just searched for it and found nothing */

@@ -445,3 +445,10 @@ Dedicated helpers (`jh_sstarts/jh_sends/jh_scontains/jh_sfind`) check both opera
 The region compiler refused `for c in s.codepoints()` ("for-in over a non-array"), so the loop ran in the interpreter (~220 instr per element).
 `jh_cpnext` (stepped through the existing ST_tnext stencil) handles exactly the codepoints iterator class: ASCII bytes are returned without decoding, other bytes go through the class's own `next`; a different class, a wrong variable count or a non-iterator leaves for the interpreter, which reports as before. The iterator cannot fail and runs no Sprint code.
 20-char string x 20000: 79.7M -> 42.2M instructions (-47%). Test: str_codepoints_jit. Remaining cost is the helper call per element (~50 instr in the helper itself).
+
+## A rest: integer delete, in-place compaction, float keys (adopted)
+
+- `t[k] = nil` with an integer key in compiled code: `table_delete_int` (one search, no generic key dispatch). `t_rebuild` with an unchanged capacity and only dead entries compacts the entries and refills the index in place (no malloc/free), and re-hashes integer keys directly. `tbl_insert_delete` (200k): 79.9M -> 68.3M (-14.5%).
+- Float keys (`t[x + 0.5] = v`, reads too) made the compiled SET_INDEX/GET_INDEX leave for the interpreter on every trip; the helpers now take them (NaN still leaves, so the interpreter reports it; an integral float becomes the int key as before). `tbl_float_key` (200k): 91.7M -> 55.5M (-39%). The remaining cost is the generic `t_find`/`hash_value` for floats.
+- `tbl_int_set_sparse` (218 instr/trip) is dominated by growth of a 100k-key table (rehash, cache misses); nothing cheap found, left alone.
+- knuc 1184.3M -> unchanged within noise (see run), wordfreq unchanged. Test: table_churn_float_jit.
