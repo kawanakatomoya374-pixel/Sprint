@@ -426,7 +426,7 @@ export class Connection:
         if self.co == nil or self.established or self.tls_error != nil:
             self.after_tls()
             return nil
-        coroutine.resume(self.co)
+        let rr = coroutine.resume(self.co)
         self.after_tls()
 
     func after_tls(self):
