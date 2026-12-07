@@ -35,6 +35,7 @@ func mk_conn(session):
     if role == "server":
         k.tls.chain = chain
         k.tls.server_key = skey
+        k.retry = mode == "retry"
         if zrtt:
             k.tls.ticket_key = TKEY
             k.zero_rtt = true

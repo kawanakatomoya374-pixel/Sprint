@@ -153,4 +153,70 @@ let zl = conn0(first2.cl.tls.tickets[0], true, store2, 5, payload, true)
 check(zl.got != nil and sslcore.eq(zl.got, payload) and zl.cl.established, "0-RTT with 20% loss")
 let plain = conn0(nil, true, {}, 0, payload, true)
 check(plain.got != nil and sslcore.eq(plain.got, payload) and not plain.cl.early_accepted(), "no ticket: data written early waits for the handshake")
+# ---- Retry (RFC 9000 8.1, RFC 9001 5.8) ----
+func conn_retry(session, drop_every, tamper):
+    T[0] = 0
+    let cl = sslquic.Connection("client", ["h3"], clk)
+    cl.tls.server_name = "interop.test"
+    cl.tls.roots = roots
+    cl.session = session
+    let sv = mk_server(true, store)
+    sv.retry = true
+    cl.connect()
+    let sid = nil
+    if session != nil:
+        sid = cl.stream_open(true)
+        cl.stream_write(sid, payload, true)
+    let n = 0
+    let got = nil
+    let retries = 0
+    for step in range(3000):
+        for d in cl.poll(T[0]):
+            n += 1
+            if drop_every == 0 or n % drop_every != 0:
+                sv.receive(d, T[0] + 10)
+        for d in sv.poll(T[0] + 10):
+            n += 1
+            if (d[0] & 0xf0) == 0xf0:
+                retries += 1
+                if tamper == 1:
+                    d[len(d) - 1] = d[len(d) - 1] ^ 1                  # a bad integrity tag
+            if drop_every == 0 or n % drop_every != 0:
+                cl.receive(d, T[0] + 20)
+        T[0] += 20
+        if session == nil and cl.established and sid == nil:
+            sid = cl.stream_open(true)
+            cl.stream_write(sid, payload, true)
+        if sid != nil:
+            let r = sv.stream_read(sid)
+            if r != nil and len(r) > 0:
+                got = r if got == nil else sslcore.concat([got, r])
+            if sv.stream_done(sid) and got != nil and len(got) == len(payload):
+                break
+    return {cl: cl, sv: sv, got: got, retries: retries}
+
+let rt = conn_retry(nil, 0, 0)
+check(rt.cl.established and rt.sv.established and rt.cl.retried and rt.retries >= 1, "Retry: the client follows a Retry and the handshake completes")
+check(rt.got != nil and sslcore.eq(rt.got, payload), "Retry: 30000 bytes delivered")
+check(rt.sv.validated and rt.sv.orig_odcid != nil, "Retry: the server learned the original connection id from the token")
+let rt2 = conn_retry(nil, 5, 0)
+check(rt2.got != nil and sslcore.eq(rt2.got, payload) and rt2.cl.retried, "Retry: with 20% loss")
+let rt3 = conn_retry(nil, 0, 1)
+check(not rt3.cl.retried and rt3.got == nil, "Retry: a Retry with a bad integrity tag is ignored")
+let rt4 = conn_retry(tk, 0, 0)
+check(rt4.cl.retried and rt4.got != nil and sslcore.eq(rt4.got, payload) and rt4.cl.established, "Retry: together with a 0-RTT attempt")
+# a forged token is dropped
+let bad = mk_server(false, nil)
+bad.retry = true
+let cl5 = sslquic.Connection("client", ["h3"], clk)
+cl5.tls.server_name = "interop.test"
+cl5.tls.roots = roots
+cl5.connect()
+let fl = cl5.poll(0)
+bad.receive(fl[0], 0)
+check(len(bad.poll(0)) == 1 and bad.odcid == nil, "Retry: the first Initial gets only a Retry; no connection state is created")
+cl5.token = nil
+bad.receive(fl[0], 0)
+check(bad.odcid == nil, "Retry: an Initial without a token is not accepted twice")
+
 print(fails == 0)

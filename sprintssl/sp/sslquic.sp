@@ -156,6 +156,13 @@ const E_TRANSPORT_PARAM = 8
 const E_PROTOCOL_VIOLATION = 10
 const E_CRYPTO = 256
 
+const RETRY_KEY = "be0c690b9f66575a1d766b54e368c84e"
+const RETRY_NONCE = "461599d35d632bf2239825bb"
+
+# RFC 9001 5.8: the Retry integrity tag over the pseudo packet (original destination connection id + the Retry packet without its tag)
+func retry_tag(odcid, body):
+    return sslcore.gcm_seal(sslcore.unhex(RETRY_KEY), sslcore.unhex(RETRY_NONCE), sslcore.concat([[len(odcid)], odcid, body]), [])
+
 func fail(msg):
     throw error("EQUIC", msg)
 
@@ -273,7 +280,17 @@ export class Connection:
     let spaces = nil
     let scid = nil
     let dcid = nil
-    let odcid = nil              # the client's first destination connection id
+    let odcid = nil              # the destination connection id the Initial keys come from (after a Retry: the server's new one)
+    # Retry (RFC 9000 8.1). Server: set retry = true (and a shared token_key when several Connection objects serve one port; peer_addr = bytes of the client's address to bind
+    # the token to it): the first Initial is answered with a Retry packet and nothing else happens until it comes back with a valid token, which also lifts the amplification limit.
+    let retry = false
+    let token_key = nil
+    let peer_addr = nil
+    let retry_out = nil
+    let orig_odcid = nil         # server: the client's very first destination connection id, taken from the token
+    let retried = false          # client: a Retry was accepted
+    let retry_scid = nil
+    let token = nil
     let got_peer_cid = false
     let streams = nil
     let order = nil              # stream ids in creation order
@@ -350,6 +367,7 @@ export class Connection:
         self.streams = {}
         self.order = []
         self.ctrl = []
+        self.retry_out = []
         self.discarded = [false, false, false]
         self.readable_set = []
         self.scid = sslcore.random(8)
@@ -368,7 +386,9 @@ export class Connection:
         func addb(id, b):
             ps.append(cat([vi(id), vi(len(b)), b]))
         if self.role == "server":
-            addb(0, self.odcid)
+            addb(0, self.orig_odcid ?? self.odcid)
+            if self.orig_odcid != nil:
+                addb(0x10, self.scid)
         add(1, self.idle_timeout)
         add(4, self.local_max_data)
         add(5, 1048576)
@@ -394,7 +414,7 @@ export class Connection:
             o += l[1]
             let body = b.slice(o, o + l[0])
             o += l[0]
-            if id[0] == 0 or id[0] == 0x0f or id[0] == 0x0d or id[0] == 0x10 or id[0] == 0x02:
+            if id[0] == 0 or id[0] == 0x0f or id[0] == 0x10 or id[0] == 0x0d or id[0] == 0x10 or id[0] == 0x02:
                 out[id[0]] = body
             else:
                 let v = read_varint(body, 0)
@@ -536,6 +556,10 @@ export class Connection:
                 fail("original_destination_connection_id mismatch")
             if p[0x0f] == nil or not sslcore.eq(p[0x0f], self.dcid):
                 fail("initial_source_connection_id mismatch")
+            if self.retried and (p[0x10] == nil or not sslcore.eq(p[0x10], self.retry_scid)):
+                fail("retry_source_connection_id mismatch")
+            if not self.retried and p[0x10] != nil:
+                fail("retry_source_connection_id without a Retry")
         elif p[0x0f] == nil or not sslcore.eq(p[0x0f], self.dcid):
             fail("initial_source_connection_id mismatch")
         for id in self.order:
@@ -582,6 +606,55 @@ export class Connection:
         else:
             sp.keys_w = ik.server
             sp.keys_r = ik.client
+
+    # ---- Retry ----
+    func token_mac(self, ts, orig):
+        let key = self.token_key ?? self.scid
+        return sslcore.hmac(256, key, sslcore.concat([sslcore.from_str("sprint retry"), [len(self.scid)], self.scid, self.peer_addr ?? [], ts, orig]))
+
+    func send_retry(self, odcid, client_scid):
+        let t = to_int(self.now // 1000)
+        let ts = [(t >> 24) & 255, (t >> 16) & 255, (t >> 8) & 255, t & 255]
+        let tok = sslcore.concat([ts, [len(odcid)], odcid, self.token_mac(ts, odcid).slice(0, 16)])
+        let body = sslcore.concat([[0xf0 | (sslcore.random(1)[0] & 15), 0, 0, 0, 1, len(client_scid)], client_scid, [len(self.scid)], self.scid, tok])
+        self.retry_out.append(sslcore.concat([body, retry_tag(odcid, body)]))
+
+    # the original destination connection id the token vouches for, or nil
+    func check_token(self, tok, dcid):
+        if len(tok) < 5 or len(tok) != 5 + tok[4] + 16 or not sslcore.eq(dcid, self.scid):
+            return nil
+        let ts = tok.slice(0, 4)
+        let orig = tok.slice(5, 5 + tok[4])
+        if not sslcore.eq(tok.slice(5 + tok[4]), self.token_mac(ts, orig).slice(0, 16)):
+            return nil
+        let t = (ts[0] << 24) | (ts[1] << 16) | (ts[2] << 8) | ts[3]
+        let age = self.now // 1000 - t
+        if age < -5 or age > 30:
+            return nil
+        return orig
+
+    func on_retry(self, scid, tok):
+        self.retried = true
+        self.retry_scid = scid
+        self.token = tok
+        self.dcid = scid
+        self.install_initial(scid)
+        # everything sent so far (Initial, and 0-RTT that used the old connection id) goes out again, without a congestion reaction
+        for lvl in [0, 2]:
+            let sp = self.spaces[lvl]
+            let keep = []
+            for r in sp.sent:
+                if lvl == 0 or r.zrtt:
+                    if r.inflight and not r.lost and not r.acked:
+                        self.in_flight -= r.size
+                    r.lost = true
+                    self.requeue(r)
+                else:
+                    keep.append(r)
+            sp.sent = keep
+            sp.last_eliciting = nil
+            sp.loss_time = nil
+            sp.probe = 0
 
     # ---- errors ----
     func fail_conn(self, code, why):
@@ -644,13 +717,20 @@ export class Connection:
                 return nil
             let type = (b0 >> 4) & 3
             if type == 3:
-                return nil                                             # Retry is not supported
+                if self.role != "client" or self.got_peer_cid or self.retried or not sslcore.eq(dcid, self.scid) or len(dg) - p < 17:
+                    return nil
+                if not sslcore.eq(dg.slice(len(dg) - 16), retry_tag(self.odcid, dg.slice(o, len(dg) - 16))):
+                    return nil                                         # not authentic: ignore
+                self.on_retry(scid, dg.slice(p, len(dg) - 16))
+                return len(dg) - o
             if type == 1 and self.role != "server":
                 return nil
+            let tok = nil
             if type == 0:
                 let tl = read_varint(dg, p)
-                if tl == nil:
+                if tl == nil or p + tl[1] + tl[0] > len(dg):
                     return nil
+                tok = dg.slice(p + tl[1], p + tl[1] + tl[0])
                 p += tl[1] + tl[0]
             let ln = read_varint(dg, p)
             if ln == nil or p + ln[1] + ln[0] > len(dg):
@@ -661,12 +741,20 @@ export class Connection:
             if self.role == "server" and level == 0 and self.odcid == nil:
                 if len(dg) < 1200 or not first:
                     return nil
+                if self.retry:
+                    if len(tok) == 0:
+                        self.send_retry(dcid, scid)
+                        return len(dg) - o
+                    self.orig_odcid = self.check_token(tok, dcid)
+                    if self.orig_odcid == nil:
+                        return nil                                     # bad or stale token: drop
+                    self.validated = true
                 self.odcid = dcid
                 self.dcid = scid
                 self.got_peer_cid = true
                 self.install_initial(dcid)
                 self.start_tls()
-            if not sslcore.eq(dcid, self.scid) and not (self.role == "server" and (level == 0 or type == 1) and sslcore.eq(dcid, self.odcid)):
+            if not sslcore.eq(dcid, self.scid) and not (self.role == "server" and (level == 0 or type == 1) and self.odcid != nil and sslcore.eq(dcid, self.odcid)):
                 return end - o
             let sp = self.spaces[level]
             if type == 1:
@@ -1208,6 +1296,9 @@ export class Connection:
         self.now = now
         self.handle_timers(now)
         let out = []
+        if len(self.retry_out) > 0:
+            out = self.retry_out
+            self.retry_out = []
         if self.closed:
             if not self.close_sent and self.close_frame != nil:
                 self.close_sent = true
@@ -1243,7 +1334,7 @@ export class Connection:
         let overhead = 0
         if long:
             let type = 1 if self.in_zrtt else (0 if sp.level == 0 else 2)
-            let tok = [0] if sp.level == 0 else []
+            let tok = ([0] if self.token == nil or self.role != "client" else cat([vi(len(self.token)), self.token])) if sp.level == 0 else []
             let hlen = 1 + 4 + 1 + len(self.dcid) + 1 + len(self.scid) + len(tok) + 2 + 4
             overhead = hlen + 16
             if pad_to > 0 and len(payload) + overhead < pad_to:

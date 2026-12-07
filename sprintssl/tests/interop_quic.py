@@ -31,8 +31,8 @@ class Bridge:
             elif l.startswith("RESULT"): self.result = l
             else: print("sprint:", l)
 
-async def server_test():  # aioquic client -> Sprint server
-    br = Bridge("server", D + "/leaf.pem", D + "/leaf.key", "-"); br.read()
+async def server_test(mode="echo"):  # aioquic client -> Sprint server
+    br = Bridge("server", D + "/leaf.pem", D + "/leaf.key", "-", mode); br.read()
     loop = asyncio.get_running_loop()
     class P(asyncio.DatagramProtocol):
         def connection_made(s, t): s.t = t
@@ -63,9 +63,9 @@ async def server_test():  # aioquic client -> Sprint server
         r = await asyncio.wait_for(fut, 15)
     tk.cancel(); tr.close(); br.p.kill()
     ok = r == b"echo:" + b"x" * 20000
-    print("aioquic client -> Sprint server:", "ok" if ok else "FAIL (%d bytes)" % len(r)); return ok
+    print("aioquic client -> Sprint server" + (" (Retry)" if mode == "retry" else "") + ":", "ok" if ok else "FAIL (%d bytes)" % len(r)); return ok
 
-async def client_test():  # Sprint client -> aioquic server
+async def client_test(retry=False):  # Sprint client -> aioquic server
     cfg = QuicConfiguration(is_client=False, alpn_protocols=["h3"]); cfg.load_cert_chain(D + "/leaf.pem", D + "/leaf.key")
     got = {}
     class S(QuicConnectionProtocol):
@@ -74,7 +74,7 @@ async def client_test():  # Sprint client -> aioquic server
                 got[ev.stream_id] = got.get(ev.stream_id, b"") + ev.data
                 if ev.end_stream:
                     s._quic.send_stream_data(ev.stream_id, b"echo:" + got[ev.stream_id], end_stream=True); s.transmit()
-    srv = await serve("127.0.0.1", 0, configuration=cfg, create_protocol=S)
+    srv = await serve("127.0.0.1", 0, configuration=cfg, create_protocol=S, retry=retry)
     port = srv._transport.get_extra_info("sockname")[1]
     br = Bridge("client", D + "/ca.pem", "-", "interop.test")
     loop = asyncio.get_running_loop()
@@ -90,7 +90,7 @@ async def client_test():  # Sprint client -> aioquic server
         if br.result: break
     tr.close(); br.p.kill(); srv.close()
     ok = br.result == "RESULT 5005"
-    print("Sprint client -> aioquic server:", "ok" if ok else "FAIL %s" % br.result); return ok
+    print("Sprint client -> aioquic server" + (" (Retry)" if retry else "") + ":", "ok" if ok else "FAIL %s" % br.result); return ok
 
 from aioquic.h3.connection import H3Connection
 from aioquic.h3.events import HeadersReceived, DataReceived
@@ -255,6 +255,6 @@ async def zrtt_server_test():  # aioquic client -> Sprint server: second connect
     print("aioquic client 0-RTT -> Sprint server:", "ok" if ok else "FAIL (early accepted=%s)" % acc); return ok
 
 async def main():
-    rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test(), await zrtt_client_test(), await zrtt_server_test()]
+    rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test(), await zrtt_client_test(), await zrtt_server_test(), await server_test("retry"), await client_test(True)]
     sys.exit(0 if all(rs) else 1)
 asyncio.run(main())
