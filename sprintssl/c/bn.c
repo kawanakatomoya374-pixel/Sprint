@@ -1,5 +1,7 @@
 /* Big numbers (32-bit limbs, Montgomery multiplication), RSA public operations, and the NIST curves P-256 and P-384 (ECDSA verification, ECDH).
- * Everything here is variable time: fine for verification (the inputs are public); for ECDH with a fresh private key per connection it is a known limitation. */
+ * Field arithmetic (mmul, fadd_, fsub_) is constant time. ECDH and public-key derivation (ssl_ecdh, ssl_ec_pub) use a fixed 4-bit window with the complete
+ * addition formulas of Renes-Costello-Batina and a constant-time table scan, so no branch or memory index depends on the secret scalar.
+ * ECDSA verification and RSA public operations only handle public values and keep the faster variable-time point multiplication. */
 #include <string.h>
 #include "sslcore.h"
 
@@ -45,6 +47,13 @@ static uint32_t bn_add(uint32_t *r, const uint32_t *a, const uint32_t *b, size_t
         c = x >> 32;
     }
     return (uint32_t)c;
+}
+/* if (top || o >= m) o -= m, without branching on the data */
+static void ct_reduce(uint32_t *o, uint32_t top, const uint32_t *m, size_t n) {
+    uint32_t d[MAXL];
+    uint32_t br = bn_sub(d, o, m, n);
+    uint32_t mask = 0 - (top | (br ^ 1));
+    for (size_t i = 0; i < n; i++) o[i] = (d[i] & mask) | (o[i] & ~mask);
 }
 static int bn_iszero(const uint32_t *a, size_t n) {
     uint32_t x = 0;
@@ -128,7 +137,7 @@ static void mmul64(const mont *mt, uint32_t *r, const uint32_t *a32, const uint3
     }
     uint32_t o[MAXL];
     for (size_t i = 0; i < N; i++) { o[2 * i] = (uint32_t)t[i]; o[2 * i + 1] = (uint32_t)(t[i] >> 32); }
-    if (t[N] || bn_cmp(o, mt->m, mt->n) >= 0) bn_sub(o, o, mt->m, mt->n);
+    ct_reduce(o, (uint32_t)t[N], mt->m, mt->n);
     memcpy(r, o, mt->n * 4);
 }
 static void mmul(const mont *mt, uint32_t *r, const uint32_t *a, const uint32_t *b) {
@@ -157,7 +166,7 @@ static void mmul(const mont *mt, uint32_t *r, const uint32_t *a, const uint32_t 
         t[n - 1] = (uint32_t)x;
         t[n] = t[n + 1] + (uint32_t)(x >> 32);
     }
-    if (t[n] || bn_cmp(t, mt->m, n) >= 0) bn_sub(t, t, mt->m, n);
+    ct_reduce(t, t[n], mt->m, n);
     memcpy(r, t, n * 4);
 }
 static void to_mont(const mont *mt, uint32_t *r, const uint32_t *a) { mmul(mt, r, a, mt->rr); }
@@ -247,10 +256,16 @@ static int curve_init(curve *c, int id) {
 
 static void fadd_(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
     uint32_t car = bn_add(r, a, b, c->n);
-    if (car || bn_cmp(r, c->f.m, c->n) >= 0) bn_sub(r, r, c->f.m, c->n);
+    ct_reduce(r, car, c->f.m, c->n);
 }
 static void fsub_(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
-    if (bn_sub(r, a, b, c->n)) bn_add(r, r, c->f.m, c->n);
+    uint32_t mask = 0 - bn_sub(r, a, b, c->n);
+    uint64_t cy = 0;
+    for (size_t i = 0; i < c->n; i++) {
+        uint64_t x = (uint64_t)r[i] + (c->f.m[i] & mask) + cy;
+        r[i] = (uint32_t)x;
+        cy = x >> 32;
+    }
 }
 static void fmul_(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) { mmul(&c->f, r, a, b); }
 
@@ -394,6 +409,77 @@ int ssl_ecdsa_verify(int curve_id, const uint8_t *pub, size_t pl, const uint8_t 
     return bn_cmp(xv, rv, n) == 0 ? 0 : -1;
 }
 
+/* ---- constant-time scalar multiplication (secret scalars) ---- */
+/* Complete addition for a = -3 (Renes, Costello, Batina 2015, Algorithm 4): valid for every pair of points including P = Q and the point at infinity (0 : 1 : 0); points are projective (X : Y : Z). */
+static void cadd(const curve *c, jpt *r, const jpt *p, const jpt *q) {
+    uint32_t t0[12], t1[12], t2[12], t3[12], t4[12], x3[12], y3[12], z3[12];
+    fmul_(c, t0, p->x, q->x); fmul_(c, t1, p->y, q->y); fmul_(c, t2, p->z, q->z);
+    fadd_(c, t3, p->x, p->y); fadd_(c, t4, q->x, q->y); fmul_(c, t3, t3, t4);
+    fadd_(c, t4, t0, t1); fsub_(c, t3, t3, t4);
+    fadd_(c, t4, p->y, p->z); fadd_(c, x3, q->y, q->z); fmul_(c, t4, t4, x3);
+    fadd_(c, x3, t1, t2); fsub_(c, t4, t4, x3);
+    fadd_(c, x3, p->x, p->z); fadd_(c, y3, q->x, q->z); fmul_(c, x3, x3, y3);
+    fadd_(c, y3, t0, t2); fsub_(c, y3, x3, y3);
+    fmul_(c, z3, c->b, t2);
+    fsub_(c, x3, y3, z3);
+    fadd_(c, z3, x3, x3); fadd_(c, x3, x3, z3);
+    fsub_(c, z3, t1, x3); fadd_(c, x3, t1, x3);
+    fmul_(c, y3, c->b, y3);
+    fadd_(c, t1, t2, t2); fadd_(c, t2, t1, t2);
+    fsub_(c, y3, y3, t2); fsub_(c, y3, y3, t0);
+    fadd_(c, t1, y3, y3); fadd_(c, y3, t1, y3);
+    fadd_(c, t1, t0, t0); fadd_(c, t0, t1, t0);
+    fsub_(c, t0, t0, t2);
+    fmul_(c, t1, t4, y3); fmul_(c, t2, t0, y3);
+    fmul_(c, y3, x3, z3); fadd_(c, y3, y3, t2);
+    fmul_(c, x3, t3, x3); fsub_(c, x3, x3, t1);
+    fmul_(c, z3, t4, z3); fmul_(c, t1, t3, t0); fadd_(c, z3, z3, t1);
+    memcpy(r->x, x3, c->n * 4); memcpy(r->y, y3, c->n * 4); memcpy(r->z, z3, c->n * 4);
+}
+/* The only branch on a secret-derived value: "the result is the point at infinity" (an invalid scalar), which is not secret. ctgrind builds declassify it explicitly. */
+#ifdef SSL_CTGRIND
+#include <valgrind/memcheck.h>
+#define DECLASSIFY(p, n) VALGRIND_MAKE_MEM_DEFINED(p, n)
+#else
+#define DECLASSIFY(p, n) ((void)0)
+#endif
+static void ssl_wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
+/* r = k * p for a big-endian secret scalar k of kl bytes: fixed 4-bit windows, every window does 4 doublings, one table scan and one addition */
+static void jmul_ct(const curve *c, jpt *r, const jpt *p, const uint8_t *k, size_t kl) {
+    jpt tab[16], acc, sel;
+    uint32_t one[12] = {1};
+    memset(&tab[0], 0, sizeof tab[0]);
+    to_mont(&c->f, tab[0].y, one);                      /* infinity = (0 : 1 : 0) */
+    tab[1] = *p;
+    for (int i = 2; i < 16; i++) cadd(c, &tab[i], &tab[i - 1], p);
+    acc = tab[0];
+    for (size_t i = 0; i < 2 * kl; i++) {
+        uint32_t w = (k[i / 2] >> (i % 2 == 0 ? 4 : 0)) & 15;
+        for (int d = 0; d < 4; d++) cadd(c, &acc, &acc, &acc);
+        memset(&sel, 0, sizeof sel);
+        for (uint32_t j = 0; j < 16; j++) {
+            uint32_t d = j ^ w, mask = ((d | (0 - d)) >> 31) - 1;     /* all ones iff j == w */
+            for (size_t l = 0; l < c->n; l++) {
+                sel.x[l] |= tab[j].x[l] & mask;
+                sel.y[l] |= tab[j].y[l] & mask;
+                sel.z[l] |= tab[j].z[l] & mask;
+            }
+        }
+        cadd(c, &acc, &acc, &sel);
+    }
+    /* projective (X : Y : Z) -> Jacobian (X Z : Y Z^2 : Z), the form jaffine expects */
+    fmul_(c, r->x, acc.x, acc.z);
+    fmul_(c, sel.x, acc.z, acc.z);
+    fmul_(c, r->y, acc.y, sel.x);
+    memcpy(r->z, acc.z, c->n * 4);
+    ssl_wipe(tab, sizeof tab);
+    ssl_wipe(&sel, sizeof sel);
+    ssl_wipe(&acc, sizeof acc);
+}
+
 int ssl_ec_pub(int curve_id, uint8_t *out, const uint8_t *priv, size_t vl) {
     curve c;
     if (curve_init(&c, curve_id) || vl != c.bytes) return -1;
@@ -401,7 +487,8 @@ int ssl_ec_pub(int curve_id, uint8_t *out, const uint8_t *priv, size_t vl) {
     memcpy(g.x, c.gx, c.n * 4); memcpy(g.y, c.gy, c.n * 4);
     uint32_t one[12] = {1};
     to_mont(&c.f, g.z, one);
-    jmul(&c, &r, &g, priv, vl);
+    jmul_ct(&c, &r, &g, priv, vl);
+    DECLASSIFY(r.z, sizeof r.z);
     if (jis_inf(&c, &r)) return -1;
     out[0] = 4;
     jaffine(&c, out + 1, out + 1 + c.bytes, &r);
@@ -412,7 +499,8 @@ int ssl_ecdh(int curve_id, uint8_t *out, const uint8_t *pub, size_t pl, const ui
     if (curve_init(&c, curve_id) || vl != c.bytes) return -1;
     jpt q, r;
     if (jload(&c, &q, pub, pl)) return -1;
-    jmul(&c, &r, &q, priv, vl);
+    jmul_ct(&c, &r, &q, priv, vl);
+    DECLASSIFY(r.z, sizeof r.z);
     if (jis_inf(&c, &r)) return -1;
     jaffine(&c, out, NULL, &r);
     return 0;
