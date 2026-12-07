@@ -539,3 +539,7 @@ Next: coroutine ops and for-in over a coroutine.
 - `a.extend(b)` where both arrays are packed with the same element type copies the elements in one `memcpy` (it pushed them one by one, 34 instructions each): `arr_extend_copy` 1076M -> 72M (-93%). Test: `tests/cases/lang/array_extend_fast.sp` (self-extend, float / bool / mixed / string / empty receivers).
 - `jh_tnext` (the compiled `for k, v in table` step) walks the entry array itself instead of going through `table_next` with two temporaries: `tbl_for_in` 1955M -> 1275M (-35%). knuc 1180.2M (-0.2%), wordfreq 771.9M; 731 tests, gc-stress pass.
 - HOF callbacks (`each`, `reduce`, `map`): profiled, all time is in compiled code (the `_hof` loop and the lambda, ~55 instructions per call each), i.e. the Frame-based call floor noted under E; nothing to trim in C.
+
+## Calls of pure recursive functions from compiled code (adopted)
+
+- A function the pure compiler (`jit_pure.c`: self-recursive integer arithmetic, no frames) has accepted was only entered natively from the interpreter's CALL. A compiled call site to such a function now calls `jh_pure` (callee check, one tick, `jit_pure_enter`); a refusal (non-int argument, budget, overflow) leaves for the interpreter, which repeats the call. `recursion_fib` 533M -> 144M instructions (-73%), `recursion_deep` 302M -> 81M (-73%), `tools/bench/ackermann.sp` -4%. knuc / wordfreq unchanged; 732 tests, gc-stress pass. Test: `tests/cases/lang/pure_call_jit.sp`.

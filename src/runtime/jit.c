@@ -1956,6 +1956,7 @@ static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn 
 static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2891,6 +2892,16 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     c->xe = x;
     uint64_t retpc = (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len);
     const Proto *kp = (f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
+    if (kp && kp->pure != NULL && kp->nparams == argc && !kp->has_rest && kp->ndefaults == 0 && c->cur_ic == 0) {   /* pure recursive integer function: native, no frames */
+        c->hq2 = (uint64_t)(uintptr_t)kp;
+        EM(ST_hnat, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), (int32_t)tag_of(TY_INT), (uint64_t)(uintptr_t)jh_pure);
+        c->dep -= argc + 1;
+        Ent *pr = push(c, EK_MEM, TY_INT, 0);
+        if (!pr) return 0;
+        pr->ppc = pc;
+        c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+        return after_call(c, pc + (uint32_t)len);
+    }
     if (kp && kp->ndefaults > 0 && kp != c->p && kp->junit && kp->defk_state == 1 && !kp->has_rest && argc >= kp->nrequired && argc < kp->nparams) {
         /* literal defaults: the call stores them in the callee's argument slots (after the exit above, which still re-runs the CALL as written) */
         for (int i = argc; i < kp->nparams; i++) {
@@ -3393,6 +3404,20 @@ static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
     SArray *ra = array_from(vm, argv + want, (int64_t)(argc - want));
     argv[want] = v_obj(T_ARRAY, ra);
+    return 1;
+}
+/* a call of a pure recursive integer function (jit_pure.c) from compiled code: the native version runs the whole recursion without VM frames.
+ * argv[-1] = callee, fn = its Proto. 0 = nothing happened (not ints, the budget, a failure): the interpreter repeats the call. */
+static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)argc; (void)want;
+    Proto *p = (Proto *)(uintptr_t)fn;
+    int64_t out;
+    uint64_t left;
+    if (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != p || p->pure == NULL || vm->ileft == 0U) return 0;
+    left = vm->ileft - 1U;
+    if (!jit_pure_enter(vm, p, argv, &left, &out)) return 0;
+    vm->ileft = left;
+    *dst = v_int(out);
     return 1;
 }
 /* to_int(x): an int passes, a float in range truncates, a string parses; anything else (and every error) leaves for the interpreter, which raises it */
