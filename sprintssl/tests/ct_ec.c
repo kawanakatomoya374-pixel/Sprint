@@ -26,6 +26,18 @@ int main(void) {
         VALGRIND_MAKE_MEM_DEFINED(d, 32); VALGRIND_MAKE_MEM_DEFINED(r, 32); VALGRIND_MAKE_MEM_DEFINED(sg, 32); VALGRIND_MAKE_MEM_DEFINED(&rc, sizeof rc);
         printf("ecdsa sign %d\n", rc);
     }
+    {   /* X25519 / Ed25519: secret scalar / seed undefined */
+        uint8_t k[32], pt[32] = {9}, out[32], seed[32], sig[64], pub[32], msg[5] = {1, 2, 3, 4, 5};
+        memset(k, 0x55, 32); memset(seed, 0x33, 32);
+        VALGRIND_MAKE_MEM_UNDEFINED(k, 32);
+        ssl_x25519(out, k, pt);
+        VALGRIND_MAKE_MEM_DEFINED(out, 32); VALGRIND_MAKE_MEM_DEFINED(k, 32);
+        VALGRIND_MAKE_MEM_UNDEFINED(seed, 32);
+        ssl_ed25519_pub(pub, seed);
+        ssl_ed25519_sign(sig, msg, sizeof msg, seed);
+        VALGRIND_MAKE_MEM_DEFINED(pub, 32); VALGRIND_MAKE_MEM_DEFINED(sig, 64); VALGRIND_MAKE_MEM_DEFINED(seed, 32);
+        printf("x25519 / ed25519 done\n");
+    }
     (void)peer256;
     return 0;
 }

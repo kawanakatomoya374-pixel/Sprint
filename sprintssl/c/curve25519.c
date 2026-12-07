@@ -1,53 +1,100 @@
-/* X25519 (RFC 7748) and Ed25519 (RFC 8032) on the 16 x 16-bit limb field arithmetic of TweetNaCl */
+/* X25519 (RFC 7748) and Ed25519 (RFC 8032). Field arithmetic modulo 2^255 - 19 on five 51-bit limbs with 128-bit products (the "donna-c64" layout);
+ * every operation on secret data is branch-free and index-free. */
 #include <string.h>
 #include "sslcore.h"
 
-typedef int64_t gf[16];
-static const gf gf0 = {0}, gf1 = {1}, C121665 = {0xDB41, 1};
-static const gf D = {0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203};
-static const gf D2 = {0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406};
-static const gf X = {0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c, 0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169};
-static const gf Y = {0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666};
-static const gf I = {0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43, 0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83};
+__extension__ typedef unsigned __int128 u128;
+typedef uint64_t gf[5];
+#define MASK51 0x7ffffffffffffULL
+static const gf gf0 = {0, 0, 0, 0, 0}, gf1 = {1, 0, 0, 0, 0};
+static const gf D = {0x34dca135978a3ULL, 0x1a8283b156ebdULL, 0x5e7a26001c029ULL, 0x739c663a03cbbULL, 0x52036cee2b6ffULL};
+static const gf D2 = {0x69b9426b2f159ULL, 0x35050762add7aULL, 0x3cf44c0038052ULL, 0x6738cc7407977ULL, 0x2406d9dc56dffULL};
+static const gf X = {0x62d608f25d51aULL, 0x412a4b4f6592aULL, 0x75b7171a4b31dULL, 0x1ff60527118feULL, 0x216936d3cd6e5ULL};
+static const gf Y = {0x6666666666658ULL, 0x4ccccccccccccULL, 0x1999999999999ULL, 0x3333333333333ULL, 0x6666666666666ULL};
+static const gf I = {0x61b274a0ea0b0ULL, 0xd5a5fc8f189dULL, 0x7ef5e9cbd0c60ULL, 0x78595a6804c9eULL, 0x2b8324804fc1dULL};
 static const uint8_t ELL[32] = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
                                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10};
 
 static void set25519(gf r, const gf a) { memcpy(r, a, sizeof(gf)); }
-static void car25519(gf o) {
-    for (int i = 0; i < 16; i++) {
-        o[i] += (int64_t)1 << 16;
-        int64_t c = o[i] >> 16;
-        o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
-        o[i] -= c * ((int64_t)1 << 16);
-    }
+static uint64_t ld64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
 }
-static void sel25519(gf p, gf q, int64_t b) {
-    int64_t c = ~(b - 1);
-    for (int i = 0; i < 16; i++) {
-        int64_t t = c & (p[i] ^ q[i]);
+static void unpack25519(gf o, const uint8_t *n) {          /* the top bit is ignored */
+    o[0] = ld64(n) & MASK51;
+    o[1] = (ld64(n + 6) >> 3) & MASK51;
+    o[2] = (ld64(n + 12) >> 6) & MASK51;
+    o[3] = (ld64(n + 19) >> 1) & MASK51;
+    o[4] = (ld64(n + 24) >> 12) & MASK51;
+}
+static void carry(gf o) {
+    uint64_t c;
+    c = o[0] >> 51; o[0] &= MASK51; o[1] += c;
+    c = o[1] >> 51; o[1] &= MASK51; o[2] += c;
+    c = o[2] >> 51; o[2] &= MASK51; o[3] += c;
+    c = o[3] >> 51; o[3] &= MASK51; o[4] += c;
+    c = o[4] >> 51; o[4] &= MASK51; o[0] += c * 19;
+}
+static void fadd(gf o, const gf a, const gf b) { for (int i = 0; i < 5; i++) o[i] = a[i] + b[i]; }
+static void fsub(gf o, const gf a, const gf b) {            /* a + 2p - b: limbs of the inputs stay below 2^52 */
+    o[0] = a[0] + 0xfffffffffffdaULL - b[0];
+    for (int i = 1; i < 5; i++) o[i] = a[i] + 0xffffffffffffeULL - b[i];
+    carry(o);
+}
+static void fmul(gf o, const gf a, const gf b) {
+    uint64_t b1_19 = b[1] * 19, b2_19 = b[2] * 19, b3_19 = b[3] * 19, b4_19 = b[4] * 19;
+    u128 r0 = (u128)a[0] * b[0] + (u128)a[1] * b4_19 + (u128)a[2] * b3_19 + (u128)a[3] * b2_19 + (u128)a[4] * b1_19;
+    u128 r1 = (u128)a[0] * b[1] + (u128)a[1] * b[0] + (u128)a[2] * b4_19 + (u128)a[3] * b3_19 + (u128)a[4] * b2_19;
+    u128 r2 = (u128)a[0] * b[2] + (u128)a[1] * b[1] + (u128)a[2] * b[0] + (u128)a[3] * b4_19 + (u128)a[4] * b3_19;
+    u128 r3 = (u128)a[0] * b[3] + (u128)a[1] * b[2] + (u128)a[2] * b[1] + (u128)a[3] * b[0] + (u128)a[4] * b4_19;
+    u128 r4 = (u128)a[0] * b[4] + (u128)a[1] * b[3] + (u128)a[2] * b[2] + (u128)a[3] * b[1] + (u128)a[4] * b[0];
+    uint64_t c;
+    uint64_t t0 = (uint64_t)r0 & MASK51; c = (uint64_t)(r0 >> 51);
+    r1 += c; uint64_t t1 = (uint64_t)r1 & MASK51; c = (uint64_t)(r1 >> 51);
+    r2 += c; uint64_t t2 = (uint64_t)r2 & MASK51; c = (uint64_t)(r2 >> 51);
+    r3 += c; uint64_t t3 = (uint64_t)r3 & MASK51; c = (uint64_t)(r3 >> 51);
+    r4 += c; uint64_t t4 = (uint64_t)r4 & MASK51; c = (uint64_t)(r4 >> 51);
+    t0 += c * 19; c = t0 >> 51; t0 &= MASK51; t1 += c;
+    o[0] = t0; o[1] = t1; o[2] = t2; o[3] = t3; o[4] = t4;
+}
+static void fsq(gf o, const gf a) { fmul(o, a, a); }
+static void fmul_small(gf o, const gf a, uint64_t k) {
+    u128 t[5];
+    for (int i = 0; i < 5; i++) t[i] = (u128)a[i] * k;
+    uint64_t c = 0;
+    for (int i = 0; i < 5; i++) {
+        t[i] += c;
+        o[i] = (uint64_t)t[i] & MASK51;
+        c = (uint64_t)(t[i] >> 51);
+    }
+    o[0] += c * 19;
+    carry(o);
+}
+static void sel25519(gf p, gf q, uint64_t b) {                 /* swap when b == 1 */
+    uint64_t c = 0 - b;
+    for (int i = 0; i < 5; i++) {
+        uint64_t t = c & (p[i] ^ q[i]);
         p[i] ^= t;
         q[i] ^= t;
     }
 }
 static void pack25519(uint8_t *o, const gf n) {
-    gf m, t;
+    gf t;
     set25519(t, n);
-    car25519(t); car25519(t); car25519(t);
-    for (int j = 0; j < 2; j++) {
-        m[0] = t[0] - 0xffed;
-        for (int i = 1; i < 15; i++) {
-            m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
-            m[i - 1] &= 0xffff;
-        }
-        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
-        int64_t b = (m[15] >> 16) & 1;
-        m[14] &= 0xffff;
-        sel25519(t, m, 1 - b);
-    }
-    for (int i = 0; i < 16; i++) {
-        o[2 * i] = (uint8_t)(t[i] & 0xff);
-        o[2 * i + 1] = (uint8_t)(t[i] >> 8);
-    }
+    carry(t); carry(t);
+    uint64_t q = (t[0] + 19) >> 51;                          /* q = 1 when t >= p */
+    q = (t[1] + q) >> 51; q = (t[2] + q) >> 51; q = (t[3] + q) >> 51; q = (t[4] + q) >> 51;
+    t[0] += 19 * q;
+    uint64_t c = t[0] >> 51; t[0] &= MASK51; t[1] += c;
+    c = t[1] >> 51; t[1] &= MASK51; t[2] += c;
+    c = t[2] >> 51; t[2] &= MASK51; t[3] += c;
+    c = t[3] >> 51; t[3] &= MASK51; t[4] += c;
+    t[4] &= MASK51;
+    uint64_t w0 = t[0] | (t[1] << 51), w1 = (t[1] >> 13) | (t[2] << 38), w2 = (t[2] >> 26) | (t[3] << 25), w3 = (t[3] >> 39) | (t[4] << 12);
+    uint64_t w[4] = {w0, w1, w2, w3};
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 8; j++) o[8 * i + j] = (uint8_t)(w[i] >> (8 * j));
 }
 static int neq25519(const gf a, const gf b) {
     uint8_t c[32], d[32];
@@ -62,75 +109,72 @@ static uint8_t par25519(const gf a) {
     pack25519(d, a);
     return d[0] & 1;
 }
-static void unpack25519(gf o, const uint8_t *n) {
-    for (int i = 0; i < 16; i++) o[i] = n[2 * i] + ((int64_t)n[2 * i + 1] << 8);
-    o[15] &= 0x7fff;
+static void fsqn(gf o, const gf a, int n) {
+    fsq(o, a);
+    for (int i = 1; i < n; i++) fsq(o, o);
 }
-static void fadd(gf o, const gf a, const gf b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
-static void fsub(gf o, const gf a, const gf b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
-static void fmul(gf o, const gf a, const gf b) {
-    int64_t t[31] = {0};
-    for (int i = 0; i < 16; i++)
-        for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
-    for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
-    for (int i = 0; i < 16; i++) o[i] = t[i];
-    car25519(o);
-    car25519(o);
+/* z^(2^250 - 1) and z^11 (shared by the inversion and the square root exponent) */
+static void pow_250(gf t1, gf z11, const gf z) {
+    gf t0, t2, t3;
+    fsq(t0, z);
+    fsqn(t1, t0, 2);
+    fmul(t1, z, t1);                  /* z^9 */
+    fmul(t0, t0, t1);                 /* z^11 */
+    set25519(z11, t0);
+    fsq(t2, t0);
+    fmul(t1, t1, t2);                 /* 2^5 - 1 */
+    fsqn(t2, t1, 5);  fmul(t1, t2, t1);          /* 2^10 - 1 */
+    fsqn(t2, t1, 10); fmul(t2, t2, t1);          /* 2^20 - 1 */
+    fsqn(t3, t2, 20); fmul(t2, t3, t2);          /* 2^40 - 1 */
+    fsqn(t2, t2, 10); fmul(t1, t2, t1);          /* 2^50 - 1 */
+    fsqn(t2, t1, 50); fmul(t2, t2, t1);          /* 2^100 - 1 */
+    fsqn(t3, t2, 100); fmul(t2, t3, t2);         /* 2^200 - 1 */
+    fsqn(t2, t2, 50); fmul(t1, t2, t1);          /* 2^250 - 1 */
 }
-static void fsq(gf o, const gf a) { fmul(o, a, a); }
 static void inv25519(gf o, const gf i) {
-    gf c;
-    set25519(c, i);
-    for (int a = 253; a >= 0; a--) {
-        fsq(c, c);
-        if (a != 2 && a != 4) fmul(c, c, i);
-    }
-    set25519(o, c);
+    gf t, z11;
+    pow_250(t, z11, i);
+    fsqn(t, t, 5);
+    fmul(o, t, z11);                  /* z^(2^255 - 21) */
 }
 static void pow2523(gf o, const gf i) {
-    gf c;
-    set25519(c, i);
-    for (int a = 250; a >= 0; a--) {
-        fsq(c, c);
-        if (a != 1) fmul(c, c, i);
-    }
-    set25519(o, c);
+    gf t, z11;
+    pow_250(t, z11, i);
+    fsqn(t, t, 2);
+    fmul(o, t, i);                    /* z^(2^252 - 3) */
 }
 
 void ssl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]) {
     uint8_t z[32];
-    int64_t x[80];
-    gf a, b, c, d, e, f;
+    gf x1, x2, z2, x3, z3, a, aa, b, bb, e, c, d, da, cb;
     memcpy(z, scalar, 32);
     z[31] = (uint8_t)((z[31] & 127) | 64);
     z[0] &= 248;
-    unpack25519(x, point);
-    for (int i = 0; i < 16; i++) {
-        b[i] = x[i];
-        d[i] = a[i] = c[i] = 0;
-    }
-    a[0] = d[0] = 1;
+    unpack25519(x1, point);
+    set25519(x2, gf1); set25519(z2, gf0); set25519(x3, x1); set25519(z3, gf1);
+    uint64_t swap = 0;
     for (int i = 254; i >= 0; i--) {
-        int64_t r = (z[i >> 3] >> (i & 7)) & 1;
-        sel25519(a, b, r);
-        sel25519(c, d, r);
-        fadd(e, a, c); fsub(a, a, c); fadd(c, b, d); fsub(b, b, d);
-        fsq(d, e); fsq(f, a); fmul(a, c, a); fmul(c, b, e);
-        fadd(e, a, c); fsub(a, a, c); fsq(b, a); fsub(c, d, f);
-        fmul(a, c, C121665); fadd(a, a, d); fmul(c, c, a); fmul(a, d, f);
-        fmul(d, b, x); fsq(b, e);
-        sel25519(a, b, r);
-        sel25519(c, d, r);
+        uint64_t k = (z[i >> 3] >> (i & 7)) & 1;
+        swap ^= k;
+        sel25519(x2, x3, swap); sel25519(z2, z3, swap);
+        swap = k;
+        fadd(a, x2, z2); fsq(aa, a);
+        fsub(b, x2, z2); fsq(bb, b);
+        fsub(e, aa, bb);
+        fadd(c, x3, z3);
+        fsub(d, x3, z3);
+        fmul(da, d, a);
+        fmul(cb, c, b);
+        fadd(x3, da, cb); fsq(x3, x3);
+        fsub(z3, da, cb); fsq(z3, z3); fmul(z3, z3, x1);
+        fmul(x2, aa, bb);
+        fmul_small(z2, e, 121665); fadd(z2, z2, aa); fmul(z2, z2, e);
     }
-    for (int i = 0; i < 16; i++) {
-        x[i + 16] = a[i];
-        x[i + 32] = c[i];
-        x[i + 48] = b[i];
-        x[i + 64] = d[i];
-    }
-    inv25519(x + 32, x + 32);
-    fmul(x + 16, x + 16, x + 32);
-    pack25519(out, x + 16);
+    sel25519(x2, x3, swap); sel25519(z2, z3, swap);
+    inv25519(z2, z2);
+    fmul(x2, x2, z2);
+    pack25519(out, x2);
+    memset(z, 0, sizeof z);
 }
 void ssl_x25519_base(uint8_t out[32], const uint8_t scalar[32]) {
     uint8_t nine[32] = {9};

@@ -116,15 +116,19 @@ static int mont_init(mont *mt, const uint8_t *mod, size_t len) {
     memcpy(mt->rr, acc, n * 4);
     return 0;
 }
-/* Montgomery product with 64-bit limbs (the same R = 2^(32 n), so the 32-bit representation is unchanged); n is even */
-static void mmul64(const mont *mt, uint32_t *r, const uint32_t *a32, const uint32_t *b32) {
-    size_t N = mt->n / 2;
+/* Montgomery product with 64-bit limbs (the same R = 2^(32 n), so the 32-bit representation is unchanged); n is even.
+ * N (the limb count) is a compile-time constant in the specialised copies below, so the compiler unrolls the loops (P-256: 4, P-384: 6, RSA: 16 .. 64). */
+static inline __attribute__((always_inline)) void mmul64_n(const mont *mt, uint32_t *r, const uint32_t *a32, const uint32_t *b32, size_t N) {
     uint64_t a[MAXL / 2], b[MAXL / 2], md[MAXL / 2], t[MAXL / 2 + 2] = {0};
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(a, a32, N * 8); memcpy(b, b32, N * 8); memcpy(md, mt->m, N * 8);        /* two 32-bit limbs are one little-endian 64-bit limb */
+#else
     for (size_t i = 0; i < N; i++) {
         a[i] = (uint64_t)a32[2 * i] | ((uint64_t)a32[2 * i + 1] << 32);
         b[i] = (uint64_t)b32[2 * i] | ((uint64_t)b32[2 * i + 1] << 32);
         md[i] = (uint64_t)mt->m[2 * i] | ((uint64_t)mt->m[2 * i + 1] << 32);
     }
+#endif
     for (size_t i = 0; i < N; i++) {
         uint64_t c = 0;
         u128_t x;
@@ -149,9 +153,20 @@ static void mmul64(const mont *mt, uint32_t *r, const uint32_t *a32, const uint3
         t[N] = t[N + 1] + (uint64_t)(x >> 64);
     }
     uint32_t o[MAXL];
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(o, t, N * 8);
+#else
     for (size_t i = 0; i < N; i++) { o[2 * i] = (uint32_t)t[i]; o[2 * i + 1] = (uint32_t)(t[i] >> 32); }
-    ct_reduce(o, (uint32_t)t[N], mt->m, mt->n);
-    memcpy(r, o, mt->n * 4);
+#endif
+    ct_reduce(o, (uint32_t)t[N], mt->m, 2 * N);
+    memcpy(r, o, N * 8);
+}
+static void mmul64(const mont *mt, uint32_t *r, const uint32_t *a, const uint32_t *b) {
+    switch (mt->n / 2) {
+    case 4: mmul64_n(mt, r, a, b, 4); break;
+    case 6: mmul64_n(mt, r, a, b, 6); break;
+    default: mmul64_n(mt, r, a, b, mt->n / 2); break;
+    }
 }
 static void mmul(const mont *mt, uint32_t *r, const uint32_t *a, const uint32_t *b) {
     size_t n = mt->n;

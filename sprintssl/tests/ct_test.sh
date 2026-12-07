@@ -2,11 +2,12 @@
 # constant-time EC: differential test against OpenSSL (python cryptography) and a ctgrind run (secret scalar marked undefined)
 set -e
 cd "$(dirname "$0")"
+sh curve_test.sh
 python3 -I ec_ct_test.py
 python3 -I ecdsa_sign_test.py
 if command -v valgrind >/dev/null 2>&1; then
   T=$(mktemp -d)
-  cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c ../c/hash.c ../c/aead.c ../c/accel.c
+  cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c ../c/curve25519.c ../c/hash.c ../c/aead.c ../c/accel.c
   valgrind -q --error-exitcode=9 "$T/ct_ec"
   rm -rf "$T"
 fi
@@ -20,7 +21,7 @@ fi
 W=${WYCHEPROOF:-}
 if [ -z "$W" ] && command -v curl >/dev/null 2>&1; then
   W=$(mktemp -d)
-  for f in ecdh_secp256r1_test ecdh_secp384r1_test aes_gcm_test; do
+  for f in ecdh_secp256r1_test ecdh_secp384r1_test aes_gcm_test x25519_test ed25519_test ecdsa_secp256r1_sha256_test ecdsa_secp384r1_sha384_test; do
     curl -sfL -o "$W/$f.json" "https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/$f.json" || { W=; break; }
   done
 fi
