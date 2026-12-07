@@ -526,3 +526,10 @@ Next: coroutine ops and for-in over a coroutine.
 ## Dead-slot analysis with try/catch (measured, not changed)
 
 `trace_dead_slots` gives up on functions containing try / defer. Counted over all 114 programs in `tools/bench` (a temporary message when the analysis failed for a traced loop): zero failures. Teaching it about handler edges would change nothing measurable there, so it is left as is.
+
+## sort with a comparison function (adopted)
+
+- `array.sort(cmp)` called the comparator through the generic `vm_call` (96 instructions of its own per compare); it now uses `vm_call_prepped` (callee checked once): `arr_sort_cmp` 679M -> 615M (-9.5%).
+- When the array holds only ints and the comparator is a leaf integer predicate (`func(x, y): x > y`, compiled by `jit_leaf_compile`), the same merge sort runs on plain ints and calls the compiled predicate directly; a call the predicate cannot answer (overflow) abandons that attempt and the general path sorts as before (the predicate has no side effects, so the result is the same): 615M -> 104M (-83% in total, 6.5x). Test: `tests/cases/lang/sort_leaf_cmp.sp` (stability, overflow, non-int arrays, erroring comparator; identical with `--no-jit`).
+- knuc 1182.6M, wordfreq 772.0M (unchanged); 728 tests, gc-stress pass.
+- Re-measured the 130 micros afterwards (ns per trip, Sprint only; luajit is not installed here). What is left is spread thin: HOF callbacks 3-7 ns per element (`arr_each_closure` 110 instructions per call, `arr_reduce` 57), `tbl_for_in` 5 ns per entry, `recursion_fib` 4 ns per call, `try_throw` 0.6 us, coroutines 0.15 us per switch; no single spot above ~3x LuaJIT remains by estimate.

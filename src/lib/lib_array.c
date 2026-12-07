@@ -148,11 +148,11 @@ static int am_join(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return arr_join(vm, AS_ARRAY(argv[0]), AS_STR(argv[1]), ret);
 }
 
-static int sort_less(VM *vm, SpValue cmp, SpValue a, SpValue b, int *less) {
+static int sort_less(VM *vm, SpValue cmp, const VmCallPrep *cp, SpValue a, SpValue b, int *less) {
     if (cmp.type != T_NIL) {
         SpValue args[2] = {a, b};
         SpValue r;
-        if (vm_call(vm, cmp, 2, args, &r)) return 1;
+        if (vm_call_prepped(vm, cp, 2, args, &r)) return 1;
         *less = TRUTHY(r);
         return 0;
     }
@@ -263,6 +263,43 @@ static int am_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             return 0;
         }
     }
+    if (cmp.type == T_FUNCTION && vm->jit_on && AS_FUNC(cmp)->proto != NULL && AS_FUNC(cmp)->nat == NULL) {
+        /* a comparison that is a leaf integer predicate (`func(x, y): x > y`) over an array of ints: the same merge sort on plain ints, calling the compiled
+         * predicate directly. A call it cannot answer (an overflow) abandons this attempt and the general path below sorts as before (the predicate has no side effects). */
+        Proto *cp = AS_FUNC(cmp)->proto;
+        int64_t i = 0;
+        while (i < n && array_get(a, i).type == T_INT) i++;
+        if (i == n && cp->nparams == 2 && cp->nrequired == 2 && !cp->has_rest && cp->ndefaults == 0) {
+            if (!cp->leaf_tried) { cp->leaf_tried = 1; cp->leaf = jit_leaf_compile(vm, cp); }
+            if (cp->leaf != NULL && jit_leaf_is_bool(cp->leaf)) {
+                typedef struct { int64_t v, redo; } LeafRet;
+                void *lfp = jit_leaf_fn(cp->leaf);
+                LeafRet (*lf)(int64_t, int64_t, int64_t) = (LeafRet (*)(int64_t, int64_t, int64_t))(uintptr_t)lfp;
+                int64_t *src = vm_mem(vm, NULL, 0, (size_t)n * sizeof *src), *dst = vm_mem(vm, NULL, 0, (size_t)n * sizeof *dst);
+                int ok = 1;
+                for (i = 0; i < n; i++) src[i] = array_get(a, i).as.i;
+                for (int64_t w = 1; w < n && ok; w *= 2) {
+                    for (int64_t lo = 0; lo < n && ok; lo += 2 * w) {
+                        const int64_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+                        int64_t x = lo, y = mid, k = lo;
+                        while (x < mid && y < hi) {
+                            const LeafRet r = lf(src[y], src[x], 0);
+                            if (r.redo) { ok = 0; break; }
+                            dst[k++] = r.v ? src[y++] : src[x++];
+                        }
+                        if (!ok) break;
+                        while (x < mid) dst[k++] = src[x++];
+                        while (y < hi) dst[k++] = src[y++];
+                    }
+                    int64_t *t = src; src = dst; dst = t;
+                }
+                if (ok) for (i = 0; i < n; i++) array_set(vm, a, i, v_int(src[i]));
+                (void)vm_mem(vm, src, (size_t)n * sizeof *src, 0);
+                (void)vm_mem(vm, dst, (size_t)n * sizeof *dst, 0);
+                if (ok) return 0;
+            }
+        }
+    }
     int user = cmp.type != T_NIL;
     SpValue *base = vm->sp;
     SArray *snap = user ? vm_new_array(vm, n) : NULL, *work = vm_new_array(vm, n), *scratch = vm_new_array(vm, n);
@@ -276,6 +313,8 @@ static int am_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (user) snap->len = n;
     work->len = scratch->len = n;
     int err = 0;
+    VmCallPrep cp;
+    vm_call_prep(vm, cmp, 2, &cp);
     SpValue *src = array_boxed(work), *dst = array_boxed(scratch);
     for (int64_t w = 1; w < n && !err; w *= 2) {
         for (int64_t lo = 0; lo < n && !err; lo += 2 * w) {
@@ -283,7 +322,7 @@ static int am_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             int64_t i = lo, j = mid, k = lo;
             while (i < mid && j < hi && !err) {
                 int less = 0;
-                if (sort_less(vm, cmp, src[j], src[i], &less)) { err = 1; break; }
+                if (sort_less(vm, cmp, &cp, src[j], src[i], &less)) { err = 1; break; }
                 dst[k++] = less ? src[j++] : src[i++];
             }
             if (err) break;
