@@ -1886,7 +1886,7 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_UCELL: return (uint8_t)T_CELL;
         case SP_TIR_SLOAD: return (uint8_t)T_INT;
         case SP_TIR_LEAFCALL: return in->type == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : (uint8_t)T_INT;
-        case SP_TIR_NEWINST: return (in->imm >> 63) != 0U ? (uint8_t)T_ARRAY : (uint8_t)T_INSTANCE;   /* the top bit marks a sunk array literal */
+        case SP_TIR_NEWINST: return (in->imm >> 63) != 0U ? ((in->imm >> 62) & 1U ? (uint8_t)T_TABLE : (uint8_t)T_ARRAY) : (uint8_t)T_INSTANCE;   /* the top bit marks a sunk array literal */
         case SP_TIR_GUARD_TRUE: case SP_TIR_ASTORE: case SP_TIR_FSTORE: case SP_TIR_CGUARD: case SP_TIR_VFIELD: case SP_TIR_LOOP: case SP_TIR_RETURN:
             return UINT8_MAX;
         default:
@@ -2739,7 +2739,8 @@ typedef struct {
     unsigned nf;
     SpTIRValue fv[8];              /* the current value of each field; 0 = still the class default */
     uint8_t tag[8];                /* the runtime type each field holds */
-    int arr;                       /* a sunk array literal: fv[] are its elements (no class, no loop-carried form) */
+    int arr;                       /* 1: a sunk array literal (fv[] are its elements); 2: a sunk table literal (fv[] are its values, key[] its keys); no class, no loop-carried form */
+    const SString *key[8];
 } VObj;
 static VObj *trace_vobj_find(VObj *v, unsigned n, SpTIRValue id) {
     for (unsigned i = 0U; i < n; i++) if (v[i].id == id) return &v[i];
@@ -2977,6 +2978,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     unsigned nmod = 0U, slot_total;
 #define SLOTV(I) ((I) < slot_count ? locals[(I)] : mslots[mod_idx[(I) - slot_count]])
     const SModule **mhint = NULL;     /* per SSA value: the module object a module variable held (math.sin(x) calls) */
+    const SString **skey = NULL;   /* per SSA value: the string constant a placeholder stands for (only a sunk table literal's keys and reads look at it) */
     const SArray **vhint = NULL;   /* per SSA value: the array object it held when the trace was recorded (element types come from it) */
     const Proto *leafp[4];            /* callees called as native leaf predicates: their recorded steps are not walked */
     unsigned nleafp = 0U;
@@ -3128,7 +3130,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 po->target = (uint32_t)t;
                 break;
             }
-            case OP_SMALLINT: case OP_NEW_ARRAY:
+            case OP_SMALLINT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
                 po->arg = (uint16_t)rd16(wc + pc + 1U);
                 break;
             case OP_LOAD_LINK:
@@ -3138,7 +3140,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 break;
             case OP_CONST:
                 po->arg = (uint16_t)rd16(wc + pc + 1U);
-                if (po->arg >= (unsigned)wp->nconsts || (wp->consts[po->arg].type != T_INT && wp->consts[po->arg].type != T_FLOAT)) goto done;
+                if (po->arg >= (unsigned)wp->nconsts || (wp->consts[po->arg].type != T_INT && wp->consts[po->arg].type != T_FLOAT && wp->consts[po->arg].type != T_STRING)) goto done;
                 break;
             case OP_GET_MEMBER: case OP_SET_MEMBER:
                 po->arg = (uint16_t)rd16(wc + pc + 1U);
@@ -3228,8 +3230,9 @@ walked:
     fhint = (const SFunc **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *fhint);
     ihint = (const SInstance **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *ihint);
     vhint = (const SArray **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *vhint);
+    skey = (const SString **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *skey);
     mhint = (const SModule **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *mhint);
-    if (!used || !param || !phi || !current || !kmask || !stack || !vhint || !mhint || !ihint || !fhint || !chint || !khint) goto done;
+    if (!used || !param || !phi || !current || !kmask || !stack || !vhint || !skey || !mhint || !ihint || !fhint || !chint || !khint) goto done;
     memset(&fs, 0, sizeof fs);
     memset(vobj, 0, sizeof vobj);
     memset(&gs, 0, sizeof gs);
@@ -3414,6 +3417,12 @@ walked:
             break;
         case OP_CONST:
             if (depth >= stack_capacity) goto done;
+            if (po->proto->consts[po->arg].type == T_STRING) {   /* a placeholder (integer 0) that remembers the string: only a sunk table literal may look at it */
+                if (!sp_tir_emit_const_i64(ir, 0, &r) || r >= (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) goto done;
+                skey[r] = AS_STR(po->proto->consts[po->arg]);
+                stack[depth++] = r;
+                break;
+            }
             if (po->proto->consts[po->arg].type == T_FLOAT ? !sp_tir_emit_const_f64(ir, po->proto->consts[po->arg].as.f, &r)
                                                            : !sp_tir_emit_const_i64(ir, po->proto->consts[po->arg].as.i, &r)) goto done;
             stack[depth++] = r;
@@ -3533,6 +3542,15 @@ walked:
             b = stack[--depth]; a = stack[--depth];
             {   /* a sunk array literal read at a constant index: the element itself */
                 VObj *av = nvobj != 0U ? trace_vobj_find(vobj, nvobj, a) : NULL;
+                if (av != NULL && av->arr == 2) {   /* a sunk table literal read with a constant string key */
+                    int64_t ci = -1;
+                    const SString *kk = b < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? skey[b] : NULL;
+                    for (unsigned q = 0U; kk != NULL && q < av->nf; q++)
+                        if (av->key[q]->len == kk->len && memcmp(av->key[q]->dp, kk->dp, kk->len) == 0) ci = (int64_t)q;
+                    if (ci < 0) { why = "sunk table: key is not one of the literal's"; goto done; }
+                    stack[depth++] = av->fv[ci];
+                    break;
+                }
                 if (av != NULL && av->arr) {
                     int64_t ci = -1;
                     for (size_t q = 0U; q < ir->count; q++)
@@ -3586,6 +3604,28 @@ walked:
             if (e0.type == T_ARRAY && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) vhint[r] = AS_ARRAY(e0);
             if (e0.type == T_INSTANCE && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ihint[r] = AS_INSTANCE(e0);
             stack[depth++] = r;
+            break;
+        }
+        case OP_NEW_TABLE: {   /* {"k": v, ...} with distinct constant string keys, read only with constant keys: never built */
+            const unsigned n = po->arg;
+            SpTIRValue inst;
+            if (n < 1U || n > 8U || nvobj >= 8U || depth < 2U * n || depth - 2U * n + 1U > stack_capacity) { why = "table literal"; goto done; }
+            memset(&vobj[nvobj], 0, sizeof vobj[nvobj]);
+            for (unsigned k = 0U; k < n; k++) {
+                const SpTIRValue kv = stack[depth - 2U * n + 2U * k], ev = stack[depth - 2U * n + 2U * k + 1U];
+                const SString *ks = kv < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? skey[kv] : NULL;
+                if (ks == NULL || (ir->value_types[ev] != SP_TIR_T_I64 && ir->value_types[ev] != SP_TIR_T_F64 && ir->value_types[ev] != SP_TIR_T_BOOL) ||
+                    trace_vobj_find(vobj, nvobj, ev) != NULL) { why = "table literal: key or value type"; goto done; }
+                for (unsigned q = 0U; q < k; q++)
+                    if (vobj[nvobj].key[q]->len == ks->len && memcmp(vobj[nvobj].key[q]->dp, ks->dp, ks->len) == 0) { why = "table literal: repeated key"; goto done; }
+                vobj[nvobj].key[k] = ks;
+                vobj[nvobj].fv[k] = ev;
+            }
+            if (!sp_tir_emit_newinst(ir, (1ULL << 63) | (1ULL << 62) | n, &inst) || !sp_tir_mark_virtual(ir, inst, 0U)) goto done;
+            vobj[nvobj].id = inst; vobj[nvobj].arr = 2; vobj[nvobj].nf = n;
+            nvobj++;
+            depth -= 2U * n;
+            stack[depth++] = inst;
             break;
         }
         case OP_NEW_ARRAY: {   /* [a, b, c] whose elements are only read at constant indexes: never built (a literal that anything else uses fails the trace) */
@@ -4109,6 +4149,13 @@ walked:
     }
     if (depth != stack_depth) { why = "stack height changes"; goto done; }
     if (!have_exit) exit_pc = backedge + 5U;
+    for (uint32_t r = 1U; r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && r <= ir->nvalues; r++) {   /* a string placeholder stands for no value: nothing may compute with it */
+        if (skey[r] == NULL) continue;
+        for (size_t k = 0U; k < ir->count; k++) {
+            const SpTIRInst *u = &ir->inst[k];
+            if (u->a == r || u->b == r || ((u->op == SP_TIR_ASTORE || u->op == SP_TIR_FSTORE) && u->aux == r)) { why = "a string constant is used as a value"; goto done; }
+        }
+    }
     for (unsigned q = 0U; q < nvobj; q++) {   /* a sunk array literal has no representation: any instruction that still uses it means it escaped */
         if (!vobj[q].arr) continue;
         for (size_t k = 0U; k < ir->count; k++) {
@@ -4196,7 +4243,7 @@ walked:
     p->trace_any = 1;
 done:
     if (!ok && trace_debug_env()) (void)fprintf(stderr, "trace-jit: path builder rejected %s@%u: %s\n", p->name ? p->name : "?", header, why);
-    free(used); free(dead); free(param); free(phi); free(current); free(kmask); free(stack); free(phi_local); free(vhint); free(mhint); free(ihint); free(fhint); free(chint); free(khint); free(cand); free(fpar); free(fphi);
+    free(used); free(dead); free(param); free(phi); free(current); free(kmask); free(stack); free(phi_local); free(vhint); free(skey); free(mhint); free(ihint); free(fhint); free(chint); free(khint); free(cand); free(fpar); free(fphi);
     if (!ok) sp_tir_destroy(ir);
     return ok;
 #undef SLOTV

@@ -516,3 +516,9 @@ Next: coroutine ops and for-in over a coroutine.
 - `arr_new_small` (`let a = [i, i, i]; acc += a[1]`): 1199M -> 45.8M instructions per 5M trips (-96%); an array returned by an inlined callee and read in the caller is sunk too (`through_calls` in `tests/cases/lang/sunk_array_jit.sp`).
 - knuc 1182.5M, wordfreq 771.9M (unchanged); 722 tests, `test-trace-jit`, `test-trace-ir`, gc-stress pass.
 - Limits: slots that `trace_dead_slots` cannot prove dead at the header (e.g. in a function with try/catch around the loop, or a variable declared outside the loop) are not sunk; elements must be numeric or bool; table literals are not sunk (string keys need string constants in the trace IR, which has none).
+
+## Sunk table literals in the trace JIT (adopted)
+
+- `OP_NEW_TABLE` with 1-8 distinct constant string keys and numeric / bool values is sunk like an array literal (`VObj.arr == 2`, `NEWINST` with bit 62 set). A string constant is an integer-0 placeholder that remembers its `SString` (`skey[]`); `t["k"]` on a sunk table finds the key by content and yields the value, `len(t)` is a constant. A placeholder that any instruction still names (a read of a real table with a string key, string arithmetic, ...) fails the trace, so real tables and strings are never mis-traced.
+- `tbl_new_small` (`let t = {"a": i, "b": 2}; acc += t["a"]`): 1530M -> 45.8M instructions per 5M trips (-97%). knuc 1182.6M, wordfreq 771.8M (unchanged); 725 tests, `test-trace-jit`, `test-trace-ir`, gc-stress pass.
+- Same limits as sunk arrays (the literal must sit in a slot the trace proves dead at the loop header; no stores into it, no escapes). New test: `tests/cases/lang/sunk_table_jit.sp`.
