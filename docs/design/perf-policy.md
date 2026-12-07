@@ -388,3 +388,11 @@ micro: str_cmp_lt 280 -> 104 命令 (17.1 -> 8.1 ns)。st.sp (==, <, starts_with
   JIT 済みループで `s.repeat(40)` を 50 万回回すと GC 0 回のまま "heap limit exceeded (268435456 bytes)" になった。両ヘルパーに `bytes >= gc_next` の検査を追加(jh_slice は結果をスタックスロットへ格納した後に検査)。
   影響: knuc の命令数 +0.95 %(slice 呼び出し 250 万回 x 約 4 命令)、wall は交互計測で差なし。正しさの修正なので 1 % 基準の例外として採用。
 - tests: 680 pass(3 モード)、新規 str_case_simd.sp(長さ 0〜69、境界文字、非 ASCII)、str_repeat_doubling.sp、jit_string_method_gc.sp(修正前は MemoryError)。
+
+## 小さいテーブルリテラルのエントリをオブジェクトブロック内に置く (採用)
+F 系。`{"x": i, "y": 2}` は STable と entries を別々に確保(malloc/free + `t_rebuild`)していた(1 個 約 750 命令、うち malloc/free が約 25 %)。
+`vm_new_table(cap)` は cap が 1〜4 のとき STable + cap 個の TEntry を 1 ブロックで確保し(`h.icap` = cap、`ents` = 直後)、配列の inline 要素と同じ流儀にした。
+`table_inline(t)`(`icap != 0 && ents == t+1`)で判定: `t_rebuild` は inline の ents を realloc/free せず(成長時は外へ移す)、GC の解放・サイズ計算・プール返却(`obj_hdr_size`、`obj_size`、sweep の hs)が inline 分を含める。索引無しの inline テーブルは解放が即プール返却になる。
+micro tbl_new_small: 872 -> 404 命令 (69 -> 29 ns、LuaJIT 1.19 ns)。nt.sp (20 万回): 151.7M -> 85.6M 命令 (-44 %)。
+他ベンチ(命令数): json -3.0 %、richards -0.0005 %、ray +0.4 %、bintrees +0.13 %、他は ±0.1 % 以内。wall は ray/bintrees/json とも交互計測でノイズ範囲。GC 回数は mem/bigtbl、mem/live で不変。
+tests: 680 pass(3 モード)、新規 table_inline_entries.sp(成長、削除、保持、大きいテーブル、GC_STRESS+VERIFY 一致)。

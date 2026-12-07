@@ -55,6 +55,13 @@ static int norm_key(VM *vm, SpValue *k) {
 
 static void t_rebuild(VM *vm, STable *t, int64_t newcap);
 STable *vm_new_table(VM *vm, int64_t cap) {
+    if (cap > 0 && cap <= 4) {   /* small literal: the entries live in the same block (no second allocation, nothing to free separately) */
+        STable *t = new_obj(vm, sizeof *t + (size_t)cap * sizeof(TEntry), T_TABLE, 1);
+        t->h.icap = (uint8_t)cap;
+        t->ents = (TEntry *)(void *)(t + 1);
+        t->cap = cap;
+        return t;
+    }
     STable *t = new_obj(vm, sizeof *t, T_TABLE, 1);
     if (cap > 0) t_rebuild(vm, t, cap);   /* exactly the entries a literal holds */
     return t;
@@ -180,7 +187,7 @@ static void t_rebuild(VM *vm, STable *t, int64_t newcap) {
     if (newcap > TABLE_SMALL) { icap = 8; while (icap < newcap * 2) icap <<= 1; }
     int32_t *ni = icap ? vm_mem(vm, NULL, 0, (size_t)icap * sizeof(int32_t)) : NULL;
     int64_t n = 0;
-    if (t->ents && t->nent == t->count && newcap >= t->cap) {
+    if (t->ents && t->nent == t->count && newcap >= t->cap && !table_inline(t)) {
         /* no dead entries: grow the entry array where it is (no second copy of a big table alive at once) */
         t->ents = vm_mem(vm, t->ents, (size_t)t->cap * sizeof(TEntry), (size_t)newcap * sizeof(TEntry));
         n = t->nent;
@@ -188,7 +195,7 @@ static void t_rebuild(VM *vm, STable *t, int64_t newcap) {
         TEntry *ne = vm_mem(vm, NULL, 0, (size_t)newcap * sizeof(TEntry));
         for (int64_t i = 0; i < t->nent; i++)
             if (t->ents[i].key.type != T_NIL) ne[n++] = t->ents[i];
-        if (t->ents) vm_mem(vm, t->ents, (size_t)t->cap * sizeof(TEntry), 0);
+        if (t->ents && !table_inline(t)) vm_mem(vm, t->ents, (size_t)t->cap * sizeof(TEntry), 0);
         t->ents = ne;
     }
     if (t->idx) vm_mem(vm, t->idx, (size_t)t->idxcap * sizeof(int32_t), 0);

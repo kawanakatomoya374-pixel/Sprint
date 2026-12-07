@@ -840,6 +840,8 @@ SArray *vm_new_array(VM *vm, int64_t cap);
  * stencil); building an array by raw stores leaves the note at 0 (unknown). */
 /* the elements still live in the object's own block (SArray + icap values) rather than in a separately allocated buffer */
 static inline int array_inline(const SArray *a) { return a->h.icap != 0U && a->data == (const void *)(a + 1); }
+/* a small table made with its final entry count keeps its entries inside the object block (STable + icap entries); a rebuild that grows it moves them out */
+static inline int table_inline(const STable *t) { return t->h.icap != 0U && t->ents == (const TEntry *)(const void *)(t + 1); }
 #ifndef SP_PACKED_ARRAYS
 #define SP_PACKED_ARRAYS 1   /* 1: bool / int / float arrays store 8-byte payloads (see SArray) */
 #endif

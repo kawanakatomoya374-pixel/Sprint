@@ -135,7 +135,7 @@ static size_t obj_hdr_size(const Obj *o) {
     switch (o->type) {
     case T_STRING: return ((const SString *)o)->dp != ((const SString *)o)->idata ? offsetof(SString, idata) : offsetof(SString, idata) + ((const SString *)o)->len + 1;
     case T_ARRAY: return sizeof(SArray) + (size_t)((const SArray *)o)->h.icap * sizeof(SpValue);
-    case T_TABLE: return sizeof(STable);
+    case T_TABLE: return sizeof(STable) + (size_t)((const STable *)o)->h.icap * sizeof(TEntry);
     case T_FUNCTION: return sizeof(SFunc);
     case T_CELL: return sizeof(SCell);
     case T_CLASS: return sizeof(SClass);

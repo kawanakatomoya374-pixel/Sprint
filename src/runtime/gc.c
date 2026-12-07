@@ -179,7 +179,7 @@ static size_t obj_size(Obj *o) {
     case T_ARRAY: return sizeof(SArray) + (size_t)((SArray *)o)->h.icap * sizeof(SpValue) + (array_inline((SArray *)o) ? 0U : (size_t)((SArray *)o)->cap * array_esize((SArray *)o));
     case T_TABLE: {
         STable *t = (STable *)o;
-        return sizeof(STable) + (size_t)t->cap * sizeof(TEntry) + (size_t)t->idxcap * sizeof(int32_t);
+        return sizeof(STable) + (size_t)t->h.icap * sizeof(TEntry) + (table_inline(t) ? 0U : (size_t)t->cap * sizeof(TEntry)) + (size_t)t->idxcap * sizeof(int32_t);
     }
     case T_FUNCTION: return sizeof(SFunc) + (size_t)((SFunc *)o)->nup * sizeof(SCell *);
     case T_CELL: return sizeof(SCell);
@@ -198,7 +198,7 @@ static void free_obj(VM *vm, Obj *o) {
     size_t sz = obj_size(o);
     switch (o->type) {
     case T_ARRAY: if (!array_inline((SArray *)o)) free(((SArray *)o)->data); break;
-    case T_TABLE: free(((STable *)o)->ents); free(((STable *)o)->idx); break;
+    case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents); free(((STable *)o)->idx); break;
     case T_FUNCTION: free(((SFunc *)o)->up); break;
     case T_CLASS: free(((SClass *)o)->dflt); break;
     case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
@@ -376,6 +376,7 @@ static void gc_sweep(VM *vm, Obj **pp, const Obj *stop) {
         switch (o->type) {
         case T_INSTANCE: hs = offsetof(SInstance, slots) + (size_t)((SInstance *)o)->nslots * sizeof(SpValue); break;
         case T_ARRAY: if (array_inline((SArray *)o)) hs = sizeof(SArray) + (size_t)((SArray *)o)->h.icap * sizeof(SpValue); break;
+        case T_TABLE: if (table_inline((STable *)o) && ((STable *)o)->idx == NULL) hs = sizeof(STable) + (size_t)((STable *)o)->h.icap * sizeof(TEntry); break;
         case T_STRING: if (((SString *)o)->dp == ((SString *)o)->idata) hs = offsetof(SString, idata) + (size_t)((SString *)o)->len + 1U; break;
         case T_CELL: hs = sizeof(SCell); break;
         default: break;
@@ -496,7 +497,7 @@ void vm_free(VM *vm) {
         Obj *n = o->next;
         switch (o->type) {
         case T_ARRAY: if (!array_inline((SArray *)o)) free(((SArray *)o)->data); break;
-        case T_TABLE: free(((STable *)o)->ents); free(((STable *)o)->idx); break;
+        case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents); free(((STable *)o)->idx); break;
         case T_FUNCTION: free(((SFunc *)o)->up); break;
         case T_CLASS: free(((SClass *)o)->dflt); break;
         case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
