@@ -72,6 +72,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) { (void)p; (void)m
 #include <math.h>
 #include <stddef.h>
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);   /* lib.c */
+const IterClass *str_codepoints_class(void);                                         /* lib_str.c */
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
 #endif
@@ -3029,6 +3030,26 @@ static int jh_tnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     return 1;
 }
 
+/* for c in s.codepoints(): the iterator cannot fail and runs no Sprint code, so the helper steps it in place */
+static int jh_cpnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
+    static const IterClass *cpc;
+    if (!cpc) cpc = str_codepoints_class();
+    if (st[0].type != T_ITERATOR || n != 1) return 0;
+    SIterator *it = AS_ITER(st[0]);
+    if (it->cls != cpc) return 0;
+    if (it->done) return 2;
+    const SString *s = AS_STR(it->held);
+    if ((uint64_t)it->a >= s->len) { it->done = 1; return 2; }
+    if ((unsigned char)s->dp[it->a] < 0x80) {      /* ASCII: no decoding */
+        dst[0] = v_int((unsigned char)s->dp[it->a++]);
+        return 1;
+    }
+    SpValue out[2];
+    (void)cpc->next(vm, it, out);
+    dst[0] = out[0];
+    return 1;
+}
+
 static int do_for_next_tab(JC *c, uint32_t pc, uint32_t *skip, int s, int n, int32_t off, LoopHelper helper) {
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int dl = -1;
@@ -3066,6 +3087,8 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
         return do_for_next_tab(c, pc, skip, s, n, off, jh_tnext);
     if ((c->vt[s] & 0x7f) == TY_UNK && c->base[s].type == T_NATIVE && typed_is(c->base[s]) && (c->vt[s + 1] & 0x7f) == TY_INT && (c->vt[s + 2] & 0x7f) == TY_INT)
         return do_for_next_tab(c, pc, skip, s, n, off, jh_anext);
+    if ((c->vt[s] & 0x7f) == TY_UNK && c->base[s].type == T_ITERATOR && n == 1 && AS_ITER(c->base[s])->cls == str_codepoints_class())
+        return do_for_next_tab(c, pc, skip, s, n, off, jh_cpnext);
     if ((c->vt[s] & 0x7f) != TY_ARR || (c->vt[s + 1] & 0x7f) != TY_INT) FAIL("for-in over a non-array");
     if (!flush_from(c, c->d0, c->dep)) return 0;
     const SpValue *hint = NULL;

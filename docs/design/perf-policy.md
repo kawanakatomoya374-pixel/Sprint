@@ -439,3 +439,9 @@ Dedicated helpers (`jh_sstarts/jh_sends/jh_scontains/jh_sfind`) check both opera
 
 - `jh_getidx`: after the pointer scan fails on a tiny index-less table (<=4 entries) and the key is hashed, one pass over the entries rules out a hit when every string entry has a hash that differs (or a different length); only a candidate or an unhashed key goes to `table_find_sstr`. Miss loop (200k): 37.7M -> 27.9M (-26%). knuc 1185.98M -> 1184.32M, wordfreq 773.75M -> 772.75M (no regression; the earlier rejected variant ran on every lookup, this one only after the pointer scan missed).
 - `parse_int_text`: fast path for an optional '-' and 1..18 plain decimal digits; everything else (prefixes, '_', overflow range, errors) takes the general path. `to_int("12345")` loop: 51.0M -> 35.8M (-30%). Test: str_to_int_fast.
+
+## C: for-in over s.codepoints() in compiled loops (adopted)
+
+The region compiler refused `for c in s.codepoints()` ("for-in over a non-array"), so the loop ran in the interpreter (~220 instr per element).
+`jh_cpnext` (stepped through the existing ST_tnext stencil) handles exactly the codepoints iterator class: ASCII bytes are returned without decoding, other bytes go through the class's own `next`; a different class, a wrong variable count or a non-iterator leaves for the interpreter, which reports as before. The iterator cannot fail and runs no Sprint code.
+20-char string x 20000: 79.7M -> 42.2M instructions (-47%). Test: str_codepoints_jit. Remaining cost is the helper call per element (~50 instr in the helper itself).

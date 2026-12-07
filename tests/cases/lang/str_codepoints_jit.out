@@ -1,0 +1,8 @@
+5460000
+414969000
+0
+291000
+25092000
+0
+294
+error <TypeError: iterator 'codepoints' yields 1 value(s) per step, but the loop has 2 variable(s)>

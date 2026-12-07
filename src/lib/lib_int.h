@@ -17,6 +17,7 @@ int need_str(VM *vm, SpValue v, const char *what);
 int need_num(VM *vm, SpValue v, const char *what, double *out);
 SpValue vstr(VM *vm, const char *s, size_t n);
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);
+const IterClass *str_codepoints_class(void);
 void sink_stdout(void *ud, const char *s, size_t n);
 int n_has(VM *vm, int argc, SpValue *argv, SpValue *ret);
 int arr_join(VM *vm, SArray *a, SString *sep, SpValue *ret);

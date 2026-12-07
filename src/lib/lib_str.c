@@ -20,6 +20,7 @@ static int cp_next(VM *vm, SIterator *it, SpValue out[2]) {
     return 0;
 }
 static const IterClass cp_class = {"codepoints", 1, cp_next};
+const IterClass *str_codepoints_class(void) { return &cp_class; }   /* the JIT steps this iterator itself */
 
 /* ---------------------------------------------------------------- */
 /* str                                                               */
