@@ -401,3 +401,10 @@ tests: 680 pass(3 モード)、新規 table_inline_entries.sp(成長、削除、
 `[i, 2, 3]` のような同型スカラーの配列リテラルは packed(8 バイト要素)にする。inline ブロック(icap 個の SpValue 分)は新規で空なので `array_relayout` は何も変換しない関数呼び出しだった。inline なら `xt` を先に設定して直接書く。
 micro arr_new_small: 325 -> 285 命令 (22 -> 19 ns)、na.sp 65.1M -> 58.5M (-10 %)。他ベンチは命令数が同一(±数命令)。tests 683 pass(3 モード)。
 未了(F の本丸): トレース JIT の割り当て消去(NEWINST のようにテーブル/配列も IR 化)。`NEW_ARRAY` は "unsupported bytecode"、`NEW_TABLE` は "path builder: unsupported" で拒否。IR 命令、スナップショットでの再構成、FLOAD/ASTORE の追跡が要り、規模が大きい。
+
+## 配列: index_of / contains の型別走査、reverse の型別入れ替え (採用)
+H 系。`am_index_of` は全要素を `value_eq(array_get(...))`(1 要素 約 35 命令)で比較していた。
+int 配列 x int のキー、float 配列 x float のキーは 8 バイト payload の直接比較、boxed 配列 x 文字列は ポインタ → 長さ → ハッシュ → memcmp。それ以外(int と float の混在、型違い)は従来の `value_eq`。
+`am_reverse` は 1 要素ごとの memcpy x3 をやめ、packed は int64、boxed は SpValue の直接スワップ(要素は配列内にとどまるので書き込みバリアは不要)。
+micro: arr_index_of 35461 -> 3934 命令/1000 要素 (1494 -> 222 ns、LuaJIT 514 ns の 0.43 倍)、arr_reverse 27184 -> 4648 (1133 -> 367 ns、0.70 倍)。
+tests 686 pass(3 モード)、新規 array_index_of_reverse.sp(packed int/float、文字列、混在、空、int と float の相互一致 `[3,..].index_of(3.0)`、1001 要素、GC_STRESS 一致)。

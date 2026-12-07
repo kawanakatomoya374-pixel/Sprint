@@ -76,9 +76,41 @@ static int am_copy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 static int am_index_of(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)vm; (void)argc;
-    SArray *a = AS_ARRAY(argv[0]);
+    const SArray *a = AS_ARRAY(argv[0]);
+    const SpValue key = argv[1];
+    const int64_t n = a->len;
     *ret = v_int(-1);
-    for (int64_t i = 0; i < a->len; i++) if (value_eq(array_get(a, i), argv[1])) { *ret = v_int(i); break; }
+    if (array_packed(a) && ((a->h.xt == (uint8_t)T_INT && key.type == T_INT) || (a->h.xt == (uint8_t)T_FLOAT && key.type == T_FLOAT))) {
+        /* an int array searched for an int, a float array for a float: compare the 8-byte payloads (float == is the language's equality, NaN never matches) */
+        if (key.type == T_INT) {
+            const int64_t *d = (const int64_t *)a->data;
+            for (int64_t i = 0; i < n; i++) if (d[i] == key.as.i) { *ret = v_int(i); break; }
+        } else {
+            const double *d = (const double *)a->data;
+            for (int64_t i = 0; i < n; i++) {
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+                if (d[i] == key.as.f) { *ret = v_int(i); break; }
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+            }
+        }
+        return 0;
+    }
+    if (!array_packed(a) && key.type == T_STRING) {   /* strings: pointer, length, cached hash, then bytes */
+        const SString *k = AS_STR(key);
+        const SpValue *d = (const SpValue *)a->data;
+        for (int64_t i = 0; i < n; i++) {
+            if (d[i].type != T_STRING) continue;
+            const SString *e = AS_STR(d[i]);
+            if (e == k || (e->len == k->len && (!e->hash || !k->hash || e->hash == k->hash) && memcmp(e->dp, k->dp, k->len) == 0)) { *ret = v_int(i); break; }
+        }
+        return 0;
+    }
+    for (int64_t i = 0; i < n; i++) if (value_eq(array_get(a, i), key)) { *ret = v_int(i); break; }
     return 0;
 }
 static int am_contains(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -101,9 +133,13 @@ int n_in(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int am_reverse(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)vm; (void)argc; (void)ret;
     SArray *a = AS_ARRAY(argv[0]);
-    const size_t es = array_esize(a);
-    char *d = (char *)a->data, tmp[sizeof(SpValue)];
-    for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) { memcpy(tmp, d + (size_t)i * es, es); memcpy(d + (size_t)i * es, d + (size_t)j * es, es); memcpy(d + (size_t)j * es, tmp, es); }
+    if (array_packed(a)) {
+        int64_t *d = (int64_t *)a->data;
+        for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) { const int64_t t = d[i]; d[i] = d[j]; d[j] = t; }
+    } else {
+        SpValue *d = (SpValue *)a->data;
+        for (int64_t i = 0, j = a->len - 1; i < j; i++, j--) { const SpValue t = d[i]; d[i] = d[j]; d[j] = t; }
+    }
     return 0;
 }
 static int am_join(VM *vm, int argc, SpValue *argv, SpValue *ret) {
