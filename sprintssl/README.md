@@ -8,7 +8,8 @@ The speed-critical primitives are C; everything else is Sprint.
 | `c/` | `sslcore` | SHA-256/384/512, HMAC, HKDF, AES-128/256-GCM, ChaCha20-Poly1305, X25519, Ed25519 (sign and verify), RSA public operation, ECDSA verify and ECDH on P-256 / P-384, a random generator. Plain C11 (`sslcore.h`), checked against Python's `cryptography` and the RFC vectors. `sslcore_sp.c` binds it to Sprint as the module `sslcore` (byte strings are `typed.u8`). |
 | `sp/sslasn1.sp` | DER reader/writer | |
 | `sp/sslx509.sp` | X.509 | parsing, PEM, signature verification (RSA PKCS#1 v1.5 and PSS, ECDSA, Ed25519), chain building and validation against trusted roots, dates, host names (SAN, wildcards, IP addresses), CA / path-length checks |
-| `sp/ssltls.sp` | TLS 1.3 | record layer, key schedule, client handshake and a small server (Ed25519 certificates), `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`, X25519, KeyUpdate |
+| `sp/ssltls.sp` | TLS 1.3 / 1.2 | record layer, key schedules, client and server for both versions (AES-GCM, ChaCha20-Poly1305; X25519, P-256, P-384; HelloRetryRequest), PSK resumption (1.3) and RFC 5077 tickets (1.2), client certificates, ALPN, SNI, OCSP staple field, exporter, NSS key log, KeyUpdate |
+| `sp/sslkey.sp` | private keys | PEM / DER (PKCS#8, PKCS#1, SEC1), signing with RSA-PSS, RSA PKCS#1 v1.5, ECDSA, Ed25519 |
 | `sp/sprintssl.sp` | front door | `connect(transport, host, roots, now)`, the netstack transport, a small HTTPS client (`http_get`: Content-Length, chunked or until close) |
 | `tests/` | | `kat_test.sp` (RFC vectors), `x509_test.sp` (chains over ECDSA / RSA / Ed25519, names, dates), `tls_loopback.sp` (client and server in memory), `gen_pki.py` (makes the certificates in `tests/data`) |
 
@@ -32,8 +33,10 @@ Outside the tree: build `c/*.c` with `make` here (needs `-I<Sprint>/src`), regis
 ## Limits (honest list)
 
 - Constant time: `ecdh` / `ec_pub` on P-256/P-384 (secret scalar) use complete formulas, a fixed 4-bit window and a constant-time table scan; the portable AES is bitsliced (Boyar-Peralta S-box, no tables) and GHASH is mask-based; X25519 / Ed25519 use the TweetNaCl ladder. `tests/ct_test.sh` checks this with valgrind (secrets marked undefined) and against OpenSSL and Project Wycheproof vectors. ECDSA / RSA verification only touch public values and stay variable time (faster). The portable (no AES-NI) AES-GCM path runs at ~35 MB/s because of this; machines with AES-NI use the hardware path.
-- TLS 1.2 is client-only and limited to ECDHE + AEAD (ECDSA / RSA certificates; AES-GCM, ChaCha20-Poly1305; extended master secret required; no renegotiation, no CBC / RC4 / static RSA key exchange). No session resumption, no 0-RTT, no client certificates (an empty one is sent when asked), no revocation checking (OCSP / CRL), no P-521 or SHA-1 certificates. Key exchange: X25519, P-256 and P-384 (a HelloRetryRequest switches group).
-- Session resumption (TLS 1.3 PSK with `psk_dhe_ke`): `conn.tickets` collects NewSessionTickets, pass one as `session` to `connect` / `Conn` to resume; tickets are only used for the same server name and while fresh. `conn.key_update()` rotates keys. Client certificates: set `client_chain` (DER list) and `client_key` (`{kind: "ed25519", seed}` or `{kind: "ecdsa", curve, priv}`) for TLS 1.3 and 1.2. The built-in server (tests, SprintOS) signs with Ed25519 or ECDSA and offers no tickets / client-certificate checks.
+- TLS 1.2 and 1.3 are both supported as client and server: ECDHE + AEAD only (ECDSA / RSA / Ed25519 certificates; AES-GCM, ChaCha20-Poly1305; extended master secret with a classic fallback on the client; no renegotiation, no CBC / RC4 / static RSA / DHE, no SHA-1 certificates, no P-521). Groups: X25519, P-256, P-384 (HelloRetryRequest switches group). No 0-RTT, certificate compression or ECH, and no revocation checking on the client (the server can send a stapled OCSP response).
+- Session resumption: TLS 1.3 PSK (`psk_dhe_ke`) and TLS 1.2 tickets; `conn.tickets` collects them, pass one as `session` to resume (same server name, while fresh). The server issues tickets when `ticket_key` is set. `conn.key_update()` rotates keys. Client certificates in both directions (`client_chain` / `client_key`, server `client_roots`); keys load with `sslkey.load`.
+- Server: set `chain`, `server_key` (from `sslkey.load`), optionally `versions`, `alpn`, `ticket_key`, `client_roots`, `ocsp`. Non-ETLS exceptions during a handshake are mapped to ETLS errors; `tests/server_fuzz_test.sp` feeds mutated ClientHellos to it.
+- Constant time also covers RSA private operations (CRT, checked against the public key before release) and ECDSA signing; P-256 / P-384 use complete formulas with fixed-base comb tables for the generator.
 - Chain checks: dates, signatures, CA / path length, key usage, serverAuth EKU, unknown critical extensions, DNS / IP name constraints, wildcard only for one label below a registrable name. Host names are matched against the SANs only (never the CN).
 - The random generator is HMAC-DRBG (SHA-256), reseeded from `getrandom` / RDRAND on every request. It FAILS (`sslcore.random` raises) until 256 bits of real entropy have been seen. Where no source exists (QEMU's default CPU, SprintOS) the embedder must call `sslcore.allow_weak_random()` explicitly; the output then depends on `sslcore.seed()` input and is for tests only.
 - The root store is whatever you pass in (`sprintssl.load_roots(pem)`, or `sprintssl.system_roots()` for the OS bundle on Linux); SprintOS does not ship one yet.
@@ -50,9 +53,10 @@ Measured on one core of an x86-64 machine with AES-NI, PCLMULQDQ, SHA extensions
 | ChaCha20-Poly1305 seal | ~1080 MB/s (AVX2 8-way ChaCha20, 44-bit-limb Poly1305) | ~450 MB/s (ChaCha20 600, Poly1305 1977) |
 | SHA-256 | ~1900 MB/s (SHA extensions) | 320 MB/s |
 | SHA-512 | ~440 MB/s | 512 MB/s |
-| P-256 ECDH (point multiplication) | ~4700 /s | ~1850 /s (i15) |
-| ECDSA P-256 verify | ~1300 /s | ~620 /s (i15) |
-| RSA-2048 public operation | ~14800 /s | ~4300 /s (i31) |
+| P-256 ECDH (point multiplication) | ~5000 /s | ~1850 /s (i15) |
+| ECDSA P-256 verify | ~3500 /s | ~620 /s (i15) |
+| RSA-2048 public operation | ~13000 /s | ~4300 /s (i31) |
+| RSA-2048 private operation (constant-time CRT) | ~465 /s | |
 
 The hardware paths are chosen at run time (CPUID); on a CPU without the instructions the portable C code is used. `sprintssl/tests/accel_test.sh` compares both on
 7000 random inputs. The big-number code multiplies with 64-bit limbs (Montgomery, R = 2^(32 n) as before) and sets up its constants with about eleven multiplications instead of 64 n doublings.
