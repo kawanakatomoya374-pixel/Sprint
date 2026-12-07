@@ -500,3 +500,12 @@ Next: coroutine ops and for-in over a coroutine.
 - Calls from compiled code to a known rest function: `jh_mkrest` (callee check, the same pre-checks as `jh_spread`, GC check, `array_from` into the first extra slot), then an ordinary `ucall_k` with `nparams + 1` arguments.
 - `va(i, 1, 2)` loop 813.8M -> 369.0M instructions per 1M calls (-55%). knuc 1182.5M, wordfreq 771.9M (unchanged); 716 tests also with `SPRINT_JIT_THRESHOLD=1`, gc-stress pass.
 - Left: the remaining ~340 instructions per call are the array allocation and its collection.
+
+## Literal allocation (adopted) and the remaining slow spots (analysed, not changed)
+
+- Table literals whose keys are distinct constant strings / integers (checked when compiled) skip the duplicate scan (`table_init_distinct`, flag 0x10000 in the helper's count): `tbl_new_small` 396 -> 306 instructions per trip (-23%).
+- `array_from` builds literals of up to 4 elements in one step (header zeroed, elements written once, no `vm_new_array` layer): `arr_new_small` 276 -> 240 (-13%), `esc_array3` -10%.
+- knuc 1182.5M, wordfreq 771.9M (unchanged); 717 tests, gc-stress pass.
+- `tbl_int_set_sparse`: compiled code is ~70 instructions per store (inline hash probe, which already overwrites existing integer entries); with 1003 keys (cache resident) it costs 4.2 ns/op, with 100003 keys 20 ns/op. The difference is cache misses (index 1MB + 32-byte entries 3.2MB, two dependent misses per store, where Lua's array part has one in 1.6MB). Closing it needs a dense-integer array part, which conflicts with insertion-ordered iteration. Not done.
+- Allocation sinking of array/table literals (F): the trace IR can sink instances (`NEWINST`, exits re-materialise them) but not arrays/tables; `NEW_ARRAY` is rejected by the path builder (0x44). Doing it needs a virtual-array object kind in the path builder plus exit materialisation in the backend; a larger project than the helper-level trimming above. Not done.
+- Recursion (E): unchanged from the earlier analysis (~72 instructions per compiled self-call, near the floor of the Frame design).

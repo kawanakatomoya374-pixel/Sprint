@@ -900,6 +900,7 @@ int table_set(VM *vm, STable *t, SpValue key, SpValue val); /* nil val deletes *
 void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val); /* val is not nil and the integer key is known not to be in t */
 void table_delete_int(STable *t, int64_t key);   /* t[key] = nil */
 int table_init_small(STable *t, const SpValue *kv, unsigned n); /* table literal fast path; returns 1 if the general path is needed */
+int table_init_distinct(STable *t, const SpValue *kv, unsigned n);
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out);
 SNativeObj *vm_new_native_obj(VM *vm, const NativeClass *cls, size_t size);
 int lib_fs_check(VM *vm, SpValue pv, int write, const char *op, char *out);

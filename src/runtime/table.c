@@ -382,6 +382,20 @@ int table_init_small(STable *t, const SpValue *kv, unsigned n) {
     return 0;
 }
 
+/* table_init_small for keys the caller knows are distinct strings or integers (a literal's constant keys): no duplicate scan */
+int table_init_distinct(STable *t, const SpValue *kv, unsigned n) {
+    if (n > TABLE_SMALL || t->idx != NULL || t->cap < (int64_t)n || t->nent != 0) return 1;
+    for (unsigned i = 0; i < n; i++) if (kv[2 * i + 1].type == T_NIL) return 1;
+    for (unsigned i = 0; i < n; i++) {
+        t->ents[i].key = kv[2 * i];
+        t->ents[i].val = kv[2 * i + 1];
+    }
+    t->nent = (int64_t)n;
+    t->count = (int64_t)n;
+    t->version += n;
+    return 0;
+}
+
 void table_set_str(VM *vm, STable *t, const char *s, size_t len, SpValue v) {
     SpValue k = v_obj(T_STRING, vm_new_string(vm, s, len));
     table_set(vm, t, k, v);

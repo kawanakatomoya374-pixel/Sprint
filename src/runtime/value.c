@@ -412,6 +412,28 @@ SArray *array_slice(VM *vm, const SArray *a, int64_t s, int64_t e) {
 
 /* the array of vals[0..n) in the state n pushes would leave it in (layout and element-type note), without the per-element work */
 SArray *array_from(VM *vm, const SpValue *vals, int64_t n) {
+    if (n > 0 && n <= 4) {   /* a small literal: one block, the header zeroed and the elements written once */
+        SArray *sa = new_obj_z(vm, sizeof *sa + (size_t)n * sizeof(SpValue), sizeof *sa, T_ARRAY, 1);
+        sa->h.icap = (uint8_t)n;
+        sa->data = (void *)(sa + 1);
+        sa->cap = n;
+        sa->len = n;
+        const uint8_t st = (uint8_t)vals[0].type;
+        int64_t k = 1;
+        while (k < n && (uint8_t)vals[k].type == st) k++;
+        if (k < n) {
+            memcpy(sa->data, vals, (size_t)n * sizeof(SpValue));
+        } else if (SP_PACKED_ARRAYS && st >= (uint8_t)T_BOOL && st <= (uint8_t)T_FLOAT) {
+            int64_t *d = (int64_t *)sa->data;
+            if (st == (uint8_t)T_BOOL) for (k = 0; k < n; k++) d[k] = vals[k].as.b != 0;
+            else for (k = 0; k < n; k++) d[k] = vals[k].as.i;
+            sa->h.xt = st;
+        } else {
+            memcpy(sa->data, vals, (size_t)n * sizeof(SpValue));
+            sa->h.xt = st;
+        }
+        return sa;
+    }
     SArray *a = vm_new_array(vm, n);
     if (n <= 0) return a;
     const uint8_t t = (uint8_t)vals[0].type;

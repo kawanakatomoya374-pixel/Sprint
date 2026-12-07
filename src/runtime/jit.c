@@ -3550,9 +3550,11 @@ static int jh_newarr(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
 }
 static int jh_newtable(VM *vm, const SpValue *ops, unsigned n2, SpValue *dst) {
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    const int distinct = (n2 & 0x10000U) != 0U;   /* constant, pairwise different keys (checked when compiled) */
+    n2 &= 0xffffU;
     const unsigned n = n2 / 2;
     STable *t = vm_new_table(vm, (int64_t)n);
-    if (table_init_small(t, ops, n)) {
+    if (distinct ? table_init_distinct(t, ops, n) : table_init_small(t, ops, n)) {
         t->nent = 0; t->count = 0;
         for (unsigned i = 0; i < n; i++) {
             const int pc = vm->pend_code;
@@ -3770,11 +3772,22 @@ static int do_newtable(JC *c, uint32_t pc) {
     int n = (int)rd16(c->code + pc + 1);
     int p0 = c->dep - 2 * n;
     if (n > 24 || p0 < c->d0) FAIL("table literal");
+    int distinct = n >= 1;
+    for (int i = 0; i < n && distinct; i++) {
+        const Ent *ke = &c->st[p0 + 2 * i];
+        if (ke->kind != EK_K || (c->kt[ke->idx].type != T_STRING && c->kt[ke->idx].type != T_INT)) distinct = 0;
+        for (int j = 0; j < i && distinct; j++) {
+            const Ent *ke2 = &c->st[p0 + 2 * j];
+            const SpValue a = c->kt[ke->idx], b = c->kt[ke2->idx];
+            if (a.type != b.type) continue;
+            if (a.type == T_INT ? a.as.i == b.as.i : (AS_STR(a)->len == AS_STR(b)->len && memcmp(AS_STR(a)->dp, AS_STR(b)->dp, AS_STR(a)->len) == 0)) distinct = 0;
+        }
+    }
     if (!flush_regs(c)) return 0;
     if (!flush_from(c, c->d0, c->dep)) return 0;
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-    EM(ST_hconcat, soff(c, p0), soff(c, p0), 2 * n, soff(c, c->dep), 0, (uint64_t)(uintptr_t)jh_newtable);
+    EM(ST_hconcat, soff(c, p0), soff(c, p0), 2 * n | (distinct ? 0x10000 : 0), soff(c, c->dep), 0, (uint64_t)(uintptr_t)jh_newtable);
     c->dep -= 2 * n;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;
