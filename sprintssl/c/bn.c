@@ -68,6 +68,10 @@ static int ct_geq(const uint32_t *a, const uint32_t *b, size_t n) {
     for (size_t i = 0; i < n; i++) br = ((uint64_t)a[i] - b[i] - br) >> 63;
     return (int)(br ^ 1);
 }
+static void ssl_wipe_(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    while (n--) *v++ = 0;
+}
 static int bn_iszero(const uint32_t *a, size_t n) {
     uint32_t x = 0;
     for (size_t i = 0; i < n; i++) x |= a[i];
@@ -118,21 +122,22 @@ static int mont_init(mont *mt, const uint8_t *mod, size_t len) {
 }
 /* Montgomery product with 64-bit limbs (the same R = 2^(32 n), so the 32-bit representation is unchanged); n is even.
  * N (the limb count) is a compile-time constant in the specialised copies below, so the compiler unrolls the loops (P-256: 4, P-384: 6, RSA: 16 .. 64). */
-static inline __attribute__((always_inline)) void mmul64_n(const mont *mt, uint32_t *r, const uint32_t *a32, const uint32_t *b32, size_t N) {
-    uint64_t a[MAXL / 2], b[MAXL / 2], md[MAXL / 2], t[MAXL / 2 + 2] = {0};
+static inline __attribute__((always_inline)) void mmul64_n(const mont *mt, uint32_t *r, const uint32_t *a32, const uint32_t *b32, size_t N, uint64_t *sc) {
+    uint64_t *a = sc, *b = sc + N, *md = sc + 2 * N, *t = sc + 3 * N, *d = sc + 5 * N + 2;
+    _Pragma("GCC unroll 8") for (size_t i = 0; i < N + 2; i++) t[i] = 0;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     memcpy(a, a32, N * 8); memcpy(b, b32, N * 8); memcpy(md, mt->m, N * 8);        /* two 32-bit limbs are one little-endian 64-bit limb */
 #else
-    for (size_t i = 0; i < N; i++) {
+    _Pragma("GCC unroll 8") for (size_t i = 0; i < N; i++) {
         a[i] = (uint64_t)a32[2 * i] | ((uint64_t)a32[2 * i + 1] << 32);
         b[i] = (uint64_t)b32[2 * i] | ((uint64_t)b32[2 * i + 1] << 32);
         md[i] = (uint64_t)mt->m[2 * i] | ((uint64_t)mt->m[2 * i + 1] << 32);
     }
 #endif
-    for (size_t i = 0; i < N; i++) {
+    _Pragma("GCC unroll 8") for (size_t i = 0; i < N; i++) {
         uint64_t c = 0;
         u128_t x;
-        for (size_t j = 0; j < N; j++) {
+        _Pragma("GCC unroll 8") for (size_t j = 0; j < N; j++) {
             x = (u128_t)t[j] + (u128_t)a[j] * b[i] + c;
             t[j] = (uint64_t)x;
             c = (uint64_t)(x >> 64);
@@ -143,7 +148,7 @@ static inline __attribute__((always_inline)) void mmul64_n(const mont *mt, uint3
         uint64_t m = t[0] * mt->n0_64;
         x = (u128_t)t[0] + (u128_t)m * md[0];
         c = (uint64_t)(x >> 64);
-        for (size_t j = 1; j < N; j++) {
+        _Pragma("GCC unroll 8") for (size_t j = 1; j < N; j++) {
             x = (u128_t)t[j] + (u128_t)m * md[j] + c;
             t[j - 1] = (uint64_t)x;
             c = (uint64_t)(x >> 64);
@@ -152,20 +157,22 @@ static inline __attribute__((always_inline)) void mmul64_n(const mont *mt, uint3
         t[N - 1] = (uint64_t)x;
         t[N] = t[N + 1] + (uint64_t)(x >> 64);
     }
-    uint32_t o[MAXL];
+    /* conditional final subtraction (t < 2 m): 64-bit limbs, no branch */
+    uint64_t br = 0;
+    _Pragma("GCC unroll 8") for (size_t i = 0; i < N; i++) { u128_t x = (u128_t)t[i] - md[i] - br; d[i] = (uint64_t)x; br = (uint64_t)(x >> 64) & 1; }
+    uint64_t mask = 0 - (t[N] | (br ^ 1));
+    _Pragma("GCC unroll 8") for (size_t i = 0; i < N; i++) t[i] = (d[i] & mask) | (t[i] & ~mask);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    memcpy(o, t, N * 8);
+    memcpy(r, t, N * 8);
 #else
-    for (size_t i = 0; i < N; i++) { o[2 * i] = (uint32_t)t[i]; o[2 * i + 1] = (uint32_t)(t[i] >> 32); }
+    _Pragma("GCC unroll 8") for (size_t i = 0; i < N; i++) { r[2 * i] = (uint32_t)t[i]; r[2 * i + 1] = (uint32_t)(t[i] >> 32); }
 #endif
-    ct_reduce(o, (uint32_t)t[N], mt->m, 2 * N);
-    memcpy(r, o, N * 8);
 }
 static void mmul64(const mont *mt, uint32_t *r, const uint32_t *a, const uint32_t *b) {
     switch (mt->n / 2) {
-    case 4: mmul64_n(mt, r, a, b, 4); break;
-    case 6: mmul64_n(mt, r, a, b, 6); break;
-    default: mmul64_n(mt, r, a, b, mt->n / 2); break;
+    case 4: { uint64_t sc[6 * 4 + 2]; mmul64_n(mt, r, a, b, 4, sc); break; }
+    case 6: { uint64_t sc[6 * 6 + 2]; mmul64_n(mt, r, a, b, 6, sc); break; }
+    default: { uint64_t sc[6 * (MAXL / 2) + 2]; mmul64_n(mt, r, a, b, mt->n / 2, sc); break; }
     }
 }
 static void mmul(const mont *mt, uint32_t *r, const uint32_t *a, const uint32_t *b) {
@@ -228,17 +235,123 @@ int ssl_rsa_public(const uint8_t *n, size_t nl, const uint8_t *e, size_t el, con
     return 0;
 }
 
+/* ---- RSA private operation (CRT), constant time in the secret values ---- */
+/* r = x mod m for an xn-limb x, without branching on the value: shift in one bit at a time, each step a constant-time conditional subtraction */
+static void bn_mod_big(uint32_t *r, const uint32_t *x, size_t xn, const mont *mt) {
+    size_t n = mt->n;
+    memset(r, 0, n * 4);
+    for (size_t i = xn * 32; i-- > 0;) {
+        uint32_t bit = (x[i / 32] >> (i % 32)) & 1, top = r[n - 1] >> 31;
+        for (size_t j = n; j-- > 1;) r[j] = (r[j] << 1) | (r[j - 1] >> 31);
+        r[0] = (r[0] << 1) | bit;
+        ct_reduce(r, top, mt->m, n);
+    }
+}
+/* r = a^e in the Montgomery domain for a secret big-endian exponent of el bytes: fixed 4-bit windows, every window does four squarings and one multiplication by a
+ * table entry selected with a full scan */
+static void mexp_ct(const mont *mt, uint32_t *r, const uint32_t *a, const uint8_t *e, size_t el) {
+    uint32_t tab[16][MAXL], acc[MAXL], sel[MAXL], one[MAXL] = {0};
+    size_t n = mt->n;
+    one[0] = 1;
+    to_mont(mt, tab[0], one);
+    memcpy(tab[1], a, n * 4);
+    for (int i = 2; i < 16; i++) mmul(mt, tab[i], tab[i - 1], a);
+    memcpy(acc, tab[0], n * 4);
+    for (size_t i = 0; i < 2 * el; i++) {
+        uint32_t w = (e[i / 2] >> (i % 2 == 0 ? 4 : 0)) & 15;
+        for (int d = 0; d < 4; d++) mmul(mt, acc, acc, acc);
+        memset(sel, 0, n * 4);
+        for (uint32_t j = 0; j < 16; j++) {
+            uint32_t d = j ^ w, mask = ((d | (0 - d)) >> 31) - 1;
+            for (size_t l = 0; l < n; l++) sel[l] |= tab[j][l] & mask;
+        }
+        mmul(mt, acc, acc, sel);
+    }
+    memcpy(r, acc, n * 4);
+    ssl_wipe_(tab, sizeof tab); ssl_wipe_(sel, sizeof sel); ssl_wipe_(acc, sizeof acc);
+}
+/* one half of the CRT: out = (c mod p)^d mod p, plain (not Montgomery) */
+static int crt_half(uint32_t *out, const uint32_t *c, size_t cn, const uint8_t *p, size_t pl, const uint8_t *d, size_t dl) {
+    mont mt;
+    if (mont_init(&mt, p, pl)) return -1;
+    uint8_t eb[512] = {0};
+    if (dl > pl) return -1;
+    memcpy(eb + (pl - dl), d, dl);                       /* fixed length: the length of the prime is public */
+    uint32_t cr[MAXL], cm[MAXL], rm[MAXL];
+    bn_mod_big(cr, c, cn, &mt);
+    to_mont(&mt, cm, cr);
+    mexp_ct(&mt, rm, cm, eb, pl);
+    from_mont(&mt, out, rm);
+    ssl_wipe_(eb, sizeof eb); ssl_wipe_(cr, sizeof cr); ssl_wipe_(cm, sizeof cm); ssl_wipe_(rm, sizeof rm);
+    return 0;
+}
+int ssl_rsa_private(const uint8_t *n, size_t nl, const uint8_t *e, size_t el, const uint8_t *p, size_t pl, const uint8_t *q, size_t ql,
+                    const uint8_t *dp, size_t dpl, const uint8_t *dq, size_t dql, const uint8_t *qinv, size_t qil, const uint8_t *in, size_t il, uint8_t *out) {
+    while (pl > 0 && *p == 0) { p++; pl--; }
+    while (ql > 0 && *q == 0) { q++; ql--; }
+    while (nl > 0 && *n == 0) { n++; nl--; }
+    if (il != nl || pl < 16 || ql < 16 || pl > 256 || ql > 256 || nl > 512) return -1;
+    mont mp, mq;
+    if (mont_init(&mp, p, pl) || mont_init(&mq, q, ql)) return -1;
+    uint32_t c[MAXL], m1[MAXL], m2[MAXL], m2p[MAXL], diff[MAXL], qi[MAXL], qim[MAXL], h[MAXL], prod[2 * MAXL + 2];
+    size_t cn = (il + 3) / 4;
+    if (bn_load(c, cn, in, il)) return -1;
+    if (crt_half(m1, c, cn, p, pl, dp, dpl) || crt_half(m2, c, cn, q, ql, dq, dql)) return -1;
+    bn_mod_big(m2p, m2, mq.n, &mp);                      /* m2 mod p */
+    uint32_t br = bn_sub(diff, m1, m2p, mp.n);           /* m1 - m2 mod p */
+    uint32_t mask = 0 - br;
+    uint64_t cy = 0;
+    for (size_t i = 0; i < mp.n; i++) { uint64_t x = (uint64_t)diff[i] + (mp.m[i] & mask) + cy; diff[i] = (uint32_t)x; cy = x >> 32; }
+    if (bn_loadf(qi, (qil + 3) / 4, qinv, qil)) return -1;
+    {
+        uint32_t qr[MAXL];
+        bn_mod_big(qr, qi, (qil + 3) / 4, &mp);
+        to_mont(&mp, qim, qr);
+        ssl_wipe_(qr, sizeof qr);
+    }
+    mmul(&mp, h, qim, diff);                             /* h = qinv (m1 - m2) mod p, plain */
+    memset(prod, 0, sizeof prod);
+    for (size_t i = 0; i < mp.n; i++) {                  /* prod = h q */
+        uint64_t carry = 0;
+        for (size_t j = 0; j < mq.n; j++) {
+            uint64_t x = (uint64_t)prod[i + j] + (uint64_t)h[i] * mq.m[j] + carry;
+            prod[i + j] = (uint32_t)x;
+            carry = x >> 32;
+        }
+        prod[i + mq.n] = (uint32_t)carry;
+    }
+    cy = 0;
+    for (size_t i = 0; i < mp.n + mq.n; i++) {           /* + m2 */
+        uint64_t x = (uint64_t)prod[i] + (i < mq.n ? m2[i] : 0) + cy;
+        prod[i] = (uint32_t)x;
+        cy = x >> 32;
+    }
+    bn_store(out, nl, prod);
+    int rc = 0;
+    {                                                    /* fault check: never release a result that does not verify under the public key */
+        uint8_t chk[512];
+        if (nl > sizeof chk || ssl_rsa_public(n, nl, e, el, out, nl, chk) || memcmp(chk, in, nl) != 0) rc = -1;
+    }
+    ssl_wipe_(m1, sizeof m1); ssl_wipe_(m2, sizeof m2); ssl_wipe_(m2p, sizeof m2p); ssl_wipe_(diff, sizeof diff); ssl_wipe_(h, sizeof h); ssl_wipe_(prod, sizeof prod);
+    ssl_wipe_(qi, sizeof qi); ssl_wipe_(qim, sizeof qim);
+    if (rc) memset(out, 0, nl);
+    return rc;
+}
+
 /* ---- elliptic curves y^2 = x^3 - 3x + b ---- */
+/* Field elements are little-endian 64-bit limbs in the Montgomery domain (N = 4 for P-256, 6 for P-384, only the first N used). Points are projective (X : Y : Z) with the
+ * complete addition and doubling formulas of Renes-Costello-Batina 2015, valid for every input (including equal points and infinity = (0 : 1 : 0)) with no case split. */
+typedef uint64_t fe[6];
 typedef struct {
-    size_t bytes, n;
-    mont f, o;               /* arithmetic modulo p and modulo the group order */
-    uint32_t b[12], gx[12], gy[12];     /* b, G in the p-Montgomery domain */
+    size_t bytes, n, N;       /* byte length, 32-bit limbs, 64-bit limbs */
+    mont f, o;                /* arithmetic modulo p and modulo the group order (32-bit generic code, used for the few non-curve operations) */
+    fe p, rr, one, b, gx, gy; /* modulus, R^2, Montgomery one, b and G (Montgomery) */
+    uint64_t n0;              /* -p^-1 mod 2^64 */
     uint8_t pm2[48], nm2[48];
     uint8_t nb[48];
+    int id;
 } curve;
-typedef struct {
-    uint32_t x[12], y[12], z[12];       /* Jacobian, Montgomery domain; z = 0 is infinity */
-} jpt;
+typedef struct { fe x, y, z; } jpt;
 
 static const char *P256_P = "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff";
 static const char *P256_B = "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b";
@@ -261,20 +374,112 @@ static void unhex(uint8_t *out, const char *h, size_t bytes) {
         out[i] = v;
     }
 }
+static void fe_from32(fe r, const uint32_t *a, size_t n32) {
+    memset(r, 0, sizeof(fe));
+    for (size_t i = 0; i < n32; i++) r[i / 2] |= (uint64_t)a[i] << (32 * (i & 1));
+}
+
+/* Montgomery product, add and subtract for N limbs; N is a compile-time constant in the P-256 / P-384 copies so the loops unroll */
+static inline __attribute__((always_inline)) void fmul_n(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b, const size_t N) {
+    uint64_t t[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const uint64_t *md = c->p;
+    for (size_t i = 0; i < N; i++) {
+        uint64_t cy = 0;
+        u128_t x;
+        uint64_t bi = b[i];
+        _Pragma("GCC unroll 6") for (size_t j = 0; j < N; j++) {
+            x = (u128_t)t[j] + (u128_t)a[j] * bi + cy;
+            t[j] = (uint64_t)x;
+            cy = (uint64_t)(x >> 64);
+        }
+        x = (u128_t)t[N] + cy;
+        t[N] = (uint64_t)x;
+        t[N + 1] = (uint64_t)(x >> 64);
+        uint64_t m = t[0] * c->n0;
+        x = (u128_t)t[0] + (u128_t)m * md[0];
+        cy = (uint64_t)(x >> 64);
+        _Pragma("GCC unroll 6") for (size_t j = 1; j < N; j++) {
+            x = (u128_t)t[j] + (u128_t)m * md[j] + cy;
+            t[j - 1] = (uint64_t)x;
+            cy = (uint64_t)(x >> 64);
+        }
+        x = (u128_t)t[N] + cy;
+        t[N - 1] = (uint64_t)x;
+        t[N] = t[N + 1] + (uint64_t)(x >> 64);
+    }
+    uint64_t d[6], br = 0;
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) { u128_t x = (u128_t)t[i] - md[i] - br; d[i] = (uint64_t)x; br = (uint64_t)(x >> 64) & 1; }
+    uint64_t mask = 0 - (t[N] | (br ^ 1));
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) r[i] = (d[i] & mask) | (t[i] & ~mask);
+}
+static inline __attribute__((always_inline)) void fadd_n(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b, const size_t N) {
+    uint64_t s[6], d[6];
+    u128_t cy = 0;
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) { cy += (u128_t)a[i] + b[i]; s[i] = (uint64_t)cy; cy >>= 64; }
+    uint64_t top = (uint64_t)cy, br = 0;
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) { u128_t x = (u128_t)s[i] - c->p[i] - br; d[i] = (uint64_t)x; br = (uint64_t)(x >> 64) & 1; }
+    uint64_t mask = 0 - (top | (br ^ 1));
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) r[i] = (d[i] & mask) | (s[i] & ~mask);
+}
+static inline __attribute__((always_inline)) void fsub_n(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b, const size_t N) {
+    uint64_t s[6], br = 0;
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) { u128_t x = (u128_t)a[i] - b[i] - br; s[i] = (uint64_t)x; br = (uint64_t)(x >> 64) & 1; }
+    uint64_t mask = 0 - br;
+    u128_t cy = 0;
+    _Pragma("GCC unroll 6") for (size_t i = 0; i < N; i++) { cy += (u128_t)s[i] + (c->p[i] & mask); r[i] = (uint64_t)cy; cy >>= 64; }
+}
+static inline void fmul_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) { if (c->N == 4) fmul_n(c, r, a, b, 4); else fmul_n(c, r, a, b, 6); }
+static inline void fadd_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) { if (c->N == 4) fadd_n(c, r, a, b, 4); else fadd_n(c, r, a, b, 6); }
+static inline void fsub_(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b) { if (c->N == 4) fsub_n(c, r, a, b, 4); else fsub_n(c, r, a, b, 6); }
+static void fto_mont(const curve *c, fe r, const fe a) { fmul_(c, r, a, c->rr); }
+static void ffrom_mont(const curve *c, fe r, const fe a) { fe one = {1, 0, 0, 0, 0, 0}; fmul_(c, r, a, one); }
+static int fe_iszero(const curve *c, const fe a) {
+    uint64_t x = 0;
+    for (size_t i = 0; i < c->N; i++) x |= a[i];
+    return x == 0;
+}
+static void fe_store(const curve *c, uint8_t *out, const fe a) {      /* big-endian, c->bytes */
+    for (size_t i = 0; i < c->bytes; i++) out[c->bytes - 1 - i] = (uint8_t)(a[i / 8] >> (8 * (i % 8)));
+}
+static int fe_load(const curve *c, fe r, const uint8_t *in) {          /* big-endian; -1 when >= p */
+    memset(r, 0, sizeof(fe));
+    for (size_t i = 0; i < c->bytes; i++) r[i / 8] |= (uint64_t)in[c->bytes - 1 - i] << (8 * (i % 8));
+    uint64_t br = 0;
+    for (size_t i = 0; i < c->N; i++) { u128_t x = (u128_t)r[i] - c->p[i] - br; br = (uint64_t)(x >> 64) & 1; }
+    return br ? 0 : -1;
+}
+static void finv(const curve *c, fe r, const fe a) {                  /* a^(p-2), the exponent is public */
+    fe acc;
+    memcpy(acc, c->one, sizeof acc);
+    for (size_t i = 0; i < c->bytes; i++)
+        for (int b = 7; b >= 0; b--) {
+            fmul_(c, acc, acc, acc);
+            if ((c->pm2[i] >> b) & 1) fmul_(c, acc, acc, a);
+        }
+    memcpy(r, acc, sizeof acc);
+}
 static int curve_init(curve *c, int id) {
     size_t bytes = id == 256 ? 32 : id == 384 ? 48 : 0;
     if (!bytes) return -1;
+    c->id = id;
     c->bytes = bytes;
     c->n = bytes / 4;
+    c->N = bytes / 8;
     uint8_t p[48], n[48], t[48];
     unhex(p, id == 256 ? P256_P : P384_P, bytes);
     unhex(n, id == 256 ? P256_N : P384_N, bytes);
     memcpy(c->nb, n, bytes);
     if (mont_init(&c->f, p, bytes) || mont_init(&c->o, n, bytes)) return -1;
+    fe_from32(c->p, c->f.m, c->n);
+    fe_from32(c->rr, c->f.rr, c->n);
+    c->n0 = c->f.n0_64;
     uint32_t v[12];
-    unhex(t, id == 256 ? P256_B : P384_B, bytes); bn_load(v, c->n, t, bytes); to_mont(&c->f, c->b, v);
-    unhex(t, id == 256 ? P256_GX : P384_GX, bytes); bn_load(v, c->n, t, bytes); to_mont(&c->f, c->gx, v);
-    unhex(t, id == 256 ? P256_GY : P384_GY, bytes); bn_load(v, c->n, t, bytes); to_mont(&c->f, c->gy, v);
+    uint64_t one64[6] = {1, 0, 0, 0, 0, 0};
+    fe w;
+    fto_mont(c, c->one, one64);
+    unhex(t, id == 256 ? P256_B : P384_B, bytes); bn_load(v, c->n, t, bytes); fe_from32(w, v, c->n); fto_mont(c, c->b, w);
+    unhex(t, id == 256 ? P256_GX : P384_GX, bytes); bn_load(v, c->n, t, bytes); fe_from32(w, v, c->n); fto_mont(c, c->gx, w);
+    unhex(t, id == 256 ? P256_GY : P384_GY, bytes); bn_load(v, c->n, t, bytes); fe_from32(w, v, c->n); fto_mont(c, c->gy, w);
     memcpy(c->pm2, p, bytes);
     memcpy(c->nm2, n, bytes);
     c->pm2[bytes - 1] = (uint8_t)(c->pm2[bytes - 1] - 2);      /* both end in ...ff or ...51 / ...73: no borrow */
@@ -282,165 +487,13 @@ static int curve_init(curve *c, int id) {
     return 0;
 }
 
-static void fadd_(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
-    uint32_t car = bn_add(r, a, b, c->n);
-    ct_reduce(r, car, c->f.m, c->n);
-}
-static void fsub_(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
-    uint32_t mask = 0 - bn_sub(r, a, b, c->n);
-    uint64_t cy = 0;
-    for (size_t i = 0; i < c->n; i++) {
-        uint64_t x = (uint64_t)r[i] + (c->f.m[i] & mask) + cy;
-        r[i] = (uint32_t)x;
-        cy = x >> 32;
-    }
-}
-static void fmul_(const curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) { mmul(&c->f, r, a, b); }
+static int jis_inf(const curve *c, const jpt *p) { return fe_iszero(c, p->z); }
+static void jset_inf(const curve *c, jpt *p) { memset(p, 0, sizeof *p); memcpy(p->y, c->one, sizeof(fe)); }
+static void jset_g(const curve *c, jpt *p) { memset(p, 0, sizeof *p); memcpy(p->x, c->gx, sizeof(fe)); memcpy(p->y, c->gy, sizeof(fe)); memcpy(p->z, c->one, sizeof(fe)); }
 
-static int jis_inf(const curve *c, const jpt *p) { return bn_iszero(p->z, c->n); }
-static void jdouble(const curve *c, jpt *r, const jpt *p) {
-    if (jis_inf(c, p) || bn_iszero(p->y, c->n)) { memset(r, 0, sizeof *r); return; }
-    uint32_t delta[12], gamma[12], beta[12], alpha[12], t1[12], t2[12], x3[12], y3[12], z3[12];
-    fmul_(c, delta, p->z, p->z);
-    fmul_(c, gamma, p->y, p->y);
-    fmul_(c, beta, p->x, gamma);
-    fsub_(c, t1, p->x, delta);
-    fadd_(c, t2, p->x, delta);
-    fmul_(c, alpha, t1, t2);
-    fadd_(c, t1, alpha, alpha);
-    fadd_(c, alpha, t1, alpha);                      /* 3 (x - delta)(x + delta) */
-    fmul_(c, x3, alpha, alpha);
-    fadd_(c, t1, beta, beta); fadd_(c, t1, t1, t1);  /* 4 beta */
-    fadd_(c, t2, t1, t1);                            /* 8 beta */
-    fsub_(c, x3, x3, t2);
-    fadd_(c, z3, p->y, p->z);
-    fmul_(c, z3, z3, z3);
-    fsub_(c, z3, z3, gamma);
-    fsub_(c, z3, z3, delta);
-    fsub_(c, t1, t1, x3);
-    fmul_(c, y3, alpha, t1);
-    fmul_(c, t2, gamma, gamma);
-    fadd_(c, t2, t2, t2); fadd_(c, t2, t2, t2); fadd_(c, t2, t2, t2);   /* 8 gamma^2 */
-    fsub_(c, y3, y3, t2);
-    memcpy(r->x, x3, c->n * 4); memcpy(r->y, y3, c->n * 4); memcpy(r->z, z3, c->n * 4);
-}
-static void jadd(const curve *c, jpt *r, const jpt *p, const jpt *q) {
-    if (jis_inf(c, p)) { *r = *q; return; }
-    if (jis_inf(c, q)) { *r = *p; return; }
-    uint32_t z1z1[12], z2z2[12], u1[12], u2[12], s1[12], s2[12], h[12], rr[12], hh[12], hhh[12], v[12], x3[12], y3[12], z3[12], t[12];
-    fmul_(c, z1z1, p->z, p->z);
-    fmul_(c, z2z2, q->z, q->z);
-    fmul_(c, u1, p->x, z2z2);
-    fmul_(c, u2, q->x, z1z1);
-    fmul_(c, t, q->z, z2z2); fmul_(c, s1, p->y, t);
-    fmul_(c, t, p->z, z1z1); fmul_(c, s2, q->y, t);
-    fsub_(c, h, u2, u1);
-    fsub_(c, rr, s2, s1);
-    if (bn_iszero(h, c->n)) {
-        if (bn_iszero(rr, c->n)) jdouble(c, r, p);
-        else memset(r, 0, sizeof *r);
-        return;
-    }
-    fmul_(c, hh, h, h);
-    fmul_(c, hhh, h, hh);
-    fmul_(c, v, u1, hh);
-    fmul_(c, x3, rr, rr);
-    fsub_(c, x3, x3, hhh);
-    fsub_(c, x3, x3, v);
-    fsub_(c, x3, x3, v);
-    fsub_(c, t, v, x3);
-    fmul_(c, y3, rr, t);
-    fmul_(c, t, s1, hhh);
-    fsub_(c, y3, y3, t);
-    fmul_(c, z3, p->z, q->z);
-    fmul_(c, z3, z3, h);
-    memcpy(r->x, x3, c->n * 4); memcpy(r->y, y3, c->n * 4); memcpy(r->z, z3, c->n * 4);
-}
-static void jmul(const curve *c, jpt *r, const jpt *p, const uint8_t *k, size_t kl) {
-    jpt acc;
-    memset(&acc, 0, sizeof acc);
-    for (size_t i = 0; i < kl; i++)
-        for (int b = 7; b >= 0; b--) {
-            jdouble(c, &acc, &acc);
-            if ((k[i] >> b) & 1) jadd(c, &acc, &acc, p);
-        }
-    *r = acc;
-}
-static void jaffine(const curve *c, uint8_t *x, uint8_t *y, const jpt *p) {
-    uint32_t zi[12], z2[12], z3[12], ax[12], ay[12];
-    mexp(&c->f, zi, p->z, c->pm2, c->bytes);
-    fmul_(c, z2, zi, zi);
-    fmul_(c, z3, z2, zi);
-    fmul_(c, ax, p->x, z2);
-    fmul_(c, ay, p->y, z3);
-    from_mont(&c->f, ax, ax);
-    from_mont(&c->f, ay, ay);
-    if (x) bn_store(x, c->bytes, ax);
-    if (y) bn_store(y, c->bytes, ay);
-}
-/* load an uncompressed point and check it is on the curve */
-static int jload(const curve *c, jpt *p, const uint8_t *pub, size_t pl) {
-    if (pl != 1 + 2 * c->bytes || pub[0] != 4) return -1;
-    uint32_t x[12], y[12];
-    if (bn_load(x, c->n, pub + 1, c->bytes) || bn_load(y, c->n, pub + 1 + c->bytes, c->bytes)) return -1;
-    if (bn_cmp(x, c->f.m, c->n) >= 0 || bn_cmp(y, c->f.m, c->n) >= 0) return -1;
-    to_mont(&c->f, p->x, x);
-    to_mont(&c->f, p->y, y);
-    memcpy(p->z, c->f.rr, c->n * 4);
-    uint32_t one[12] = {1};
-    to_mont(&c->f, p->z, one);
-    uint32_t l[12], r[12], t[12];
-    fmul_(c, l, p->y, p->y);
-    fmul_(c, r, p->x, p->x);
-    fmul_(c, r, r, p->x);
-    fadd_(c, t, p->x, p->x);
-    fadd_(c, t, t, p->x);
-    fsub_(c, r, r, t);
-    fadd_(c, r, r, c->b);
-    return bn_cmp(l, r, c->n) == 0 ? 0 : -1;
-}
-
-int ssl_ecdsa_verify(int curve_id, const uint8_t *pub, size_t pl, const uint8_t *hash, size_t hl, const uint8_t *r, size_t rl, const uint8_t *s, size_t sl) {
-    curve c;
-    if (curve_init(&c, curve_id)) return -1;
-    size_t n = c.n;
-    jpt q, g, a, b, sum;
-    if (jload(&c, &q, pub, pl)) return -1;
-    uint32_t rv[12], sv[12], zv[12], w[12], sm[12], u1[12], u2[12], zm[12], rm[12];
-    if (bn_load(rv, n, r, rl) || bn_load(sv, n, s, sl)) return -1;
-    if (bn_iszero(rv, n) || bn_iszero(sv, n) || bn_cmp(rv, c.o.m, n) >= 0 || bn_cmp(sv, c.o.m, n) >= 0) return -1;
-    if (hl > c.bytes) hl = c.bytes;                      /* the leftmost bits of the hash */
-    if (bn_load(zv, n, hash, hl)) return -1;
-    to_mont(&c.o, sm, sv);
-    mexp(&c.o, w, sm, c.nm2, c.bytes);                   /* s^-1 (Montgomery) */
-    to_mont(&c.o, zm, zv);
-    to_mont(&c.o, rm, rv);
-    mmul(&c.o, u1, zm, w);
-    mmul(&c.o, u2, rm, w);
-    from_mont(&c.o, u1, u1);
-    from_mont(&c.o, u2, u2);
-    uint8_t u1b[48], u2b[48];
-    bn_store(u1b, c.bytes, u1);
-    bn_store(u2b, c.bytes, u2);
-    memcpy(g.x, c.gx, n * 4); memcpy(g.y, c.gy, n * 4);
-    uint32_t one[12] = {1};
-    to_mont(&c.f, g.z, one);
-    jmul(&c, &a, &g, u1b, c.bytes);
-    jmul(&c, &b, &q, u2b, c.bytes);
-    jadd(&c, &sum, &a, &b);
-    if (jis_inf(&c, &sum)) return -1;
-    uint8_t x[48];
-    jaffine(&c, x, NULL, &sum);
-    uint32_t xv[12];
-    bn_load(xv, n, x, c.bytes);
-    if (bn_cmp(xv, c.o.m, n) >= 0) bn_sub(xv, xv, c.o.m, n);
-    return bn_cmp(xv, rv, n) == 0 ? 0 : -1;
-}
-
-/* ---- constant-time scalar multiplication (secret scalars) ---- */
-/* Complete addition for a = -3 (Renes, Costello, Batina 2015, Algorithm 4): valid for every pair of points including P = Q and the point at infinity (0 : 1 : 0); points are projective (X : Y : Z). */
+/* Complete addition for a = -3 (RCB 2015, Algorithm 4) */
 static void cadd(const curve *c, jpt *r, const jpt *p, const jpt *q) {
-    uint32_t t0[12], t1[12], t2[12], t3[12], t4[12], x3[12], y3[12], z3[12];
+    fe t0, t1, t2, t3, t4, x3, y3, z3;
     fmul_(c, t0, p->x, q->x); fmul_(c, t1, p->y, q->y); fmul_(c, t2, p->z, q->z);
     fadd_(c, t3, p->x, p->y); fadd_(c, t4, q->x, q->y); fmul_(c, t3, t3, t4);
     fadd_(c, t4, t0, t1); fsub_(c, t3, t3, t4);
@@ -462,8 +515,60 @@ static void cadd(const curve *c, jpt *r, const jpt *p, const jpt *q) {
     fmul_(c, y3, x3, z3); fadd_(c, y3, y3, t2);
     fmul_(c, x3, t3, x3); fsub_(c, x3, x3, t1);
     fmul_(c, z3, t4, z3); fmul_(c, t1, t3, t0); fadd_(c, z3, z3, t1);
-    memcpy(r->x, x3, c->n * 4); memcpy(r->y, y3, c->n * 4); memcpy(r->z, z3, c->n * 4);
+    memcpy(r->x, x3, sizeof(fe)); memcpy(r->y, y3, sizeof(fe)); memcpy(r->z, z3, sizeof(fe));
 }
+/* Complete doubling for a = -3 (RCB 2015, Algorithm 6): 8 multiplications */
+static void cdbl(const curve *c, jpt *r, const jpt *p) {
+    fe t0, t1, t2, t3, x3, y3, z3;
+    fmul_(c, t0, p->x, p->x); fmul_(c, t1, p->y, p->y); fmul_(c, t2, p->z, p->z);
+    fmul_(c, t3, p->x, p->y); fadd_(c, t3, t3, t3);
+    fmul_(c, z3, p->x, p->z); fadd_(c, z3, z3, z3);
+    fmul_(c, y3, c->b, t2); fsub_(c, y3, y3, z3);
+    fadd_(c, x3, y3, y3); fadd_(c, y3, x3, y3);
+    fsub_(c, x3, t1, y3); fadd_(c, y3, t1, y3);
+    fmul_(c, y3, x3, y3); fmul_(c, x3, x3, t3);
+    fadd_(c, t3, t2, t2); fadd_(c, t2, t2, t3);
+    fmul_(c, z3, c->b, z3);
+    fsub_(c, z3, z3, t2); fsub_(c, z3, z3, t0);
+    fadd_(c, t3, z3, z3); fadd_(c, z3, z3, t3);
+    fadd_(c, t3, t0, t0); fadd_(c, t0, t3, t0);
+    fsub_(c, t0, t0, t2);
+    fmul_(c, t0, t0, z3); fadd_(c, y3, y3, t0);
+    fmul_(c, t0, p->y, p->z); fadd_(c, t0, t0, t0);
+    fmul_(c, z3, t0, z3); fsub_(c, x3, x3, z3);
+    fmul_(c, z3, t0, t1); fadd_(c, z3, z3, z3); fadd_(c, z3, z3, z3);
+    memcpy(r->x, x3, sizeof(fe)); memcpy(r->y, y3, sizeof(fe)); memcpy(r->z, z3, sizeof(fe));
+}
+/* affine coordinates, big-endian; the point must not be at infinity */
+static void jaffine(const curve *c, uint8_t *x, uint8_t *y, const jpt *p) {
+    fe zi, ax, ay;
+    finv(c, zi, p->z);
+    fmul_(c, ax, p->x, zi);
+    ffrom_mont(c, ax, ax);
+    if (x) fe_store(c, x, ax);
+    if (y) { fmul_(c, ay, p->y, zi); ffrom_mont(c, ay, ay); fe_store(c, y, ay); }
+}
+/* load an uncompressed point and check it is on the curve */
+static int jload(const curve *c, jpt *p, const uint8_t *pub, size_t pl) {
+    if (pl != 1 + 2 * c->bytes || pub[0] != 4) return -1;
+    fe x, y;
+    if (fe_load(c, x, pub + 1) || fe_load(c, y, pub + 1 + c->bytes)) return -1;
+    fto_mont(c, p->x, x);
+    fto_mont(c, p->y, y);
+    memcpy(p->z, c->one, sizeof(fe));
+    fe l, r, t;
+    fmul_(c, l, p->y, p->y);
+    fmul_(c, r, p->x, p->x);
+    fmul_(c, r, r, p->x);
+    fadd_(c, t, p->x, p->x);
+    fadd_(c, t, t, p->x);
+    fsub_(c, r, r, t);
+    fadd_(c, r, r, c->b);
+    uint64_t d = 0;
+    for (size_t i = 0; i < c->N; i++) d |= l[i] ^ r[i];
+    return d == 0 ? 0 : -1;
+}
+
 /* The only branch on a secret-derived value: "the result is the point at infinity" (an invalid scalar), which is not secret. ctgrind builds declassify it explicitly. */
 #ifdef SSL_CTGRIND
 #include <valgrind/memcheck.h>
@@ -471,41 +576,115 @@ static void cadd(const curve *c, jpt *r, const jpt *p, const jpt *q) {
 #else
 #define DECLASSIFY(p, n) ((void)0)
 #endif
-static void ssl_wipe(void *p, size_t n) {
-    volatile uint8_t *v = (volatile uint8_t *)p;
-    while (n--) *v++ = 0;
+#define ssl_wipe ssl_wipe_
+static void jsel(const curve *c, jpt *sel, const jpt *tab, uint32_t w, uint32_t count) {      /* sel = tab[w], scanning every entry */
+    memset(sel, 0, sizeof *sel);
+    for (uint32_t j = 0; j < count; j++) {
+        uint64_t d = j ^ w, mask = ((d | (0 - d)) >> 63) - 1;     /* all ones iff j == w */
+        for (size_t l = 0; l < c->N; l++) {
+            sel->x[l] |= tab[j].x[l] & mask;
+            sel->y[l] |= tab[j].y[l] & mask;
+            sel->z[l] |= tab[j].z[l] & mask;
+        }
+    }
+}
+static uint32_t nibble(const uint8_t *k, size_t kl, size_t i) {          /* window i counted from the least significant end */
+    return (k[kl - 1 - i / 2] >> (4 * (i & 1))) & 15;
 }
 /* r = k * p for a big-endian secret scalar k of kl bytes: fixed 4-bit windows, every window does 4 doublings, one table scan and one addition */
 static void jmul_ct(const curve *c, jpt *r, const jpt *p, const uint8_t *k, size_t kl) {
     jpt tab[16], acc, sel;
-    uint32_t one[12] = {1};
-    memset(&tab[0], 0, sizeof tab[0]);
-    to_mont(&c->f, tab[0].y, one);                      /* infinity = (0 : 1 : 0) */
+    jset_inf(c, &tab[0]);
     tab[1] = *p;
-    for (int i = 2; i < 16; i++) cadd(c, &tab[i], &tab[i - 1], p);
+    for (int i = 2; i < 16; i += 2) { cdbl(c, &tab[i], &tab[i / 2]); cadd(c, &tab[i + 1], &tab[i], p); }
     acc = tab[0];
-    for (size_t i = 0; i < 2 * kl; i++) {
-        uint32_t w = (k[i / 2] >> (i % 2 == 0 ? 4 : 0)) & 15;
-        for (int d = 0; d < 4; d++) cadd(c, &acc, &acc, &acc);
-        memset(&sel, 0, sizeof sel);
-        for (uint32_t j = 0; j < 16; j++) {
-            uint32_t d = j ^ w, mask = ((d | (0 - d)) >> 31) - 1;     /* all ones iff j == w */
-            for (size_t l = 0; l < c->n; l++) {
-                sel.x[l] |= tab[j].x[l] & mask;
-                sel.y[l] |= tab[j].y[l] & mask;
-                sel.z[l] |= tab[j].z[l] & mask;
-            }
-        }
+    for (size_t i = 2 * kl; i-- > 0;) {
+        if (i != 2 * kl - 1) for (int d = 0; d < 4; d++) cdbl(c, &acc, &acc);
+        jsel(c, &sel, tab, nibble(k, kl, i), 16);
         cadd(c, &acc, &acc, &sel);
     }
-    /* projective (X : Y : Z) -> Jacobian (X Z : Y Z^2 : Z), the form jaffine expects */
-    fmul_(c, r->x, acc.x, acc.z);
-    fmul_(c, sel.x, acc.z, acc.z);
-    fmul_(c, r->y, acc.y, sel.x);
-    memcpy(r->z, acc.z, c->n * 4);
+    *r = acc;
     ssl_wipe(tab, sizeof tab);
     ssl_wipe(&sel, sizeof sel);
     ssl_wipe(&acc, sizeof acc);
+}
+
+/* Fixed-base comb for G: tab[i][j] = j * 16^i * G (j = 0 is infinity), built on first use (the table is public data) */
+typedef struct { int ready; jpt t[96][16]; } gtab;
+static gtab g256, g384;
+static const gtab *gtable(const curve *c) {
+    gtab *g = c->id == 256 ? &g256 : &g384;
+    if (__atomic_load_n(&g->ready, __ATOMIC_ACQUIRE)) return g;
+    size_t W = 2 * c->bytes;
+    jpt base;
+    jset_g(c, &base);
+    for (size_t i = 0; i < W; i++) {
+        jset_inf(c, &g->t[i][0]);
+        g->t[i][1] = base;
+        for (int j = 2; j < 16; j += 2) { cdbl(c, &g->t[i][j], &g->t[i][j / 2]); cadd(c, &g->t[i][j + 1], &g->t[i][j], &base); }
+        for (int d = 0; d < 4; d++) cdbl(c, &base, &base);
+    }
+    __atomic_store_n(&g->ready, 1, __ATOMIC_RELEASE);
+    return g;
+}
+/* r = k * G, constant time */
+static void gmul_ct(const curve *c, jpt *r, const uint8_t *k, size_t kl) {
+    const gtab *g = gtable(c);
+    jpt acc, sel;
+    jset_inf(c, &acc);
+    for (size_t i = 0; i < 2 * kl; i++) {
+        jsel(c, &sel, g->t[i], nibble(k, kl, i), 16);
+        cadd(c, &acc, &acc, &sel);
+    }
+    *r = acc;
+    ssl_wipe(&sel, sizeof sel);
+    ssl_wipe(&acc, sizeof acc);
+}
+
+int ssl_ecdsa_verify(int curve_id, const uint8_t *pub, size_t pl, const uint8_t *hash, size_t hl, const uint8_t *r, size_t rl, const uint8_t *s, size_t sl) {
+    curve c;
+    if (curve_init(&c, curve_id)) return -1;
+    size_t n = c.n;
+    jpt q, a, b;
+    if (jload(&c, &q, pub, pl)) return -1;
+    uint32_t rv[12], sv[12], zv[12], w[12], sm[12], u1[12], u2[12], zm[12], rm[12];
+    if (bn_load(rv, n, r, rl) || bn_load(sv, n, s, sl)) return -1;
+    if (bn_iszero(rv, n) || bn_iszero(sv, n) || bn_cmp(rv, c.o.m, n) >= 0 || bn_cmp(sv, c.o.m, n) >= 0) return -1;
+    if (hl > c.bytes) hl = c.bytes;                      /* the leftmost bits of the hash */
+    if (bn_load(zv, n, hash, hl)) return -1;
+    to_mont(&c.o, sm, sv);
+    mexp(&c.o, w, sm, c.nm2, c.bytes);                   /* s^-1 (Montgomery) */
+    to_mont(&c.o, zm, zv);
+    to_mont(&c.o, rm, rv);
+    mmul(&c.o, u1, zm, w);
+    mmul(&c.o, u2, rm, w);
+    from_mont(&c.o, u1, u1);
+    from_mont(&c.o, u2, u2);
+    uint8_t u1b[48], u2b[48];
+    bn_store(u1b, c.bytes, u1);
+    bn_store(u2b, c.bytes, u2);
+    gmul_ct(&c, &a, u1b, c.bytes);
+    jmul_ct(&c, &b, &q, u2b, c.bytes);
+    cadd(&c, &a, &a, &b);
+    if (jis_inf(&c, &a)) return -1;
+    /* x(a)/z == r (mod n)  <=>  X == r Z (mod p), or X == (r + n) Z when r + n < p */
+    fe rf, cand, t;
+    fe_from32(rf, rv, n);
+    fto_mont(&c, cand, rf);
+    fmul_(&c, t, cand, a.z);
+    uint64_t d = 0;
+    for (size_t i = 0; i < c.N; i++) d |= t[i] ^ a.x[i];
+    if (d == 0) return 0;
+    uint32_t nv[12];
+    memcpy(nv, c.o.m, n * 4);
+    if (bn_add(nv, nv, rv, n)) return -1;                /* r + n overflowed: it cannot equal an x coordinate */
+    if (bn_cmp(nv, c.f.m, n) >= 0) return -1;
+    fe_from32(rf, nv, n);
+    fto_mont(&c, cand, rf);
+    fmul_(&c, t, cand, a.z);
+    d = 0;
+    for (size_t i = 0; i < c.N; i++) d |= t[i] ^ a.x[i];
+    return d == 0 ? 0 : -1;
 }
 
 /* ---- ECDSA signing (deterministic nonce, RFC 6979; all secret-dependent arithmetic is constant time) ---- */
@@ -563,11 +742,8 @@ int ssl_ecdsa_sign(int curve_id, uint8_t *rout, uint8_t *sout, const uint8_t *pr
         if (kok) {
             uint8_t kb[48];
             memcpy(kb, T, q);
-            jpt g, rp;
-            memcpy(g.x, c.gx, n * 4); memcpy(g.y, c.gy, n * 4);
-            uint32_t one[12] = {1};
-            to_mont(&c.f, g.z, one);
-            jmul_ct(&c, &rp, &g, kb, q);
+            jpt rp;
+            gmul_ct(&c, &rp, kb, q);
             DECLASSIFY(rp.z, sizeof rp.z);
             uint8_t xb[48];
             int inf = jis_inf(&c, &rp);
@@ -613,11 +789,8 @@ int ssl_ecdsa_sign(int curve_id, uint8_t *rout, uint8_t *sout, const uint8_t *pr
 int ssl_ec_pub(int curve_id, uint8_t *out, const uint8_t *priv, size_t vl) {
     curve c;
     if (curve_init(&c, curve_id) || vl != c.bytes) return -1;
-    jpt g, r;
-    memcpy(g.x, c.gx, c.n * 4); memcpy(g.y, c.gy, c.n * 4);
-    uint32_t one[12] = {1};
-    to_mont(&c.f, g.z, one);
-    jmul_ct(&c, &r, &g, priv, vl);
+    jpt r;
+    gmul_ct(&c, &r, priv, vl);
     DECLASSIFY(r.z, sizeof r.z);
     if (jis_inf(&c, &r)) return -1;
     out[0] = 4;
