@@ -63,3 +63,7 @@ Already ahead of BearSSL's portable code everywhere except SHA-512. Behind OpenS
 - **M4 (P2)**: resumption/tickets, client certs, server signing, key update.
 - **M5 (P3)**: P-256 comb/MULX speedups, VAES GCM, RSA CRT, AArch64.
 Each milestone: tests green, README "Limits" updated, perf recorded in the README table.
+
+## 6. Progress
+- **M1 done** (constant-time P-256/P-384 ECDH + keygen, bitsliced table-free AES fallback, HMAC-DRBG that fails closed, ctgrind + OpenSSL differential + Wycheproof ECDH/AES-GCM tests in `sprintssl/tests/ct_test.sh`).
+  Measured on the 2.3 GHz Xeon: P-256 ECDH 2.0k/s (variable-time version 2.5k/s), P-384 0.87k/s (1.2k/s); portable AES-GCM 36 MB/s (table version 190 MB/s, not hardened). Speed-ups are M5 items (fixed-base comb for keygen, dedicated doubling, 64-bit fixed-width field).

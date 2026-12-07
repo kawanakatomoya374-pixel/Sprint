@@ -257,9 +257,15 @@ static int sc_random(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (n < 0 || n > (1 << 20)) return vm_set_error(vm, E_VALUE, "sslcore.random: n out of range");
     unsigned char *b = malloc((size_t)n + 1);
     if (!b) return vm_set_error(vm, E_MEMORY, "out of memory");
-    ssl_random(b, (size_t)n);
+    if (ssl_random(b, (size_t)n)) { free(b); return vm_set_error(vm, E_VALUE, "sslcore.random: no entropy source (call sslcore.allow_weak_random() only where none exists)"); }
     *ret = typed_u8_from(vm, b, (size_t)n);
     free(b);
+    return 0;
+}
+static int sc_allow_weak(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)vm; (void)argc; (void)argv;
+    ssl_random_allow_weak();
+    *ret = v_nil();
     return 0;
 }
 static int sc_seed(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -407,6 +413,6 @@ const NativeDesc lib_sslcore_fns[] = {
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},
     {"ed25519_pub", 1, 1, sc_ed_pub}, {"ed25519_sign", 2, 2, sc_ed_sign}, {"ed25519_verify", 3, 3, sc_ed_verify},
     {"rsa_public", 3, 3, sc_rsa_public}, {"ecdsa_verify", 5, 5, sc_ecdsa_verify}, {"ecdh", 3, 3, sc_ecdh}, {"ec_pub", 2, 2, sc_ec_pub},
-    {"random", 1, 1, sc_random}, {"seed", 1, 1, sc_seed},
+    {"random", 1, 1, sc_random}, {"seed", 1, 1, sc_seed}, {"allow_weak_random", 0, 0, sc_allow_weak},
     {"concat", 1, 1, sc_concat}, {"eq", 2, 2, sc_eq}, {"hex", 1, 1, sc_hex}, {"unhex", 1, 1, sc_unhex}, {"from_str", 1, 1, sc_from_str}, {"to_str", 1, 1, sc_to_str},
     {NULL, 0, 0, NULL}};

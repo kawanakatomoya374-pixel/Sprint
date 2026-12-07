@@ -31,9 +31,9 @@ Outside the tree: build `c/*.c` with `make` here (needs `-I<Sprint>/src`), regis
 
 ## Limits (honest list)
 
-- Variable-time big-number code: ECDSA/RSA verification only touches public values, but `ecdh` / `ec_pub` on P-256/P-384 with a secret scalar is not constant time. X25519 and Ed25519 signing use the constant-time-style ladder of TweetNaCl, but the AES S-box and GHASH are table/bitwise code that is not hardened against cache attacks.
+- Constant time: `ecdh` / `ec_pub` on P-256/P-384 (secret scalar) use complete formulas, a fixed 4-bit window and a constant-time table scan; the portable AES is bitsliced (Boyar-Peralta S-box, no tables) and GHASH is mask-based; X25519 / Ed25519 use the TweetNaCl ladder. `tests/ct_test.sh` checks this with valgrind (secrets marked undefined) and against OpenSSL and Project Wycheproof vectors. ECDSA / RSA verification only touch public values and stay variable time (faster). The portable (no AES-NI) AES-GCM path runs at ~35 MB/s because of this; machines with AES-NI use the hardware path.
 - No TLS 1.2, no session resumption, no 0-RTT, no client certificates (an empty one is sent when asked), no HelloRetryRequest (only X25519 is offered), no revocation checking (OCSP / CRL), no name constraints, no P-521 or SHA-1 certificates.
-- The random generator mixes `getrandom` (Linux) or RDRAND / the time-stamp counter (SprintOS) with seeds from the caller. Under QEMU's default CPU there is no RDRAND, so the output is only as good as `sslcore.seed()` input: fine for tests, not for production.
+- The random generator is HMAC-DRBG (SHA-256), reseeded from `getrandom` / RDRAND on every request. It FAILS (`sslcore.random` raises) until 256 bits of real entropy have been seen. Where no source exists (QEMU's default CPU, SprintOS) the embedder must call `sslcore.allow_weak_random()` explicitly; the output then depends on `sslcore.seed()` input and is for tests only.
 - The root store is whatever you pass in; SprintOS does not ship one yet.
 
 ## Speed

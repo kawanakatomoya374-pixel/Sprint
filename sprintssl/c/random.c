@@ -1,15 +1,17 @@
-/* The random number generator: a ChaCha20 keystream whose key is re-derived (SHA-256) from itself, the platform's entropy and whatever the caller adds
- * with ssl_random_seed(). On Linux the entropy is getrandom(); on x86 without an operating system underneath (SprintOS) it is RDRAND when the CPU has it,
- * plus the time stamp counter. Where there is no hardware source (QEMU's default CPU has no RDRAND) the output is only as unpredictable as the seeds the
- * caller supplied: SprintOS feeds it clock readings, the network card's MAC address and interrupt timing, which is NOT enough for production use. */
+/* The random number generator: HMAC-DRBG with SHA-256 (NIST SP 800-90A), reseeded from the platform on every request.
+ * Entropy sources: getrandom() on Linux; RDRAND on x86 when the CPU has it (plus the time stamp counter, which is mixed in but never counted as entropy).
+ * ssl_random() FAILS (returns -1) until a source worth at least 256 bits has been mixed in: it never silently falls back to a guessable state.
+ * Where there is no hardware source (QEMU's default CPU has no RDRAND, SprintOS has no getrandom) the embedder must say so explicitly with
+ * ssl_random_allow_weak(): the output is then only as unpredictable as the seeds given to ssl_random_seed(), which is acceptable for tests, not for production. */
 #include <string.h>
 #include "sslcore.h"
 #if !defined(SP_OS) && !defined(SP_OS_USER) && defined(__linux__)
 #include <sys/random.h>
 #endif
 
-static uint8_t pool[32];
-static uint64_t counter;
+static uint8_t drbg_k[32], drbg_v[32];
+static int drbg_init, strong_seen, weak_ok;
+static uint32_t reseed_counter;
 
 #if defined(__x86_64__)
 static uint64_t tsc(void) {
@@ -32,49 +34,74 @@ static int rdrand64(uint64_t *v) {
 }
 #endif
 
-static void mix(const uint8_t *p, size_t n) {
-    uint8_t buf[32 + 256 + 8];
-    if (n > 256) n = 256;
-    memcpy(buf, pool, 32);
-    memcpy(buf + 32, p, n);
-    counter++;
-    for (int i = 0; i < 8; i++) buf[32 + n + (size_t)i] = (uint8_t)(counter >> (8 * i));
-    ssl_hash(256, buf, 32 + n + 8, pool);
+
+static void hmac_to(uint8_t out[32], const uint8_t *msg, size_t n) {   /* out = HMAC(K, msg); out may alias K or V */
+    uint8_t t[32];
+    ssl_hmac(256, drbg_k, 32, msg, n, t);
+    memcpy(out, t, 32);
+}
+/* HMAC_DRBG_Update(provided_data), SP 800-90A 10.1.2.2 */
+static void drbg_update(const uint8_t *d, size_t dl) {
+    uint8_t zero = 0, one = 1;
+    uint8_t buf[32 + 1 + 512];
+    if (dl > 512) dl = 512;
+    memcpy(buf, drbg_v, 32); buf[32] = zero; memcpy(buf + 33, d, dl);
+    hmac_to(drbg_k, buf, 33 + dl);
+    hmac_to(drbg_v, drbg_v, 32);
+    if (dl == 0) return;
+    buf[32] = one;
+    memcpy(buf, drbg_v, 32);
+    hmac_to(drbg_k, buf, 33 + dl);
+    hmac_to(drbg_v, drbg_v, 32);
+}
+static void drbg_boot(void) {
+    if (drbg_init) return;
+    memset(drbg_k, 0, 32);
+    memset(drbg_v, 1, 32);
+    drbg_init = 1;
 }
 
-void ssl_random_seed(const uint8_t *p, size_t n) {
+void ssl_random_seed(const uint8_t *p, size_t n) {          /* additional input: mixed in, never counted as entropy */
+    drbg_boot();
     while (n > 0) {
         size_t k = n < 256 ? n : 256;
-        mix(p, k);
+        drbg_update(p, k);
         p += k; n -= k;
     }
 }
+void ssl_random_allow_weak(void) { weak_ok = 1; }
 
-void ssl_random(uint8_t *out, size_t n) {
+int ssl_random(uint8_t *out, size_t n) {
+    drbg_boot();
     uint8_t e[64];
     size_t el = 0;
+    int bits = 0;
 #if !defined(SP_OS) && !defined(SP_OS_USER) && defined(__linux__)
     ssize_t got = getrandom(e, 32, 0);
-    if (got > 0) el = (size_t)got;
+    if (got == 32) { el = 32; bits += 256; }
 #endif
 #if defined(__x86_64__)
-    uint64_t t = tsc();
-    memcpy(e + el, &t, 8);
-    el += 8;
-    if (have_rdrand()) {
+    if (have_rdrand() && el + 32 <= sizeof e) {
         uint64_t r;
-        for (int i = 0; i < 2; i++)
-            if (rdrand64(&r)) { memcpy(e + el, &r, 8); el += 8; }
+        int ok = 0;
+        for (int i = 0; i < 4; i++)
+            if (rdrand64(&r)) { memcpy(e + el, &r, 8); el += 8; ok++; }
+        bits += ok * 64;
     }
+    uint64_t t = tsc();
+    if (el + 8 <= sizeof e) { memcpy(e + el, &t, 8); el += 8; }
 #endif
-    mix(e, el);
-    static const uint8_t nonce[12] = {0};
-    static const uint8_t zeros[64] = {0};
-    uint8_t ct[64 + 16];
+    if (bits >= 256) strong_seen = 1;
+    if (!strong_seen && !weak_ok) return -1;
+    drbg_update(e, el);
+    reseed_counter = 0;
+    memset(e, 0, sizeof e);
     for (size_t off = 0; off < n; off += 32) {
-        ssl_chacha_seal(pool, nonce, NULL, 0, zeros, 64, ct);   /* the keystream of the pool as a key: XOR with zeros */
+        hmac_to(drbg_v, drbg_v, 32);
         size_t k = n - off < 32 ? n - off : 32;
-        memcpy(out + off, ct, k);
-        mix(ct + 32, 32);                                       /* the pool moves on using bytes that were not output */
+        memcpy(out + off, drbg_v, k);
     }
+    drbg_update(NULL, 0);                                  /* backtracking resistance: the state moves on */
+    reseed_counter++;
+    return 0;
 }

@@ -55,7 +55,8 @@ int ssl_ecdh(int curve, uint8_t *out, const uint8_t *pub, size_t pl, const uint8
 int ssl_ec_pub(int curve, uint8_t *out, const uint8_t *priv, size_t vl);                                /* out: 04||X||Y */
 
 /* ---- random numbers ---- */
-void ssl_random(uint8_t *out, size_t n);
+int ssl_random(uint8_t *out, size_t n);          /* 0, or -1 when no entropy source has been seen (see ssl_random_allow_weak) */
+void ssl_random_allow_weak(void);
 void ssl_random_seed(const uint8_t *p, size_t n);
 
 /* ---- zlib ---- */

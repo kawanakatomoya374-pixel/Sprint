@@ -9,3 +9,18 @@ if command -v valgrind >/dev/null 2>&1; then
   valgrind -q --error-exitcode=9 "$T/ct_ec"
   rm -rf "$T"
 fi
+if command -v valgrind >/dev/null 2>&1; then
+  T=$(mktemp -d)
+  cc -g -O1 -DSSL_NO_ACCEL -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_aes" ct_aes.c ../c/aead.c ../c/accel.c ../c/hash.c
+  valgrind -q --error-exitcode=9 "$T/ct_aes"
+  rm -rf "$T"
+fi
+# Wycheproof vectors: use $WYCHEPROOF (a directory), else try to download them; skipped when neither works
+W=${WYCHEPROOF:-}
+if [ -z "$W" ] && command -v curl >/dev/null 2>&1; then
+  W=$(mktemp -d)
+  for f in ecdh_secp256r1_test ecdh_secp384r1_test aes_gcm_test; do
+    curl -sfL -o "$W/$f.json" "https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/$f.json" || { W=; break; }
+  done
+fi
+python3 -I wycheproof_test.py "$W"

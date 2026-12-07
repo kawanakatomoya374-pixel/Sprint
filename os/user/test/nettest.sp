@@ -78,6 +78,7 @@ if got:
         st.tcp_close(c)
 
     # TLS 1.3 against python's ssl module on the host: an ECDSA leaf under an ECDSA intermediate, an RSA leaf (RSA-PSS signature), an Ed25519 leaf
+    sslcore.allow_weak_random()      # QEMU's default CPU has no RDRAND and SprintOS no entropy device yet: tests only
     sslcore.seed(sslcore.from_str(to_string(sys.ms()) .. netstack.mac_str(link.mac)))
     let now = nil
     try:
