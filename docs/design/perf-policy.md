@@ -460,3 +460,10 @@ Measured with callgrind on all 130 micros (share of instructions executed inside
 - `jh_apop`: pops in place (an empty array leaves for the interpreter, which raises). `arr_append_pop` (300k trips): 128.3M -> 25.1M (-80%).
 - `jh_arrmethod` for the array methods that run no Sprint code (insert, remove_at, clear, capacity, slice, copy, index_of, contains, reverse, reserve, extend; callbacks such as map/each/sort/join are excluded): re-checks the receiver, runs the collector if due, calls the library method; an error leaves for the interpreter, which repeats the call and raises. `arr_insert_front`: 186.9M -> 85.0M (-55%). arr_reverse -6.8%, arr_index_of -6.2%, arr_extend_copy -1.0%, arr_slice unchanged; knuc/wordfreq unchanged.
 Test: array_pop_jit. Still refused (next): `try` (op 0x69), closure creation (op 0x12), coroutine ops, for-in over a coroutine.
+
+## try blocks in compiled loops (adopted)
+
+`try` made the whole loop fall back (op 0x69/0x6a unsupported). TRY_BEGIN / TRY_END now compile to a helper each (`jh_try_begin` pushes the Handler exactly as the interpreter does, with the operand-stack top as `sp` and the catch target as a code offset; `jh_try_end` pops it). The catch code is never compiled: it is reached only when the interpreter unwinds to the handler after an error left compiled code, and the loop is re-entered at its next back-edge.
+Because an error inside a callee must find the handler through the interpreter's frames, a region containing a `try` refuses user-code calls (CALL of a non-native, constructors, instance method calls) and `return` in a unit; natives, string/array methods, table and arithmetic errors are fine (those leave through the usual exit and the interpreter repeats the instruction).
+`try_nothrow` (300k trips): 55.6M -> 21.7M (-61%). knuc/wordfreq unchanged. Test: try_jit (division by zero, index errors, nested try, break/continue inside try, an error raised in a catch, a try around a user call that stays interpreted).
+Next: allow user-code calls inside try (needs the callee-error path to unwind through compiled frames), closure creation (op 0x12), coroutines.

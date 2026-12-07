@@ -1,0 +1,8 @@
+[183000, 1000]
+[7200, 1600]
+740800
+86
+<IndexError: array index 10 out of range (length 1)>
+115000
+1000
+outer <ArithmeticError: division by zero>

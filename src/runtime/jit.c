@@ -346,6 +346,7 @@ typedef struct {
     int nex, capex;
     JIctx *ic;                           /* inlined calls seen so far (exit contexts) */
     int64_t inl_extent;                  /* loop regions: the highest byte above r12 an inlined call reaches */
+    int has_try;                         /* the region contains a try block: no user code runs from compiled code (its errors must find the handler through the interpreter's frames) */
     int nest;                            /* inlined calls the translated code is inside of (0: the region itself) */
     int nic, capic, cur_ic;              /* cur_ic: 0, or 1 + the inlined call being translated */
     int32_t bias;                        /* byte offset of the translated frame's base from r12 */
@@ -1987,7 +1988,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (c->dep - 1 - argc >= c->d0) {
         const Ent *re = &c->st[c->dep - 1 - argc];
         const SClass *rk = inst_class(re);
-        if (rk) return do_invoke_inst(c, pc, len, rk, AS_STR(c->p->consts[kix]), argc);
+        if (rk) { if (c->has_try) FAIL("method call inside a try region"); return do_invoke_inst(c, pc, len, rk, AS_STR(c->p->consts[kix]), argc); }
     }
     int pb = c->dep - 1, pm = c->dep - 1 - argc;
     /* Zero-argument methods (upper(), trim(), char_count(), etc.) still
@@ -2802,6 +2803,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             return emit_ffcall(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, &fi);
         return emit_nat_h(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, TY_UNK, jh_ffi);
     }
+    if (c->has_try) FAIL("call of user code inside a try region");
     if (f->kind != EK_K && f->hint && f->hint->type == T_CLASS) return do_construct(c, pc, len, argc, AS_CLASS(*f->hint));
     if (!flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
@@ -2915,6 +2917,7 @@ static int cold_tail(const JC *c, uint32_t pc) {
 
 static int do_return(JC *c, int op) {
     if (!c->unit) return do_exit_here(c);    /* a return inside a loop region: the interpreter executes it */
+    if (c->has_try) FAIL("return in a function with try");
     c->xe = -1;
     if (op == OP_RETURN_NIL) {
         EM(c->pin >= 0 ? ST_ret_nil_p : ST_ret_nil, 0, 0, 0, 0, 0, 0);
@@ -3517,6 +3520,34 @@ static int do_set_index_h(JC *c) {
     EM(ST_hset, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     (void)he;
     c->dep -= 3;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+
+/* try: the handler is pushed for real (as OP_TRY_BEGIN does), so an error that leaves compiled code for the interpreter finds it. ops is the
+ * operand-stack top; n is the catch target as a code offset. TRY_END pops it. */
+static int jh_try_begin(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)dst;
+    if (vm->nh >= vm->hcap) return 0;                 /* the interpreter reports the nesting limit */
+    Handler *h = &vm->handlers[vm->nh++];
+    h->frame = vm->nframes - 1;
+    h->pc = vm->frames[vm->nframes - 1].fn->proto->code + n;
+    h->sp = (SpValue *)(uintptr_t)ops;
+    h->ddepth = vm->ndr;
+    return 1;
+}
+static int jh_try_end(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)ops; (void)n; (void)dst;
+    vm->nh--;
+    return 1;
+}
+static int do_try(JC *c, uint32_t pc, int op) {
+    if (c->cur_ic != 0) FAIL("try inside an inlined call");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    const uint32_t tgt = op == OP_TRY_BEGIN ? pc + 5 + (uint32_t)rd32s(c->code + pc + 1) : 0;
+    EM(ST_hconcat, soff(c, c->dep), soff(c, c->dep), (int32_t)tgt, soff(c, c->dep), 0, (uint64_t)(uintptr_t)(op == OP_TRY_BEGIN ? jh_try_begin : jh_try_end));
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
@@ -4677,6 +4708,7 @@ static int walk(JC *c) {
             break;
         }
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
+        case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
         case OP_RAISE_ERR: ok = do_exit_here(c); reach = 0; break;   /* an error path (a constructor's `super` called twice): the interpreter raises it */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
@@ -4740,6 +4772,7 @@ static int op_allowed(int op, int unit) {
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
     case OP_LOAD_LINK: case OP_CALL: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
+    case OP_TRY_BEGIN: case OP_TRY_END:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL:
         return 1;
@@ -4846,6 +4879,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
         int op = c->code[pc], len = op_len(op);
         if (len <= 0 || pc + (uint32_t)len > end) { c->why = "bad instruction"; goto done; }
         c->isins[pc - c->hdr] = 1;
+        if (op == OP_TRY_BEGIN) c->has_try = 1;
         if (!op_allowed(op, c->unit)) { (void)snprintf(c->whybuf, sizeof c->whybuf, "unsupported op 0x%02x", (unsigned)op); c->why = c->whybuf; goto done; }
         if (op == OP_LOAD_MODULE || op == OP_STORE_MODULE) {
             int slot = (int)rd16(c->code + pc + 1), f = 0;
