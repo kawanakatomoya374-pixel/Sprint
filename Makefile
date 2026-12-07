@@ -453,4 +453,5 @@ test-sprintssl: all
 	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_test.sp | grep -q "^true"
 	sh sprintssl/tests/ct_test.sh
 	python3 sprintssl/tests/interop.py
+	@if [ -n "$(BRSSL)$(GOSERVER)" ]; then python3 sprintssl/tests/interop_tcp.py $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOSERVER),--goserver $(GOSERVER)); else echo "interop_tcp: set BRSSL=/path/to/brssl and/or GOSERVER=/path/to/goserver to run the BearSSL / Go peers"; fi
 .PHONY: test-sprintssl

@@ -151,6 +151,7 @@ export class Conn:
     # cipher suites offered: TLS 1.3 (4865 4866 4867) and TLS 1.2 ECDHE + AEAD (0xc02b 0xc02f 0xcca9 0xcca8 0xc02c 0xc030). Offer only one family to pin the version.
     let offer = [4865, 4866, 4867, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc02c, 0xc030]
     let v12 = false              # the connection runs TLS 1.2
+    let require_ems = false      # TLS 1.2: refuse servers without extended master secret (RFC 7627)
     # client certificate: DER chain (leaf first) and the key {kind: "ed25519", seed} or {kind: "ecdsa", curve: 256 | 384, priv}
     let client_chain = nil
     let client_key = nil
@@ -386,9 +387,9 @@ export class Conn:
             offered.append(u16(id))
         let ss = self.session
         let hl = 0
+        exts.append(ext(45, vec8([1])))                                      # psk_key_exchange_modes: psk_dhe_ke (always: servers only issue tickets when asked)
         if ss != nil:
             hl = 32 if ss.hash == 256 else 48
-            exts.append(ext(45, vec8([1])))                                  # psk_key_exchange_modes: psk_dhe_ke
             let age = 0
             if self.now != nil and ss.received != nil:
                 age = ((self.now - ss.received) * 1000 + ss.age_add) & 0xffffffff
@@ -647,7 +648,7 @@ export class Conn:
         let srnd = sh[1].slice(2, 34)
         if sslcore.hex(srnd.slice(24, 32)) == DOWNGRADE_12:
             fail("TLS downgrade detected")
-        if not sv.ems:
+        if not sv.ems and self.require_ems:
             fail("the server does not support extended master secret")
         if not sv.reneg_ok:
             fail("bad renegotiation_info")
@@ -732,7 +733,13 @@ export class Conn:
             let cvm = hs_msg(H_CERT_VERIFY, sslcore.concat([u16(sg[0]), vec16(sg[1])]))
             self.send_record(T_HS, cvm)
             self.transcript.append(cvm)
-        let master = prf(h, pre, "extended master secret", sess_hash, 48)
+        let master = nil
+        if sv.ems:
+            master = prf(h, pre, "extended master secret", sess_hash, 48)
+        else:
+            # servers without RFC 7627 (BearSSL 0.6, old embedded stacks): the classic master secret. The attacks it allows need session
+            # resumption or renegotiation, and this client does neither in TLS 1.2; set require_ems = true to refuse such servers anyway.
+            master = prf(h, pre, "master secret", sslcore.concat([rnd, srnd]), 48)
         let kl = self.suite.klen
         let il = 4 if self.suite.aead == "gcm" else 12
         let kb = prf(h, master, "key expansion", sslcore.concat([srnd, rnd]), 2 * kl + 2 * il)
@@ -766,21 +773,19 @@ export class Conn:
         self.hsbuf = sslcore.concat([[]])
 
     func check_ske_sig(self, leaf, scheme, data, sig):
+        # TLS 1.2 (RFC 5246 7.4.1.4.1): the high byte names the hash, the low byte the algorithm; an ECDSA hash is independent of the key's curve
         let ok = false
-        if scheme == 0x0403:
-            ok = leaf.key_curve == "1.2.840.10045.3.1.7" and x509.verify_with(leaf, "ecdsa", 256, data, sig)
-        elif scheme == 0x0503:
-            ok = leaf.key_curve == "1.3.132.0.34" and x509.verify_with(leaf, "ecdsa", 384, data, sig)
-        elif scheme == 0x0807:
+        let hid = scheme >> 8
+        let alg = scheme & 255
+        let hash = 256 if hid == 4 else (384 if hid == 5 else (512 if hid == 6 else 0))
+        if scheme == 0x0807:
             ok = x509.verify_with(leaf, "ed25519", 0, data, sig)
-        elif scheme == 0x0804:
-            ok = x509.verify_with(leaf, "rsa-pss", 256, data, sig)
-        elif scheme == 0x0805:
-            ok = x509.verify_with(leaf, "rsa-pss", 384, data, sig)
-        elif scheme == 0x0401:
-            ok = x509.verify_with(leaf, "rsa-pkcs1", 256, data, sig)
-        elif scheme == 0x0501:
-            ok = x509.verify_with(leaf, "rsa-pkcs1", 384, data, sig)
+        elif scheme == 0x0804 or scheme == 0x0805 or scheme == 0x0806:
+            ok = x509.verify_with(leaf, "rsa-pss", 256 if scheme == 0x0804 else (384 if scheme == 0x0805 else 512), data, sig)
+        elif hash != 0 and alg == 3:
+            ok = x509.verify_with(leaf, "ecdsa", hash, data, sig)
+        elif hash != 0 and alg == 1:
+            ok = x509.verify_with(leaf, "rsa-pkcs1", hash, data, sig)
         else:
             fail("unsupported signature scheme " .. to_string(scheme))
         if not ok:
