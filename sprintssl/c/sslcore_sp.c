@@ -198,6 +198,30 @@ static int sc_mlkem_decaps(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = typed_u8_from(vm, out, 32);
     return 0;
 }
+static int sc_aes_block(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(k, 0, "key");
+    bytes_arg b;
+    if (get_bytes(vm, argv[1], "block", &b)) { DONE(k); return 1; }
+    if (b.n != 16 || (k.n != 16 && k.n != 32)) { DONE(k); DONE(b); return vm_set_error(vm, E_VALUE, "aes_block takes a 16/32-byte key and a 16-byte block"); }
+    uint8_t out[16];
+    int r = ssl_aes_block(k.p, k.n, b.p, out);
+    DONE(k); DONE(b);
+    *ret = r ? v_nil() : typed_u8_from(vm, out, 16);
+    return 0;
+}
+static int sc_chacha_hp(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(k, 0, "key");
+    bytes_arg b;
+    if (get_bytes(vm, argv[1], "sample", &b)) { DONE(k); return 1; }
+    if (b.n != 16 || k.n != 32) { DONE(k); DONE(b); return vm_set_error(vm, E_VALUE, "chacha_hp takes a 32-byte key and a 16-byte sample"); }
+    uint8_t out[5];
+    ssl_chacha_hp(k.p, b.p, out);
+    DONE(k); DONE(b);
+    *ret = typed_u8_from(vm, out, 5);
+    return 0;
+}
 static int sc_ed_pub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     NEED(k, 0, "seed");
@@ -475,6 +499,7 @@ const NativeDesc lib_sslcore_fns[] = {
     {"inflate", 1, 2, sc_inflate},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
     {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
+    {"aes_block", 2, 2, sc_aes_block}, {"chacha_hp", 2, 2, sc_chacha_hp},
     {"mlkem_keygen", 1, 1, sc_mlkem_keygen}, {"mlkem_encaps", 2, 2, sc_mlkem_encaps}, {"mlkem_decaps", 2, 2, sc_mlkem_decaps},
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},
     {"ed25519_pub", 1, 1, sc_ed_pub}, {"ed25519_sign", 2, 2, sc_ed_sign}, {"ed25519_verify", 3, 3, sc_ed_verify},

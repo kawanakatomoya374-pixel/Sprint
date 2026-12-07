@@ -517,3 +517,17 @@ int ssl_chacha_open(const uint8_t key[32], const uint8_t nonce[12], const uint8_
     chacha_xor(key, 1, nonce, ct, n, out);
     return 0;
 }
+
+/* QUIC header protection (RFC 9001 5.4): the mask is one AES-ECB block, or one ChaCha20 block keyed by the sample (counter = first 4 bytes, little endian) */
+int ssl_aes_block(const uint8_t *key, size_t kl, const uint8_t in[16], uint8_t out[16]) {
+    aes_key k;
+    if (aes_setup(&k, key, kl)) return -1;
+    aes_encrypt(&k, in, out);
+    return 0;
+}
+void ssl_chacha_hp(const uint8_t key[32], const uint8_t sample[16], uint8_t out[5]) {
+    uint32_t ctr = (uint32_t)sample[0] | ((uint32_t)sample[1] << 8) | ((uint32_t)sample[2] << 16) | ((uint32_t)sample[3] << 24);
+    uint8_t blk[64];
+    chacha_block(key, ctr, sample + 4, blk);
+    memcpy(out, blk, 5);
+}
