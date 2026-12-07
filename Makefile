@@ -13,6 +13,7 @@
 
 CC       ?= gcc
 BUILD    ?= build
+HOSTCC   ?= $(CC)          # builds the code generator: a cross build (CC=aarch64-linux-gnu-gcc) sets HOSTCC=cc
 .DEFAULT_GOAL := all
 GEN      := $(BUILD)/gen
 STDSRC   := $(wildcard stdlib/*.sp) $(wildcard sprintssl/sp/*.sp)
@@ -107,7 +108,7 @@ $(GEN)/gui.sp: $(GUIPARTS)
 
 $(GEN)/bundled.c: tools/embedsrc.c $(STDSRC) $(GEN)/gui.sp Makefile
 	@mkdir -p $(GEN)
-	$(CC) -O1 -o $(GEN)/embedsrc tools/embedsrc.c
+	$(HOSTCC) -O1 -o $(GEN)/embedsrc tools/embedsrc.c
 	$(GEN)/embedsrc $@ gui=$(GEN)/gui.sp $(foreach f,$(STDSRC),$(basename $(notdir $(f)))=$(f))
 
 # Profile-guided build (build/sprint-pgo): instrument, train on the benchmarks and the language tests, rebuild with the profile.
@@ -458,3 +459,8 @@ test-sprintssl: all
 	@if [ -n "$(BRSSL)$(GOSERVER)$(GOH2)$(OPENSSL35)" ]; then python3 sprintssl/tests/interop_tcp.py $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOSERVER),--goserver $(GOSERVER)) $(if $(GOH2),--goh2 $(GOH2)) $(if $(OPENSSL35),--openssl $(OPENSSL35)); else echo "interop_tcp: set BRSSL=/path/to/brssl and/or GOSERVER=/path/to/goserver to run the BearSSL / Go peers"; fi
 	@if python3 -c "import aioquic" 2>/dev/null; then python3 sprintssl/tests/interop_quic.py build/sprint; else echo "interop_quic: pip install aioquic to run the QUIC peer"; fi
 .PHONY: test-sprintssl
+
+# SprintSSL on AArch64 under qemu-user (see sprintssl/tests/a64_test.sh)
+test-sprintssl-a64:
+	sh sprintssl/tests/a64_test.sh
+.PHONY: test-sprintssl-a64
