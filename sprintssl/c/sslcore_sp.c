@@ -283,10 +283,10 @@ static int sc_ecdh(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     NEED(pub, 1, "public key");
     bytes_arg priv;
     if (get_bytes(vm, argv[2], "private key", &priv)) { DONE(pub); return 1; }
-    uint8_t out[48];
+    uint8_t out[66];
     int r = ssl_ecdh((int)curve, out, pub.p, pub.n, priv.p, priv.n);
     DONE(pub); DONE(priv);
-    *ret = r ? v_nil() : typed_u8_from(vm, out, curve == 256 ? 32 : 48);
+    *ret = r ? v_nil() : typed_u8_from(vm, out, curve == 256 ? 32 : curve == 384 ? 48 : 66);
     return 0;
 }
 static int sc_ecdsa_sign(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -296,9 +296,9 @@ static int sc_ecdsa_sign(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     NEED(priv, 1, "private key");
     bytes_arg dg;
     if (get_bytes(vm, argv[2], "digest", &dg)) { DONE(priv); return 1; }
-    uint8_t out[96];
-    size_t q = curve == 256 ? 32 : 48;
-    int r = (curve == 256 || curve == 384) ? ssl_ecdsa_sign((int)curve, out, out + q, priv.p, priv.n, dg.p, dg.n) : -1;
+    uint8_t out[132];
+    size_t q = curve == 256 ? 32 : curve == 384 ? 48 : 66;
+    int r = (curve == 256 || curve == 384 || curve == 521) ? ssl_ecdsa_sign((int)curve, out, out + q, priv.p, priv.n, dg.p, dg.n) : -1;
     DONE(priv); DONE(dg);
     *ret = r ? v_nil() : typed_u8_from(vm, out, 2 * q);
     memset(out, 0, sizeof out);
@@ -309,10 +309,10 @@ static int sc_ec_pub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t curve;
     if (need_int(vm, argv[0], "curve", &curve)) return 1;
     NEED(priv, 1, "private key");
-    uint8_t out[97];
+    uint8_t out[133];
     int r = ssl_ec_pub((int)curve, out, priv.p, priv.n);
     DONE(priv);
-    *ret = r ? v_nil() : typed_u8_from(vm, out, curve == 256 ? 65 : 97);
+    *ret = r ? v_nil() : typed_u8_from(vm, out, curve == 256 ? 65 : curve == 384 ? 97 : 133);
     return 0;
 }
 static int sc_random(VM *vm, int argc, SpValue *argv, SpValue *ret) {

@@ -162,6 +162,24 @@ ok("TLS 1.2 with a hybrid-offering client", (c, s) => pq12(c, s), "TLS 1.2")
 func pq12(c, s):
     c.pq = true
     s.versions = [0x0303]
+func p521(c, s):
+    c.roots = sprintssl.load_roots(sslcore.to_str(fs.read_bytes("sprintssl/tests/data/p521/ca.pem")))
+    s.chain = x509.pem_certs(sslcore.to_str(fs.read_bytes("sprintssl/tests/data/p521/leaf521.pem")))
+    s.server_key = sslkey.load(sslcore.to_str(fs.read_bytes("sprintssl/tests/data/p521/leaf521.key")))
+func p521_g(c, s):
+    p521(c, s)
+    s.groups = [25]
+func p521_12(c, s):
+    p521_g(c, s)
+    s.versions = [0x0303]
+func p521_256(c, s):
+    p521(c, s)
+    s.chain = x509.pem_certs(sslcore.to_str(fs.read_bytes("sprintssl/tests/data/p521/leaf256.pem")))
+    s.server_key = sslkey.load(sslcore.to_str(fs.read_bytes("sprintssl/tests/data/p521/leaf256.key")))
+ok("P-521 certificate and key (TLS 1.3)", p521, "TLS 1.3")
+ok("P-521 key exchange group (TLS 1.3)", p521_g, "TLS 1.3")
+ok("P-521 certificate, P-521 key exchange (TLS 1.2)", p521_12, "TLS 1.2")
+ok("P-256 certificate signed by a P-521 CA", p521_256, "TLS 1.3")
 ok("TLS 1.3 HelloRetryRequest (the server insists on P-384)", (c, s) => group(c, s, 24), "TLS 1.3")
 ok("TLS 1.2 P-384", (c, s) => g12(c, s), "TLS 1.2")
 func g12(c, s):

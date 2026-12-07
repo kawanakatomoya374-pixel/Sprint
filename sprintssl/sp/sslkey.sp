@@ -13,6 +13,7 @@ const OID_RSA = "1.2.840.113549.1.1.1"
 const OID_EC = "1.2.840.10045.2.1"
 const OID_P256 = "1.2.840.10045.3.1.7"
 const OID_P384 = "1.3.132.0.34"
+const OID_P521 = "1.3.132.0.35"
 const OID_ED25519 = "1.3.101.112"
 
 # DigestInfo prefixes for PKCS#1 v1.5 signatures
@@ -78,6 +79,8 @@ func ec_from(der, node, curve_oid):
         return {kind: "ecdsa", curve: 256, priv: pad_to(priv, 32)}
     if curve_oid == OID_P384:
         return {kind: "ecdsa", curve: 384, priv: pad_to(priv, 48)}
+    if curve_oid == OID_P521:
+        return {kind: "ecdsa", curve: 521, priv: pad_to(priv, 66)}
     fail("unsupported EC curve " .. to_string(curve_oid))
 
 # a private key from PEM text (str) or DER bytes
@@ -125,7 +128,9 @@ export func schemes(k, v13):
         return [0x0807]
     if k.kind == "ecdsa":
         if v13:
-            return [0x0403] if k.curve == 256 else [0x0503]
+            return [0x0403] if k.curve == 256 else ([0x0503] if k.curve == 384 else [0x0603])
+        if k.curve == 521:
+            return [0x0603, 0x0503, 0x0403]
         return [0x0403, 0x0503, 0x0603] if k.curve == 256 else [0x0503, 0x0403, 0x0603]
     if v13:
         return [0x0804, 0x0805, 0x0806]

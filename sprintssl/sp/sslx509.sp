@@ -1,4 +1,4 @@
-# sslx509: X.509 certificates for SprintSSL: parsing, signature verification (RSA PKCS#1 v1.5 and PSS, ECDSA P-256 / P-384, Ed25519), chain validation
+# sslx509: X.509 certificates for SprintSSL: parsing, signature verification (RSA PKCS#1 v1.5 and PSS, ECDSA P-256 / P-384 / P-521, Ed25519), chain validation
 # against a list of trusted roots, host name matching.
 #
 #   let c = x509.parse(der)
@@ -11,6 +11,7 @@ const OID_PSS = "1.2.840.113549.1.1.10"
 const OID_EC = "1.2.840.10045.2.1"
 const OID_P256 = "1.2.840.10045.3.1.7"
 const OID_P384 = "1.3.132.0.34"
+const OID_P521 = "1.3.132.0.35"
 const OID_ED25519 = "1.3.101.112"
 const OID_SAN = "2.5.29.17"
 const OID_BC = "2.5.29.19"
@@ -284,7 +285,7 @@ export func verify_with(k, scheme, h, msg, sig):
     if scheme == "ecdsa":
         if k.key_alg != OID_EC:
             return false
-        let curve = 256 if k.key_curve == OID_P256 else (384 if k.key_curve == OID_P384 else 0)
+        let curve = 256 if k.key_curve == OID_P256 else (384 if k.key_curve == OID_P384 else (521 if k.key_curve == OID_P521 else 0))
         if curve == 0:
             return false
         let rs = nil

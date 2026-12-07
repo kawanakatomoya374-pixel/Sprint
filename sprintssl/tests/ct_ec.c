@@ -5,12 +5,12 @@
 #include "sslcore.h"
 int main(void) {
     static const uint8_t peer256[] = {0};
-    uint8_t priv[48], pub[97], sh[48], peer[97];
-    for (int id = 256; id <= 384; id += 128) {
-        size_t L = id / 8;
-        memset(priv, 0x5a, L); priv[0] = 0x31; priv[L - 1] = 0x77;
+    uint8_t priv[66], pub[133], sh[66], peer[133];
+    for (int id = 256; id <= 521; id = id == 256 ? 384 : 521 + (id == 521) * 100) {
+        size_t L = (size_t)(id + 7) / 8;
+        memset(priv, 0x5a, L); priv[0] = id == 521 ? 0x01 : 0x31; priv[L - 1] = 0x77;
         if (ssl_ec_pub(id, peer, priv, L)) return 1;         /* a valid peer point (public) */
-        memset(priv, 0xa3, L); priv[0] = 0x4c;
+        memset(priv, 0xa3, L); priv[0] = id == 521 ? 0x01 : 0x4c;
         VALGRIND_MAKE_MEM_UNDEFINED(priv, L);
         int r1 = ssl_ec_pub(id, pub, priv, L);
         int r2 = ssl_ecdh(id, sh, peer, 1 + 2 * L, priv, L);
@@ -19,12 +19,16 @@ int main(void) {
         printf("P-%d %d %d\n", id, r1, r2);
     }
     {   /* ECDSA signing: secret key marked undefined, signature public */
-        uint8_t d[32], h[32] = {9, 8, 7}, r[32], sg[32];
-        memset(d, 0x6b, 32); d[0] = 0x21;
-        VALGRIND_MAKE_MEM_UNDEFINED(d, 32);
-        int rc = ssl_ecdsa_sign(256, r, sg, d, 32, h, 32);
-        VALGRIND_MAKE_MEM_DEFINED(d, 32); VALGRIND_MAKE_MEM_DEFINED(r, 32); VALGRIND_MAKE_MEM_DEFINED(sg, 32); VALGRIND_MAKE_MEM_DEFINED(&rc, sizeof rc);
-        printf("ecdsa sign %d\n", rc);
+        uint8_t d[66], h[64] = {9, 8, 7}, r[66], sg[66];
+        for (int k = 0; k < 2; k++) {
+            size_t L = k ? 66 : 32;
+            int id = k ? 521 : 256;
+            memset(d, 0x6b, L); d[0] = k ? 0x01 : 0x21;
+            VALGRIND_MAKE_MEM_UNDEFINED(d, L);
+            int rc = ssl_ecdsa_sign(id, r, sg, d, L, h, k ? 64 : 32);
+            VALGRIND_MAKE_MEM_DEFINED(d, L); VALGRIND_MAKE_MEM_DEFINED(r, L); VALGRIND_MAKE_MEM_DEFINED(sg, L); VALGRIND_MAKE_MEM_DEFINED(&rc, sizeof rc);
+            printf("ecdsa sign P-%d %d\n", id, rc);
+        }
     }
     {   /* X25519 / Ed25519: secret scalar / seed undefined */
         uint8_t k[32], pt[32] = {9}, out[32], seed[32], sig[64], pub[32], msg[5] = {1, 2, 3, 4, 5};

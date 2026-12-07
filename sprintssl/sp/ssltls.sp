@@ -47,6 +47,9 @@ const H_FINISHED = 20
 const H_KEY_UPDATE = 24
 const HRR_RANDOM = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
 
+func curve_of(group):
+    return 256 if group == 23 else (384 if group == 24 else 521)
+
 func fail(msg):
     throw error("ETLS", msg)
 
@@ -256,7 +259,7 @@ export class Conn:
     let versions = [0x0304, 0x0303]                                  # protocol versions the server accepts
     let kx_group = nil                                               # the TLS 1.3 key exchange group that was used
     let pq = false                                                   # client: offer the X25519MLKEM768 hybrid (group 0x11ec) first
-    let groups = [0x11ec, 29, 23, 24]                                        # key exchange groups, preferred first
+    let groups = [0x11ec, 29, 23, 24, 25]                                        # key exchange groups, preferred first
     let server_suites = [4865, 4866, 4867, 0xc02b, 0xc02c, 0xcca9, 0xc02f, 0xc030, 0xcca8]   # cipher suites, preferred first
     let client_auth = "none"     # "none", "request" (verify a certificate when one is sent) or "require"
     let client_roots = nil       # trusted roots for client certificates
@@ -460,8 +463,8 @@ export class Conn:
         if group == 29:
             let priv = sslcore.random(32)
             return [priv, sslcore.x25519_base(priv)]
-        let curve = 256 if group == 23 else 384
-        let priv = sslcore.random(curve // 8)
+        let curve = curve_of(group)
+        let priv = sslcore.random((curve + 7) // 8)
         let pub = sslcore.ec_pub(curve, priv)
         if pub == nil:
             fail("could not make a key share")
@@ -473,8 +476,8 @@ export class Conn:
             exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
         if self.ocsp != nil:
             exts.append(ext(5, [1, 0, 0, 0, 0]))                  # status_request: ocsp, no responder ids, no extensions
-        exts.append(ext(10, vec16(sslcore.concat([u16(0x11ec), u16(29), u16(23), u16(24)] if self.pq else [u16(29), u16(23), u16(24)]))))
-        exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0807), u16(0x0401), u16(0x0501)]))))
+        exts.append(ext(10, vec16(sslcore.concat([u16(0x11ec), u16(29), u16(23), u16(24), u16(25)] if self.pq else [u16(29), u16(23), u16(24), u16(25)]))))
+        exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         let has13 = false
         let has12 = false
         for id in self.offer:
@@ -602,7 +605,7 @@ export class Conn:
         if len(sh[1]) >= 34 and sslcore.hex(sh[1].slice(2, 34)) == HRR_RANDOM:
             # HelloRetryRequest (RFC 8446 4.1.4): the server wants another group; start over with the same random and session id
             let hrr = self.parse_server_hello(sh[1])
-            if hrr.group == nil or hrr.group == group or not (hrr.group == 23 or hrr.group == 24 or hrr.group == 29):
+            if hrr.group == nil or hrr.group == group or not (hrr.group == 23 or hrr.group == 24 or hrr.group == 25 or hrr.group == 29):
                 fail("the HelloRetryRequest asks for a group we cannot use")
             if hrr.version != 0x0304:
                 fail("the server does not speak TLS 1.3")
@@ -654,7 +657,7 @@ export class Conn:
                 fail("bad key share")
             shared = sslcore.x25519(share[0], sv.share)
         else:
-            shared = sslcore.ecdh(256 if group == 23 else 384, sv.share, share[0])
+            shared = sslcore.ecdh(curve_of(group), sv.share, share[0])
         if shared == nil:
             fail("bad key share")
         let h = self.suite.hash
@@ -910,7 +913,7 @@ export class Conn:
             fail("bad ServerKeyExchange")
         let sig = ske.slice(8 + plen)
         self.check_ske_sig(leaf, scheme, sslcore.concat([rnd, srnd, ske.slice(0, 4 + plen)]), sig)
-        if sgroup != 29 and sgroup != 23 and sgroup != 24:
+        if sgroup != 29 and sgroup != 23 and sgroup != 24 and sgroup != 25:
             fail("the server chose a group that was not offered")
         msg = self.read_hs(10000)
         let cert_req = false
@@ -948,7 +951,7 @@ export class Conn:
                 fail("bad key share")
             pre = sslcore.x25519(mine[0], spoint)
         else:
-            pre = sslcore.ecdh(256 if sgroup == 23 else 384, spoint, mine[0])
+            pre = sslcore.ecdh(curve_of(sgroup), spoint, mine[0])
         if pre == nil:
             fail("bad key share")
         let cke = hs_msg(H_CLIENT_KEY_EXCHANGE, vec8(mine[1]))
@@ -1114,6 +1117,8 @@ export class Conn:
             ok = leaf.key_curve == "1.2.840.10045.3.1.7" and x509.verify_with(leaf, "ecdsa", 256, ctx, sig)
         elif scheme == 0x0503:
             ok = leaf.key_curve == "1.3.132.0.34" and x509.verify_with(leaf, "ecdsa", 384, ctx, sig)
+        elif scheme == 0x0603:
+            ok = leaf.key_curve == "1.3.132.0.35" and x509.verify_with(leaf, "ecdsa", 512, ctx, sig)
         elif scheme == 0x0807:
             ok = x509.verify_with(leaf, "ed25519", 0, ctx, sig)
         else:
@@ -1344,8 +1349,8 @@ export class Conn:
             pub = sslcore.x25519_base(priv)
             shared = sslcore.x25519(priv, share)
         else:
-            let curve = 256 if group == 23 else 384
-            let priv = sslcore.random(curve // 8)
+            let curve = curve_of(group)
+            let priv = sslcore.random((curve + 7) // 8)
             pub = sslcore.ec_pub(curve, priv)
             shared = sslcore.ecdh(curve, share, priv)
         if shared == nil or pub == nil:
@@ -1378,7 +1383,7 @@ export class Conn:
         self.transcript.append(ee)
         let asked = self.client_auth != "none" and psk == nil
         if asked:
-            let cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([]), vec16(ext(13, vec16(sslcore.concat([u16(0x0807), u16(0x0403), u16(0x0503), u16(0x0804), u16(0x0805), u16(0x0806)]))))]))
+            let cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([]), vec16(ext(13, vec16(sslcore.concat([u16(0x0807), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0804), u16(0x0805), u16(0x0806)]))))]))
             self.send_record(T_HS, cr)
             self.transcript.append(cr)
         if psk == nil:
@@ -1551,8 +1556,8 @@ export class Conn:
             priv = sslcore.random(32)
             pub = sslcore.x25519_base(priv)
         else:
-            let curve = 256 if group == 23 else 384
-            priv = sslcore.random(curve // 8)
+            let curve = curve_of(group)
+            priv = sslcore.random((curve + 7) // 8)
             pub = sslcore.ec_pub(curve, priv)
         if pub == nil:
             fail("could not make a key share")
@@ -1563,7 +1568,7 @@ export class Conn:
         self.transcript.append(ske)
         let asked = self.client_auth != "none"
         if asked:
-            let cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([64, 1, 80]), vec16(sslcore.concat([u16(0x0807), u16(0x0403), u16(0x0503), u16(0x0804), u16(0x0805), u16(0x0806), u16(0x0401), u16(0x0501), u16(0x0601)])), vec16([])]))
+            let cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([64, 1, 80]), vec16(sslcore.concat([u16(0x0807), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0804), u16(0x0805), u16(0x0806), u16(0x0401), u16(0x0501), u16(0x0601)])), vec16([])]))
             self.send_record(T_HS, cr)
             self.transcript.append(cr)
         let done = hs_msg(H_SERVER_HELLO_DONE, [])
@@ -1604,7 +1609,7 @@ export class Conn:
                 fail("bad key share")
             pre = sslcore.x25519(priv, peer)
         else:
-            pre = sslcore.ecdh(256 if group == 23 else 384, peer, priv)
+            pre = sslcore.ecdh(curve_of(group), peer, priv)
         if pre == nil:
             fail("bad key share")
         let sess_hash = self.th()

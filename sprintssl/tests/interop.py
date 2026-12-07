@@ -71,6 +71,7 @@ def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="i
 CASES = [
     ("default (X25519)",              dict(cert="ec.pem", key="ec.key")),
     ("only P-256 -> HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="prime256v1")),
+    ("only P-521 -> HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="secp521r1")),
     ("only P-384 -> HelloRetryRequest", dict(cert="ec.pem", key="ec.key", groups="secp384r1")),
     ("RSA certificate",               dict(cert="rsa.pem", key="rsa.key")),
     ("Ed25519 certificate",           dict(cert="ed.pem", key="ed.key")),
@@ -83,6 +84,7 @@ CASES = [
     ("TLS 1.2 ECDHE-RSA AES-128-GCM",   dict(cert="rsa.pem", key="rsa.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-RSA-AES128-GCM-SHA256")),
     ("TLS 1.2 ECDHE-RSA AES-256-GCM",   dict(cert="rsa.pem", key="rsa.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-RSA-AES256-GCM-SHA384")),
     ("TLS 1.2 ECDHE-RSA ChaCha20",      dict(cert="rsa.pem", key="rsa.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-RSA-CHACHA20-POLY1305")),
+    ("TLS 1.2 with P-521 key exchange", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", groups="secp521r1")),
     ("TLS 1.2 with P-384 key exchange", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", groups="secp384r1")),
     ("TLS 1.2 with P-256 key exchange", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", groups="prime256v1")),
     ("TLS 1.2 ALPN",                    dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", alpn=["http/1.1"], client_alpn="http/1.1")),
