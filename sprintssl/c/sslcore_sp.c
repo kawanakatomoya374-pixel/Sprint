@@ -164,6 +164,40 @@ static int sc_x25519_base(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = typed_u8_from(vm, out, 32);
     return 0;
 }
+static int sc_mlkem_keygen(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(coins, 0, "coins");
+    if (coins.n != 64) { DONE(coins); return vm_set_error(vm, E_VALUE, "mlkem_keygen takes 64 bytes"); }
+    uint8_t out[1184 + 2400];
+    ssl_mlkem768_keygen(out, out + 1184, coins.p);
+    DONE(coins);
+    *ret = typed_u8_from(vm, out, sizeof out);                 /* ek || dk */
+    return 0;
+}
+static int sc_mlkem_encaps(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(ek, 0, "encapsulation key");
+    bytes_arg m;
+    if (get_bytes(vm, argv[1], "message", &m)) { DONE(ek); return 1; }
+    if (ek.n != 1184 || m.n != 32) { DONE(ek); DONE(m); return vm_set_error(vm, E_VALUE, "mlkem_encaps takes a 1184-byte key and 32 bytes"); }
+    uint8_t out[1088 + 32];
+    int r = ssl_mlkem768_encaps(out, out + 1088, ek.p, m.p);
+    DONE(ek); DONE(m);
+    *ret = r ? v_nil() : typed_u8_from(vm, out, sizeof out);   /* ciphertext || shared secret */
+    return 0;
+}
+static int sc_mlkem_decaps(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    NEED(ct, 0, "ciphertext");
+    bytes_arg dk;
+    if (get_bytes(vm, argv[1], "decapsulation key", &dk)) { DONE(ct); return 1; }
+    if (ct.n != 1088 || dk.n != 2400) { DONE(ct); DONE(dk); return vm_set_error(vm, E_VALUE, "mlkem_decaps takes a 1088-byte ciphertext and a 2400-byte key"); }
+    uint8_t out[32];
+    ssl_mlkem768_decaps(out, ct.p, dk.p);
+    DONE(ct); DONE(dk);
+    *ret = typed_u8_from(vm, out, 32);
+    return 0;
+}
 static int sc_ed_pub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     NEED(k, 0, "seed");
@@ -441,6 +475,7 @@ const NativeDesc lib_sslcore_fns[] = {
     {"inflate", 1, 2, sc_inflate},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
     {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
+    {"mlkem_keygen", 1, 1, sc_mlkem_keygen}, {"mlkem_encaps", 2, 2, sc_mlkem_encaps}, {"mlkem_decaps", 2, 2, sc_mlkem_decaps},
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},
     {"ed25519_pub", 1, 1, sc_ed_pub}, {"ed25519_sign", 2, 2, sc_ed_sign}, {"ed25519_verify", 3, 3, sc_ed_verify},
     {"rsa_public", 3, 3, sc_rsa_public}, {"rsa_private", 8, 8, sc_rsa_private}, {"ecdsa_verify", 5, 5, sc_ecdsa_verify}, {"ecdh", 3, 3, sc_ecdh}, {"ecdsa_sign", 3, 3, sc_ecdsa_sign}, {"ec_pub", 2, 2, sc_ec_pub},

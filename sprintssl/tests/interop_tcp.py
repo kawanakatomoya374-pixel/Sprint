@@ -77,6 +77,7 @@ bear = [
 ]
 gos = [
     case("Go TLS 1.3 default", "ec.pem", "ec.key", peer="go"),
+    case("Go TLS 1.3 X25519MLKEM768 only", "ec.pem", "ec.key", peer="go", go={"min": "1.3", "curves": "X25519MLKEM768"}),
     case("Go TLS 1.3 only P-256 (HelloRetryRequest)", "ec.pem", "ec.key", peer="go", go={"curves": "P256"}),
     case("Go TLS 1.3 only P-384 (HelloRetryRequest)", "ec.pem", "ec.key", peer="go", go={"curves": "P384"}),
     case("Go TLS 1.3 ChaCha20-Poly1305", "ec.pem", "ec.key", peer="go", offer="4867"),

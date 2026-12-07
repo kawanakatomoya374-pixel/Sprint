@@ -46,6 +46,7 @@ func once(session):
     let c = ssltls.Conn("client", Bridge())
     c.server_name = host
     c.roots = roots
+    c.pq = true
     c.alpn = alpn
     c.session = session
     if suites != nil:

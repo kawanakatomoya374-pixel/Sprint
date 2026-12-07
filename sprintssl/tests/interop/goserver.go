@@ -1,5 +1,6 @@
 // A TLS server on Go's crypto/tls for the SprintSSL interop tests (an implementation independent of OpenSSL and BearSSL).
 // usage: goserver -port 14434 -cert chain.pem -key key.pem [-min 1.2] [-max 1.3] [-curves X25519,P256] [-suites NAME,NAME] [-clientca ca.pem] [-alpn http/1.1]
+//go:debug tlsmlkem=1
 package main
 
 import (
@@ -13,7 +14,7 @@ import (
 )
 
 var versions = map[string]uint16{"1.2": tls.VersionTLS12, "1.3": tls.VersionTLS13}
-var curves = map[string]tls.CurveID{"X25519": tls.X25519, "P256": tls.CurveP256, "P384": tls.CurveP384}
+var curves = map[string]tls.CurveID{"X25519": tls.X25519, "P256": tls.CurveP256, "P384": tls.CurveP384, "X25519MLKEM768": tls.X25519MLKEM768}
 
 func main() {
 	port := flag.String("port", "14434", "")

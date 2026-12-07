@@ -254,7 +254,9 @@ export class Conn:
     let ed_seed = nil            # the Ed25519 seed of the leaf key (or set server_key)
     let server_key = nil         # a key from sslkey.load, or {kind: "ed25519", seed} / {kind: "ecdsa", curve: 256 | 384, priv}
     let versions = [0x0304, 0x0303]                                  # protocol versions the server accepts
-    let groups = [29, 23, 24]                                        # key exchange groups, preferred first
+    let kx_group = nil                                               # the TLS 1.3 key exchange group that was used
+    let pq = false                                                   # client: offer the X25519MLKEM768 hybrid (group 0x11ec) first
+    let groups = [0x11ec, 29, 23, 24]                                        # key exchange groups, preferred first
     let server_suites = [4865, 4866, 4867, 0xc02b, 0xc02c, 0xcca9, 0xc02f, 0xc030, 0xcca8]   # cipher suites, preferred first
     let client_auth = "none"     # "none", "request" (verify a certificate when one is sent) or "require"
     let client_roots = nil       # trusted roots for client certificates
@@ -451,6 +453,10 @@ export class Conn:
     # ---- the client ----
     # a fresh key share for a group: [private, public]
     func make_share(self, group):
+        if group == 0x11ec:
+            let kg = sslcore.mlkem_keygen(sslcore.random(64))
+            let xpriv = sslcore.random(32)
+            return [[kg.slice(1184), xpriv], sslcore.concat([kg.slice(0, 1184), sslcore.x25519_base(xpriv)])]
         if group == 29:
             let priv = sslcore.random(32)
             return [priv, sslcore.x25519_base(priv)]
@@ -467,7 +473,7 @@ export class Conn:
             exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
         if self.ocsp != nil:
             exts.append(ext(5, [1, 0, 0, 0, 0]))                  # status_request: ocsp, no responder ids, no extensions
-        exts.append(ext(10, vec16(sslcore.concat([u16(29), u16(23), u16(24)]))))
+        exts.append(ext(10, vec16(sslcore.concat([u16(0x11ec), u16(29), u16(23), u16(24)] if self.pq else [u16(29), u16(23), u16(24)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         let has13 = false
         let has12 = false
@@ -583,7 +589,7 @@ export class Conn:
                 self.session = nil
         let rnd = sslcore.random(32)
         let sid = sslcore.random(32)
-        let group = 29
+        let group = 0x11ec if self.pq else 29
         let share = self.make_share(group)
         let ch = self.client_hello(rnd, sid, group, share[1], nil)
         self.send_record(T_HS, ch)
@@ -596,7 +602,7 @@ export class Conn:
         if len(sh[1]) >= 34 and sslcore.hex(sh[1].slice(2, 34)) == HRR_RANDOM:
             # HelloRetryRequest (RFC 8446 4.1.4): the server wants another group; start over with the same random and session id
             let hrr = self.parse_server_hello(sh[1])
-            if hrr.group == nil or hrr.group == group or not (hrr.group == 23 or hrr.group == 24):
+            if hrr.group == nil or hrr.group == group or not (hrr.group == 23 or hrr.group == 24 or hrr.group == 29):
                 fail("the HelloRetryRequest asks for a group we cannot use")
             if hrr.version != 0x0304:
                 fail("the server does not speak TLS 1.3")
@@ -634,8 +640,16 @@ export class Conn:
             fail("the server chose a key exchange group that was not offered")
         transcript.append(sh[2])
         self.transcript = transcript
+        self.kx_group = group
         let shared = nil
-        if group == 29:
+        if group == 0x11ec:
+            if len(sv.share) != 1120:
+                fail("bad key share")
+            let xs = sslcore.x25519(share[0][1], sv.share.slice(1088))
+            if xs == nil:
+                fail("bad key share")
+            shared = sslcore.concat([sslcore.mlkem_decaps(sv.share.slice(0, 1088), share[0][0]), xs])
+        elif group == 29:
             if len(sv.share) != 32:
                 fail("bad key share")
             shared = sslcore.x25519(share[0], sv.share)
@@ -1308,9 +1322,22 @@ export class Conn:
         if psk != nil and tk.alpn != self.negotiated_alpn:
             fail("the ALPN protocol changed on resumption")
         # key exchange
+        self.kx_group = group
         let shared = nil
         let pub = nil
-        if group == 29:
+        if group == 0x11ec:
+            if len(share) != 1216:
+                fail("bad key share")
+            let enc = sslcore.mlkem_encaps(share.slice(0, 1184), sslcore.random(32))
+            if enc == nil:
+                fail("bad key share")
+            let xpriv = sslcore.random(32)
+            let xs = sslcore.x25519(xpriv, share.slice(1184))
+            if xs == nil:
+                fail("bad key share")
+            shared = sslcore.concat([enc.slice(1088), xs])
+            pub = sslcore.concat([enc.slice(0, 1088), sslcore.x25519_base(xpriv)])
+        elif group == 29:
             if len(share) != 32:
                 fail("bad key share")
             let priv = sslcore.random(32)
@@ -1467,7 +1494,7 @@ export class Conn:
         let h = self.suite.hash
         let group = nil
         for g in self.groups:
-            if ch.groups.contains(g) or (len(ch.groups) == 0 and g == 23):
+            if g != 0x11ec and (ch.groups.contains(g) or (len(ch.groups) == 0 and g == 23)):
                 group = g
                 break
         if group == nil:

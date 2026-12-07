@@ -1,5 +1,6 @@
 // A TLS client built on Go's crypto/tls, for interop_server.py: it connects to a Sprint server, sends a request and prints what was negotiated.
 // build: GO111MODULE=off go build -o goclient interop/goclient.go
+//go:debug tlsmlkem=1
 package main
 
 import (
@@ -34,7 +35,7 @@ func main() {
 	}
 	cfg := &tls.Config{RootCAs: pool, ServerName: *sni, MinVersion: ver[*min], MaxVersion: ver[*max], ClientSessionCache: tls.NewLRUClientSessionCache(4)}
 	if *curves != "" {
-		m := map[string]tls.CurveID{"X25519": tls.X25519, "P256": tls.CurveP256, "P384": tls.CurveP384}
+		m := map[string]tls.CurveID{"X25519": tls.X25519, "P256": tls.CurveP256, "P384": tls.CurveP384, "X25519MLKEM768": tls.X25519MLKEM768}
 		for _, c := range strings.Split(*curves, ",") {
 			cfg.CurvePreferences = append(cfg.CurvePreferences, m[c])
 		}

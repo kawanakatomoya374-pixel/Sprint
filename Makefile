@@ -452,6 +452,7 @@ test-sprintssl: all
 	sh sprintssl/tests/accel_test.sh
 	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_test.sp | grep -q "^true"
 	sh sprintssl/tests/ct_test.sh
+	GOMLKEM=$(GOMLKEM) python3 sprintssl/tests/mlkem_test.py
 	python3 sprintssl/tests/interop.py
 	python3 sprintssl/tests/interop_server.py $(if $(GOCLIENT),--goclient $(GOCLIENT)) $(if $(BRSSL),--brssl $(BRSSL))
 	@if [ -n "$(BRSSL)$(GOSERVER)" ]; then python3 sprintssl/tests/interop_tcp.py $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOSERVER),--goserver $(GOSERVER)); else echo "interop_tcp: set BRSSL=/path/to/brssl and/or GOSERVER=/path/to/goserver to run the BearSSL / Go peers"; fi

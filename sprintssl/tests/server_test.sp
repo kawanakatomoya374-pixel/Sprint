@@ -140,6 +140,28 @@ for g in [23, 24, 29]:
     ok("TLS 1.3 group " .. to_string(g), (c, s) => group(c, s, g), "TLS 1.3")
 func group(c, s, g):
     s.groups = [g]
+func pq(c, s):
+    c.pq = true
+func pq_only(c, s):
+    c.pq = true
+    s.groups = [0x11ec]
+func pq_hrr(c, s):
+    c.pq = true
+    s.groups = [29]
+func hybrid(name, cfg, want):
+    let r = connect(cfg)
+    check(r.err == nil and r.got == "ping" and r.c.kx_group == want and r.s.kx_group == want, name .. " (" .. to_string(r.c.kx_group) .. ", " .. to_string(r.err) .. ")")
+hybrid("X25519MLKEM768 hybrid key exchange", pq, 0x11ec)
+hybrid("hybrid-only server", pq_only, 0x11ec)
+hybrid("hybrid client, server without it (HelloRetryRequest to X25519)", pq_hrr, 29)
+hybrid("plain client keeps X25519", (c, s) => nil, 29)
+func hyb_srv(c, s):
+    s.groups = [0x11ec]
+refused("a plain client against a hybrid-only server", hyb_srv)
+ok("TLS 1.2 with a hybrid-offering client", (c, s) => pq12(c, s), "TLS 1.2")
+func pq12(c, s):
+    c.pq = true
+    s.versions = [0x0303]
 ok("TLS 1.3 HelloRetryRequest (the server insists on P-384)", (c, s) => group(c, s, 24), "TLS 1.3")
 ok("TLS 1.2 P-384", (c, s) => g12(c, s), "TLS 1.2")
 func g12(c, s):

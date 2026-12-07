@@ -42,6 +42,14 @@ void ssl_chacha_seal(const uint8_t key[32], const uint8_t nonce[12], const uint8
 int ssl_chacha_open(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t al, const uint8_t *ct, size_t n, uint8_t *out);
 
 /* ---- Curve25519 ---- */
+void ssl_sha3_256(uint8_t out[32], const uint8_t *in, size_t n);
+void ssl_sha3_512(uint8_t out[64], const uint8_t *in, size_t n);
+void ssl_shake128(uint8_t *out, size_t outn, const uint8_t *in, size_t n);
+void ssl_shake256(uint8_t *out, size_t outn, const uint8_t *in, size_t n);
+/* ML-KEM-768 (FIPS 203): coins = d || z (64 bytes); encapsulation fails (-1) for a key whose coefficients are not reduced */
+void ssl_mlkem768_keygen(uint8_t ek[1184], uint8_t dk[2400], const uint8_t coins[64]);
+int ssl_mlkem768_encaps(uint8_t ct[1088], uint8_t ss[32], const uint8_t ek[1184], const uint8_t m[32]);
+void ssl_mlkem768_decaps(uint8_t ss[32], const uint8_t ct[1088], const uint8_t dk[2400]);
 void ssl_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
 void ssl_x25519_base(uint8_t out[32], const uint8_t scalar[32]);
 void ssl_ed25519_pub(uint8_t pub[32], const uint8_t seed[32]);

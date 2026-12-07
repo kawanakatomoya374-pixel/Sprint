@@ -185,6 +185,7 @@ if shutil.which("curl"):
 if goclient and os.path.exists(goclient):
     res += [
         run("Go TLS 1.3 default", client=goc(), expect=["version=304", "hello from sprint"]),
+        run("Go TLS 1.3 X25519MLKEM768 only", client=goc("-min", "1.3", "-curves", "X25519MLKEM768"), expect=["version=304", "hello from sprint"]),
         run("Go TLS 1.3 P-256", client=goc("-curves", "P256"), expect=["version=304"]),
         run("Go TLS 1.3 P-384", client=goc("-curves", "P384"), expect=["version=304"]),
         run("Go TLS 1.3 HelloRetryRequest (server wants P-384, client prefers X25519)", groups="24", client=goc(), expect=["version=304"]),
