@@ -5,13 +5,14 @@ import os, random, ssl, subprocess, sys, threading
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sprint = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "build", "sprint")
 data = os.path.join(root, "sprintssl", "tests", "data", "interop")
-def ignorable(chunk, off):
+def ignorable(chunk, off, v12=False):
     """a flip that TLS 1.3 clients must ignore: the middlebox-compatibility ChangeCipherSpec record (type 20) and the legacy version of a plain record"""
     pos = 0
     while pos + 5 <= len(chunk):
         n = 5 + int.from_bytes(chunk[pos + 3:pos + 5], "big")
         if chunk[pos] == 20 and pos <= off < pos + n: return True
-        if chunk[pos] in (22, 20) and pos + 1 <= off < pos + 3: return True
+        if (chunk[pos] in (22, 20) or v12) and pos + 1 <= off < pos + 3: return True      # legacy record version (TLS 1.2 does not authenticate it)
+        if chunk[pos] == 22 and pos + 5 <= off < pos + n and chunk[pos + 5] == 2 and off in range(pos + 5 + 4 + 2 + 32, pos + 5 + 4 + 2 + 32 + 1 + chunk[pos + 5 + 4 + 2 + 32]): return True   # the echoed session id (TLS 1.2)
         pos += n
     return False
 def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="interop.test", rootpem="root.pem", client_alpn="-", offer="-", corrupt=None):
@@ -53,7 +54,7 @@ def serve(cert, key, version=None, groups=None, alpn=None, ciphers=None, host="i
             if corrupt and d:
                 nth[0] += 1
                 if nth[0] == corrupt[0]:
-                    b = bytearray(d); b[corrupt[1] % len(b)] ^= corrupt[2]; d = bytes(b); off = corrupt[1] % len(d); applied[0] = not ignorable(d, off)
+                    b = bytearray(d); b[corrupt[1] % len(b)] ^= corrupt[2]; d = bytes(b); off = corrupt[1] % len(d); applied[0] = not ignorable(d, off, version == ssl.TLSVersion.TLSv1_2)
             p.stdin.write(("D " + d.hex() if d else "T") + "\n"); p.stdin.flush()
         elif line.startswith("RESULT"):
             result = line; break
@@ -68,6 +69,16 @@ CASES = [
     ("ALPN h2/http1.1",               dict(cert="ec.pem", key="ec.key", alpn=["http/1.1", "h2"], client_alpn="http/1.1")),
     ("ChaCha20-Poly1305",             dict(cert="ec.pem", key="ec.key", offer="4867")),
     ("AES-128-GCM-SHA256",            dict(cert="ec.pem", key="ec.key", offer="4865")),
+    ("TLS 1.2 ECDHE-ECDSA AES-128-GCM", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256")),
+    ("TLS 1.2 ECDHE-ECDSA AES-256-GCM", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES256-GCM-SHA384")),
+    ("TLS 1.2 ECDHE-ECDSA ChaCha20",    dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-CHACHA20-POLY1305")),
+    ("TLS 1.2 ECDHE-RSA AES-128-GCM",   dict(cert="rsa.pem", key="rsa.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-RSA-AES128-GCM-SHA256")),
+    ("TLS 1.2 ECDHE-RSA AES-256-GCM",   dict(cert="rsa.pem", key="rsa.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-RSA-AES256-GCM-SHA384")),
+    ("TLS 1.2 ECDHE-RSA ChaCha20",      dict(cert="rsa.pem", key="rsa.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-RSA-CHACHA20-POLY1305")),
+    ("TLS 1.2 with P-384 key exchange", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", groups="secp384r1")),
+    ("TLS 1.2 with P-256 key exchange", dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", groups="prime256v1")),
+    ("TLS 1.2 ALPN",                    dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", alpn=["http/1.1"], client_alpn="http/1.1")),
+    ("TLS 1.2 wrong host is refused",   dict(cert="ec.pem", key="ec.key", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", host="other.example"), "error"),
     ("wrong host name is refused",    dict(cert="ec.pem", key="ec.key", host="other.example"), "error"),
 ]
 bad = 0
@@ -82,7 +93,8 @@ for c in CASES:
 rng = random.Random(7)
 for i in range(int(os.environ.get("INTEROP_FUZZ", "40"))):
     mut = (rng.randint(1, 4), rng.randrange(4096), rng.randint(1, 255))
-    res, err, applied, _ = serve(cert="ec.pem", key="ec.key", corrupt=mut)
+    kw12 = dict(version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-GCM-SHA256") if i % 2 else {}
+    res, err, applied, _ = serve(cert="ec.pem", key="ec.key", corrupt=mut, **kw12)
     good = res is not None and (res.startswith("RESULT error <ETLS") or not applied)
     if not good: print("FAIL corrupt", mut, res); bad += 1
 print(f"corrupted flights: {40 if 'INTEROP_FUZZ' not in os.environ else os.environ['INTEROP_FUZZ']} cases done")

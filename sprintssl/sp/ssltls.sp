@@ -7,6 +7,7 @@
 #   let part = c.read(4096, 5000)                   # bytes; empty at the end (close_notify); nil on timeout
 #   c.close()
 #
+# TLS 1.2 (client): ECDHE-ECDSA / ECDHE-RSA with AES-GCM or ChaCha20-Poly1305, extended master secret required, no renegotiation, downgrade sentinel checked.
 # Cipher suites: TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256. Key exchange: X25519 (no HelloRetryRequest). Certificates:
 # RSA (PKCS#1 v1.5 chains, RSA-PSS handshake signatures), ECDSA P-256 / P-384, Ed25519. Not done: session resumption / 0-RTT, client certificates (an empty
 # Certificate is sent when asked), TLS 1.2, post-handshake authentication.
@@ -16,8 +17,19 @@ import sslx509 as x509
 const SUITES = {
     4865: {name: "TLS_AES_128_GCM_SHA256", hash: 256, klen: 16, aead: "gcm"},
     4866: {name: "TLS_AES_256_GCM_SHA384", hash: 384, klen: 32, aead: "gcm"},
-    4867: {name: "TLS_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha"}
+    4867: {name: "TLS_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha"},
+    # TLS 1.2: ECDHE key exchange with an AEAD only (no CBC, no RC4, no static RSA key exchange); the certificate key kind is "ec" (ECDSA / Ed25519) or "rsa"
+    0xc02b: {name: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", hash: 256, klen: 16, aead: "gcm", v12: true, kx: "ec"},
+    0xc02c: {name: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", hash: 384, klen: 32, aead: "gcm", v12: true, kx: "ec"},
+    0xc02f: {name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", hash: 256, klen: 16, aead: "gcm", v12: true, kx: "rsa"},
+    0xc030: {name: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", hash: 384, klen: 32, aead: "gcm", v12: true, kx: "rsa"},
+    0xcca9: {name: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha", v12: true, kx: "ec"},
+    0xcca8: {name: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", hash: 256, klen: 32, aead: "chacha", v12: true, kx: "rsa"}
 }
+const H_SERVER_KEY_EXCHANGE = 12
+const H_SERVER_HELLO_DONE = 14
+const H_CLIENT_KEY_EXCHANGE = 16
+const DOWNGRADE_12 = "444f574e47524401"
 const T_CCS = 20
 const T_ALERT = 21
 const T_HS = 22
@@ -69,6 +81,25 @@ func expand_label(h, secret, label, ctx, n):
     let info = sslcore.concat([u16(n), vec8(lb), vec8(ctx)])
     return sslcore.hkdf_expand(h, secret, info, n)
 
+# TLS 1.2 PRF (RFC 5246 5): P_hash(secret, label + seed)
+func prf(h, secret, label, seed, n):
+    let ls = sslcore.concat([sslcore.from_str(label), seed])
+    let chunks = []
+    let a = ls
+    let total = 0
+    while total < n:
+        a = sslcore.hmac(h, secret, a)
+        let chunk = sslcore.hmac(h, secret, sslcore.concat([a, ls]))
+        chunks.append(chunk)
+        total += len(chunk)
+    return sslcore.concat(chunks).slice(0, n)
+
+func seq8(seq):
+    let o = []
+    for i in range(8):
+        o.append((seq >> (56 - 8 * i)) & 255)
+    return o
+
 # a traffic direction: key, iv, sequence number
 class Dir:
     let key = nil
@@ -76,6 +107,7 @@ class Dir:
     let seq = 0
     let aead = "gcm"
     let on = false
+    let pending = false          # TLS 1.2: keys are ready, switched on by the peer's ChangeCipherSpec
 
 func xor_seq(iv, seq):
     let n = []
@@ -93,7 +125,9 @@ export class Conn:
     let now = nil
     let verify = true
     let alpn = nil
-    let offer = [4865, 4866, 4867]       # cipher suites offered (TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256)
+    # cipher suites offered: TLS 1.3 (4865 4866 4867) and TLS 1.2 ECDHE + AEAD (0xc02b 0xc02f 0xcca9 0xcca8 0xc02c 0xc030). Offer only one family to pin the version.
+    let offer = [4865, 4866, 4867, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc02c, 0xc030]
+    let v12 = false              # the connection runs TLS 1.2
     # server side
     let chain = nil              # the certificate chain to send (DER, leaf first)
     let ed_seed = nil            # the Ed25519 seed of the leaf key
@@ -128,6 +162,18 @@ export class Conn:
     func send_record(self, type, body):
         if not self.wr.on:
             self.send_plain(type, body)
+            return nil
+        if self.v12:
+            let seq = self.wr.seq
+            self.wr.seq += 1
+            let sb = seq8(seq)
+            let aad = sslcore.concat([sb, [type, 3, 3], u16(len(body))])
+            let payload = nil
+            if self.wr.aead == "gcm":
+                payload = sslcore.concat([sb, sslcore.gcm_seal(self.wr.key, sslcore.concat([self.wr.iv, sb]), aad, body)])
+            else:
+                payload = sslcore.chacha_seal(self.wr.key, xor_seq(self.wr.iv, seq), aad, body)
+            self.io.send(sslcore.concat([[type, 3, 3], u16(len(payload)), payload]))
             return nil
         let inner = sslcore.concat([body, [type]])
         let n = len(inner) + 16
@@ -166,9 +212,15 @@ export class Conn:
         self.inbuf = self.inbuf.slice(5 + ln)
         let type = hdr[0]
         if type == T_CCS:
+            if self.v12 and self.rd.pending:
+                self.rd.on = true
+                self.rd.pending = false
+                self.rd.seq = 0
             return [T_CCS, body]
         if not self.rd.on:
             return [type, body]
+        if self.v12:
+            return self.open12(type, body)
         if type != T_APP:
             fail("unencrypted record after the handshake keys")
         let nonce = xor_seq(self.rd.iv, self.rd.seq)
@@ -186,6 +238,25 @@ export class Conn:
         if i < 0:
             fail("empty inner plaintext")
         return [pt[i], pt.slice(0, i)]
+
+    func open12(self, type, body):
+        let seq = self.rd.seq
+        self.rd.seq += 1
+        let pt = nil
+        if self.rd.aead == "gcm":
+            if len(body) < 24:
+                fail("short record")
+            let ct = body.slice(8)
+            let aad = sslcore.concat([seq8(seq), [type, 3, 3], u16(len(ct) - 16)])
+            pt = sslcore.gcm_open(self.rd.key, sslcore.concat([self.rd.iv, body.slice(0, 8)]), aad, ct)
+        else:
+            if len(body) < 16:
+                fail("short record")
+            let aad = sslcore.concat([seq8(seq), [type, 3, 3], u16(len(body) - 16)])
+            pt = sslcore.chacha_open(self.rd.key, xor_seq(self.rd.iv, seq), aad, body)
+        if pt == nil:
+            fail("bad record MAC")
+        return [type, pt]
 
     # ---- handshake message reading ----
     # the next whole handshake message [type, body, raw]
@@ -253,8 +324,24 @@ export class Conn:
             exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
         exts.append(ext(10, vec16(sslcore.concat([u16(29), u16(23), u16(24)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0807), u16(0x0401), u16(0x0501)]))))
-        exts.append(ext(43, vec8([3, 4])))
+        let has13 = false
+        let has12 = false
+        for id in self.offer:
+            if SUITES[id] != nil and SUITES[id].v12 == true:
+                has12 = true
+            else:
+                has13 = true
+        let vers = []
+        if has13:
+            vers.extend([3, 4])
+        if has12:
+            vers.extend([3, 3])
+        exts.append(ext(43, vec8(vers)))
         exts.append(ext(51, vec16(sslcore.concat([u16(group), vec16(pub)]))))
+        if has12:
+            exts.append(ext(11, vec8([0])))               # ec_point_formats: uncompressed
+            exts.append(ext(23, []))                      # extended_master_secret
+            exts.append(ext(0xff01, vec8([])))            # renegotiation_info (initial handshake)
         if cookie != nil:
             exts.append(ext(44, vec16(cookie)))
         if self.alpn != nil:
@@ -311,6 +398,13 @@ export class Conn:
         else:
             transcript = [ch]
         let sv = self.parse_server_hello(sh[1])
+        if sv.version != 0x0304 and sv.legacy == 0x0303 and sv.suite.v12 == true:
+            if retried:
+                fail("the server changed the protocol version after the HelloRetryRequest")
+            self.handshake_client12(ch, rnd, sh, sv, group, share)
+            return nil
+        if sv.suite.v12 == true:
+            fail("a TLS 1.2 cipher suite in a TLS 1.3 ServerHello")
         if retried and sv.suite != self.suite:
             fail("the cipher suite changed after the HelloRetryRequest")
         self.suite = sv.suite
@@ -403,7 +497,7 @@ export class Conn:
             fail("short ServerHello")
         let cs = rd16(b, o)
         o += 3
-        let r = {suite: SUITES[cs], version: 0, group: nil, share: nil, cookie: nil}
+        let r = {suite: SUITES[cs], version: 0, legacy: rd16(b, 0), group: nil, share: nil, cookie: nil, ems: false, alpn: nil, reneg_ok: true}
         if r.suite == nil:
             fail("the server chose an unsupported cipher suite")
         let elen = rd16(b, o)
@@ -429,8 +523,137 @@ export class Conn:
                     r.share = v.slice(4, l)
             elif t == 44:
                 r.cookie = v.slice(2, l)
+            elif t == 23:
+                r.ems = true
+            elif t == 0xff01:
+                r.reneg_ok = (l == 1 and v[0] == 0)
+            elif t == 16 and l >= 4:
+                r.alpn = sslcore.to_str(v.slice(3, 3 + v[2]))
             o += 4 + l
         return r
+
+    # ---- TLS 1.2 client (ECDHE + AEAD suites, extended master secret required) ----
+    func handshake_client12(self, ch, rnd, sh, sv, group, share):
+        self.v12 = true
+        self.suite = sv.suite
+        let srnd = sh[1].slice(2, 34)
+        if sslcore.hex(srnd.slice(24, 32)) == DOWNGRADE_12:
+            fail("TLS downgrade detected")
+        if not sv.ems:
+            fail("the server does not support extended master secret")
+        if not sv.reneg_ok:
+            fail("bad renegotiation_info")
+        self.negotiated_alpn = sv.alpn
+        let h = self.suite.hash
+        self.transcript = [ch, sh[2]]
+        let msg = self.read_hs(10000)
+        if msg[0] != H_CERT:
+            fail("expected Certificate")
+        self.peer_chain = self.parse_certs(msg[1], true)
+        self.transcript.append(msg[2])
+        let leaf = self.peer_chain[0]
+        if (self.suite.kx == "rsa") != (leaf.key_alg == "1.2.840.113549.1.1.1" or leaf.key_alg == "1.2.840.113549.1.1.10"):
+            fail("the certificate key does not fit the cipher suite")
+        msg = self.read_hs(10000)
+        if msg[0] != H_SERVER_KEY_EXCHANGE:
+            fail("expected ServerKeyExchange")
+        let ske = msg[1]
+        self.transcript.append(msg[2])
+        if len(ske) < 9 or ske[0] != 3:
+            fail("unsupported key exchange parameters")
+        let sgroup = rd16(ske, 1)
+        let plen = ske[3]
+        if 4 + plen + 4 > len(ske):
+            fail("short ServerKeyExchange")
+        let spoint = ske.slice(4, 4 + plen)
+        let scheme = rd16(ske, 4 + plen)
+        let siglen = rd16(ske, 6 + plen)
+        if 8 + plen + siglen != len(ske):
+            fail("bad ServerKeyExchange")
+        let sig = ske.slice(8 + plen)
+        self.check_ske_sig(leaf, scheme, sslcore.concat([rnd, srnd, ske.slice(0, 4 + plen)]), sig)
+        if sgroup != 29 and sgroup != 23 and sgroup != 24:
+            fail("the server chose a group that was not offered")
+        msg = self.read_hs(10000)
+        let cert_req = false
+        if msg[0] == H_CERT_REQ:
+            cert_req = true
+            self.transcript.append(msg[2])
+            msg = self.read_hs(10000)
+        if msg[0] != H_SERVER_HELLO_DONE or len(msg[1]) != 0:
+            fail("expected ServerHelloDone")
+        self.transcript.append(msg[2])
+        # our flight: [empty Certificate], ClientKeyExchange, ChangeCipherSpec, Finished
+        if cert_req:
+            let em = hs_msg(H_CERT, [0, 0, 0])
+            self.send_record(T_HS, em)
+            self.transcript.append(em)
+        let mine = self.make_share(sgroup)
+        let pre = nil
+        if sgroup == 29:
+            if plen != 32:
+                fail("bad key share")
+            pre = sslcore.x25519(mine[0], spoint)
+        else:
+            pre = sslcore.ecdh(256 if sgroup == 23 else 384, spoint, mine[0])
+        if pre == nil:
+            fail("bad key share")
+        let cke = hs_msg(H_CLIENT_KEY_EXCHANGE, vec8(mine[1]))
+        self.send_record(T_HS, cke)
+        self.transcript.append(cke)
+        let master = prf(h, pre, "extended master secret", self.th(), 48)
+        let kl = self.suite.klen
+        let il = 4 if self.suite.aead == "gcm" else 12
+        let kb = prf(h, master, "key expansion", sslcore.concat([srnd, rnd]), 2 * kl + 2 * il)
+        self.send_plain(T_CCS, [1])
+        self.wr.key = kb.slice(0, kl)
+        self.wr.iv = kb.slice(2 * kl, 2 * kl + il)
+        self.wr.aead = self.suite.aead
+        self.wr.seq = 0
+        self.wr.on = true
+        self.rd.key = kb.slice(kl, 2 * kl)
+        self.rd.iv = kb.slice(2 * kl + il, 2 * kl + 2 * il)
+        self.rd.aead = self.suite.aead
+        self.rd.seq = 0
+        self.rd.pending = true
+        let fin = hs_msg(H_FINISHED, prf(h, master, "client finished", self.th(), 12))
+        self.send_record(T_HS, fin)
+        self.transcript.append(fin)
+        let expect = prf(h, master, "server finished", self.th(), 12)
+        while true:
+            msg = self.read_hs(10000)
+            if msg[0] == H_NEW_TICKET:
+                self.transcript.append(msg[2])
+                continue
+            if msg[0] != H_FINISHED:
+                fail("expected the server's Finished")
+            if not self.rd.on:
+                fail("Finished before ChangeCipherSpec")
+            if not sslcore.eq(msg[1], expect):
+                fail("bad Finished from the server")
+            break
+        self.hsbuf = sslcore.concat([[]])
+
+    func check_ske_sig(self, leaf, scheme, data, sig):
+        let ok = false
+        if scheme == 0x0403:
+            ok = leaf.key_curve == "1.2.840.10045.3.1.7" and x509.verify_with(leaf, "ecdsa", 256, data, sig)
+        elif scheme == 0x0503:
+            ok = leaf.key_curve == "1.3.132.0.34" and x509.verify_with(leaf, "ecdsa", 384, data, sig)
+        elif scheme == 0x0807:
+            ok = x509.verify_with(leaf, "ed25519", 0, data, sig)
+        elif scheme == 0x0804:
+            ok = x509.verify_with(leaf, "rsa-pss", 256, data, sig)
+        elif scheme == 0x0805:
+            ok = x509.verify_with(leaf, "rsa-pss", 384, data, sig)
+        elif scheme == 0x0401:
+            ok = x509.verify_with(leaf, "rsa-pkcs1", 256, data, sig)
+        elif scheme == 0x0501:
+            ok = x509.verify_with(leaf, "rsa-pkcs1", 384, data, sig)
+        else:
+            fail("unsupported signature scheme " .. to_string(scheme))
+        if not ok:
+            fail("bad ServerKeyExchange signature")
 
     func parse_enc_ext(self, b):
         let o = 2
@@ -442,9 +665,9 @@ export class Conn:
                 self.negotiated_alpn = sslcore.to_str(v.slice(3, 3 + v[2]))
             o += 4 + l
 
-    func parse_certs(self, b):
-        let ctxl = b[0]
-        let o = 1 + ctxl
+    func parse_certs(self, b, v12 = false):
+        let ctxl = 0 if v12 else b[0]
+        let o = 0 if v12 else 1 + ctxl
         let total = rd24(b, o)
         o += 3
         let end = o + total
@@ -453,8 +676,9 @@ export class Conn:
             let cl = rd24(b, o)
             let der = b.slice(o + 3, o + 3 + cl)
             o += 3 + cl
-            let el = rd16(b, o)
-            o += 2 + el
+            if not v12:
+                let el = rd16(b, o)
+                o += 2 + el
             try:
                 chain.append(x509.parse(der))
             catch e:
@@ -634,6 +858,8 @@ export class Conn:
         return out
 
     func post_handshake(self, b):
+        if self.v12:
+            return nil               # a HelloRequest: renegotiation is not supported, so it is ignored
         let o = 0
         while o + 4 <= len(b):
             let t = b[o]
