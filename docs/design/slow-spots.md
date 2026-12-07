@@ -73,7 +73,7 @@
   (2) `resume`/`yield` を専用バイトコードにして `INVOKE`+native の経路を通さない、(3) `YIELD` のフレーム種別走査を「FK_NORMAL 以外のフレームを積む時に counter を増やす」方式に変える(O(深さ) → O(1))。
   3 は小工事で、深いフレームから `yield` する場合に効く。
 
-### H. 配列の高階関数と走査(8 本、2〜13 倍)
+### H. 配列の高階関数と走査(8 本、2〜13 倍) — index_of / reverse は解決済み(0.43 / 0.70 倍)。each/reduce は 1 要素 約 60〜115 命令がコールバックの呼び出し(E と同根)
 `arr_each_closure` 11 µs/1000 要素(12.7 倍。クロージャ呼び出しが 11 ns/要素)、`arr_index_of` 5 倍(`value_eq` → `num_cmp` が 1 要素 100 命令)、`arr_reduce` 2.9 倍、`arr_reverse` 2.5 倍、
 `arr_nested_loop_2d` 2.2 倍、`tbl_keys_iter` 2.9 倍、`range_step` 2 倍、`table_build8` 2.3 倍。
 - 原因: `index_of`/`contains` は型別の高速走査が無い(全要素 `value_eq`)。`each/reduce` は 1 要素ごとに `vm_call`(約 50 命令)。`for k in table.keys(t)` は配列化してから走査。
@@ -107,3 +107,10 @@
 - 測定は best-of-2。着手前に各項目を `-n 5` 以上で再測定し、命令数(`--instr`)で裏を取る。
 - 数 ns の項目(`call_nil_ret` 3.3 ns、`tbl_int_get` 4.7 ns)は LuaJIT が 1 ns 未満なので ratio は大きいが、絶対コストは小さい。実ベンチへの寄与を見てから着手する。
 - LuaJIT 側が別機能で遅いもの(`str_trim`、`sort`)は Sprint が勝っている。ここは維持する。
+
+
+## 4. 進捗(2026-12 後半、`run.py -n 2`、130 本)
+geomean 1.612 (<=1.1: 61、1.1-2: 23、>2: 46)。解決: 文字列キーの参照/書き込み(A)、len/to_int/type(B)、文字列比較(C)、小さいテーブル/配列の確保(F の確保コスト)、index_of/reverse(H)、コルーチン(G)。
+残る上位(ratio): call_varargs 66、str_upper 43、call_default_arg 40、call_spread 32、tbl_new_small 30(割り当て消去が必要)、tbl_has_key 28、str_repeat 23、arr_new_small 22、tbl_get_miss 20、
+call_multi_return 19、str_contains 17、str_codepoint_sum 16、str_to_int 16、tbl_insert_delete 16、str_starts_with 15、arr_each_closure 11、str_find 10。
+系統別の次の手: D(varargs/default/spread、フロントエンドの全引数版 Proto)、F(トレース JIT の割り当て消去)、E(再帰トレース)、文字列メソッドの IR 化(トレース JIT)、`has`/miss の intrinsic。
