@@ -125,6 +125,11 @@ pgo:
 .PHONY: all debug analyze test test-san test-embed test-gc-stress test-gc-stack-growth test-gc-stats test-gc-stress-san test-gc-stack-growth-san test-gc-stats-san fuzz bench clean lib
 all: $(BUILD)/sprint
 
+# stripped runtime (no debug info): the dev build keeps -g
+.PHONY: min
+min: $(BUILD)/sprint
+	strip -o $(BUILD)/sprint-min $(BUILD)/sprint
+
 lib: $(BUILD)/libsprint.a
 
 $(BUILD)/libsprint.a: $(filter-out $(BUILD)/rel/cli/%,$(REL_OBJ))

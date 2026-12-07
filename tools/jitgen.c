@@ -93,7 +93,8 @@ int main(int argc, char **argv) {
     /* bytes + relocs */
     size_t total = 0;
     int nrel_total = 0;
-    printf("static const unsigned char jst_code[] = {");
+    printf("extern const unsigned char jst_code[];\nextern const JReloc jst_rel[];\nextern const JStencil jst_tab[ST_COUNT];\n#ifdef JST_DEFINE   /* one translation unit (jit.c) holds the tables; the others only declare them */\n");
+    printf("const unsigned char jst_code[] = {");
     for (int k = 0; k < ns; k++) {
         if (sec_of[k] < 0) continue;
         const Shdr *s = &sh[sec_of[k]];
@@ -104,7 +105,7 @@ int main(int argc, char **argv) {
         }
     }
     printf("\n};\n");
-    printf("static const JReloc jst_rel[] = {\n");
+    printf("const JReloc jst_rel[] = {\n");
     static uint32_t off[2048], len[2048], rel0[2048], nrel[2048];
     size_t o = 0;
     for (int k = 0; k < ns; k++) {
@@ -159,9 +160,9 @@ int main(int argc, char **argv) {
         }
     }
     printf("    {0, 0, 0, 0}\n};\n");
-    printf("static const JStencil jst_tab[ST_COUNT] = {\n");
+    printf("const JStencil jst_tab[ST_COUNT] = {\n");
     for (int k = 0; k < ns; k++) printf("    {%u, %u, %u, %u}, /* %s */\n", off[k], len[k], rel0[k], nrel[k], mnames[k]);
-    printf("};\n");
+    printf("};\n#endif /* JST_DEFINE */\n");
     free(img);
     return 0;
 }

@@ -480,3 +480,11 @@ Next: coroutine ops and for-in over a coroutine.
 
 - `jh_toint` (int passes, in-range float truncates, string parses with `sp_parse_int_text`; everything else and every error leaves for the interpreter): `to_int("12345")` loop 35.8M -> 29.8M (-17%).
 - The sanitizer suite (`make test-san`) failed 51 tests before this work, all from one LeakSanitizer report: the re-entry cells of traced inner loops (`BridgeCell`, calloc'd in `walk`, once per fixpoint round) were never freed. They are now owned by the compile (`bridge_cell_new`) and handed to the region, which frees them in `region_reset` / `region_free`.
+
+## Binary size (adopted)
+
+- Bundled stdlib sources are LZ4-compressed at build time (`tools/embedsrc.c`) and unpacked on first import (`bundled_unpack`, bounds-checked): embedded data 729KB.
+- Stencil tables (`jst_code/jst_rel/jst_tab`) were duplicated in every TU that included stencils.h; now declared `extern` with one definition (`JST_DEFINE` in jit.c).
+- `make min` writes `build/sprint-min` (stripped). Unstripped 5.79MB -> 5.19MB; stripped 2.115MB -> 1.505MB.
+- Tried and rejected: `-ffunction-sections -Wl,--gc-sections` (~25KB only). knuc 1182.5M instr (unchanged), 710 tests, gc-stress and embed pass.
+- Left: `font_ja_bits` (120KB) could be compressed.

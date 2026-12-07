@@ -211,6 +211,36 @@ static char *resolve(Loader *L, const char *name) {
 
 static void free_ptr(void *p) { free(p); }
 
+/* unpack a bundled module (LZ4 block format, see tools/embedsrc.c) */
+char *bundled_unpack(const BundledMod *b) {
+    char *out = xalloc(b->len + 1);
+    const unsigned char *ip = b->src, *end = b->src + b->clen;
+    size_t op = 0;
+    while (ip < end) {
+        const unsigned tok = *ip++;
+        size_t lit = tok >> 4;
+        if (lit == 15) { unsigned char x; do { if (ip >= end) goto bad; x = *ip++; lit += x; } while (x == 255); }
+        if ((size_t)(end - ip) < lit || b->len - op < lit) goto bad;
+        memcpy(out + op, ip, lit);
+        ip += lit;
+        op += lit;
+        if (ip >= end) break;                         /* the last sequence has literals only */
+        if (end - ip < 2) goto bad;
+        const size_t off = (size_t)ip[0] | ((size_t)ip[1] << 8);
+        ip += 2;
+        size_t ml = (tok & 15U) + 4;
+        if ((tok & 15U) == 15) { unsigned char x; do { if (ip >= end) goto bad; x = *ip++; ml += x; } while (x == 255); }
+        if (off == 0 || off > op || b->len - op < ml) goto bad;
+        for (size_t k = 0; k < ml; k++) { out[op] = out[op - off]; op++; }   /* may overlap: byte by byte */
+    }
+    if (op != b->len) goto bad;
+    out[op] = 0;
+    return out;
+bad:
+    free(out);
+    return NULL;
+}
+
 const BundledMod *bundled_find(const char *name, size_t len) {
     for (const BundledMod *b = bundled_mods; b->name; b++)
         if (strlen(b->name) == len && memcmp(b->name, name, len) == 0) return b;
@@ -263,9 +293,8 @@ static void load_dep(Loader *L, const char *importer, const Node *n) {
     }
     const BundledMod *bm = bundled_find(name, n->slen);
     if (bm) { /* stdlib module written in Sprint and compiled into the binary */
-        char *copy = xalloc(bm->len + 1);
-        memcpy(copy, bm->src, bm->len);
-        copy[bm->len] = 0;
+        char *copy = bundled_unpack(bm);
+        if (!copy) import_error(L, importer, n, "bundled module '%s' is corrupt", name);
         front_push(L->F, free_ptr, copy);
         char bpath[80];
         (void)snprintf(bpath, sizeof bpath, "<std>/%s.sp", bm->name);
@@ -400,8 +429,7 @@ static void load_module(Loader *L, LMod *self, char *src, size_t len) {
         ModInfo *mi = &L->prog->mods[L->prog->nmods - 1];
         const BundledMod *bm = strncmp(path, "<std>/", 6) == 0 ? bundled_find(name, strlen(name)) : NULL;
         if (bm) {
-            mi->lazy_src = bm->src; /* static data: hash it only if an image is written */
-            mi->lazy_len = bm->len;
+            mi->lazy_bm = bm; /* static data: hash it only if an image is written */
         } else {
             sp_sha256(src, len, mi->sha);
         }

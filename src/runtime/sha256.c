@@ -92,7 +92,11 @@ void sp_sha256(const void *data, size_t len, uint8_t out[32]) {
 
 /* the module's source digest; bundled modules defer hashing until an image is actually written */
 void mod_sha(const ModInfo *m, uint8_t out[32]) {
-    if (m->lazy_src) sp_sha256(m->lazy_src, m->lazy_len, out);
+    if (m->lazy_bm) {
+        char *b = bundled_unpack(m->lazy_bm);
+        if (b) { sp_sha256(b, m->lazy_bm->len, out); free(b); }
+        else memset(out, 0, 32);
+    }
     else memcpy(out, m->sha, 32);
 }
 

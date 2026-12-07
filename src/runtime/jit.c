@@ -78,6 +78,7 @@ const IterClass *str_codepoints_class(void);                                    
 #include <sys/mman.h>
 #endif
 #include <unistd.h>
+#define JST_DEFINE 1   /* this file owns the stencil tables (jit_trace.c only declares them) */
 #if SP_JIT_X86
 #include "jit/layout.h"
 #include "jit/stencils.h"

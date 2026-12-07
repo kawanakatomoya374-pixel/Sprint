@@ -448,7 +448,11 @@ enum { HOLE_H0, HOLE_H1, HOLE_H2, HOLE_H3, HOLE_H4, HOLE_H5, HOLE_HQ, HOLE_T, HO
 enum { REL_ABS8, REL_ABS32, REL_ABS64, REL_PC32, REL_A64_ADD12, REL_A64_LD8, REL_A64_LD16, REL_A64_LD32, REL_A64_LD64, REL_A64_MOVW0, REL_A64_MOVW1, REL_A64_MOVW2, REL_A64_MOVW3, REL_A64_JUMP26, REL_A64_COND19, REL_A64_TST14 };
 typedef struct { uint16_t at; uint8_t hole, kind; int32_t addend; } JReloc;
 typedef struct { uint32_t off, len, rel0, nrel; } JStencil;
-static const unsigned char jst_code[] = {
+extern const unsigned char jst_code[];
+extern const JReloc jst_rel[];
+extern const JStencil jst_tab[ST_COUNT];
+#ifdef JST_DEFINE   /* one translation unit (jit.c) holds the tables; the others only declare them */
+const unsigned char jst_code[] = {
     0x51,0x0f,0xb6,0x48,0x01,0x83,0xe1,0x06,0x83,0xf9,0x02,0x75,0x06,0xff,0x93,0x00,
     0x78,0x00,0x00,0x59,0x51,0x0f,0xb6,0x48,0x01,0x83,0xe1,0x06,0x83,0xf9,0x02,0x75,
     0x17,0x41,0x0f,0xb6,0x8c,0x24,0x00,0x00,0x00,0x00,0x83,0xe9,0x04,0x83,0xf9,0x0b,
@@ -1920,7 +1924,7 @@ static const unsigned char jst_code[] = {
     0xfa,0x48,0x85,0xd2,0x74,0x0b,0x48,0x89,0xd0,0x4c,0x31,0xd0,0x79,0x03,0x4c,0x01,
     0xd2,0x49,0x89,0xd2,0x4d,0x8b,0x5d,0x00,0x4d,0x89,0x5d,0x00,
 };
-static const JReloc jst_rel[] = {
+const JReloc jst_rel[] = {
     {18, HOLE_H0, REL_ABS32, 0},
     {2, HOLE_HQ, REL_ABS64, 0},
     {39, HOLE_H0, REL_ABS32, 0},
@@ -3856,7 +3860,7 @@ static const JReloc jst_rel[] = {
     {51, HOLE_H0, REL_ABS32, 0},
     {0, 0, 0, 0}
 };
-static const JStencil jst_tab[ST_COUNT] = {
+const JStencil jst_tab[ST_COUNT] = {
     {0, 20, 0, 0}, /* wbk */
     {20, 37, 0, 1}, /* wbm */
     {57, 44, 1, 0}, /* entry */
@@ -4300,3 +4304,4 @@ static const JStencil jst_tab[ST_COUNT] = {
     {23508, 4, 1933, 0}, /* tr_load_budget */
     {23512, 4, 1933, 0}, /* tr_store_budget */
 };
+#endif /* JST_DEFINE */

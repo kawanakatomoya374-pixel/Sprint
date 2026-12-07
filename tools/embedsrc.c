@@ -1,8 +1,64 @@
-/* Build-time helper: turns stdlib/*.sp into a C table of bundled Sprint modules.
+/* Build-time helper: turns the stdlib .sp files into a C table of bundled Sprint modules, each compressed (LZ4 block format: the runtime
+ * unpacks one when it is imported, see bundled_unpack in src/front/loader.c).
  * usage: embedsrc OUT.c name=file.sp ... */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define HBITS 16
+#define CHAIN 48
+#define MINM 4
+
+/* greedy LZ77 with hash chains, emitted as an LZ4 block; returns the compressed length (out must hold n + n / 255 + 16 bytes) */
+static size_t lz_compress(const uint8_t *in, size_t n, uint8_t *out) {
+    int32_t *head = malloc(((size_t)1 << HBITS) * sizeof *head);
+    int32_t *prev = malloc((n + 1) * sizeof *prev);
+    if (!head || !prev) exit(1);
+    for (size_t i = 0; i < ((size_t)1 << HBITS); i++) head[i] = -1;
+    size_t ip = 0, anchor = 0, op = 0;
+    const size_t limit = n >= 12 ? n - 12 : 0;      /* the last 5 bytes are literals, and a match may not start in the last 12 */
+    while (ip < limit) {
+        uint32_t w;
+        memcpy(&w, in + ip, 4);
+        uint32_t h = (w * 2654435761u) >> (32 - HBITS);
+        size_t best = 0, bestoff = 0;
+        int32_t cand = head[h];
+        for (int d = 0; cand >= 0 && d < CHAIN && ip - (size_t)cand <= 65535; d++, cand = prev[cand]) {
+            size_t l = 0;
+            while (ip + l < n - 5 && in[(size_t)cand + l] == in[ip + l]) l++;
+            if (l > best) { best = l; bestoff = ip - (size_t)cand; }
+        }
+        prev[ip] = head[h];
+        head[h] = (int32_t)ip;
+        if (best < MINM) { ip++; continue; }
+        for (size_t k = 1; k < best && ip + k < limit; k++) {   /* index the bytes the match covers */
+            memcpy(&w, in + ip + k, 4);
+            uint32_t hh = (w * 2654435761u) >> (32 - HBITS);
+            prev[ip + k] = head[hh];
+            head[hh] = (int32_t)(ip + k);
+        }
+        size_t lit = ip - anchor, ml = best - MINM;
+        uint8_t *tok = out + op++;
+        *tok = (uint8_t)((lit >= 15 ? 15 : lit) << 4 | (ml >= 15 ? 15 : ml));
+        if (lit >= 15) { size_t r = lit - 15; while (r >= 255) { out[op++] = 255; r -= 255; } out[op++] = (uint8_t)r; }
+        memcpy(out + op, in + anchor, lit);
+        op += lit;
+        out[op++] = (uint8_t)(bestoff & 255);
+        out[op++] = (uint8_t)(bestoff >> 8);
+        if (ml >= 15) { size_t r = ml - 15; while (r >= 255) { out[op++] = 255; r -= 255; } out[op++] = (uint8_t)r; }
+        ip += best;
+        anchor = ip;
+    }
+    size_t lit = n - anchor;                         /* the final literals */
+    out[op++] = (uint8_t)((lit >= 15 ? 15 : lit) << 4);
+    if (lit >= 15) { size_t r = lit - 15; while (r >= 255) { out[op++] = 255; r -= 255; } out[op++] = (uint8_t)r; }
+    memcpy(out + op, in + anchor, lit);
+    op += lit;
+    free(head);
+    free(prev);
+    return op;
+}
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
@@ -14,17 +70,29 @@ int main(int argc, char **argv) {
         if (!eq) return 2;
         FILE *in = fopen(eq + 1, "rb");
         if (!in) { (void)fprintf(stderr, "embedsrc: cannot open %s\n", eq + 1); return 1; }
-        (void)fprintf(out, "static const char src_%d[] = {", i - 2);
-        int c, n = 0;
-        while ((c = fgetc(in)) != EOF) (void)fprintf(out, "%s%d,", n++ % 24 == 0 ? "\n" : "", c > 127 ? c - 256 : c);   /* bytes >= 128 (UTF-8) as signed char values */
-        (void)fprintf(out, "\n};\n");
+        size_t cap = 1 << 16, n = 0;
+        uint8_t *buf = malloc(cap);
+        int c;
+        while ((c = fgetc(in)) != EOF) {
+            if (n == cap) buf = realloc(buf, cap *= 2);
+            if (!buf) return 1;
+            buf[n++] = (uint8_t)c;
+        }
         (void)fclose(in);
+        uint8_t *cb = malloc(n + n / 255 + 64);
+        if (!cb) return 1;
+        size_t cn = lz_compress(buf, n, cb);
+        (void)fprintf(out, "static const unsigned char src_%d[] = {", i - 2);
+        for (size_t k = 0; k < cn; k++) (void)fprintf(out, "%s%u,", k % 24 == 0 ? "\n" : "", (unsigned)cb[k]);
+        (void)fprintf(out, "\n};\nenum { src_%d_len = %zu };\n", i - 2, n);
+        free(buf);
+        free(cb);
     }
     (void)fputs("\nconst BundledMod bundled_mods[] = {\n", out);
     for (int i = 2; i < argc; i++) {
         char *eq = strchr(argv[i], '=');
-        (void)fprintf(out, "    {\"%.*s\", src_%d, sizeof src_%d},\n", (int)(eq - argv[i]), argv[i], i - 2, i - 2);
+        (void)fprintf(out, "    {\"%.*s\", src_%d, sizeof src_%d, src_%d_len},\n", (int)(eq - argv[i]), argv[i], i - 2, i - 2, i - 2);
     }
-    (void)fputs("    {0, 0, 0}\n};\n", out);
+    (void)fputs("    {0, 0, 0, 0}\n};\n", out);
     return fclose(out) != 0;
 }

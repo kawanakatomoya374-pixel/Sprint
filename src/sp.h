@@ -465,8 +465,7 @@ typedef struct ModInfo {
     char file[256]; /* path used in traces */
     char rel[256];  /* search-root-relative path stored in images */
     uint8_t sha[32]; /* SHA-256 of the normalised source (computed on demand when lazy_src is set) */
-    const char *lazy_src; /* bundled module: its source is static, so hashing is deferred to image writing */
-    size_t lazy_len;
+    const struct BundledMod *lazy_bm; /* bundled module: its source is static, so hashing is deferred to image writing (it is unpacked then) */
     int entry_proto;
     ExportEnt *exports;
     int nexports;
@@ -1154,9 +1153,10 @@ const NativeDesc *lib_prelude_desc(int idx);
 const ModDesc *lib_find_module(const VM *vm, const char *name, size_t len);
 
 /* Sprint-source modules compiled into the binary (generated from stdlib). */
-typedef struct BundledMod { const char *name; const char *src; size_t len; } BundledMod;
+typedef struct BundledMod { const char *name; const unsigned char *src; size_t clen; size_t len; } BundledMod;   /* src: LZ4 block, clen bytes; len: the source's length */
 extern const BundledMod bundled_mods[]; /* terminated by a {0,0,0} entry */
 const BundledMod *bundled_find(const char *name, size_t len);
+char *bundled_unpack(const BundledMod *b);   /* the module's source, NUL-terminated, malloc'd (NULL: corrupt table) */
 int lib_module_has(const ModDesc *m, const char *member, size_t len);
 void lib_init(VM *vm);
 SpValue lib_prelude_value(VM *vm, int idx);
