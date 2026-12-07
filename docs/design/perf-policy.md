@@ -488,3 +488,9 @@ Next: coroutine ops and for-in over a coroutine.
 - `make min` writes `build/sprint-min` (stripped). Unstripped 5.79MB -> 5.19MB; stripped 2.115MB -> 1.505MB.
 - Tried and rejected: `-ffunction-sections -Wl,--gc-sections` (~25KB only). knuc 1182.5M instr (unchanged), 710 tests, gc-stress and embed pass.
 - Left: `font_ja_bits` (120KB) could be compressed.
+
+## call_spread in compiled code (adopted)
+
+- `f(x, ...arr)` of a function known when compiled (no rest/defaults, `junit` present): `jh_spread` checks the callee, the array type, `len == nparams - nb`, and every guard of the `ucall_k` stencil that follows (tick, frame limit, stack need), then copies the elements into the argument slots; a failed check leaves for the interpreter, which repeats the instruction. The checks come first because the first element overwrites the array's slot, so a later exit could not be repeated.
+- `f3(...a3)` loop 486M -> 202M instructions per 1M calls (-58%). knuc 1182.5M, wordfreq 771.9M (unchanged). 713 tests, gc-stress pass.
+- Not done: `call_varargs` (rest array allocation at callee entry; units with `has_rest` are not compiled).

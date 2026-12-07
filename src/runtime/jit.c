@@ -1954,6 +1954,7 @@ static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2723,6 +2724,40 @@ out:
     return ok ? 1 : -1;
 }
 
+/* CALL_SPREAD: f(x, ..., ...arr) of a function known when compiled; the array length must equal the number of remaining parameters (checked at run
+ * time by jh_spread, which leaves for the interpreter otherwise) */
+static int do_call_spread(JC *c, uint32_t pc, int len) {
+    int nb = c->code[pc + 1], pf = c->dep - 2 - nb;
+    if (pf < c->d0 || c->cur_ic != 0) FAIL("call_spread");
+    Ent *f = &c->st[pf];
+    const Proto *kp = (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
+    if (!kp || kp == c->p || !kp->junit || kp->has_rest || kp->ndefaults != 0 || kp->nparams <= nb || kp->nparams > 12 || kp->nlocals - kp->nparams > 8)
+        FAIL("call_spread callee");
+    int argc = kp->nparams;
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = (uint64_t)(uintptr_t)kp;
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), argc, (uint64_t)(uintptr_t)jh_spread);
+    c->dep -= 1;                                            /* the array is gone; its elements are the remaining arguments */
+    for (int i = nb; i < argc; i++) {
+        Ent *e = push(c, EK_MEM, TY_UNK, 0);
+        if (!e) return 0;
+    }
+    int64_t need = ((int64_t)kp->nlocals + kp->max_stack + 8) * 16;
+    uint64_t retpc = (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len);
+    c->hq2 = (uint64_t)(uintptr_t)kp->junit;
+    if (kp->nlocals > argc) EM(ucall_f_tab(1, kp->nlocals - argc), soff(c, pf), argc, kp->nlocals, (int32_t)need, argc * 16, retpc);
+    else EM(ST_ucall_k, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
+    c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    r->hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+
 static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     int argc = c->code[pc + 1];
     int pf = c->dep - 1 - argc;
@@ -3297,6 +3332,21 @@ static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn 
     if (a->len == 0) return 0;
     *dst = array_get(a, a->len - 1);
     a->len--;
+    return 1;
+}
+/* f(a, ...arr) with a callee known at compile time: expand the array into the argument slots, but only when the call that follows cannot leave
+ * (the guards of the ucall stencil are checked here first: the first element overwrites the array slot, so the interpreter could not repeat the
+ * instruction afterwards). argv[-1] = callee, argv[nb] = the array, fn = the callee's Proto, want = its parameter count, argc = nb + 1. */
+static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst;
+    const Proto *kp = (const Proto *)(uintptr_t)fn;
+    const unsigned nb = argc - 1;
+    if (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != kp || argv[nb].type != T_ARRAY) return 0;
+    SArray *a = AS_ARRAY(argv[nb]);
+    if ((int64_t)want < (int64_t)nb || a->len != (int64_t)(want - nb)) return 0;
+    if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+    for (int64_t i = 0; i < a->len; i++) argv[nb + (unsigned)i] = array_get(a, i);
     return 1;
 }
 /* to_int(x): an int passes, a float in range truncates, a string parses; anything else (and every error) leaves for the interpreter, which raises it */
@@ -4854,6 +4904,7 @@ static int walk(JC *c) {
             if (!c->unit && c->cur_ic == 0 && cold_tail(c, pc)) { ok = do_exit_here(c); reach = 0; break; }
             ok = do_call(c, pc, len, &skip);
             break;
+        case OP_CALL_SPREAD: ok = do_call_spread(c, pc, len); break;
         case OP_RETURN: case OP_RETURN_NIL: ok = do_return(c, op); reach = 0; break;
         case OP_LOAD_UPVAL: ok = do_load_upval(c, pc); break;
         case OP_STORE_UPVAL: ok = do_store_upval(c, pc); break;
@@ -4887,7 +4938,7 @@ static int op_allowed(int op, int unit) {
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
-    case OP_LOAD_LINK: case OP_CALL: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
+    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
     case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL:
