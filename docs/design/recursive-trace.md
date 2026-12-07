@@ -49,3 +49,9 @@ Cost: items 1-5 touch the three most delicate parts of the trace JIT (IR verific
 ## 5. Recommendation
 
 Do item 2 next (mutual recursion and two-function pure groups), then item 3 if call-bound recursion is still visible in a profile. Do not start the recursive trace: its benefit is limited to call overhead in non-pure recursion, its cost is the largest of any item on the list, and the benchmark set does not contain a program that would pay for it.
+
+## 6. Follow-up decision (item 2 and 3 of section 4)
+
+- **Mutual recursion in the pure compiler: not done.** `jit_pure.c` compiles one function per code blob and resolves the callee as "the module variable that holds this very function"; a group needs the body generator split out of the monolithic compile function, one label per member, a fixup pass across members and an entry check per member. `jit_pure_a64.c` is a second, separate implementation that would need the same change, and nothing here can run AArch64 code. The only program that gains is `call_mutual_rec` (0.4M calls, 77 -> ~18 instructions per call), so the cost and the untestable half do not pay.
+- **Unit self-call guard merge: not done** for the same reason on the stencil side (`stencils.S` and the textually maintained `stencils_a64.h`), for about 10% of a path that real programs reach only through non-pure recursion.
+- What is left on the recursion list is therefore the Frame-based floor (67-77 instructions per non-pure call) and the recursive trace of section 3, which stays unrecommended.
