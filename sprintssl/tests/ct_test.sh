@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 sh curve_test.sh
 python3 -I ec_ct_test.py
 python3 -I ecdsa_sign_test.py
+python3 -I rsa_test.py
 if command -v valgrind >/dev/null 2>&1; then
   T=$(mktemp -d)
   cc -g -O1 -DSSL_CTGRIND -I../c -I../../src -o "$T/ct_ec" ct_ec.c ../c/bn.c ../c/curve25519.c ../c/hash.c ../c/aead.c ../c/accel.c

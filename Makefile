@@ -448,10 +448,11 @@ boot-test: $(BUILD)/sprint
 
 # SprintSSL: known answers, X.509, loopback, constant-time/Wycheproof, hardware-vs-portable, and interop with python's ssl (OpenSSL)
 test-sprintssl: all
-	@for t in kat_test x509_test tls_loopback cosapps_test; do build/sprint run --allow-read=sprintssl sprintssl/tests/$$t.sp | grep -E '^(FAIL|ok.*FAIL)' && exit 1; done; true
+	@for t in kat_test x509_test tls_loopback cosapps_test key_test; do build/sprint run --allow-read=sprintssl sprintssl/tests/$$t.sp | grep -E '^(FAIL|ok.*FAIL)' && exit 1; done; true
 	sh sprintssl/tests/accel_test.sh
 	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_test.sp | grep -q "^true"
 	sh sprintssl/tests/ct_test.sh
 	python3 sprintssl/tests/interop.py
+	python3 sprintssl/tests/interop_server.py $(if $(GOCLIENT),--goclient $(GOCLIENT)) $(if $(BRSSL),--brssl $(BRSSL))
 	@if [ -n "$(BRSSL)$(GOSERVER)" ]; then python3 sprintssl/tests/interop_tcp.py $(if $(BRSSL),--brssl $(BRSSL)) $(if $(GOSERVER),--goserver $(GOSERVER)); else echo "interop_tcp: set BRSSL=/path/to/brssl and/or GOSERVER=/path/to/goserver to run the BearSSL / Go peers"; fi
 .PHONY: test-sprintssl

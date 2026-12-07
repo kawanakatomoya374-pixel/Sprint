@@ -19,6 +19,7 @@ const OID_EKU = "2.5.29.37"
 const OID_CN = "2.5.4.3"
 const OID_NC = "2.5.29.30"
 const OID_SERVER_AUTH = "1.3.6.1.5.5.7.3.1"
+const OID_CLIENT_AUTH = "1.3.6.1.5.5.7.3.2"
 const OID_ANY_EKU = "2.5.29.37.0"
 # extensions this library understands (or that may be ignored even when critical): anything else marked critical makes the certificate unusable
 const KNOWN_EXT = {
@@ -214,7 +215,7 @@ func pkcs1_ok(em, h, digest):
     let exp = sslcore.concat([[0, 1], ones, [0], prefix, digest])
     return sslcore.eq(em, exp)
 
-func mgf1(h, seed, n):
+export func mgf1(h, seed, n):
     let out = []
     let i = 0
     while len(out) < n:
@@ -222,7 +223,7 @@ func mgf1(h, seed, n):
         i += 1
     return sslcore.concat(out).slice(0, n)
 
-func xor_bytes(a, b):
+export func xor_bytes(a, b):
     let r = []
     for i in range(len(a)):
         r.append(a[i] ^ b[i])
@@ -435,17 +436,18 @@ func check_constraints(ca, leaf):
                     return "an IP address is excluded"
     return nil
 
-func eku_ok(c):
+func eku_ok(c, usage = "server"):
     if c.eku == nil:
         return true
+    let want = OID_SERVER_AUTH if usage == "server" else OID_CLIENT_AUTH
     for o in c.eku:
-        if o == OID_SERVER_AUTH or o == OID_ANY_EKU:
+        if o == want or o == OID_ANY_EKU:
             return true
     return false
 
 # Validate a chain (leaf first). `roots` is an array of parsed certificates that are trusted; `now` seconds since 1970 (nil: do not check dates).
 # Returns nil when the chain is good, else a string saying why not. host nil: no name check.
-export func verify_chain(chain, roots, host, now):
+export func verify_chain(chain, roots, host, now, usage = "server"):
     if len(chain) == 0:
         return "no certificate"
     let leaf = chain[0]
@@ -453,8 +455,8 @@ export func verify_chain(chain, roots, host, now):
         return "the certificate is not valid for " .. host
     if leaf.bad_critical != nil:
         return "the certificate has an unsupported critical extension " .. leaf.bad_critical
-    if not eku_ok(leaf):
-        return "the certificate is not for server authentication"
+    if not eku_ok(leaf, usage):
+        return "the certificate is not for " .. usage .. " authentication"
     if leaf.key_usage != nil and (leaf.key_usage & 128) == 0:
         return "the certificate may not be used for signatures"
     let cur = leaf
@@ -483,8 +485,8 @@ export func verify_chain(chain, roots, host, now):
             return "an intermediate is not a CA"
         if next.bad_critical != nil:
             return "a CA certificate has an unsupported critical extension " .. next.bad_critical
-        if not eku_ok(next):
-            return "a CA certificate is not for server authentication"
+        if not eku_ok(next, usage):
+            return "a CA certificate is not for " .. usage .. " authentication"
         let why = check_constraints(next, leaf)
         if why != nil:
             return "name constraints: " .. why

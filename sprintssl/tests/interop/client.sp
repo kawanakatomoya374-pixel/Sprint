@@ -6,6 +6,7 @@ import io
 import sslcore
 import sprintssl
 import ssltls
+import sslkey
 import sslx509 as x509
 import typed
 
@@ -56,11 +57,7 @@ func once(session):
         for d in x509.pem_certs(sslcore.to_str(fs.read_bytes(dir .. "client_" .. cert_name .. ".pem"))):
             ders.append(d)
         c.client_chain = ders
-        let k = sslcore.unhex(io_trim(sslcore.to_str(fs.read_bytes(dir .. "client_" .. cert_name .. ".key.hex"))))
-        if cert_name == "ed":
-            c.client_key = {kind: "ed25519", seed: k}
-        else:
-            c.client_key = {kind: "ecdsa", curve: 256 if cert_name == "ec256" else 384, priv: k}
+        c.client_key = sslkey.load(sslcore.to_str(fs.read_bytes(dir .. "client_" .. cert_name .. ".key")))
     c.handshake()
     let r = sprintssl.http_get(c, host, "/")
     return [c, r]

@@ -4,6 +4,7 @@ import fs
 import sslcore
 import sslx509 as x509
 import ssltls
+import sslkey
 import coroutine
 
 const DIR = "sprintssl/tests/data/"
@@ -159,11 +160,11 @@ for name in ["ec256", "ec384"]:
     let ders = []
     for d in x509.pem_certs(sslcore.to_str(fs.read_bytes(DIR .. "interop/client_" .. name .. ".pem"))):
         ders.append(d)
-    let priv = sslcore.unhex(sslcore.to_str(fs.read_bytes(DIR .. "interop/client_" .. name .. ".key.hex")).trim())
+    let key = sslkey.load(sslcore.to_str(fs.read_bytes(DIR .. "interop/client_" .. name .. ".key")))
     let tw = run("ecdsa server", (c, sv) => nil)
     tw[1].chain = ders
     tw[1].ed_seed = nil
-    tw[1].server_key = {kind: "ecdsa", curve: 256 if name == "ec256" else 384, priv: priv}
+    tw[1].server_key = key
     tw[0].verify = false
     tw[0].handshake()
     tw[0].write(sslcore.from_str("ping"))

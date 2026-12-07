@@ -85,6 +85,7 @@ gos = [
     case("Go TLS 1.3 Ed25519 certificate", "ed.pem", "ed.key", peer="go"),
     case("Go TLS 1.3 ALPN", "ec.pem", "ec.key", peer="go", alpn="http/1.1", client_alpn="http/1.1"),
     case("Go TLS 1.3 resumption", "ec.pem", "ec.key", peer="go", mode="resume"),
+    case("Go TLS 1.2 ticket resumption", "ec.pem", "ec.key", peer="go", go={"max": "1.2"}, mode="resume"),
     case("Go TLS 1.3 KeyUpdate", "ec.pem", "ec.key", peer="go", mode="keyupdate"),
     case("Go TLS 1.3 client certificate P-256", "ec.pem", "ec.key", peer="go", client_cert="ec256", ca="clientca.pem"),
     case("Go TLS 1.3 client certificate Ed25519", "ec.pem", "ec.key", peer="go", client_cert="ed", ca="clientca.pem"),

@@ -5,6 +5,13 @@
 #include <string.h>
 #include "sslcore.h"
 
+/* ctgrind builds (-DSSL_CTGRIND) declassify the few values that are public by construction: "the result is the point at infinity", signatures, parity of a prime */
+#ifdef SSL_CTGRIND
+#include <valgrind/memcheck.h>
+#define DECLASSIFY(p, n) VALGRIND_MAKE_MEM_DEFINED(p, n)
+#else
+#define DECLASSIFY(p, n) ((void)0)
+#endif
 #define MAXL 130
 typedef struct {
     size_t n;
@@ -118,6 +125,36 @@ static int mont_init(mont *mt, const uint8_t *mod, size_t len) {
     }
     memset(mt->rr, 0, sizeof mt->rr);
     memcpy(mt->rr, acc, n * 4);
+    return 0;
+}
+/* Montgomery setup for a secret modulus (an RSA prime): no branch on its value; R^2 by 64 n constant-time doublings; the length is public and is used as given */
+static int mont_init_ct(mont *mt, const uint8_t *mod, size_t len) {
+    size_t n = (len + 3) / 4;
+    if (len == 0 || n > 128) return -1;
+    mt->n = n;
+    memset(mt->m, 0, sizeof mt->m);
+    bn_loadf(mt->m, n, mod, len);
+    uint32_t odd = mt->m[0] & 1;
+    DECLASSIFY(&odd, sizeof odd);
+    if (!odd) return -1;
+    uint32_t inv = mt->m[0];
+    for (int i = 0; i < 5; i++) inv *= 2 - mt->m[0] * inv;
+    mt->n0 = 0 - inv;
+    if ((n & 1) == 0) {
+        uint64_t m0 = (uint64_t)mt->m[0] | ((uint64_t)mt->m[1] << 32), iv = m0;
+        for (int i = 0; i < 6; i++) iv *= 2 - m0 * iv;
+        mt->n0_64 = 0 - iv;
+    }
+    uint32_t x[MAXL] = {0};
+    x[0] = 1;
+    for (size_t i = 0; i < 64 * n; i++) {
+        uint32_t top = x[n - 1] >> 31;
+        for (size_t j = n; j-- > 1;) x[j] = (x[j] << 1) | (x[j - 1] >> 31);
+        x[0] <<= 1;
+        ct_reduce(x, top, mt->m, n);
+    }
+    memset(mt->rr, 0, sizeof mt->rr);
+    memcpy(mt->rr, x, n * 4);
     return 0;
 }
 /* Montgomery product with 64-bit limbs (the same R = 2^(32 n), so the 32-bit representation is unchanged); n is even.
@@ -271,32 +308,29 @@ static void mexp_ct(const mont *mt, uint32_t *r, const uint32_t *a, const uint8_
     ssl_wipe_(tab, sizeof tab); ssl_wipe_(sel, sizeof sel); ssl_wipe_(acc, sizeof acc);
 }
 /* one half of the CRT: out = (c mod p)^d mod p, plain (not Montgomery) */
-static int crt_half(uint32_t *out, const uint32_t *c, size_t cn, const uint8_t *p, size_t pl, const uint8_t *d, size_t dl) {
-    mont mt;
-    if (mont_init(&mt, p, pl)) return -1;
+static int crt_half(uint32_t *out, const uint32_t *c, size_t cn, const mont *mtp, size_t pl, const uint8_t *d, size_t dl) {
+    const mont *mt = mtp;
     uint8_t eb[512] = {0};
     if (dl > pl) return -1;
     memcpy(eb + (pl - dl), d, dl);                       /* fixed length: the length of the prime is public */
     uint32_t cr[MAXL], cm[MAXL], rm[MAXL];
-    bn_mod_big(cr, c, cn, &mt);
-    to_mont(&mt, cm, cr);
-    mexp_ct(&mt, rm, cm, eb, pl);
-    from_mont(&mt, out, rm);
+    bn_mod_big(cr, c, cn, mt);
+    to_mont(mt, cm, cr);
+    mexp_ct(mt, rm, cm, eb, pl);
+    from_mont(mt, out, rm);
     ssl_wipe_(eb, sizeof eb); ssl_wipe_(cr, sizeof cr); ssl_wipe_(cm, sizeof cm); ssl_wipe_(rm, sizeof rm);
     return 0;
 }
 int ssl_rsa_private(const uint8_t *n, size_t nl, const uint8_t *e, size_t el, const uint8_t *p, size_t pl, const uint8_t *q, size_t ql,
                     const uint8_t *dp, size_t dpl, const uint8_t *dq, size_t dql, const uint8_t *qinv, size_t qil, const uint8_t *in, size_t il, uint8_t *out) {
-    while (pl > 0 && *p == 0) { p++; pl--; }
-    while (ql > 0 && *q == 0) { q++; ql--; }
     while (nl > 0 && *n == 0) { n++; nl--; }
     if (il != nl || pl < 16 || ql < 16 || pl > 256 || ql > 256 || nl > 512) return -1;
     mont mp, mq;
-    if (mont_init(&mp, p, pl) || mont_init(&mq, q, ql)) return -1;
+    if (mont_init_ct(&mp, p, pl) || mont_init_ct(&mq, q, ql)) return -1;
     uint32_t c[MAXL], m1[MAXL], m2[MAXL], m2p[MAXL], diff[MAXL], qi[MAXL], qim[MAXL], h[MAXL], prod[2 * MAXL + 2];
     size_t cn = (il + 3) / 4;
     if (bn_load(c, cn, in, il)) return -1;
-    if (crt_half(m1, c, cn, p, pl, dp, dpl) || crt_half(m2, c, cn, q, ql, dq, dql)) return -1;
+    if (crt_half(m1, c, cn, &mp, pl, dp, dpl) || crt_half(m2, c, cn, &mq, ql, dq, dql)) return -1;
     bn_mod_big(m2p, m2, mq.n, &mp);                      /* m2 mod p */
     uint32_t br = bn_sub(diff, m1, m2p, mp.n);           /* m1 - m2 mod p */
     uint32_t mask = 0 - br;
@@ -327,6 +361,7 @@ int ssl_rsa_private(const uint8_t *n, size_t nl, const uint8_t *e, size_t el, co
         cy = x >> 32;
     }
     bn_store(out, nl, prod);
+    DECLASSIFY(out, nl);                                 /* the signature is public */
     int rc = 0;
     {                                                    /* fault check: never release a result that does not verify under the public key */
         uint8_t chk[512];
@@ -569,13 +604,6 @@ static int jload(const curve *c, jpt *p, const uint8_t *pub, size_t pl) {
     return d == 0 ? 0 : -1;
 }
 
-/* The only branch on a secret-derived value: "the result is the point at infinity" (an invalid scalar), which is not secret. ctgrind builds declassify it explicitly. */
-#ifdef SSL_CTGRIND
-#include <valgrind/memcheck.h>
-#define DECLASSIFY(p, n) VALGRIND_MAKE_MEM_DEFINED(p, n)
-#else
-#define DECLASSIFY(p, n) ((void)0)
-#endif
 #define ssl_wipe ssl_wipe_
 static void jsel(const curve *c, jpt *sel, const jpt *tab, uint32_t w, uint32_t count) {      /* sel = tab[w], scanning every entry */
     memset(sel, 0, sizeof *sel);
