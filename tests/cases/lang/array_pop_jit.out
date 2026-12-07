@@ -1,0 +1,10 @@
+12497500 12497500
+[3000, 3, 2.5, 1, "x"]
+error <IndexError: pop() from an empty array>
+5999000
+error <IndexError: pop() from an empty array>
+[125000, 39]
+2
+error <IndexError: insert() index out of range>
+error <IndexError: remove_at() index out of range>
+error <TypeError: extend() requires an array>

@@ -444,3 +444,15 @@ int lib_invoke_builtin_method(VM *vm, SpValue recv, const char *name, size_t len
         return vm_set_error(vm, E_TYPE, "%s.%s() called with %d argument%s", type_name(recv), d->name, argc - 1, argc - 1 == 1 ? "" : "s");
     return d->fn(vm, argc, argv, ret);
 }
+
+/* the array methods that run no Sprint code (the JIT calls these through a helper); NULL for any other name */
+const NativeDesc *lib_array_plain_method(const SString *name) {
+    static const char *const ok[] = {"insert", "remove_at", "clear", "capacity", "slice", "copy", "index_of", "contains", "reverse", "reserve", "extend", NULL};
+    if (!name) return NULL;
+    for (const char *const *q = ok; *q; q++) {
+        const size_t n = strlen(*q);
+        if (n != name->len || memcmp(*q, name->dp, n) != 0) continue;
+        for (const NativeDesc *d = array_methods; d->name; d++) if (strcmp(d->name, *q) == 0) return d;
+    }
+    return NULL;
+}

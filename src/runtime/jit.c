@@ -1937,6 +1937,8 @@ static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
 static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sfind(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2027,6 +2029,36 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
                 c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
                 return 1;
             }
+        }
+        {   /* the other array methods that run no Sprint code: one helper re-checks the receiver, the collector may run (insert / extend / slice grow or allocate) */
+            const NativeDesc *ad = lib_array_plain_method(name);
+            if (ad && m->kind != EK_K && m->kind != EK_MOD && argc + 1 >= ad->min_args && argc + 1 <= ad->max_args) {
+                if (!flush_regs(c) || !flush_from(c, pm, c->dep)) return 0;
+                c->xe = gexit(c);
+                if (c->xe < 0) FAIL("out of memory");
+                c->hq2 = (uint64_t)(uintptr_t)ad->fn;
+                EM(ST_hnat, soff(c, pm), soff(c, pm), argc + 1, soff(c, c->dep), 0xff, (uint64_t)(uintptr_t)jh_arrmethod);
+                c->dep -= argc + 1;
+                Ent *r = push(c, EK_MEM, TY_UNK, 0);
+                if (!r) return 0;
+                r->ppc = pc;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                return 1;
+            }
+        }
+        if (argc == 0 && name->len == 3 && memcmp(name->dp, "pop", 3) == 0 && m->kind != EK_K && m->kind != EK_MOD) {
+            /* array.pop(): the helper re-checks the receiver and leaves for the interpreter on an empty array (which raises) */
+            if (!flush_regs(c) || !flush_from(c, pm, c->dep)) return 0;
+            c->xe = gexit(c);
+            if (c->xe < 0) FAIL("out of memory");
+            c->hq2 = 0;
+            EM(ST_hnat, soff(c, pm), soff(c, pm), 1, soff(c, c->dep), 0xff, (uint64_t)(uintptr_t)jh_apop);
+            c->dep -= 1;
+            Ent *r = push(c, EK_MEM, TY_UNK, 0);
+            if (!r) return 0;
+            r->ppc = pc;
+            c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+            return 1;
         }
         if (argc != 1) FAIL("invoke: nonmodule arity");
         if (!flush_regs(c)) return 0;
@@ -3236,6 +3268,20 @@ static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
     return jh_nat(vm, argv, argc, dst, fn, want);
 }
 /* receiver and argument both strings, else the interpreter repeats the call (and reports the error); no allocation, no error possible */
+static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (argc == 0 || argv[0].type != T_ARRAY) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    return jh_nat(vm, argv, argc, dst, fn, want);
+}
+static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 1 || argv[0].type != T_ARRAY) return 0;
+    SArray *a = AS_ARRAY(argv[0]);
+    if (a->len == 0) return 0;
+    *dst = array_get(a, a->len - 1);
+    a->len--;
+    return 1;
+}
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     (void)vm; (void)fn; (void)want;
     if (argc != 2 || argv[0].type != T_STRING || argv[1].type != T_STRING) return 0;

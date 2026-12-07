@@ -1169,6 +1169,7 @@ int sp_invoke_method_exists(int type, const char *name, size_t len);
 int lib_invoke_builtin_method_s(VM *vm, SpValue recv, const SString *name, int argc, SpValue *argv, SpValue *ret, int *found);
 /* Lookup helpers for immutable built-in string methods. */
 const NativeDesc *lib_string_method(const SString *name);
+const NativeDesc *lib_array_plain_method(const SString *name);   /* array methods that run no Sprint code */
 int lib_string_method_id(const SString *name);
 int lib_invoke_string_method_id(VM *vm, SpValue recv, unsigned id, int argc, SpValue *argv, SpValue *ret);
 

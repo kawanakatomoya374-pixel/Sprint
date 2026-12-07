@@ -452,3 +452,11 @@ The region compiler refused `for c in s.codepoints()` ("for-in over a non-array"
 - Float keys (`t[x + 0.5] = v`, reads too) made the compiled SET_INDEX/GET_INDEX leave for the interpreter on every trip; the helpers now take them (NaN still leaves, so the interpreter reports it; an integral float becomes the int key as before). `tbl_float_key` (200k): 91.7M -> 55.5M (-39%). The remaining cost is the generic `t_find`/`hash_value` for floats.
 - `tbl_int_set_sparse` (218 instr/trip) is dominated by growth of a 100k-key table (rehash, cache misses); nothing cheap found, left alone.
 - Regression check: with the float branches inline in jh_getidx/jh_setidx knuc went 1184.3M -> 1192.3M (+0.7%) and wordfreq +0.4%; moving them into noinline helpers (jh_getfloat/jh_setfloat) gives knuc 1182.2M, wordfreq 771.7M (both slightly below the base). The integer-key rehash shortcut in t_idx_insert measured nothing and was dropped. Test: table_churn_float_jit.
+
+## Array methods in compiled loops (adopted)
+
+Measured with callgrind on all 130 micros (share of instructions executed inside the interpreter loop): median ~0%; only 10 are above 30%, all of them loops the region compiler refuses (try, spread/varargs, coroutines, closure creation, and array methods other than `append`).
+`a.pop()` and `b.insert(0, x)` made the whole loop fall back ("invoke: nonmodule arity"). Now:
+- `jh_apop`: pops in place (an empty array leaves for the interpreter, which raises). `arr_append_pop` (300k trips): 128.3M -> 25.1M (-80%).
+- `jh_arrmethod` for the array methods that run no Sprint code (insert, remove_at, clear, capacity, slice, copy, index_of, contains, reverse, reserve, extend; callbacks such as map/each/sort/join are excluded): re-checks the receiver, runs the collector if due, calls the library method; an error leaves for the interpreter, which repeats the call and raises. `arr_insert_front`: 186.9M -> 85.0M (-55%). arr_reverse -6.8%, arr_index_of -6.2%, arr_extend_copy -1.0%, arr_slice unchanged; knuc/wordfreq unchanged.
+Test: array_pop_jit. Still refused (next): `try` (op 0x69), closure creation (op 0x12), coroutine ops, for-in over a coroutine.
