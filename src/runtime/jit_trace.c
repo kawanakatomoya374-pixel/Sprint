@@ -1886,7 +1886,7 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_UCELL: return (uint8_t)T_CELL;
         case SP_TIR_SLOAD: return (uint8_t)T_INT;
         case SP_TIR_LEAFCALL: return in->type == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : (uint8_t)T_INT;
-        case SP_TIR_NEWINST: return (uint8_t)T_INSTANCE;
+        case SP_TIR_NEWINST: return (in->imm >> 63) != 0U ? (uint8_t)T_ARRAY : (uint8_t)T_INSTANCE;   /* the top bit marks a sunk array literal */
         case SP_TIR_GUARD_TRUE: case SP_TIR_ASTORE: case SP_TIR_FSTORE: case SP_TIR_CGUARD: case SP_TIR_VFIELD: case SP_TIR_LOOP: case SP_TIR_RETURN:
             return UINT8_MAX;
         default:
@@ -2739,6 +2739,7 @@ typedef struct {
     unsigned nf;
     SpTIRValue fv[8];              /* the current value of each field; 0 = still the class default */
     uint8_t tag[8];                /* the runtime type each field holds */
+    int arr;                       /* a sunk array literal: fv[] are its elements (no class, no loop-carried form) */
 } VObj;
 static VObj *trace_vobj_find(VObj *v, unsigned n, SpTIRValue id) {
     for (unsigned i = 0U; i < n; i++) if (v[i].id == id) return &v[i];
@@ -3127,7 +3128,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 po->target = (uint32_t)t;
                 break;
             }
-            case OP_SMALLINT:
+            case OP_SMALLINT: case OP_NEW_ARRAY:
                 po->arg = (uint16_t)rd16(wc + pc + 1U);
                 break;
             case OP_LOAD_LINK:
@@ -3398,7 +3399,8 @@ walked:
             }
             if (blvl > 0U && !po->mod) { fl[blvl][po->arg] = stack[--depth]; stored = 1; break; }
             if (nvobj != 0U && trace_vobj_find(vobj, nvobj, stack[depth - 1U]) != NULL && !(cand != NULL && cand[po->arg])) {
-                why = "a sunk object escapes into a slot"; goto done;
+                const VObj *sv = trace_vobj_find(vobj, nvobj, stack[depth - 1U]);
+                if (!(sv->arr && !po->mod && !used[po->arg])) { why = "a sunk object escapes into a slot"; goto done; }   /* an array literal may sit in a body-local slot */
             }
             current[po->arg] = stack[--depth];
             if (!used[po->arg]) { stored = 1; break; }   /* a body-local slot: dead at the header, nothing to keep */
@@ -3529,6 +3531,17 @@ walked:
             SpValue e0;
             if (depth < 2U) goto done;
             b = stack[--depth]; a = stack[--depth];
+            {   /* a sunk array literal read at a constant index: the element itself */
+                VObj *av = nvobj != 0U ? trace_vobj_find(vobj, nvobj, a) : NULL;
+                if (av != NULL && av->arr) {
+                    int64_t ci = -1;
+                    for (size_t q = 0U; q < ir->count; q++)
+                        if (ir->inst[q].dst == b && ir->inst[q].op == SP_TIR_CONST_I64) ci = (int64_t)ir->inst[q].imm;
+                    if (ci < 0 || ci >= (int64_t)av->nf) { why = "sunk array: index is not a constant in range"; goto done; }
+                    stack[depth++] = av->fv[ci];
+                    break;
+                }
+            }
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_STRING && ir->value_types[b] == SP_TIR_T_I64) {
                 if (!sp_tir_emit_sload(ir, a, b, &r)) goto done;   /* s[i]: the byte, a bounds check, strings are immutable */
                 stack[depth++] = r;
@@ -3575,6 +3588,24 @@ walked:
             stack[depth++] = r;
             break;
         }
+        case OP_NEW_ARRAY: {   /* [a, b, c] whose elements are only read at constant indexes: never built (a literal that anything else uses fails the trace) */
+            const unsigned n = po->arg;
+            SpTIRValue inst;
+            if (n < 1U || n > 8U || nvobj >= 8U || depth < n || depth - n + 1U > stack_capacity) { why = "array literal"; goto done; }
+            for (unsigned k = 0U; k < n; k++) {
+                const SpTIRValue ev = stack[depth - n + k];
+                if ((ir->value_types[ev] != SP_TIR_T_I64 && ir->value_types[ev] != SP_TIR_T_F64 && ir->value_types[ev] != SP_TIR_T_BOOL) ||
+                    trace_vobj_find(vobj, nvobj, ev) != NULL) { why = "array literal: element type"; goto done; }
+            }
+            if (!sp_tir_emit_newinst(ir, (1ULL << 63) | n, &inst) || !sp_tir_mark_virtual(ir, inst, 0U)) goto done;
+            memset(&vobj[nvobj], 0, sizeof vobj[nvobj]);
+            vobj[nvobj].id = inst; vobj[nvobj].arr = 1; vobj[nvobj].nf = n;
+            for (unsigned k = 0U; k < n; k++) vobj[nvobj].fv[k] = stack[depth - n + k];
+            nvobj++;
+            depth -= n;
+            stack[depth++] = inst;
+            break;
+        }
         case OP_GET_MEMBER: case OP_SET_MEMBER: {
             const SInstance *h;
             const SClass *kc;
@@ -3592,6 +3623,7 @@ walked:
                 if (vo != NULL) {   /* a sunk object: its fields are SSA values */
                     SpValue fsv;
                     SpTIRType vt, want;
+                    if (vo->arr) { why = "member of a sunk array"; goto done; }
                     if (!table_get_sstr(vo->cls->fields, AS_STR(po->proto->consts[po->arg]), &fsv) || fsv.as.i < 0 ||
                         fsv.as.i >= (int64_t)vo->nf) { why = "sunk object: not a field"; goto done; }
                     if (is_set) {
@@ -3721,6 +3753,14 @@ walked:
                         if (ir->value_types[av] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, av, &av)) goto done;
                         if (ir->value_types[av] != SP_TIR_T_F64) { why = "native call: argument type"; goto done; }
                         if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf) || !sp_tir_emit_fcall(ir, SP_TIR_FSQRT, 0U, 0U, av, &r)) goto done;
+                        stack[depth++] = r;
+                        break;
+                    }
+                }
+                if (nf != NULL && nf->nat != NULL && n == 1U && nvobj != 0U && strcmp(nf->nat->name, "len") == 0) {   /* len of a sunk array literal */
+                    VObj *lv = trace_vobj_find(vobj, nvobj, args[0]);
+                    if (lv != NULL && lv->arr) {
+                        if (!sp_tir_emit_const_i64(ir, (int64_t)lv->nf, &r)) goto done;
                         stack[depth++] = r;
                         break;
                     }
@@ -4069,6 +4109,14 @@ walked:
     }
     if (depth != stack_depth) { why = "stack height changes"; goto done; }
     if (!have_exit) exit_pc = backedge + 5U;
+    for (unsigned q = 0U; q < nvobj; q++) {   /* a sunk array literal has no representation: any instruction that still uses it means it escaped */
+        if (!vobj[q].arr) continue;
+        for (size_t k = 0U; k < ir->count; k++) {
+            const SpTIRInst *u = &ir->inst[k];
+            if (u->op == SP_TIR_NEWINST) continue;
+            if (u->a == vobj[q].id || u->b == vobj[q].id || ((u->op == SP_TIR_ASTORE || u->op == SP_TIR_FSTORE) && u->aux == vobj[q].id)) { why = "a sunk array escapes"; goto done; }
+        }
+    }
 
     for (uint32_t i = 0U; i < slot_total && nvobj != 0U; i++) {
         VObj *vo;
