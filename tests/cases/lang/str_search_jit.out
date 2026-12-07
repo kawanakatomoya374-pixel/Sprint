@@ -1,0 +1,9 @@
+4555500
+55500
+-500000
+55500
+-500000
+3555500
+55500
+error <TypeError: prefix must be string, not int>
+error <TypeError: substring must be string, not nil>

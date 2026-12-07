@@ -71,6 +71,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) { (void)p; (void)m
 
 #include <math.h>
 #include <stddef.h>
+int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);   /* lib.c */
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
 #endif
@@ -1934,9 +1935,14 @@ static int nat_result_ty(const NativeDesc *nd, JC *c, int pf, int argc);
 static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_sfind(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static const NativeClass *jh_cls[16];
 static unsigned jh_ncls;
 static int emit_invoke_strmethod(JC *c, uint32_t pc, int pm, int argc, const NativeDesc *nd, int returns_string);
+typedef int (*NativeHelper)(VM *, SpValue *, unsigned, SpValue *, NativeFn, unsigned);
 
 /* INVOKE with one argument: math.sqrt / sin / cos / exp / tan / atan (LOAD_MODULE m; arg; INVOKE name) and
  * array.append (no growth) */
@@ -1946,9 +1952,17 @@ static int emit_invoke_strmethod(JC *c, uint32_t pc, int pm, int argc, const Nat
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
     c->hq2 = (uint64_t)(uintptr_t)nd->fn;
-    EM(ST_hnat, soff(c, pm), soff(c, pm), argc + 1, soff(c, c->dep), 0xff, (uint64_t)(uintptr_t)(!strcmp(nd->name, "slice") && argc == 2 ? jh_slice : jh_strmethod));
+    NativeHelper hf = !strcmp(nd->name, "slice") && argc == 2 ? jh_slice : jh_strmethod;
+    int rty = TY_UNK;
+    if (argc == 1) {   /* search methods with one string argument: a dedicated helper, and the result type is known */
+        if (!strcmp(nd->name, "starts_with")) { hf = jh_sstarts; rty = TY_BOOL; }
+        else if (!strcmp(nd->name, "ends_with")) { hf = jh_sends; rty = TY_BOOL; }
+        else if (!strcmp(nd->name, "contains")) { hf = jh_scontains; rty = TY_BOOL; }
+        else if (!strcmp(nd->name, "find")) { hf = jh_sfind; rty = TY_INT; }
+    }
+    EM(ST_hnat, soff(c, pm), soff(c, pm), argc + 1, soff(c, c->dep), 0xff, (uint64_t)(uintptr_t)hf);
     c->dep -= argc + 1;
-    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    Ent *r = push(c, EK_MEM, rty, 0);
     if (!r) return 0;
     r->ppc = pc;
     if (returns_string) r->hint = &g_hint_string;
@@ -3171,6 +3185,35 @@ static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
     if (argc == 0 || argv[0].type != T_STRING) return 0;
     if (vm->bytes >= vm->gc_next) vm_gc(vm);   /* the method may allocate (upper, repeat, replace, ...): a loop of them must still collect */
     return jh_nat(vm, argv, argc, dst, fn, want);
+}
+/* receiver and argument both strings, else the interpreter repeats the call (and reports the error); no allocation, no error possible */
+static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 2 || argv[0].type != T_STRING || argv[1].type != T_STRING) return 0;
+    const SString *s = AS_STR(argv[0]), *p = AS_STR(argv[1]);
+    *dst = v_bool(p->len <= s->len && memcmp(s->dp, p->dp, p->len) == 0);
+    return 1;
+}
+static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 2 || argv[0].type != T_STRING || argv[1].type != T_STRING) return 0;
+    const SString *s = AS_STR(argv[0]), *p = AS_STR(argv[1]);
+    *dst = v_bool(p->len <= s->len && memcmp(s->dp + (s->len - p->len), p->dp, p->len) == 0);
+    return 1;
+}
+static int jh_scontains(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 2 || argv[0].type != T_STRING || argv[1].type != T_STRING) return 0;
+    const SString *s = AS_STR(argv[0]), *p = AS_STR(argv[1]);
+    *dst = v_bool(find_bytes(s->dp, s->len, p->dp, p->len, 0) >= 0);
+    return 1;
+}
+static int jh_sfind(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 2 || argv[0].type != T_STRING || argv[1].type != T_STRING) return 0;
+    const SString *s = AS_STR(argv[0]), *p = AS_STR(argv[1]);
+    *dst = v_int(find_bytes(s->dp, s->len, p->dp, p->len, 0));
+    return 1;
 }
 /* A method of a native object (the canvas drawing calls): the receiver's class is re-checked on every call, a failed check or an
  * error leaves through the exit so the interpreter repeats the call (these methods validate their arguments before drawing). */

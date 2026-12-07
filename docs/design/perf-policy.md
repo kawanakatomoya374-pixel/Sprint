@@ -428,3 +428,9 @@ Remaining in D: varargs (`call_varargs`), spread (`call_spread`).
 The call path built the rest array with vm_new_array + one array_push per extra argument. `array_from` fills it in one pass (packed when the types agree).
 `call_varargs` loop (200k calls, 3 extra args): 191.7M -> 164.5M instructions (-14%). Still ~820 instr/call: the callee has no compiled unit (rest functions stay on the interpreter call path), so the remaining cost is the generic call plus the allocation.
 Not done: units for rest functions, and `call_spread` (~480 instr/call, generic CALL_SPREAD path). Both need a JIT-side call form; left for later.
+
+## C: starts_with / ends_with / contains / find(one argument) as dedicated JIT helpers (adopted)
+
+These INVOKEs went through jh_strmethod -> jh_nat -> the library method (argument checks, error plumbing) and produced an untyped result.
+Dedicated helpers (`jh_sstarts/jh_sends/jh_scontains/jh_sfind`) check both operands are strings (else the interpreter repeats the call and reports the error), do the compare inline, and the result is typed BOOL/INT so the following branch needs no tag test.
+200k-iteration loop on a 30-byte string: contains 55.3M -> 41.9M instructions (-24%; the remainder is find_bytes), starts_with 30.9M -> 17.5M (-43%). Test: str_search_jit.
