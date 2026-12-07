@@ -381,7 +381,7 @@ export func host_matches(c, host):
             return true
     return false
 
-func same_bytes(a, b):
+export func same_bytes(a, b):
     return sslcore.eq(a, b)
 
 # a DNS name is inside a constraint when it equals it or is a subdomain of it (RFC 5280 4.2.1.10)

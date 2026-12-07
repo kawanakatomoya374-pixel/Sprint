@@ -13,6 +13,7 @@
 # Certificate is sent when asked), TLS 1.2, post-handshake authentication.
 import sslcore
 import sslx509 as x509
+import sslocsp
 import sslkey
 
 const SUITES = {
@@ -261,6 +262,8 @@ export class Conn:
     let ticket_lifetime = 86400
     let ticket_count = 1
     let on_sni = nil             # func(name) -> [chain, key] or nil: pick the certificate by server name
+    let ocsp = nil               # client: nil (ignore), "check" (ask for a staple and reject a bad one) or "require" (also reject a missing one)
+    let peer_staple = nil        # the OCSP response the server stapled, if any
     let ocsp_staple = nil        # a DER OCSP response to staple (sent when the client asks)
     # state
     let suite = nil
@@ -462,6 +465,8 @@ export class Conn:
         let exts = []
         if self.server_name != nil:
             exts.append(ext(0, vec16(sslcore.concat([[0], vec16(sslcore.from_str(self.server_name))]))))
+        if self.ocsp != nil:
+            exts.append(ext(5, [1, 0, 0, 0, 0]))                  # status_request: ocsp, no responder ids, no extensions
         exts.append(ext(10, vec16(sslcore.concat([u16(29), u16(23), u16(24)]))))
         exts.append(ext(13, vec16(sslcore.concat([u16(0x0804), u16(0x0805), u16(0x0403), u16(0x0503), u16(0x0807), u16(0x0401), u16(0x0501)]))))
         let has13 = false
@@ -689,6 +694,7 @@ export class Conn:
             if msg[0] != H_CERT:
                 fail("expected Certificate")
             self.peer_chain = self.parse_certs(msg[1])
+            self.check_staple()
             self.transcript.append(msg[2])
             let th_cert = self.th()
             msg = self.read_hs(10000)
@@ -785,6 +791,8 @@ export class Conn:
                 r.ems = true
             elif t == 35:
                 r.ticket_ext = true
+            elif t == 5:
+                r.status = true
             elif t == 0xff01:
                 r.reneg_ok = (l == 1 and v[0] == 0)
             elif t == 16 and l >= 4:
@@ -855,10 +863,22 @@ export class Conn:
             fail("expected Certificate")
         self.peer_chain = self.parse_certs(msg[1], true)
         self.transcript.append(msg[2])
+        let have = false
+        if self.ocsp != nil and sv.status == true:
+            msg = self.read_hs(10000)
+            have = true
+            if msg[0] == 22:                                   # CertificateStatus
+                let cs = msg[1]
+                if len(cs) >= 4 and cs[0] == 1 and rd24(cs, 1) + 4 == len(cs):
+                    self.peer_staple = cs.slice(4)
+                self.transcript.append(msg[2])
+                have = false
+        self.check_staple()
         let leaf = self.peer_chain[0]
         if (self.suite.kx == "rsa") != (leaf.key_alg == "1.2.840.113549.1.1.1" or leaf.key_alg == "1.2.840.113549.1.1.10"):
             fail("the certificate key does not fit the cipher suite")
-        msg = self.read_hs(10000)
+        if not have:
+            msg = self.read_hs(10000)
         if msg[0] != H_SERVER_KEY_EXCHANGE:
             fail("expected ServerKeyExchange")
         let ske = msg[1]
@@ -1007,13 +1027,23 @@ export class Conn:
         o += 3
         let end = o + total
         let chain = []
+        let first = true
         while o < end:
             let cl = rd24(b, o)
             let der = b.slice(o + 3, o + 3 + cl)
             o += 3 + cl
             if not v12:
                 let el = rd16(b, o)
+                if first and self.ocsp != nil:
+                    let eo = o + 2
+                    while eo + 4 <= o + 2 + el:
+                        let et = rd16(b, eo)
+                        let ex = rd16(b, eo + 2)
+                        if et == 5 and ex >= 4 and b[eo + 4] == 1:
+                            self.peer_staple = b.slice(eo + 8, eo + 8 + rd24(b, eo + 5))
+                        eo += 4 + ex
                 o += 2 + el
+            first = false
             try:
                 chain.append(x509.parse(der))
             catch e:
@@ -1027,6 +1057,31 @@ export class Conn:
             if why != nil:
                 fail("certificate rejected: " .. why)
         return chain
+
+    # the stapled OCSP response (client side, when ocsp is set): reject a revoked or invalid one; with "require", a missing one too
+    func check_staple(self):
+        if self.ocsp == nil or not self.verify:
+            return nil
+        if self.peer_staple == nil:
+            if self.ocsp == "require":
+                fail("certificate rejected: the server stapled no OCSP response")
+            return nil
+        let leaf = self.peer_chain[0]
+        let issuer = nil
+        for c in self.peer_chain.slice(1):
+            if x509.same_bytes(c.subject, leaf.issuer) and x509.signed_by(leaf, c):
+                issuer = c
+                break
+        if issuer == nil:
+            for r in self.roots:
+                if x509.same_bytes(r.subject, leaf.issuer) and x509.signed_by(leaf, r):
+                    issuer = r
+                    break
+        if issuer == nil:
+            fail("certificate rejected: no issuer to check the OCSP response against")
+        let why = sslocsp.check(self.peer_staple, leaf, issuer, self.now)
+        if why != nil:
+            fail("certificate rejected: " .. why)
 
     func check_cert_verify(self, b, thash, who = "server"):
         let scheme = rd16(b, 0)
@@ -1443,6 +1498,8 @@ export class Conn:
             exts.append(ext(0xff01, vec8([])))
         if ch.ems:
             exts.append(ext(23, []))
+        if ch.status_request and self.ocsp_staple != nil:
+            exts.append(ext(5, []))
         if ch.ec_formats:
             exts.append(ext(11, vec8([0])))
         if self.negotiated_alpn != nil:
@@ -1456,6 +1513,10 @@ export class Conn:
         let cert = hs_msg(H_CERT, vec24(sslcore.concat(entries)))
         self.send_record(T_HS, cert)
         self.transcript.append(cert)
+        if ch.status_request and self.ocsp_staple != nil:
+            let cstat = hs_msg(22, sslcore.concat([[1], u24(len(self.ocsp_staple)), self.ocsp_staple]))
+            self.send_record(T_HS, cstat)
+            self.transcript.append(cstat)
         # ServerKeyExchange: an ephemeral key, signed together with both randoms
         let pub = nil
         let priv = nil
