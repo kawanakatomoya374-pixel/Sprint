@@ -1,7 +1,7 @@
 # HTTP/3 (RFC 9114) over SprintSSL QUIC, event driven like sslquic.Connection: call process() after every receive()/poll().
 #
 #   let h = sslh3.H3(conn, "client")                      # conn: sslquic.Connection
-#   let sid = h.request("GET", "example.com", "/", [["accept", "*/*"]], nil)       # needs conn.established
+#   let sid = h.request("GET", "example.com", "/", [["accept", "*/*"]], nil)       # needs conn.established, or conn.session (0-RTT)
 #   h.process(); let r = h.response(sid)                  # nil until complete, then {status, headers, header_list, body, trailers}
 #   let s = sslh3.H3(conn, "server", (req) => {status: 200, headers: [["content-type", "text/plain"]], body: "hi"})
 # QPACK runs with the dynamic table disabled (capacity 0).
@@ -46,6 +46,7 @@ class Req:
     let done = false
     let answered = false
     let bad = false
+    let early = false            # some of it arrived in 0-RTT packets (replayable)
     func init(self, id):
         self.id = id
         self.buf = cat([[]])
@@ -141,8 +142,8 @@ export class H3:
     # ---- processing ----
     func process(self):
         let c = self.conn
-        if c.established and not self.started and not c.closed:
-            self.start()
+        if (c.established or c.session != nil) and not self.started and not c.closed:
+            self.start()      # a client with a ticket starts at once: its requests go out as 0-RTT
         for id in c.take_readable():
             try:
                 self.on_stream(id)
@@ -187,6 +188,8 @@ export class H3:
                 self.raise(E_STREAM_CREATION, "data on an unknown stream")
             rq = Req(id)
             self.reqs[id] = rq
+        if self.role == "server" and c.streams[id] != nil and c.streams[id].early:
+            rq.early = true
         if data != nil:
             rq.buf = cat([rq.buf, data])
         self.on_request_frames(rq)
@@ -358,11 +361,13 @@ export class H3:
         if method == nil or (method != "CONNECT" and (path == nil or scheme == nil)):
             ok = false
         let res = nil
-        if not ok:
+        if ok and rq.early and method != "GET" and method != "HEAD" and method != "OPTIONS":
+            res = {status: 425, headers: [["content-type", "text/plain"]], body: "too early"}      # RFC 8470: early data may be replayed
+        elif not ok:
             res = {status: 400, headers: [["content-type", "text/plain"]], body: "malformed request"}
         else:
             try:
-                res = self.handler({method: method, path: path, authority: authority, scheme: scheme, headers: hd, header_list: rq.headers, body: cat(rq.parts), trailers: rq.trailers, stream: rq.id})
+                res = self.handler({method: method, path: path, authority: authority, scheme: scheme, headers: hd, header_list: rq.headers, body: cat(rq.parts), trailers: rq.trailers, stream: rq.id, early: rq.early})
             catch e:
                 res = {status: 500, headers: [["content-type", "text/plain"]], body: "internal error"}
         let list = [[":status", to_string(res.status)]]
