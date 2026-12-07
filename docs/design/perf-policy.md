@@ -522,3 +522,7 @@ Next: coroutine ops and for-in over a coroutine.
 - `OP_NEW_TABLE` with 1-8 distinct constant string keys and numeric / bool values is sunk like an array literal (`VObj.arr == 2`, `NEWINST` with bit 62 set). A string constant is an integer-0 placeholder that remembers its `SString` (`skey[]`); `t["k"]` on a sunk table finds the key by content and yields the value, `len(t)` is a constant. A placeholder that any instruction still names (a read of a real table with a string key, string arithmetic, ...) fails the trace, so real tables and strings are never mis-traced.
 - `tbl_new_small` (`let t = {"a": i, "b": 2}; acc += t["a"]`): 1530M -> 45.8M instructions per 5M trips (-97%). knuc 1182.6M, wordfreq 771.8M (unchanged); 725 tests, `test-trace-jit`, `test-trace-ir`, gc-stress pass.
 - Same limits as sunk arrays (the literal must sit in a slot the trace proves dead at the loop header; no stores into it, no escapes). New test: `tests/cases/lang/sunk_table_jit.sp`.
+
+## Dead-slot analysis with try/catch (measured, not changed)
+
+`trace_dead_slots` gives up on functions containing try / defer. Counted over all 114 programs in `tools/bench` (a temporary message when the analysis failed for a traced loop): zero failures. Teaching it about handler edges would change nothing measurable there, so it is left as is.
