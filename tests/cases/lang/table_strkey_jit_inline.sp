@@ -63,3 +63,38 @@ let p3 = {"a": 1}
 print(putv(p3, 3000, 7), len(p3))      # key absent at first: added
 print(putv(p3, 3000, nil), len(p3))    # nil deletes
 print(put(p3, 3000), len(p3))
+
+# has() and absent-key reads in hot loops
+func hs(t, k, n):
+    let c = 0
+    for i in range(n):
+        if has(t, k):
+            c += 1
+    return c
+let h1 = {"a": 1, "b": 2}
+print(hs(h1, "a", 3000), hs(h1, "zz", 3000), hs(h1, "a" .. "", 3000), hs({}, "a", 3000))
+h1["b"] = nil
+print(hs(h1, "b", 3000))
+h1["b"] = 0
+print(hs(h1, "b", 3000))
+let hi = {}
+for i in range(50):
+    hi[i] = i
+print(hs(hi, 7, 3000), hs(hi, 70, 3000), hs(hi, "7", 3000))
+let hb = {}
+for i in range(40):
+    hb["k" .. to_string(i)] = i
+print(hs(hb, "k5", 3000), hs(hb, "k" .. to_string(39), 3000), hs(hb, "kk", 3000))
+func miss(t, n):
+    let c = 0
+    for i in range(n):
+        if t["zz"] == nil:
+            c += 1
+    return c
+let zz2 = {}
+zz2["z" .. "z"] = 1
+print(miss(h1, 3000), miss({"zz": 1}, 3000), miss(zz2, 3000), miss(hb, 3000))
+try:
+    print(hs(5, "a", 3000))
+catch e:
+    print("error:", e.message)

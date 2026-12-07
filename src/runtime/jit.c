@@ -2173,6 +2173,7 @@ static int nat_result_ty(const NativeDesc *nd, JC *c, int pf, int argc) {
 typedef int (*NatHelper)(VM *, SpValue *, unsigned, SpValue *, NativeFn, unsigned);
 static int jh_ffi(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_tostr(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper);
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty) {
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
@@ -2738,6 +2739,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             return 1;
         }
 #endif
+        if (argc == 2 && strcmp(nd->name, "has") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_has);
         if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat(c, pc, pf, 1, nd, TY_INT);
         if (argc == 1 && strcmp(nd->name, "to_string") == 0) {
             if (!emit_nat_h(c, pc, pf, 1, nd, TY_UNK, jh_tostr)) return 0;
@@ -3165,6 +3167,22 @@ static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
 static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     if (argc == 0 || argv[0].type != T_NATIVE || want >= jh_ncls || AS_NATIVE(argv[0])->cls != jh_cls[want]) return 0;
     return jh_nat(vm, argv, argc, dst, fn, 0xffu);
+}
+/* has(table, key) for a string or int key: no error is possible, anything else (a non-table, another key type) is left to the interpreter */
+static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)fn; (void)want;
+    if (argc != 2 || argv[0].type != T_TABLE) return 0;
+    const STable *t = AS_TABLE(argv[0]);
+    int64_t e;
+    if (argv[1].type == T_STRING) {
+        const SString *ks = AS_STR(argv[1]);
+        e = -1;
+        if (!t->idx) for (int64_t j = 0, n = t->nent; j < n; j++) if (t->ents[j].key.type == T_STRING && AS_STR(t->ents[j].key) == ks) { e = j; break; }
+        if (e < 0) e = table_find_sstr(t, ks);
+    } else if (argv[1].type == T_INT) e = table_find_int(t, argv[1].as.i);
+    else return 0;
+    *dst = v_bool(e >= 0);
+    return 1;
 }
 static int jh_streq(const SpValue *a, const SpValue *b) {   /* two strings: pointer, length and cached hash settle most cases before any byte is read */
     const SString *x = AS_STR(*a), *y = AS_STR(*b);

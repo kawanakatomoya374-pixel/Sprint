@@ -408,3 +408,9 @@ int 配列 x int のキー、float 配列 x float のキーは 8 バイト paylo
 `am_reverse` は 1 要素ごとの memcpy x3 をやめ、packed は int64、boxed は SpValue の直接スワップ(要素は配列内にとどまるので書き込みバリアは不要)。
 micro: arr_index_of 35461 -> 3934 命令/1000 要素 (1494 -> 222 ns、LuaJIT 514 ns の 0.43 倍)、arr_reverse 27184 -> 4648 (1133 -> 367 ns、0.70 倍)。
 tests 686 pass(3 モード)、新規 array_index_of_reverse.sp(packed int/float、文字列、混在、空、int と float の相互一致 `[3,..].index_of(3.0)`、1001 要素、GC_STRESS 一致)。
+
+## 領域 JIT: `has(table, key)` を専用ヘルパー `jh_has` で (採用)
+`has` は "call of a builtin" で拒否され、ループごとインタプリタで `n_has` → `table_get` を通っていた(1 回 約 420 命令)。
+`emit_nat_h(..., TY_BOOL, jh_has)`: テーブル + 文字列(小テーブルはポインタ走査 → `table_find_sstr`)または int キーを直接引き、他の型・非テーブルはインタプリタへ(エラーはそちらが報告)。
+micro tbl_has_key: 423 -> 82 命令 (27.7 -> 4.1 ns)。hk.sp (20 万回) 85.3M -> 16.9M。他ベンチの命令数は不変。tests 686 pass(3 モード)、table_strkey_jit_inline.sp に has() と不在キー参照のケース追加。
+不採用: `jh_getidx` の小テーブル走査を 1 パス化(ポインタ + 長さ/ハッシュ/memcmp を同時に)。不在キーの参照は 37.7M -> 24.1M (-36 %) になったが、knuc +1.6 %、wordfreq +0.8 %(内容は同じでもポインタが違うキーが多く、`key_bytes_eq` の短文字列比較を使う `table_find_sstr` より memcmp 呼び出しの方が遅い)。2 パス目だけインライン化する版も knuc +0.9 %。元の「ポインタ走査 → table_find_sstr」に戻した。
