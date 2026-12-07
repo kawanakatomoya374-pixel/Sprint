@@ -1,0 +1,65 @@
+# SprintSSL completion plan (TLS for production use)
+
+Strictly this is TLS, not SSL; the name stays, the code speaks TLS 1.3 (and, after M3, 1.2).
+
+## 1. What the references teach
+
+### BearSSL 0.6 (design for small, safe, stable)
+- TLS <= 1.2 only. One engine state machine over a single I/O buffer; **no malloc**, bounded memory, no recursion.
+- Handshake written in a small Forth-like DSL (T0) -> flat state machine; easy to audit, small.
+- **Constant time by construction**: bitsliced AES (ct/ct64), ctmul GHASH/Poly1305, constant-time bignum (i15/i31/i32), m31 EC for secret scalars. Optional AES-NI/PCLMUL variants chosen at run time.
+- Minimal streaming X.509 (no tree), session cache (LRU), explicit "no feature" stance (no renegotiation, no compression, no RC4/SHA-1 kx).
+- Lesson: security comes from *removing* features and from secret-independent code, not from speed tricks.
+
+### OpenSSL (design for speed)
+- perlasm per-CPU kernels, picked from CPUID: AES-NI CTR stitched with GHASH (aesni-gcm), VAES/VPCLMUL AVX-512 GCM (16+ blocks/iter), multi-buffer AES/SHA, SHA-NI, ChaCha20 AVX2/AVX512, Poly1305 AVX2/IFMA, nistz256 (P-256 with MULX/ADX, precomputed tables, constant time), x25519 asm, rsaz AVX2/AVX512-IFMA Montgomery (RSA sign).
+- Lesson: the big wins are (a) stitching cipher+MAC, (b) wide SIMD with VAES, (c) fixed-width field arithmetic with precomputed comb tables for P-256, (d) CRT+windowed RSA private ops.
+
+## 2. Where SprintSSL stands (measured on this 4-core Xeon, AES-NI/VAES/AVX512/SHA-NI/ADX)
+| | SprintSSL (README) | OpenSSL 3.0 (same box) |
+|---|---|---|
+| AES-128-GCM | ~3200 MB/s | multi-GB/s (VAES) |
+| P-256 ECDH | ~4700/s | ~19900/s |
+| ECDSA P-256 verify | ~1300/s | ~15600/s |
+| X25519 | n/a in README | ~34000/s |
+| RSA-2048 verify | ~14800/s | ~52000/s |
+
+Already ahead of BearSSL's portable code everywhere except SHA-512. Behind OpenSSL on public-key by 3-12x.
+
+## 3. Gaps (priority = risk to a production user)
+**P0 security**
+1. Secret-scalar ECDH/ECDSA-keygen on P-256/P-384 is variable time -> replace with fixed-window constant-time (complete formulas, constant-time table select, constant-time inversion).
+2. Portable AES (S-box table) and bitwise GHASH not cache-hardened -> add bitsliced/ct64 AES and ctmul GHASH as the non-AES-NI path.
+3. RNG: no RDRAND under QEMU default CPU; require OS entropy, fail closed when none (no silent weak seed). HMAC-DRBG (SP800-90A) with reseed counter.
+4. Hostile-input review: fuzz X.509/ASN.1/record/handshake parsers (bounds, size caps, DoS limits on chain depth/length).
+
+**P1 interoperability (what real servers need)**
+5. HelloRetryRequest + P-256/P-384 key shares (many servers/ middleboxes pick secp256r1).
+6. TLS 1.2 client (ECDHE-ECDSA/RSA + AES-GCM/ChaCha20, extended master secret, no renegotiation) - BearSSL's niche; large share of legacy servers.
+7. SNI/ALPN correctness, certificate name matching (wildcard, IP SAN), key-usage/EKU, basicConstraints/pathlen, name constraints, SHA-1 rejection, P-521.
+8. Root store: bundle loader for PEM CA bundles; system store lookup on Linux.
+
+**P2 features**
+9. Session tickets / resumption (PSK), client certificates, key update, close_notify handling, server-side (RSA/ECDSA signing, cert chain) for SprintOS services.
+10. OCSP stapling verification (optional).
+
+**P3 speed**
+11. P-256: comb-table fixed-base (keygen/sign), wNAF + Shamir for verify, 64-bit fixed-width field (MULX/ADX) -> target >= 15k ECDH/s.
+12. VAES+VPCLMUL AES-GCM (4x wider), AVX512 ChaCha; AArch64 AES/PMULL/SHA2 paths (untestable here -> portable-only fallback gated by runtime flag + QEMU-user tests if available).
+13. RSA private op (CRT, windowed) for server mode.
+
+## 4. Test strategy (acceptance for every milestone)
+- Known-answer: RFC 8448 TLS1.3 traces, RFC 7748/8032, NIST CAVP / Wycheproof (AES-GCM, ChaCha20-Poly1305, ECDH, ECDSA, RSA, HKDF, X25519).
+- Differential: `accel_test.sh` style C-vs-asm on random inputs; compare against Python `cryptography`/OpenSSL.
+- Interop: loopback against python `ssl` and `openssl s_server`/`s_client` with forced versions/groups/ciphers (needs a hex/pipe bridge because Sprint has no native sockets in tests; `os-net-test` already relays).
+- Constant time: ctgrind-style valgrind run (mark secrets undefined) on every secret-dependent routine; no branch/index on secrets.
+- Fuzz: libFuzzer/AFL-style harness over x509_parse, asn1, record decrypt, handshake messages; run under ASan/UBSan.
+- Stability: soak (1 GB transfers, 10k handshakes), `make test-gc-stress`, memory-bound check.
+
+## 5. Milestones
+- **M1 (P0)**: constant-time P-256/P-384 secret ops, ct64 AES + ctmul GHASH fallback, HMAC-DRBG fail-closed RNG, ctgrind + Wycheproof tests.
+- **M2 (P1a)**: HelloRetryRequest + P-256/P-384 key shares, name/EKU/pathlen/constraints checks, PEM bundle loader, fuzz harnesses.
+- **M3 (P1b)**: TLS 1.2 client with interop matrix vs openssl.
+- **M4 (P2)**: resumption/tickets, client certs, server signing, key update.
+- **M5 (P3)**: P-256 comb/MULX speedups, VAES GCM, RSA CRT, AArch64.
+Each milestone: tests green, README "Limits" updated, perf recorded in the README table.
