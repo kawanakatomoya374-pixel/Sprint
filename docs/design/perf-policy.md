@@ -468,3 +468,10 @@ A unit containing a `try` refuses `return` (the interpreter's RETURN pops the fr
 User-code calls inside the try are allowed (follow-up): compiled calls are nested native calls over the Frame array, and any error leaves compiled code through an exit that drops the native stack and continues the interpreter on the innermost Frame, so unwinding to the handler uses the same Frame/Handler records as always (the first version refused these calls out of caution; the tests show no difference from the interpreter, also with SPRINT_JIT_THRESHOLD=1 over the whole suite).
 `try_nothrow` (300k trips): 55.6M -> 21.7M (-61%). knuc/wordfreq unchanged. Test: try_jit (division by zero, index errors, nested try, break/continue inside try, an error raised in a catch, a try around a user call that stays interpreted).
 Next: allow user-code calls inside try (needs the callee-error path to unwind through compiled frames), closure creation (op 0x12), coroutines.
+
+## Closures and captured locals in compiled loops (adopted)
+
+MAKE_CELL (0x12), LOAD_CELL, STORE_CELL and CLOSURE made any loop that creates a closure or touches a captured local fall back. Each is now one helper on the interpreter's own slots (the stack is published first; MAKE_CELL and CLOSURE run the collector when due; a malformed cell or upvalue leaves for the interpreter, which reports it; refused inside inlined calls).
+Closure objects with up to 64 upvalues keep the upvalue pointers in their own block (`Obj.icap` = count; one allocation instead of two; the GC sweep returns such blocks, and functions without upvalues, straight to the pool).
+`closure_create` (300k): 285.3M -> 118.4M (-58%); `esc_closure`: 380.9M -> 151.4M (-60%). knuc 1182.5M, wordfreq 771.9M (unchanged). Test: closure_jit (loop-variable capture, shared mutable capture, nested closures, >3 upvalues, 50k closures with GC, closures inside try). The sanitizer run (`make test-san`) was still going when this was committed.
+Next: coroutine ops and for-in over a coroutine.

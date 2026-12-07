@@ -199,7 +199,7 @@ static void free_obj(VM *vm, Obj *o) {
     switch (o->type) {
     case T_ARRAY: if (!array_inline((SArray *)o)) free(((SArray *)o)->data); break;
     case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents); free(((STable *)o)->idx); break;
-    case T_FUNCTION: free(((SFunc *)o)->up); break;
+    case T_FUNCTION: if (!o->icap) free(((SFunc *)o)->up); break;
     case T_CLASS: free(((SClass *)o)->dflt); break;
     case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
     case T_NATIVE: {
@@ -379,6 +379,7 @@ static void gc_sweep(VM *vm, Obj **pp, const Obj *stop) {
         case T_TABLE: if (table_inline((STable *)o) && ((STable *)o)->idx == NULL) hs = sizeof(STable) + (size_t)((STable *)o)->h.icap * sizeof(TEntry); break;
         case T_STRING: if (((SString *)o)->dp == ((SString *)o)->idata) hs = offsetof(SString, idata) + (size_t)((SString *)o)->len + 1U; break;
         case T_CELL: hs = sizeof(SCell); break;
+        case T_FUNCTION: if (o->icap || ((SFunc *)o)->nup == 0) hs = sizeof(SFunc) + (size_t)o->icap * sizeof(SCell *); break;
         default: break;
         }
         if (hs != 0U) {
@@ -498,7 +499,7 @@ void vm_free(VM *vm) {
         switch (o->type) {
         case T_ARRAY: if (!array_inline((SArray *)o)) free(((SArray *)o)->data); break;
         case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents); free(((STable *)o)->idx); break;
-        case T_FUNCTION: free(((SFunc *)o)->up); break;
+        case T_FUNCTION: if (!o->icap) free(((SFunc *)o)->up); break;
         case T_CLASS: free(((SClass *)o)->dflt); break;
         case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
         case T_NATIVE: {

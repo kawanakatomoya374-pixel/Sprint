@@ -3551,6 +3551,69 @@ static int do_try(JC *c, uint32_t pc, int op) {
     return 1;
 }
 
+/* closures and captured locals: MAKE_CELL n (the local becomes a cell holding its value), LOAD_CELL / STORE_CELL n, CLOSURE idx. Each is one helper
+ * working on the interpreter's own slots (the stack is published first; the collector may run in the allocating ones). A malformed cell leaves
+ * for the interpreter, which reports it. */
+static int jh_mkcell(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)ops; (void)dst;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    SpValue *base = vm->frames[vm->nframes - 1].base;
+    SCell *cell = vm_new_cell(vm, base[n]);
+    base[n] = v_obj(T_CELL, cell);
+    return 1;
+}
+static int jh_ldcell(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)ops;
+    const SpValue cv = vm->frames[vm->nframes - 1].base[n];
+    if (cv.type != T_CELL) return 0;
+    *dst = AS_CELL(cv)->v;
+    return 1;
+}
+static int jh_stcell(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)dst;
+    const SpValue cv = vm->frames[vm->nframes - 1].base[n];
+    if (cv.type != T_CELL) return 0;
+    gc_wb(vm, &AS_CELL(cv)->h, ops[0]);
+    AS_CELL(cv)->v = ops[0];
+    return 1;
+}
+static int jh_closure(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)ops;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    const Frame *fr = &vm->frames[vm->nframes - 1];
+    Proto *p = vm->prog->protos[n];
+    for (int i = 0; i < p->nupvals; i++) {         /* check everything before allocating: a failure leaves the interpreter to report it */
+        if (p->upvals[i].from_local) { if (fr->base[p->upvals[i].index].type != T_CELL) return 0; }
+        else if (p->upvals[i].index >= fr->fn->nup) return 0;
+    }
+    SFunc *f = vm_new_closure_obj(vm, p, p->nupvals);
+    for (int i = 0; i < p->nupvals; i++)
+        f->up[i] = p->upvals[i].from_local ? AS_CELL(fr->base[p->upvals[i].index]) : fr->fn->up[p->upvals[i].index];
+    *dst = v_obj(T_FUNCTION, f);
+    return 1;
+}
+static int do_cell(JC *c, uint32_t pc, int op) {
+    if (c->cur_ic != 0) FAIL("closure op inside an inlined call");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    const int32_t arg = op == OP_CLOSURE ? rd32s(c->code + pc + 1) : (int32_t)rd16(c->code + pc + 1);
+    int (*h)(VM *, const SpValue *, unsigned, SpValue *) = op == OP_MAKE_CELL ? jh_mkcell : op == OP_LOAD_CELL ? jh_ldcell : op == OP_STORE_CELL ? jh_stcell : jh_closure;
+    int p0 = op == OP_STORE_CELL ? c->dep - 1 : c->dep;
+    if (p0 < c->d0) FAIL("stack underflow");
+    EM(ST_hconcat, soff(c, p0), soff(c, p0), arg, soff(c, c->dep), 0, (uint64_t)(uintptr_t)h);
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    if (op == OP_MAKE_CELL) {
+        if ((unsigned)arg < (unsigned)c->nloc) c->vt[arg] = 0x80 | TY_UNK;
+        return 1;
+    }
+    if (op == OP_STORE_CELL) { c->dep--; return 1; }
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    return 1;
+}
+
 static int do_newarray(JC *c, uint32_t pc) {
     int n = (int)rd16(c->code + pc + 1);
     int p0 = c->dep - n;
@@ -4708,6 +4771,7 @@ static int walk(JC *c) {
         }
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
         case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
+        case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE: ok = do_cell(c, pc, op); break;
         case OP_RAISE_ERR: ok = do_exit_here(c); reach = 0; break;   /* an error path (a constructor's `super` called twice): the interpreter raises it */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
@@ -4771,7 +4835,7 @@ static int op_allowed(int op, int unit) {
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
     case OP_LOAD_LINK: case OP_CALL: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
-    case OP_TRY_BEGIN: case OP_TRY_END:
+    case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL:
         return 1;

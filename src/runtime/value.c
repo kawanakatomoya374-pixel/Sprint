@@ -136,7 +136,7 @@ static size_t obj_hdr_size(const Obj *o) {
     case T_STRING: return ((const SString *)o)->dp != ((const SString *)o)->idata ? offsetof(SString, idata) : offsetof(SString, idata) + ((const SString *)o)->len + 1;
     case T_ARRAY: return sizeof(SArray) + (size_t)((const SArray *)o)->h.icap * sizeof(SpValue);
     case T_TABLE: return sizeof(STable) + (size_t)((const STable *)o)->h.icap * sizeof(TEntry);
-    case T_FUNCTION: return sizeof(SFunc);
+    case T_FUNCTION: return sizeof(SFunc) + (size_t)((const SFunc *)o)->h.icap * sizeof(SCell *);
     case T_CELL: return sizeof(SCell);
     case T_CLASS: return sizeof(SClass);
     case T_COROUTINE: return sizeof(SCoroutine);
@@ -639,6 +639,14 @@ void vm_add_root(VM *vm, SpValue v) {
 
 /* closure creation lives in vm.c (needs frame access) */
 SFunc *vm_new_closure_obj(VM *vm, Proto *p, int nup) {
+    if (nup > 0 && nup <= 64) {   /* the upvalue pointers live in the object block (one allocation per closure) */
+        SFunc *f = new_obj(vm, sizeof *f + (size_t)nup * sizeof(SCell *), T_FUNCTION, 1);
+        f->proto = p;
+        f->nup = nup;
+        f->h.icap = (uint8_t)nup;
+        f->up = (SCell **)(void *)(f + 1);
+        return f;
+    }
     SFunc *f = new_obj(vm, sizeof *f, T_FUNCTION, 1);
     f->proto = p;
     f->nup = nup;
