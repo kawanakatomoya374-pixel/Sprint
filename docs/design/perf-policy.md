@@ -396,3 +396,8 @@ F 系。`{"x": i, "y": 2}` は STable と entries を別々に確保(malloc/free
 micro tbl_new_small: 872 -> 404 命令 (69 -> 29 ns、LuaJIT 1.19 ns)。nt.sp (20 万回): 151.7M -> 85.6M 命令 (-44 %)。
 他ベンチ(命令数): json -3.0 %、richards -0.0005 %、ray +0.4 %、bintrees +0.13 %、他は ±0.1 % 以内。wall は ray/bintrees/json とも交互計測でノイズ範囲。GC 回数は mem/bigtbl、mem/live で不変。
 tests: 680 pass(3 モード)、新規 table_inline_entries.sp(成長、削除、保持、大きいテーブル、GC_STRESS+VERIFY 一致)。
+
+## `array_from`: inline の新規配列は relayout を呼ばない (採用)
+`[i, 2, 3]` のような同型スカラーの配列リテラルは packed(8 バイト要素)にする。inline ブロック(icap 個の SpValue 分)は新規で空なので `array_relayout` は何も変換しない関数呼び出しだった。inline なら `xt` を先に設定して直接書く。
+micro arr_new_small: 325 -> 285 命令 (22 -> 19 ns)、na.sp 65.1M -> 58.5M (-10 %)。他ベンチは命令数が同一(±数命令)。tests 683 pass(3 モード)。
+未了(F の本丸): トレース JIT の割り当て消去(NEWINST のようにテーブル/配列も IR 化)。`NEW_ARRAY` は "unsupported bytecode"、`NEW_TABLE` は "path builder: unsupported" で拒否。IR 命令、スナップショットでの再構成、FLOAD/ASTORE の追跡が要り、規模が大きい。

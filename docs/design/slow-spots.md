@@ -53,7 +53,7 @@
 - 原因: 1 呼び出しあたり約 70〜100 命令(`OP_CALL` の検査 8 個 + Frame 7 ストア + 戻りの検査)。末尾呼び出しの最適化が無く、フレームを積み続ける。`jit_pure` は整数のみの関数にしか効かない。
 - 直し方: `luajit-gap-analysis.md` の優先 A(検査の集約と Frame の軽量化)、末尾呼び出しは同一フレームを再利用するバイトコード(`OP_TAIL_CALL`)を導入。
 
-### F. 割り当て(4 本)
+### F. 割り当て(4 本) — 確保コストは削減済み(tbl_new_small 872 -> 404 命令、arr_new_small 325 -> 285)。割り当て消去(escape しないリテラルの除去)はトレース JIT の IR 化が必要で未着手
 `tbl_new_small` 69 ns/65 倍(872 命令)、`arr_new_small` 25 ns/22 倍、`tbl_new_small` と `arr_new_small` は escape しない割り当て。
 - 原因: LuaJIT は割り当て消去(sinking)で 1 ns まで消す。Sprint はトレース JIT に消去があるが(`no sinkable object` はその判定)、領域 JIT は `NEW_TABLE` を `malloc`/`free` + `table_init_small` + `t_rebuild` で毎回確保(callgrind で上位 5 関数が約 45%)。
   `NEW_ARRAY`(0x44)はトレース JIT が "unsupported bytecode" で拒否。

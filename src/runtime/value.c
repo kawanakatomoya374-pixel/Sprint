@@ -421,7 +421,8 @@ SArray *array_from(VM *vm, const SpValue *vals, int64_t n) {
         memcpy(a->data, vals, (size_t)n * sizeof(SpValue));
         a->h.xt = 0U;
     } else if (SP_PACKED_ARRAYS && t >= (uint8_t)T_BOOL && t <= (uint8_t)T_FLOAT) {
-        array_relayout(vm, a, 1);
+        if (array_inline(a)) a->h.xt = t;              /* fresh and empty: the block's element space already holds n packed values, nothing to convert */
+        else array_relayout(vm, a, 1);
         int64_t *d = (int64_t *)a->data;
         if (t == (uint8_t)T_BOOL) for (i = 0; i < n; i++) d[i] = vals[i].as.b != 0;
         else for (i = 0; i < n; i++) d[i] = vals[i].as.i;
