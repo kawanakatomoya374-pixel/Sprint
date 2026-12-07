@@ -3123,6 +3123,19 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
 /* They return 0 for anything they do not handle without having changed anything, and the compiled code then leaves for the
  * interpreter, which runs the instruction (and raises its errors) as always. The collector may run inside them: the stencil
  * publishes the stack top first. */
+/* float keys: NaN is the interpreter's error (return 0); anything else is table_get / table_set's (an integral float becomes the int key) */
+static __attribute__((noinline)) int jh_getfloat(VM *vm, const STable *t, const SpValue *k, SpValue *dst) {
+    if (k->type != T_FLOAT || isnan(k->as.f)) return 0;
+    SpValue out;
+    vm->lk_t = NULL;
+    if (table_get(vm, (STable *)(uintptr_t)t, *k, &out, NULL)) return 0;
+    *dst = out;
+    return 1;
+}
+static __attribute__((noinline)) int jh_setfloat(VM *vm, STable *t, const SpValue *k, const SpValue *v) {
+    if (k->type != T_FLOAT || isnan(k->as.f)) return 0;
+    return table_set(vm, t, *k, *v) == 0;
+}
 static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
     SpValue r;
     switch (o->type) {
@@ -3153,14 +3166,7 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
         tiny_miss:
             vm->lk_t = t; vm->lk_e = e; vm->lk_ver = UINT64_MAX;
         }
-        else if (k->type == T_FLOAT && !isnan(k->as.f)) {   /* not NaN: table_get normalises an integral float to the int key */
-            SpValue out;
-            vm->lk_t = NULL;
-            if (table_get(vm, (STable *)(uintptr_t)t, *k, &out, NULL)) return 0;
-            *dst = out;
-            return 1;
-        }
-        else return 0;
+        else return jh_getfloat(vm, t, k, dst);
         r = e >= 0 ? t->ents[e].val : v_nil();
         break;
     }
@@ -3323,11 +3329,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
     if (o->type == T_TABLE) {
         STable *t = AS_TABLE(*o);
-        if (k->type == T_FLOAT) {   /* a float key: NaN is the interpreter's error; anything else is table_set's (an integral float becomes the int key) */
-            if (isnan(k->as.f)) return 0;
-            return table_set(vm, t, *k, *v) == 0;
-        }
-        if (k->type != T_STRING && k->type != T_INT) return 0;
+        if (k->type != T_STRING && k->type != T_INT) return jh_setfloat(vm, t, k, v);
         if (v->type != T_NIL) {   /* the key is already there: overwrite the value in place (the common case of t[k] = t[k] + 1) */
             int64_t e;
             if (k->type == T_INT) {

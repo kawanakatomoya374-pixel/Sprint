@@ -178,8 +178,7 @@ static void t_idx_insert_h(STable *t, int32_t e, uint64_t h) {
 }
 
 static void t_idx_insert(STable *t, int32_t e) {
-    const SpValue k = t->ents[e].key;
-    t_idx_insert_h(t, e, k.type == T_INT ? hash_int(k.as.i) : hash_value(k));
+    t_idx_insert_h(t, e, hash_value(t->ents[e].key));
 }
 
 static void t_rebuild(VM *vm, STable *t, int64_t newcap) {
