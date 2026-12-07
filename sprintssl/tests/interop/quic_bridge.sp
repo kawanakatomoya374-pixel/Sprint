@@ -6,6 +6,7 @@ import io
 import sslcore
 import sprintssl
 import sslquic
+import sslh3
 import sslkey
 import sslx509 as x509
 
@@ -13,6 +14,7 @@ let role = io.read_line().trim()
 let a = io.read_line().trim()
 let b = io.read_line().trim()
 let host = io.read_line().trim()
+let mode = io.read_line().trim()
 let T = [0]
 func clk():
     return T[0]
@@ -27,11 +29,35 @@ else:
     c.tls.server_name = host
     c.tls.roots = sprintssl.load_roots(sslcore.to_str(fs.read_bytes(a)))
     c.connect()
+func h3_handler(req):
+    if req.path == "/echo":
+        return {status: 200, headers: [["content-type", "application/octet-stream"], ["x-method", req.method]], body: req.body}
+    return {status: 200, headers: [["content-type", "text/plain"]], body: "hello from SprintSSL h3"}
+let h3 = nil
+if mode == "h3":
+    h3 = sslh3.H3(c, role, h3_handler if role == "server" else nil)
 let sid = nil
 let acc = {}
 let done = false
 let reported = [false]
+func pump_h3():
+    h3.process()
+    if role == "client" and c.established and sid == nil:
+        let body = []
+        for i in range(30000):
+            body.append(65 + (i % 26))
+        sid = h3.request("POST", host, "/echo", [["content-type", "text/plain"]], sslcore.concat([body]))
+    if role == "client" and sid != nil and not done:
+        let r = h3.response(sid)
+        if r != nil:
+            done = true
+            print("RESULT " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(r.headers["x-method"]))
+    emit()
+
 func pump():
+    if h3 != nil:
+        pump_h3()
+        return nil
     if role == "client" and c.established and sid == nil:
         sid = c.stream_open(true)
         let body = []
@@ -48,6 +74,9 @@ func pump():
         if role == "client" and id == sid and c.stream_done(id) and not done:
             done = true
             print("RESULT " .. to_string(len(acc[id])))
+    emit()
+
+func emit():
     for dg in c.poll(T[0]):
         print("W " .. sslcore.hex(dg))
     if c.closed and not reported[0]:

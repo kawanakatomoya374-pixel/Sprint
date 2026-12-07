@@ -11,9 +11,9 @@ SP = sys.argv[1]
 BR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "interop", "quic_bridge.sp")
 
 class Bridge:
-    def __init__(self, role, a, b, host):
+    def __init__(self, role, a, b, host, mode="echo"):
         self.p = subprocess.Popen([SP, "run", "--allow-read=" + os.path.dirname(D), BR], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.p.stdin.write("\n".join([role, a, b, host]) + "\n"); self.p.stdin.flush()
+        self.p.stdin.write("\n".join([role, a, b, host, mode]) + "\n"); self.p.stdin.flush()
         self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None
     def ms(self): return int((time.monotonic() - self.t0) * 1000)
     def step(self, line):
@@ -92,7 +92,84 @@ async def client_test():  # Sprint client -> aioquic server
     ok = br.result == "RESULT 5005"
     print("Sprint client -> aioquic server:", "ok" if ok else "FAIL %s" % br.result); return ok
 
+from aioquic.h3.connection import H3Connection
+from aioquic.h3.events import HeadersReceived, DataReceived
+
+async def h3_server_test():  # aioquic HTTP/3 client -> Sprint HTTP/3 server
+    br = Bridge("server", D + "/leaf.pem", D + "/leaf.key", "-", "h3"); br.read()
+    loop = asyncio.get_running_loop()
+    class P(asyncio.DatagramProtocol):
+        def connection_made(s, t): s.t = t
+        def datagram_received(s, data, addr):
+            for d in br.step("R %d %s" % (br.ms(), data.hex())): s.t.sendto(d, addr)
+    tr, pr = await loop.create_datagram_endpoint(P, local_addr=("127.0.0.1", 0))
+    port = tr.get_extra_info("sockname")[1]
+    cport = [0]
+    async def ticker():
+        while True:
+            await asyncio.sleep(0.02)
+            for d in br.step("P %d" % br.ms()): tr.sendto(d, ("127.0.0.1", cport[0]))
+    tk = asyncio.ensure_future(ticker())
+    cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"]); cfg.load_verify_locations(D + "/ca.pem"); cfg.server_name = "interop.test"
+    res = {}
+    async with connect("127.0.0.1", port, configuration=cfg) as cl:
+        cport[0] = cl._transport.get_extra_info("sockname")[1]
+        h3 = H3Connection(cl._quic)
+        fut = loop.create_future()
+        def handler(ev):
+            for e in h3.handle_event(ev):
+                if isinstance(e, HeadersReceived): res.setdefault(e.stream_id, {"h": dict(e.headers), "b": b""})
+                if isinstance(e, DataReceived):
+                    res[e.stream_id]["b"] += e.data
+                    if e.stream_ended: 
+                        if all(r.get("done") for r in res.values()) or True: res[e.stream_id]["done"] = True
+                if len([1 for r in res.values() if r.get("done")]) == 2 and not fut.done(): fut.set_result(True)
+        cl.quic_event_received = handler
+        sid = cl._quic.get_next_available_stream_id()
+        h3.send_headers(sid, [(b":method", b"POST"), (b":scheme", b"https"), (b":authority", b"interop.test"), (b":path", b"/echo"), (b"user-agent", b"aioquic")])
+        h3.send_data(sid, b"q" * 100000, end_stream=True)
+        sid2 = cl._quic.get_next_available_stream_id()
+        h3.send_headers(sid2, [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"interop.test"), (b":path", b"/")], end_stream=True)
+        cl.transmit()
+        await asyncio.wait_for(fut, 20)
+    tk.cancel(); tr.close(); br.p.kill()
+    r1, r2 = res[sid], res[sid2]
+    ok = r1["h"].get(b":status") == b"200" and r1["b"] == b"q" * 100000 and r2["b"] == b"hello from SprintSSL h3"
+    print("aioquic h3 client -> Sprint h3 server:", "ok" if ok else "FAIL"); return ok
+
+async def h3_client_test():  # Sprint HTTP/3 client -> aioquic HTTP/3 server
+    cfg = QuicConfiguration(is_client=False, alpn_protocols=["h3"]); cfg.load_cert_chain(D + "/leaf.pem", D + "/leaf.key")
+    class S(QuicConnectionProtocol):
+        def __init__(s, *a, **k):
+            super().__init__(*a, **k); s.h3 = None; s.bodies = {}
+        def quic_event_received(s, ev):
+            if s.h3 is None: s.h3 = H3Connection(s._quic)
+            for e in s.h3.handle_event(ev):
+                if isinstance(e, HeadersReceived): s.bodies[e.stream_id] = [dict(e.headers), b""]
+                if isinstance(e, DataReceived):
+                    s.bodies[e.stream_id][1] += e.data
+                    if e.stream_ended:
+                        s.h3.send_headers(e.stream_id, [(b":status", b"200"), (b"x-method", s.bodies[e.stream_id][0][b":method"])])
+                        s.h3.send_data(e.stream_id, s.bodies[e.stream_id][1], end_stream=True); s.transmit()
+    srv = await serve("127.0.0.1", 0, configuration=cfg, create_protocol=S)
+    port = srv._transport.get_extra_info("sockname")[1]
+    br = Bridge("client", D + "/ca.pem", "-", "interop.test", "h3")
+    loop = asyncio.get_running_loop()
+    class P(asyncio.DatagramProtocol):
+        def connection_made(s, t): s.t = t
+        def datagram_received(s, data, addr):
+            for d in br.step("R %d %s" % (br.ms(), data.hex())): s.t.sendto(d, ("127.0.0.1", port))
+    tr, _ = await loop.create_datagram_endpoint(P, local_addr=("127.0.0.1", 0))
+    for d in br.read(): tr.sendto(d, ("127.0.0.1", port))
+    for _ in range(600):
+        await asyncio.sleep(0.02)
+        for d in br.step("P %d" % br.ms()): tr.sendto(d, ("127.0.0.1", port))
+        if br.result: break
+    tr.close(); br.p.kill(); srv.close()
+    ok = br.result == "RESULT 200 30000 POST"
+    print("Sprint h3 client -> aioquic h3 server:", "ok" if ok else "FAIL %s" % br.result); return ok
+
 async def main():
-    a = await server_test(); b = await client_test()
-    sys.exit(0 if a and b else 1)
+    rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test()]
+    sys.exit(0 if all(rs) else 1)
 asyncio.run(main())

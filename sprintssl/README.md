@@ -10,6 +10,7 @@ The speed-critical primitives are C; everything else is Sprint.
 | `sp/sslx509.sp` | X.509 | parsing, PEM, signature verification (RSA PKCS#1 v1.5 and PSS, ECDSA, Ed25519), chain building and validation against trusted roots, dates, host names (SAN, wildcards, IP addresses), CA / path-length checks |
 | `sp/ssltls.sp` | TLS 1.3 / 1.2 | record layer, key schedules, client and server for both versions (AES-GCM, ChaCha20-Poly1305; X25519, P-256, P-384; HelloRetryRequest), PSK resumption (1.3) and RFC 5077 tickets (1.2), client certificates, ALPN, SNI, OCSP staple field, exporter, NSS key log, KeyUpdate |
 | `sp/sslkey.sp` | private keys | PEM / DER (PKCS#8, PKCS#1, SEC1), signing with RSA-PSS, RSA PKCS#1 v1.5, ECDSA, Ed25519 |
+| `sp/sslquic.sp`, `sp/sslqpack.sp`, `sp/sslh3.sp` | HTTP/3 | QUIC v1 (RFC 9000/9001/9002): packet protection, TLS 1.3 over CRYPTO frames, ACK ranges, loss detection, PTO, NewReno, streams, flow control, anti-amplification; QPACK with the dynamic table off (RFC 9204); HTTP/3 client and server (RFC 9114). Event driven: the caller moves datagrams (`receive` / `poll` / `next_timeout`) |
 | `sp/sslhpack.sp`, `sp/sslh2.sp` | HTTP/2 | HPACK (RFC 7541) and an HTTP/2 client and server (RFC 9113): streams, flow control, concurrent requests, trailers, abuse limits; see the header of `sslh2.sp` |
 | `sp/sprintssl.sp` | front door | `connect(transport, host, roots, now)`, the netstack transport, a small HTTPS client (`http_get`: Content-Length, chunked or until close) |
 | `tests/` | | `kat_test.sp` (RFC vectors), `x509_test.sp` (chains over ECDSA / RSA / Ed25519, names, dates), `tls_loopback.sp` (client and server in memory), `gen_pki.py` (makes the certificates in `tests/data`) |
@@ -22,7 +23,9 @@ let r = sprintssl.http_get(conn, "example.com", "/")        # {status, headers, 
 conn.close()
 ```
 
-HTTP/2: `let conn = sprintssl.connect(t, host, roots, now, ["h2", "http/1.1"])`, then `if conn.negotiated_alpn == "h2"` use `sslh2.Client(conn).request("GET", host, "/")` (several `submit` / `wait` at once are multiplexed); a server runs `sslh2.Server(conn, handler).serve()` with `conn.alpn = ["h2", "http/1.1"]`. Tested against curl (nghttp2) and Go's net/http in both directions. No server push, no HTTP/3.
+HTTP/2: `let conn = sprintssl.connect(t, host, roots, now, ["h2", "http/1.1"])`, then `if conn.negotiated_alpn == "h2"` use `sslh2.Client(conn).request("GET", host, "/")` (several `submit` / `wait` at once are multiplexed); a server runs `sslh2.Server(conn, handler).serve()` with `conn.alpn = ["h2", "http/1.1"]`. Tested against curl (nghttp2) and Go's net/http in both directions. No server push.
+
+HTTP/3: `let q = sslquic.Connection("client", ["h3"], clock)` (set `q.tls.server_name` / `q.tls.roots`, `q.connect()`), `let h = sslh3.H3(q, "client")`, move datagrams with `q.receive(dg, now)` / `q.poll(now)`, call `h.process()`, then `h.request(...)` and `h.response(sid)`; a server sets `q.tls.chain` / `q.tls.server_key` and `sslh3.H3(q, "server", handler)`. Tested in memory with loss and against aioquic in both directions (`tests/interop_quic.py`). Not implemented: 0-RTT, Retry, connection migration, QPACK dynamic table, server push, ECN.
 
 A transport is any object with `send(bytes)` and `recv(max, ms)` (bytes, `nil` on timeout, empty at the end). Over the SprintOS network stack use `sprintssl.TcpTransport(stack, tcp_connection)`.
 
