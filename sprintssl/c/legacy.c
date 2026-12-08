@@ -4,6 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sslcore.h"
+#ifdef SSL_CTGRIND
+#include <valgrind/memcheck.h>
+#define DECLASSIFY(p, n) VALGRIND_MAKE_MEM_DEFINED(p, n)
+#else
+#define DECLASSIFY(p, n) ((void)0)
+#endif
 
 static uint32_t rol32(uint32_t x, unsigned n) { return (x << n) | (x >> (32u - n)); }
 
@@ -229,8 +235,11 @@ long ssl_cbc_record_open(const uint8_t *key, size_t kl, const uint8_t *mac_key, 
         uint8_t inpad = (uint8_t)(0 - (uint8_t)(i < padn));
         bad |= (uint8_t)(inpad & (pt[m - 1 - i] ^ padv));
     }
-    if (bad) good = 0;
-    if (!good) padn = 0;
+    good &= (int)(((unsigned)bad - 1u) >> 31) & 1;      /* bad == 0 */
+    padn &= (size_t)0 - (size_t)good;                    /* no padding is assumed when it was not valid */
+    /* Known residual (Lucky13): the padding length decides how many bytes the MAC hashes, so it is observable through the number of SHA-1 blocks.
+     * Declassified here so that ctgrind checks everything else (keys, the MAC comparison, the plaintext) and the leak stays one deliberate line. */
+    DECLASSIFY(&padn, sizeof padn);
     if (m < padn + 20) { free(pt); return -1; }
     size_t plen = m - padn - 20;
     uint8_t *buf = malloc(13 + plen);
@@ -242,8 +251,10 @@ long ssl_cbc_record_open(const uint8_t *key, size_t kl, const uint8_t *mac_key, 
     ssl_legacy_hmac(1, mac_key, 20, buf, 13 + plen, mac);
     uint8_t diff = 0;
     for (int i = 0; i < 20; i++) diff |= (uint8_t)(mac[i] ^ pt[plen + (size_t)i]);
-    long r = (diff == 0 && good) ? (long)plen : -1;
-    if (r >= 0) memcpy(out, pt, plen);
+    int accept = (int)(((unsigned)diff - 1u) >> 31) & good;     /* diff == 0 and good */
+    DECLASSIFY(&accept, sizeof accept);                         /* the accept / reject decision is public */
+    long r = accept ? (long)plen : -1;
+    memcpy(out, pt, plen);       /* always, so that accepted and rejected records take the same time; out is only meaningful when r >= 0 */
     free(buf); free(pt);
     return r;
 }

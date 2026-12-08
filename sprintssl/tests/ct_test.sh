@@ -18,6 +18,13 @@ if command -v valgrind >/dev/null 2>&1; then
   valgrind -q --error-exitcode=9 "$T/ct_aes"
   rm -rf "$T"
 fi
+if command -v valgrind >/dev/null 2>&1 && python3 -c "import cryptography" 2>/dev/null; then
+  T=$(mktemp -d)
+  python3 -I gen_ct_rsa.py "$T/ct_rsa_key.h"
+  cc -g -O1 -DSSL_CTGRIND -I../c -I"$T" -o "$T/ct_more" ct_more.c ../c/bn.c ../c/curve25519.c ../c/hash.c ../c/legacy.c ../c/aead.c ../c/accel.c ../c/mlkem.c ../c/random.c
+  valgrind -q --error-exitcode=9 "$T/ct_more"
+  rm -rf "$T"
+fi
 # Wycheproof vectors: use $WYCHEPROOF (a directory), else try to download them; skipped when neither works
 W=${WYCHEPROOF:-}
 if [ -z "$W" ] && command -v curl >/dev/null 2>&1; then

@@ -2,6 +2,12 @@
    The GHASH multiplication follows Intel's carry-less multiplication white paper (byte-reflected operands, the reduction by x^128 + x^7 + x^2 + x + 1). */
 #include <string.h>
 #include "sslcore.h"
+#ifdef SSL_CTGRIND
+#include <valgrind/memcheck.h>
+#define DECLASSIFY(p, n) VALGRIND_MAKE_MEM_DEFINED(p, n)   /* the accept / reject decision is public */
+#else
+#define DECLASSIFY(p, n) ((void)0)
+#endif
 
 #if defined(__x86_64__) && defined(__GNUC__)
 #include <immintrin.h>
@@ -373,6 +379,7 @@ TARGET int ssl_accel_gcm(int seal, const uint8_t *key, size_t kl, const uint8_t 
     }
     uint8_t d = 0;
     for (int i = 0; i < 16; i++) d |= (uint8_t)(tb[i] ^ in[cl + (size_t)i]);
+    DECLASSIFY(&d, 1);
     if (d) return -1;
     ctr_xor(&k, base, in, cl, out);
     return 0;

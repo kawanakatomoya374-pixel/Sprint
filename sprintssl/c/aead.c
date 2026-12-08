@@ -513,6 +513,7 @@ int ssl_chacha_open(const uint8_t key[32], const uint8_t nonce[12], const uint8_
     uint8_t tag[16], d = 0;
     poly_padded_tag(key, nonce, aad, al, ct, n, tag);
     for (int i = 0; i < 16; i++) d |= (uint8_t)(tag[i] ^ ct[n + (size_t)i]);
+    DECLASSIFY(&d, 1);
     if (d) return -1;
     chacha_xor(key, 1, nonce, ct, n, out);
     return 0;

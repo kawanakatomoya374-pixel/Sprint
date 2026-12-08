@@ -215,6 +215,8 @@ class Reasm:
             self.held += len(data)
             if self.held > 16777216:
                 fail("too much out-of-order data")
+            if len(self.frags) > 1024:
+                fail("too many out-of-order fragments")      # bounds the work per frame: the list is walked on every insert
             return nil
         let parts = [data]
         self.off += len(data)
@@ -1378,7 +1380,7 @@ export class Connection:
                 counts.append(x[0])
         if largest[0] >= sp.next_pn:
             fail("an ACK for a packet that was never sent")
-        self.handle_ack(sp, ranges, largest[0], delay[0] * 8, counts)
+        self.handle_ack(sp, ranges, largest[0], mn(delay[0], 1 << 40) * 8, counts)      # clamped: a 62-bit value times 8 overflows
         return o
 
     func handle_ack(self, sp, ranges, largest, delay_us, counts = nil):

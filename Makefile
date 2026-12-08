@@ -456,12 +456,20 @@ fuzz-sprintssl: all
 	ASAN_OPTIONS=detect_leaks=0 $(BUILD)/fuzz_decoders 1000000 1 sprintssl/tests/data/compress/*.br sprintssl/tests/data/compress/*.zst sprintssl/tests/data/compress/*.raw
 .PHONY: fuzz-sprintssl
 
+# timing leak test (dudect-style, noisy on shared machines: run it on a quiet one): make test-sprintssl-timing N=200000
+N ?= 200000
+test-sprintssl-timing:
+	gcc -O2 -Isprintssl/c sprintssl/tests/dudect.c sprintssl/c/bn.c sprintssl/c/curve25519.c sprintssl/c/hash.c sprintssl/c/legacy.c sprintssl/c/aead.c sprintssl/c/accel.c sprintssl/c/mlkem.c sprintssl/c/random.c -lm -o $(BUILD)/dudect
+	$(BUILD)/dudect $(N)
+.PHONY: test-sprintssl-timing
+
 # SprintSSL: known answers, X.509, loopback, constant-time/Wycheproof, hardware-vs-portable, and interop with python's ssl (OpenSSL)
 test-sprintssl: all
 	@for t in kat_test x509_test tls_loopback cosapps_test key_test server_test server_fuzz_test ocsp_test h2_test compress_test; do build/sprint run --allow-read=sprintssl sprintssl/tests/$$t.sp | grep -E '^(FAIL|ok.*FAIL)' && exit 1; done; true
 	sh sprintssl/tests/accel_test.sh
 	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_test.sp | grep -q "^true"
 	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_proto.sp 3 | tail -1 | grep -q "^true"
+	build/sprint run --max-heap 268435456 --allow-read=sprintssl sprintssl/tests/dos_test.sp | tail -1 | grep -q "^true"
 	sh sprintssl/tests/ct_test.sh
 	GOMLKEM=$(GOMLKEM) python3 sprintssl/tests/mlkem_test.py
 	python3 sprintssl/tests/interop.py

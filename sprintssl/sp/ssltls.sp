@@ -558,9 +558,12 @@ export class Conn:
     # ---- handshake message reading ----
     # the next whole handshake message [type, body, raw]
     func read_hs(self, ms):
+        let junk = 0            # consecutive empty handshake records and change_cipher_spec records
         while true:
             if len(self.hsbuf) >= 4:
                 let n = rd24(self.hsbuf, 1)
+                if n > (1048576 if self.role == "client" else 131072):
+                    fail("handshake message too large")      # never buffer what the peer merely announces
                 if len(self.hsbuf) >= 4 + n:
                     let raw = self.hsbuf.slice(0, 4 + n)
                     self.hsbuf = self.hsbuf.slice(4 + n)
@@ -576,12 +579,19 @@ export class Conn:
             if r == nil:
                 fail("handshake timed out")
             if r[0] == T_CCS:
+                junk += 1
+                if junk > 32:
+                    fail("too many change_cipher_spec records")
                 continue
             if r[0] == T_ALERT:
                 self.on_alert(r[1])
                 fail("alert during the handshake")
             if r[0] != T_HS:
                 fail("unexpected record type " .. to_string(r[0]) .. " during the handshake")
+            if len(r[1]) == 0:
+                junk += 1
+                if junk > 32:
+                    fail("too many empty handshake records")
             self.hsbuf = sslcore.concat([self.hsbuf, r[1]])
 
     func on_alert(self, b):
@@ -2325,12 +2335,16 @@ export class Conn:
 
     # up to max bytes; empty when the peer closed; nil when nothing came within ms
     func read(self, max, ms):
+        let junk = 0                      # records in a row that carried no application data
         while len(self.app) == 0:
             if self.eof:
                 return sslcore.concat([[]])
             let r = self.read_record(ms)
             if r == nil:
                 return nil
+            junk += 1
+            if junk > 64:
+                fail("too many records without application data")      # empty records, KeyUpdate floods: bound the work per call
             if r[0] == T_APP:
                 self.app = r[1]
             elif r[0] == T_ALERT:
@@ -2360,7 +2374,7 @@ export class Conn:
                 let hl = 32 if h == 256 else 48
                 self.secret_r = expand_label(h, self.secret_r, "traffic upd", [], hl)
                 self.set_dir(self.rd, self.secret_r)
-                if b[o + 4] == 1:
+                if o + 5 <= len(b) and b[o + 4] == 1:
                     self.send_record(T_HS, hs_msg(H_KEY_UPDATE, [0]))
                     self.secret_w = expand_label(h, self.secret_w, "traffic upd", [], hl)
                     self.set_dir(self.wr, self.secret_w)
