@@ -3,6 +3,7 @@
 # and checks that both outputs are identical (and equal to expected.md5 when that file is next to the benchmarks).
 # usage: sh device-bench.sh SPRINT_BINARY BENCH_DIR [REPEAT] [name ...]
 S=$1; D=$2; N=${3:-3}
+case $N in ""|*[!0-9]*) echo "REPEAT must be a number (got: $N)"; exit 2;; esac
 if [ $# -ge 3 ]; then shift 3; else shift $#; fi
 [ -x "$S" ] && [ -d "$D" ] || { echo "usage: sh device-bench.sh SPRINT_BINARY BENCH_DIR [REPEAT] [name ...]"; exit 2; }
 now() { date +%s%N; }

@@ -5,6 +5,7 @@
 # Builds the arm64 interpreter + JIT natively, runs the JIT tests, then the benchmarks (JIT on / off).
 set -e
 N=${1:-3}
+case $N in ""|*[!0-9]*) echo "REPEAT must be a number (got: $N)"; exit 2;; esac
 [ "$(uname -m)" = aarch64 ] || { echo "this is for an aarch64 device (uname -m = $(uname -m))"; exit 2; }
 make arm64-native CC="${CC:-clang}" HOSTCC="${CC:-clang}" -j"$(nproc)"
 S=$PWD/build/sprint-a64-native
