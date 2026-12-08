@@ -69,11 +69,16 @@
 
 // ---- frame: entry, exit ---------------------------------------------------------------------------------
 ST entry                                // loop region: x0 = VM, x1 = frame base, x2 = constants, x3 = current Frame
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -88,11 +93,16 @@ ST exit                                 // H0 = exit id, HQ = the region that ow
     ldr x1, [x19, #L_VM_JRSP]
     mov sp, x1
     LDU32 0, H0
+    ldp d14, d15, [sp, #144]
+    ldp d12, d13, [sp, #128]
+    ldp d10, d11, [sp, #112]
+    ldp d8, d9, [sp, #96]
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #160
     ret
 
 ST jmp
@@ -825,11 +835,16 @@ ST hset                                 // HQ(vm, slot H1, slot H2, slot H3) sto
 // The callee gets a Frame (x23 advances, the callee's return steps it back), its own frame base in x20 and constants in x21 (the caller's are
 // saved around the call); returns put the result in the callee slot below the base.
 ST utramp                               // function unit, entered from the interpreter: same arguments as entry; JIT_T = ufn
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -838,11 +853,16 @@ ST utramp                               // function unit, entered from the inter
     str x4, [x19, #L_VM_JRSP]
     ldr x22, [x19, #L_VM_SLOTS]
     bl JIT_T
+    ldp d14, d15, [sp, #144]
+    ldp d12, d13, [sp, #128]
+    ldp d10, d11, [sp, #112]
+    ldp d8, d9, [sp, #96]
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]             // the unit returned normally: its frame is popped, the result is below the base
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #160
     movn w0, #0
     ret
 

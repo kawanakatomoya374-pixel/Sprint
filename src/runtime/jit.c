@@ -405,6 +405,9 @@ typedef struct {
     int ixc_a, ixc_i, ixc_ty;                   /* `a[i] op= v`: the array and index locals whose bounds and element type the read just checked ... */
     uint32_t ixc_end;                    /* ... valid for the SET_INDEX at this pc (0: none) */
     unsigned fixmask;                    /* xmm registers reserved for the active loop's mirrors */
+    int afl;                             /* AArch64 raw layer: kind of the last flag-setting instruction ('I' integer, 'M' imul, 'F' fcmp) */
+    int apk, ape, apr, apb;              /* AArch64 raw layer: an instruction waiting for its immediate */
+    int32_t apd;
     int changed;
     const char *why;
     char whybuf[48];
@@ -654,12 +657,8 @@ static Ent *push(JC *c, int kind, int ty, int idx) {
  * class guards, mov of a local - only use rax rcx rdx). rax rcx rdx xmm0 are scratch here. */
 enum { R_R12 = 12, R_R13 = 13, R_R14 = 14, R_R15 = 15, R_RAX = 0, R_RCX = 1, R_RDX = 2, R_RBP = 5, R_RSI = 6, R_RDI = 7 };
 
+#if SP_JIT_X86
 static int xput(JC *c, const uint8_t *b, size_t n) {
-#if !SP_JIT_X86
-    (void)b; (void)n;
-    if (!c->why) { (void)snprintf(c->whybuf, sizeof c->whybuf, "raw x86 emit at op 0x%02x", c->code[c->cur_pc]); c->why = c->whybuf; }   /* a path that is not yet ported to stencils: the region is not compiled */
-    return 0;
-#else
     if (!cb_room(c, n)) { if (!c->why) c->why = "out of memory"; return 0; }
     memcpy(c->cb + c->cn, b, n);
     c->cn += n;
@@ -669,7 +668,6 @@ static int xput(JC *c, const uint8_t *b, size_t n) {
     c->skip1 = 0;
     c->skipx = 0;
     return 1;
-#endif
 }
 /* [legacy prefix] [REX] opcode [0F-escape second byte] modrm [sib] disp32 : reg field `reg`, memory operand [base+disp] */
 static int x_mem(JC *c, int pfx, int w, int op1, int op2, int reg, int base, int32_t disp) {
@@ -712,11 +710,15 @@ static int x_note_store(JC *c, int rp, int tag, int base, int32_t off) {
     return xput(c, je, 2) && x_mem(c, 0, 0, 0xc6, -1, 0, rp, xo) && xput(c, &imm0, 1);
 }
 static int x_imm32(JC *c, int32_t v) { uint8_t b[4]; memcpy(b, &v, 4); return xput(c, b, 4); }
+#else
+#include "jit/raw_a64.inc"
+#endif
 /* mov r, [base+d] / mov [base+d], r / mov r, r / mov qword [base+d], imm32 / mov r, imm */
 static int x_ld(JC *c, int r, int base, int32_t d) { return x_mem(c, 0, 1, 0x8b, -1, r, base, d); }
 static int x_st(JC *c, int base, int32_t d, int r) { return x_mem(c, 0, 1, 0x89, -1, r, base, d); }
 static int x_mov(JC *c, int dst, int src) { return x_rr(c, 0, 1, 0x8b, -1, dst, src); }
 static int x_sti(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0xc7, -1, 0, base, d) && x_imm32(c, v); }
+#if SP_JIT_X86
 static int x_movi(JC *c, int r, int64_t v) {
     if (v >= INT32_MIN && v <= INT32_MAX) return x_rr(c, 0, 1, 0xc7, -1, 0, r) && x_imm32(c, (int32_t)v);
     uint8_t b[10];
@@ -725,8 +727,10 @@ static int x_movi(JC *c, int r, int64_t v) {
     memcpy(b + 2, &v, 8);
     return xput(c, b, 10);
 }
+#endif
 /* cmp qword [base+d], imm32 */
 static int x_cmpi(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0x81, -1, 7, base, d) && x_imm32(c, v); }
+#if SP_JIT_X86
 /* jcc rel32 to the exit stub `xe` (cc: 0 jo, 3 jae, 5 jne, 6 jbe) */
 static int x_jx(JC *c, int cc, int xe) {
     if (xe < 0) { c->why = "internal: guard without exit"; return 0; }
@@ -754,6 +758,21 @@ static int x_jt(JC *c, int cc) {
     if (!addfix(c, at, c->tk, c->tt, -4)) { c->why = "too many branches"; return 0; }
     return 1;
 }
+/* [rax + rcx*8]: load (store = 0) or store the register `reg` (a GPR, or an xmm register when isx; rr < 8) */
+static int x_idx8(JC *c, int store, int isx, int reg) {
+    if (isx) {
+        const uint8_t sb[5] = {0xf2, 0x0f, (uint8_t)(store ? 0x11 : 0x10), (uint8_t)(((reg & 7) << 3) | 4), 0xc8};
+        return reg < 8 && xput(c, sb, 5);
+    }
+    const uint8_t ib[4] = {(uint8_t)(0x48 | (reg >= 8 ? 4 : 0)), (uint8_t)(store ? 0x89 : 0x8b), (uint8_t)(((reg & 7) << 3) | 4), 0xc8};
+    return xput(c, ib, 4);
+}
+/* setcc al; movzx rr32, al */
+static int x_setcc_movzx(JC *c, int cc, int rr) {
+    uint8_t sb[3] = {0x0f, (uint8_t)(0x90 | cc), 0xc0};
+    return xput(c, sb, 3) && x_rr(c, 0, 0, 0x0f, 0xb6, rr, R_RAX);
+}
+#endif
 /* SSE scalar double: movsd xmm,[m] / movsd [m],xmm / op xmm,xmm / op xmm,[m] / cvtsi2sd xmm,r64 / cvtsi2sd xmm,[m] */
 static int x_sd_ld(JC *c, int x, int base, int32_t d) { return x_mem(c, 0xf2, 0, 0x0f, 0x10, x, base, d); }
 static int x_sd_st(JC *c, int base, int32_t d, int x) { return x_mem(c, 0xf2, 0, 0x0f, 0x11, x, base, d); }
@@ -4013,13 +4032,11 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
             rr = reg_alloc(c, 1, pa, pb);
             if (rr < 0) FAIL("no register");
             if (scaled) {
-                const uint8_t sb[5] = {0xf2, 0x0f, 0x10, (uint8_t)(((rr & 7) << 3) | 4), 0xc8};   /* movsd xmm_rr, [rax + rcx*8] (rr < 8) */
-                if (rr >= 8 || !xput(c, sb, 5)) return 0;
+                if (!x_idx8(c, 0, 1, rr)) return 0;   /* movsd xmm_rr, [rax + rcx*8] */
             } else if (!x_sd_ld(c, rr, R_RAX, ed + po)) return 0;
             reg_put(c, 0, ra);
         } else if (scaled) {
-            const uint8_t ib[4] = {(uint8_t)(0x48 | (ra >= 8 ? 4 : 0)), 0x8b, (uint8_t)(((ra & 7) << 3) | 4), 0xc8};   /* mov ra, [rax + rcx*8] */
-            if (!xput(c, ib, 4)) return 0;
+            if (!x_idx8(c, 0, 0, ra)) return 0;   /* mov ra, [rax + rcx*8] */
         } else if (!x_ld(c, ra, R_RAX, ed + po)) return 0;
         c->ixc_end = 0U;
         if (packed && be.kind != EK_K && ae.kind == EK_LOC && be.kind == EK_LOC && pa >= 2 && c->st[pa - 1].kind == EK_LOC && c->st[pa - 2].kind == EK_LOC) {
@@ -4112,11 +4129,9 @@ static int do_set_index(JC *c, uint32_t pc) {
         int ok;
         if (packed_set && sscaled) {
             if (reg_is_x(&ve)) {
-                const uint8_t sb[5] = {0xf2, 0x0f, 0x11, (uint8_t)(((ve.idx & 7) << 3) | 4), 0xc8};   /* movsd [rax + rcx*8], xmm (idx < 8) */
-                ok = ve.idx < 8 && xput(c, sb, 5);
+                ok = x_idx8(c, 1, 1, ve.idx);   /* movsd [rax + rcx*8], xmm */
             } else {
-                const uint8_t ib[4] = {(uint8_t)(0x48 | (ve.idx >= 8 ? 4 : 0)), 0x89, (uint8_t)(((ve.idx & 7) << 3) | 4), 0xc8};   /* mov [rax + rcx*8], reg */
-                ok = xput(c, ib, 4);
+                ok = x_idx8(c, 1, 0, ve.idx);   /* mov [rax + rcx*8], reg */
             }
         } else if (packed_set) {
             ok = reg_is_x(&ve) ? x_sd_st(c, R_RAX, ed, ve.idx) : x_st(c, R_RAX, ed, ve.idx);
@@ -4576,8 +4591,7 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     }
     if (!ok) return 0;
     if (inv) cc ^= 1;                                                  /* not (a < b): the opposite condition (also right for NaN) */
-    uint8_t sb[3] = {0x0f, (uint8_t)(0x90 | cc), 0xc0};                /* setcc al */
-    if (!xput(c, sb, 3) || !x_rr(c, 0, 0, 0x0f, 0xb6, rr, R_RAX)) return 0;   /* movzx rr32, al */
+    if (!x_setcc_movzx(c, cc, rr)) return 0;                           /* setcc al; movzx rr32, al */
     if (ea.kind == EK_REG) reg_put(c, ea.ty == TY_FLT, ea.idx);
     if (eb.kind == EK_REG) reg_put(c, eb.ty == TY_FLT, eb.idx);
     c->dep -= 2;
@@ -5119,7 +5133,8 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     c->nloc = p->nlocals;
     c->pin = -1;
     c->pin_fuse = 0;
-    { const char *er = getenv("SPRINT_JIT_REGS"); c->reg_on = SP_JIT_X86 && !(er && er[0] == '0'); }   /* register temporaries are x86-64 only (they are emitted as raw machine code) */
+    { const char *er = getenv("SPRINT_JIT_REGS"); c->reg_on = !(er && er[0] == '0'); }   /* register temporaries: raw machine code (x86-64) or the AArch64 translation layer (jit/raw_a64.inc) */
+    c->afl = 0; c->apk = 0;
     c->d0 = depth;
     c->base = base;
     int ok = 0, nstub = 0, eok = 1;
