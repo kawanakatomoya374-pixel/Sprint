@@ -1933,3 +1933,38 @@ ST hset_ti                              // table(H1)[int(H2)] = scalar slot H3: 
     str x10, [x19, #L_VM_LKVER]
 9:  HELPER_SET
 3:
+
+// ---- a comparison used as a value: slot H0 <- bool(slot H1 op slot H2); both operands are of the statically known type
+.macro ICMPV nm, cc
+    ST a64_icmpv_\nm
+    ldr x0, [x20, :lo12:H1+8]
+    ldr x1, [x20, :lo12:H2+8]
+    cmp x0, x1
+    cset x2, \cc
+    SETT H0, T_BOOL
+    str x2, [x20, :lo12:H0+8]
+.endm
+ICMPV lt, lt
+ICMPV le, le
+ICMPV gt, gt
+ICMPV ge, ge
+ICMPV eq, eq
+ICMPV ne, ne
+// floats: the conditions mi / ls / gt / ge are false when unordered, and their inverses (pl / hi / le / lt) true, so `not (a < b)` is right for NaN
+.macro FCMPV nm, cc
+    ST a64_fcmpv_\nm
+    ldr d0, [x20, :lo12:H1+8]
+    ldr d1, [x20, :lo12:H2+8]
+    fcmp d0, d1
+    cset x2, \cc
+    SETT H0, T_BOOL
+    str x2, [x20, :lo12:H0+8]
+.endm
+FCMPV lt, mi
+FCMPV le, ls
+FCMPV gt, gt
+FCMPV ge, ge
+FCMPV nlt, pl
+FCMPV nle, hi
+FCMPV ngt, le
+FCMPV nge, lt

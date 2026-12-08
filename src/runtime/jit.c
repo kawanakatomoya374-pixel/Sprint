@@ -1804,7 +1804,12 @@ static int em_ginl(JC *c, int32_t so, int64_t need, const Proto *kp) {
 static int ucall_f_tab(int unit, int n) {
     static const int s[8] = {ST_ucall_s_f1, ST_ucall_s_f2, ST_ucall_s_f3, ST_ucall_s_f4, ST_ucall_s_f5, ST_ucall_s_f6, ST_ucall_s_f7, ST_ucall_s_f8};
     static const int k[8] = {ST_ucall_k_f1, ST_ucall_k_f2, ST_ucall_k_f3, ST_ucall_k_f4, ST_ucall_k_f5, ST_ucall_k_f6, ST_ucall_k_f7, ST_ucall_k_f8};
+#if !SP_JIT_X86
+    (void)n;
+    return unit ? ST_ucall_k : ST_ucall_s;      /* AArch64: the generic stencils (nil-fill loop) */
+#else
     return unit ? k[n - 1] : s[n - 1];
+#endif
 }
 static int inl_candidate(const Proto *kp, const uint8_t *code, int calls);
 static int ictx_add(JC *c, Proto *kp, uint32_t retpc, int base_slots);
@@ -4474,11 +4479,42 @@ static int do_orpop(JC *c, int op, uint32_t pc) {
     return 1;
 }
 
+#if !SP_JIT_X86
+static int cmp_value_slots(JC *c, int stn, int pa, int pb, uint32_t pc) {
+    if (!flush_from(c, c->d0, pa)) return 0;
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    Ent *a = &c->st[pa], *b = &c->st[pb];
+    EM(stn, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, 0);
+    c->dep -= 2;
+    Ent *r = push(c, EK_MEM, TY_BOOL, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+#endif
+
 /* a comparison whose result is used as a value: ints (all six) and floats (< <= > >=) compare in registers and leave the bool in a register */
 static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     (void)pc;
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+#if !SP_JIT_X86
+    if (!c->reg_on && num_types(c, pa, pb)) {   /* AArch64: compare the two slots in a stencil and store the bool */
+        const int ta0 = c->st[pa].ty, tb0 = c->st[pb].ty;
+        int ci0 = cond_index(cop);
+        if (ta0 == TY_INT && tb0 == TY_INT) {
+            if (inv) ci0 = ci0 == 0 ? 3 : ci0 == 1 ? 2 : ci0 == 2 ? 1 : ci0 == 3 ? 0 : ci0 == 4 ? 5 : 4;   /* not (a < b) is a >= b */
+            static const int it[6] = {ST_a64_icmpv_lt, ST_a64_icmpv_le, ST_a64_icmpv_gt, ST_a64_icmpv_ge, ST_a64_icmpv_eq, ST_a64_icmpv_ne};
+            return cmp_value_slots(c, it[ci0], pa, pb, pc);
+        }
+        if (ta0 == TY_FLT && tb0 == TY_FLT && ci0 <= 3) {
+            static const int ft[8] = {ST_a64_fcmpv_lt, ST_a64_fcmpv_le, ST_a64_fcmpv_gt, ST_a64_fcmpv_ge, ST_a64_fcmpv_nlt, ST_a64_fcmpv_nle, ST_a64_fcmpv_ngt, ST_a64_fcmpv_nge};
+            return cmp_value_slots(c, ft[ci0 + (inv ? 4 : 0)], pa, pb, pc);
+        }
+    }
+#endif
     if (!c->reg_on || !num_types(c, pa, pb)) {
         if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("comparison used as a value");
         if (!flush_from(c, c->d0, pa)) return 0;
@@ -4641,6 +4677,10 @@ static int do_jump(JC *c, uint32_t pc) {
 
 /* the local worth mirroring in rbp: the most used one that is written in the region and is not a loop-state slot */
 static int pick_pin(const JC *c) {
+#if !SP_JIT_X86
+    (void)c;
+    return -1;                                  /* rbp pinning is an x86-64 optimisation */
+#endif
     int n = c->nloc;
     if (n <= 0) return -1;
     int *sc = calloc((size_t)n * 3, sizeof *sc);        /* loads, stores, excluded */
