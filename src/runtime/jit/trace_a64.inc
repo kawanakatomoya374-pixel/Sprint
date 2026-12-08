@@ -11,9 +11,28 @@
  * the last flag-setting instruction was (fl_fp / fl_ovf) and translates the following jcc / setcc accordingly. Atoms not written yet fail
  * the trace (the stubs at the end): the region JIT / interpreter runs the loop instead. */
 /* stencil ids the shared lowering names directly: no AArch64 stencil exists yet, every use fails the trace */
-enum { ST_tr_fcall1 = -1, ST_tr_div_save = -1, ST_tr_div_restore = -1, ST_tr_idiv_core = -1, ST_tr_imod_core = -1, ST_tr_idiv_magic = -1, ST_tr_imod_magic = -1 };
+enum { ST_tr_fcall1 = -1, ST_tr_div_save = -2, ST_tr_div_restore = -3, ST_tr_idiv_core = -4, ST_tr_imod_core = -5, ST_tr_idiv_magic = -6, ST_tr_imod_magic = -7 };
 #define TA64_HAVE_ta_stencil 1   /* not used: atoms are emitted directly */
-static int ta_stencil(TraceAsm *a, int sid, const TracePatch *patch) { (void)sid; (void)patch; a->failed = 1; return 0; }
+static int ta64_e(TraceAsm *a, uint32_t w);
+static int ta64_movi(TraceAsm *a, unsigned r, uint64_t u);
+static int ta64_divcore(TraceAsm *a, int mod);
+static int ta_stencil(TraceAsm *a, int sid, const TracePatch *patch) {
+    if ((sid == ST_tr_idiv_magic || sid == ST_tr_imod_magic) && patch) {   /* a constant divisor: sdiv is as good as the reciprocal here */
+        return ta64_movi(a, 10U, (uint64_t)(int64_t)patch->h[0]) && ta64_divcore(a, sid == ST_tr_imod_magic);
+    }
+    a->failed = 1;
+    return 0;
+}
+static int ta_plain(TraceAsm *a, int sid) {
+    switch (sid) {
+    case ST_tr_div_save: return ta64_e(a, 0xA9000BE0u | (2U << 10));                 /* stp x0, x2, [sp] */
+    case ST_tr_div_restore: return ta64_e(a, 0xA9400BE0u | (2U << 10));              /* ldp x0, x2, [sp] */
+    case ST_tr_idiv_core: return ta64_divcore(a, 0);
+    case ST_tr_imod_core: return ta64_divcore(a, 1);
+    default: a->failed = 1; return 0;
+    }
+}
+#define TA64_HAVE_ta_plain 1
 
 static const uint8_t TA64_X[16] = {0, 1, 2, 3, 31, 5, 6, 7, 8, 9, 10, 11, 19, 20, 14, 15};
 #define R64(r) ((unsigned)TA64_X[(r) & 15U])
@@ -343,4 +362,89 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
     (void)ir; (void)regs; (void)pending; (void)ppred; (void)scratch; (void)a;
     return npending == 0U;
 }
+
+/* ---- integer floor division / modulo: dividend in x0 (rax), divisor in x10; the result goes to x10 ---- */
+static int ta64_divcore(TraceAsm *a, int mod) {
+    return ta64_e(a, 0x9AC00C00u | (10U << 16) | (0U << 5) | 16U) &&                      /* sdiv x16, x0, x10 */
+           ta64_e(a, 0x9B008000u | (10U << 16) | (0U << 10) | (16U << 5) | 17U) &&      /* msub x17, x16, x10, x0: the truncated remainder */
+           ta64_e(a, 0xB4000000u | (5U << 5) | 17U) &&                                  /* cbz x17, done */
+           ta64_e(a, 0xCA000000u | (10U << 16) | (17U << 5) | 0U) &&                    /* eor x0, x17, x10 */
+           ta64_e(a, 0xB6F80000u | (3U << 5)) &&                                        /* tbz x0, #63, done: same sign */
+           ta64_e(a, 0xD1000400u | (16U << 5) | 16U) &&                                 /* floor: q -= 1 */
+           ta64_e(a, 0x8B000000u | (10U << 16) | (17U << 5) | 17U) &&                   /* r += divisor */
+           ta64_e(a, 0xAA0003E0u | ((mod ? 17U : 16U) << 16) | 10U);                    /* mov x10, q / r */
+}
+static int ta_div_guard(TraceAsm *a) {   /* r10 = divisor: 0 and -1 leave (the interpreter raises / handles INT64_MIN / -1) */
+    return ta64_e(a, 0xF100001Fu | (10U << 5)) && ta64_br(a, 2U, C_EQ, TA_DEOPT) &&
+           ta64_e(a, 0xB100041Fu | (10U << 5)) && ta64_br(a, 2U, C_EQ, TA_DEOPT);        /* cmp x10, #0 ; cmn x10, #1 */
+}
+#define TA64_HAVE_ta_div_guard 1
+
+/* ---- arrays: ra = the array object, items are 16-byte (tag + payload) or packed 8-byte ---- */
+static int ta_ab_bounds(TraceAsm *a, uint8_t ra, uint8_t rb) {   /* flags of rb - len, unsigned (a negative index fails too) */
+    return ta64_mem(a, 0, S0, R64(ra), L_SARRAY_LEN) && ta64_alu(a, 0x39U, 31U, R64(rb), S0);
+}
+static int ta_ab_addr(TraceAsm *a, uint8_t ra, uint8_t rb) {   /* r10 = &items[rb] */
+    return ta64_mem(a, 0, 10U, R64(ra), L_SARRAY_ITEMS) && ta64_e(a, 0x8B000000u | (R64(rb) << 16) | (4U << 10) | (10U << 5) | 10U);
+}
+static int ta_ab_tag(TraceAsm *a, uint8_t tag) {   /* flags of (the element tag at r10) - tag */
+    return ta64_mem(a, 0, S0, 10U, 0) && ta64_e(a, 0xF100001Fu | ((uint32_t)tag << 10) | (S0 << 5));
+}
+static int ta_ab_load(TraceAsm *a, uint8_t dst) {
+    if (ta_isx(dst)) return ta_sse_r10(a, 0x10U, (uint8_t)(dst - TA_XBASE));
+    return ta64_mem(a, 0, R64(dst), 10U, 8);
+}
+static int ta_pk_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int store) {   /* packed 8-byte elements */
+    if (!ta64_mem(a, 0, 10U, R64(ra), L_SARRAY_ITEMS)) return 0;
+    if (ta_isx(reg)) return ta64_e(a, (store ? 0xFC207800u : 0xFC607800u) | (R64(rb) << 16) | (10U << 5) | (unsigned)((reg - TA_XBASE) & 31U));
+    return ta64_e(a, (store ? 0xF8207800u : 0xF8607800u) | (R64(rb) << 16) | (10U << 5) | R64(reg));
+}
+static int ta_xt_notpacked(TraceAsm *a, uint8_t ra) {   /* a packed array (note 1..3) leaves */
+    return ta64_mem(a, 2, 10U, R64(ra), L_OBJ_XT) && ta64_e(a, 0x51000400u | (10U << 5) | 10U) && ta64_e(a, 0x7100081Fu | (10U << 5)) &&
+           ta64_br(a, 2U, C_LS, TA_DEOPT);
+}
+static int ta_xt_is(TraceAsm *a, uint8_t ra, uint8_t tag) {
+    return ta64_mem(a, 2, S0, R64(ra), L_OBJ_XT) && ta64_e(a, 0x7100001Fu | ((uint32_t)tag << 10) | (S0 << 5)) && ta64_br(a, 2U, C_NE, TA_DEOPT);
+}
+static int ta_note_store(TraceAsm *a, uint8_t ra, uint8_t tag) {   /* the element-type note drops to 0 unless a value of type `tag` is stored */
+    return ta64_mem(a, 2, S0, R64(ra), L_OBJ_XT) && ta64_e(a, 0x7100001Fu | ((uint32_t)tag << 10) | (S0 << 5)) &&
+           ta64_e(a, 0x54000000u | (2U << 5) | C_EQ) && ta64_e(a, 0x3900001Fu | ((uint32_t)L_OBJ_XT << 10) | (R64(ra) << 5));   /* b.eq +2 ; strb wzr, [ra, #xt] */
+}
+static int ta_ab_store(TraceAsm *a, uint8_t tag, uint8_t src) {
+    if (!ta64_movi(a, S0, tag) || !ta64_mem(a, 1, S0, 10U, 0)) return 0;
+    if (ta_isx(src)) return ta_sse_r10(a, 0x11U, (uint8_t)(src - TA_XBASE));
+    return ta64_mem(a, 1, R64(src), 10U, 8);
+}
+#define TA64_HAVE_ta_ab_bounds 1
+#define TA64_HAVE_ta_ab_addr 1
+#define TA64_HAVE_ta_ab_tag 1
+#define TA64_HAVE_ta_ab_load 1
+#define TA64_HAVE_ta_pk_access 1
+#define TA64_HAVE_ta_xt_notpacked 1
+#define TA64_HAVE_ta_xt_is 1
+#define TA64_HAVE_ta_note_store 1
+#define TA64_HAVE_ta_ab_store 1
+
+/* ---- instance fields and plain loads ---- */
+static int ta_field_tagcmp(TraceAsm *a, uint8_t ra, uint32_t slot, uint8_t tag) {
+    return ta64_mem(a, 0, S0, R64(ra), slot) && ta64_e(a, 0xF100001Fu | ((uint32_t)tag << 10) | (S0 << 5));
+}
+static int ta_field_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t slot) {
+    if (ta_isx(dst)) return ta_sse_base(a, 0x10U, (uint8_t)(dst - TA_XBASE), ra, slot + 8U);
+    return ta64_mem(a, 0, R64(dst), R64(ra), slot + 8U);
+}
+static int ta_field_store(TraceAsm *a, uint8_t src, uint8_t ra, uint32_t slot, uint8_t tag) {
+    if (!ta64_movi(a, S0, tag) || !ta64_mem(a, 1, S0, R64(ra), slot)) return 0;
+    if (ta_isx(src)) return ta_sse_base(a, 0x11U, (uint8_t)(src - TA_XBASE), ra, slot + 8U);
+    return ta64_mem(a, 1, R64(src), R64(ra), slot + 8U);
+}
+static int ta_mem_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t off) { return ta64_mem(a, 0, R64(dst), R64(ra), off); }
+static int ta_class_guard_to_off(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned target, int32_t off) {
+    return ta64_movi(a, 10U, cls) && ta64_mem(a, 0, S0, R64(ra), off) && ta64_alu(a, 0x39U, 31U, S0, 10U) && ta64_br(a, 2U, C_NE, target);
+}
+#define TA64_HAVE_ta_field_tagcmp 1
+#define TA64_HAVE_ta_field_load 1
+#define TA64_HAVE_ta_field_store 1
+#define TA64_HAVE_ta_mem_load 1
+#define TA64_HAVE_ta_class_guard_to_off 1
 #include "trace_a64_stubs.inc"
