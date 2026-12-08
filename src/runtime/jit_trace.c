@@ -2062,7 +2062,9 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_UCELL: return (uint8_t)T_CELL;
         case SP_TIR_SLOAD: return (uint8_t)T_INT;
         case SP_TIR_LEAFCALL: return in->type == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : (uint8_t)T_INT;
-        case SP_TIR_NEWINST: return (in->imm >> 63) != 0U ? ((in->imm >> 62) & 1U ? (uint8_t)T_TABLE : (uint8_t)T_ARRAY) : (uint8_t)T_INSTANCE;   /* the top bit marks a sunk array literal */
+        case SP_TIR_NEWINST:   /* the top bits mark a sunk array / table literal (imm = flags | element count); an instance carries its class pointer, which may have a tag
+                               * in its own top byte on Android (pointer tagging): a literal is told by a small count under the flags */
+            return ((in->imm >> 63) != 0U && (in->imm & ((UINT64_C(1) << 62) - 1U)) < (UINT64_C(1) << 32)) ? ((in->imm >> 62) & 1U ? (uint8_t)T_TABLE : (uint8_t)T_ARRAY) : (uint8_t)T_INSTANCE;
         case SP_TIR_GUARD_TRUE: case SP_TIR_ASTORE: case SP_TIR_FSTORE: case SP_TIR_CGUARD: case SP_TIR_VFIELD: case SP_TIR_LOOP: case SP_TIR_RETURN:
             return UINT8_MAX;
         default:
