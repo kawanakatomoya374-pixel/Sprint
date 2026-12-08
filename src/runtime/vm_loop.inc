@@ -240,16 +240,32 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
 #else
 #define TRACE_STEP(IP) ((void)0)  /* the plain interpreter never records: see run_loop() */
 #endif
+#ifdef SP_COVSTEP
+/* coverage-guided fuzzing of Sprint code (tools/covfuzz): every executed instruction is an edge (previous location -> this one) in an 8-bit counter map
+ * that libFuzzer reads; locations are (function size, module, offset), stable from run to run, so a corpus stays valid */
+extern uint8_t sp_cov_map[65536];
+extern uint32_t sp_cov_prev;
+#define COVSTEP(IP) do { \
+        uint32_t cur_ = (uint32_t)((IP) - proto->code) * 2654435761u ^ proto->code_len * 40503u ^ (uint32_t)proto->mod * 2246822519u; \
+        cur_ ^= cur_ >> 15; cur_ &= 0xFFFFu; \
+        uint8_t *c_ = &sp_cov_map[(cur_ ^ sp_cov_prev) & 0xFFFFu]; \
+        if (*c_ != 255) ++*c_; \
+        sp_cov_prev = cur_ >> 1; \
+    } while (0)
+#else
+#define COVSTEP(IP) ((void)0)
+#endif
 #ifdef SP_OPSTAT
 extern void opstat_note(unsigned op);
 #define OPSTAT(IP) opstat_note(*(IP))
 #else
 #define OPSTAT(IP) ((void)0)
 #endif
-#define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
+#define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); COVSTEP(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
     for (;;) {
         ipc = pc;
         TRACE_STEP(ipc);
+        COVSTEP(ipc);
         switch (*pc++) {
         case OP_NOP: L_OP_NOP: NEXT();
         case OP_CONST: L_OP_CONST: PUSH(proto->consts[U16()]); NEXT();
