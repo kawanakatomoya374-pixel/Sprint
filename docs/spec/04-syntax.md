@@ -163,3 +163,10 @@ literal         = "nil" | "true" | "false" | INT | FLOAT | STRING ;
 9. `class`宣言、`export`がmodule top-level以外に現れた。
 10. lambdaの本体は単一の式であり、文は書けない（文法上不可能）。複数文が必要なら`func`宣言を使う。lambda本体の`yield`は不可（`yield`は式ではないため文法上不可能）。
 11. 1つの`match`で`case _`または無条件の束縛パターンより後に別の`case`がある（到達不能）。
+
+### Destructuring defaults and nesting
+
+A target may be a nested pattern, and any target may carry a default `= expr`.
+The default is evaluated only when the element is absent (array index >= length,
+or table key not present); a present `nil` is kept. `let [a, b = 5, [c]] = xs`
+and `let {x, y = 2, z: {w = 4}} = t` are valid, also as `for` loop patterns.

@@ -361,6 +361,7 @@ static const NativeDesc prelude_fns[] = {
     {"delete", 2, 2, n_delete},      {"deep_equal", 2, 2, n_deep_equal},
     {"classof", 1, 1, n_classof},    {"class_name", 1, 1, n_class_name},
     {"is_instance", 2, 2, n_is_instance},
+    {"$len", 1, 1, n_len}, {"$has", 2, 2, n_has}, /* destructuring defaults; unshadowable */
     {"$in", 2, 2, n_in}, /* target of `x in c`; not an identifier, so only the parser can name it */
     {NULL, 0, 0, NULL}};
 

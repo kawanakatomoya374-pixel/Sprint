@@ -585,9 +585,33 @@ Node *dlet(Parser *P, const Token *t, int is_const, const char *name, size_t len
     return d;
 }
 
-typedef struct DItem { const Token *name; const Token *key; int rest; } DItem;
+typedef struct DItem {
+    const Token *name; /* bound variable (NULL for a nested pattern) */
+    const Token *key;
+    const Token *pos; /* for diagnostics / node positions */
+    int rest;
+    Node *def;                 /* default value: `= expr` */
+    struct DItem *sub;         /* nested pattern */
+    int nsub, subarr;
+} DItem;
 
-/* parses [a, b, ...rest] or {x, y: z} (the opening bracket is the current token) */
+static int parse_decl_pattern(Parser *P, DItem *items, int *parr);
+
+/* a binding target: a name, or a nested [..] / {..} pattern */
+static void parse_target(Parser *P, DItem *it) {
+    if (at(P, TK_LBRACK) || at(P, TK_LBRACE)) {
+        DItem tmp[256];
+        it->pos = cur(P);
+        it->nsub = parse_decl_pattern(P, tmp, &it->subarr);
+        it->sub = arena_alloc(P->A, sizeof(DItem) * (size_t)it->nsub);
+        memcpy(it->sub, tmp, sizeof(DItem) * (size_t)it->nsub);
+    } else {
+        it->name = expect(P, TK_IDENT, "variable name");
+        it->pos = it->name;
+    }
+}
+
+/* parses [a, b = 1, [c, d], ...rest] or {x, y: z = 2, w: {q}} (the opening bracket is the current token) */
 static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
     int arr = at(P, TK_LBRACK);
     const Token *open = advance(P);
@@ -602,22 +626,25 @@ static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
             advance(P);
             it->rest = 1;
             it->name = expect(P, TK_IDENT, "name after '...'");
+            it->pos = it->name;
             ni++;
             accept(P, TK_COMMA);
             if (!at(P, close)) perr_at(P, cur(P), "'...' must be the last element");
             break;
         }
         if (arr) {
-            it->name = expect(P, TK_IDENT, "variable name");
+            parse_target(P, it);
         } else {
             const Token *k = cur(P);
             if (!is_name_tok(k->kind)) perr_at(P, k, "expected table key, found %s", tok_name(k->kind));
             advance(P);
             it->key = k;
-            it->name = k;
-            if (accept(P, TK_COLON)) it->name = expect(P, TK_IDENT, "variable name");
+            it->pos = k;
+            if (accept(P, TK_COLON)) parse_target(P, it);
             else if (k->kind != TK_IDENT) perr_at(P, k, "keyword '%.*s' needs a binding name ('key: name')", (int)k->len, k->s);
+            else it->name = k;
         }
+        if (accept(P, TK_ASSIGN)) it->def = expression(P);
         ni++;
         if (!accept(P, TK_COMMA)) break;
     }
@@ -628,11 +655,21 @@ static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
     return ni;
 }
 
+static Node *mk_call_n(Parser *P, const Token *t, const char *fn, Node *a1, Node *a2) {
+    Node *c = mk(P, N_CALL, t);
+    c->a = dname(P, t, fn, strlen(fn));
+    c->n = a2 ? 2 : 1;
+    c->list = arena_alloc(P->A, sizeof(Node *) * 2);
+    c->list[0] = a1;
+    c->list[1] = a2;
+    return c;
+}
+
 /* declarations binding each name of the pattern from the hidden temporary `tmp` */
 static void emit_pattern(Parser *P, int is_const, const DItem *items, int ni, int arr, const char *tmp,
                          size_t tl, NodeVec *v) {
     for (int i = 0; i < ni; i++) {
-        const Token *nt = items[i].name;
+        const Token *nt = items[i].pos;
         Node *init;
         if (arr && items[i].rest) {
             Node *m = mk(P, N_MEMBER, nt);
@@ -646,18 +683,41 @@ static void emit_pattern(Parser *P, int is_const, const DItem *items, int ni, in
             init->list = arena_alloc(P->A, sizeof(Node *));
             init->list[0] = idx;
             init->n = 1;
-        } else if (arr) {
-            init = mk(P, N_INDEX, nt);
-            init->a = dname(P, nt, tmp, tl);
-            init->b = mk(P, N_INT, nt);
-            init->b->ival = i;
         } else {
-            init = mk(P, N_MEMBER, items[i].key);
-            init->a = dname(P, nt, tmp, tl);
-            init->str = arena_strndup(P->A, items[i].key->s, items[i].key->len);
-            init->slen = items[i].key->len;
+            Node *guard;
+            if (arr) {
+                init = mk(P, N_INDEX, nt);
+                init->a = dname(P, nt, tmp, tl);
+                init->b = mk(P, N_INT, nt);
+                init->b->ival = i;
+                guard = bin(P, nt, TK_LT, mk(P, N_INT, nt), mk_call_n(P, nt, "$len", dname(P, nt, tmp, tl), NULL));
+                guard->a->ival = i;
+            } else {
+                init = mk(P, N_MEMBER, items[i].key);
+                init->a = dname(P, nt, tmp, tl);
+                init->str = arena_strndup(P->A, items[i].key->s, items[i].key->len);
+                init->slen = items[i].key->len;
+                Node *ks = mk(P, N_STRING, nt);
+                ks->str = init->str;
+                ks->slen = init->slen;
+                guard = mk_call_n(P, nt, "$has", dname(P, nt, tmp, tl), ks);
+            }
+            if (items[i].def) {
+                Node *c = mk(P, N_COND, nt);
+                c->a = guard;
+                c->b = init;
+                c->c = items[i].def;
+                init = c;
+            }
         }
-        nv_push(P, v, dlet(P, nt, is_const, nt->s, nt->len, init));
+        if (items[i].sub) {
+            char sub[32];
+            int sl = snprintf(sub, sizeof sub, "$d%d", (*P->ndestr)++);
+            nv_push(P, v, dlet(P, nt, 1, sub, (size_t)sl, init));
+            emit_pattern(P, is_const, items[i].sub, items[i].nsub, items[i].subarr, sub, (size_t)sl, v);
+        } else {
+            nv_push(P, v, dlet(P, nt, is_const, items[i].name->s, items[i].name->len, init));
+        }
     }
 }
 
