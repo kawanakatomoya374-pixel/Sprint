@@ -1018,7 +1018,10 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             continue;
         }
 #else
-        if (st->imm & 0x1000U) return 0;   /* not ported to AArch64 yet */
+        if (st->imm & 0x1000U) {   /* array.pop(): the length becomes b */
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || !ta64_mem(a, 1, R64(regs[st->b]), R64(regs[st->a]), L_SARRAY_LEN)) return 0;
+            continue;
+        }
 #endif
 #if SP_JIT_X86
         if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
@@ -1038,7 +1041,12 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             continue;
         }
 #else
-        if ((st->imm & 3U) == 3U) return 0;   /* not ported to AArch64 yet */
+        if ((st->imm & 3U) == 3U) {   /* a table write: the helper does everything */
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U ||
+                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
+                !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
+            continue;
+        }
 #endif
 #if SP_JIT_X86
         if ((st->imm & 3U) == 1U) {   /* an append: the array and the payload go to two scratch slots, the helper does the rest */
@@ -1062,7 +1070,12 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             continue;
         }
 #else
-        if ((st->imm & 3U) == 1U) return 0;   /* not ported to AArch64 yet */
+        if ((st->imm & 3U) == 1U) {   /* an append: the helper does everything */
+            if (!ta_store_tag(ir, st, &tag) || regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) ||
+                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->aux]) ||
+                !ta_ccall(a, (uint64_t)(uintptr_t)&trace_arr_append, scratch, tag)) return 0;
+            continue;
+        }
 #endif
         if (pr && !ta_skip_if_zero(a, ppred[k], &pat)) return 0;
         if ((st->imm & 3U) == 2U) {   /* a packed array holding this type: store the payload */
@@ -1790,7 +1803,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
                 } else {   /* inline probe; the helper only serves a table without an index */
 #if !SP_JIT_X86
-                    goto done;
+                    if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
 #else
                     TracePatch tp = ta_patch();
                     tp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));

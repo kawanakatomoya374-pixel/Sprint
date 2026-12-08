@@ -455,4 +455,74 @@ static int ta_class_guard_to_off(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned
 #define TA64_HAVE_ta_field_store 1
 #define TA64_HAVE_ta_mem_load 1
 #define TA64_HAVE_ta_class_guard_to_off 1
+/* ---- GC poll, shifts by cl, string bytes, leaf calls ---- */
+static int ta_gc_check(TraceAsm *a) {   /* leave through the budget exit once the heap has outgrown gc_next */
+    return ta64_mem(a, 0, 10U, TA64_BP, (int64_t)offsetof(VM, bytes) - (int64_t)offsetof(VM, ileft)) &&
+           ta64_mem(a, 0, S0, TA64_BP, (int64_t)offsetof(VM, gc_next) - (int64_t)offsetof(VM, ileft)) &&
+           ta64_alu(a, 0x39U, 31U, 10U, S0) && ta_jcc(a, 0x83U, TA_BUDGET);
+}
+static int ta_r10_shift_cl(TraceAsm *a, uint8_t ext) {   /* r10 <<= cl (ext 4) or >>= cl arithmetic (ext 7); the count is x86 rcx = x1 */
+    return ta64_e(a, (ext == 4U ? 0x9AC02000u : 0x9AC02800u) | (1U << 16) | (10U << 5) | 10U);
+}
+static int ta_sload(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb) {   /* dst = byte rb of the string in ra; outside 0 .. len-1 deoptimises */
+    if (L_SSTR_LEN > 16380U || (L_SSTR_LEN & 3U)) { a->failed = 1; return 0; }
+    return ta64_e(a, 0xB9400000u | ((uint32_t)(L_SSTR_LEN >> 2) << 10) | (R64(ra) << 5) | 10U) &&   /* ldr w10, [ra, #len] */
+           ta_reg_binop(a, rb, 10U, 0x39U) && ta_jcc(a, 0x83U, TA_DEOPT) &&
+           ta64_mem(a, 0, 10U, R64(ra), L_SSTR_DP) &&
+           ta64_e(a, 0x38606800u | (R64(rb) << 16) | (10U << 5) | R64(dst));                      /* ldrb dst, [x10, rb] */
+}
+/* dst = fn(ra, rb) for a leaf returning {value, fail}; the pool registers survive the call, flags: NE when the leaf asked for the interpreter */
+static int ta_leaf_call(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64_t fn) {
+    static const unsigned sv[12] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 14, 15};
+    if (!ta64_e(a, 0xD10183FFu)) return 0;                                   /* sub sp, sp, #96 */
+    for (unsigned i = 0; i < 12U; i += 2U)
+        if (!ta64_e(a, 0xA9000000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;   /* stp */
+    if (!ta64_e(a, 0xAA0003E0u | (R64(ra) << 16) | S0) || !ta64_e(a, 0xAA0003E0u | (R64(rb) << 16) | S1) ||   /* mov x16, ra ; mov x17, rb */
+        !ta64_e(a, 0xAA0003E0u | (S0 << 16)) || !ta64_e(a, 0xAA0003E0u | (S1 << 16) | 1U) ||               /* mov x0, x16 ; mov x1, x17 */
+        !ta64_movi(a, 10U, fn) || !ta64_e(a, 0xD63F0140u)) return 0;                                      /* blr x10 */
+    if (!ta64_e(a, 0xAA0003E0u | (0U << 16) | S0) || !ta64_e(a, 0xAA0003E0u | (1U << 16) | S1)) return 0;    /* x16 = value, x17 = fail */
+    for (unsigned i = 0; i < 12U; i += 2U)
+        if (!ta64_e(a, 0xA9400000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;   /* ldp */
+    return ta64_e(a, 0x910183FFu) && ta64_e(a, 0xAA0003E0u | (S0 << 16) | R64(dst)) &&                         /* add sp, sp, #96 ; mov dst, x16 */
+           ta64_e(a, 0xF100001Fu | (S1 << 5)) && ta_jcc(a, 0x85U, TA_DEOPT);                                   /* cmp x17, #0 ; jne deopt */
+}
+static void *trace_new_inst(VM *vm, SClass *k);
+static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) {   /* r10 = a new instance (flags: EQ when the allocation failed) */
+    static const unsigned sv[12] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 14, 15};
+    if (!ta64_e(a, 0xD10183FFu)) return 0;                                   /* sub sp, sp, #96 */
+    for (unsigned i = 0; i < 12U; i += 2U)
+        if (!ta64_e(a, 0xA9000000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
+    if (!ta64_movi(a, S0, (uint64_t)(uintptr_t)&trace_new_inst) || !ta64_movi(a, 1U, cls) ||
+        !ta64_movi(a, S1, (uint64_t)offsetof(VM, ileft)) || !ta64_e(a, 0xCB000000u | (S1 << 16) | (TA64_BP << 5)) ||   /* sub x0, x20, x17 */
+        !ta64_e(a, 0xD63F0000u | (S0 << 5))) return 0;                                                               /* blr x16 */
+    if (!ta64_e(a, 0xAA0003E0u | (0U << 16) | S0)) return 0;                                                         /* x16 = result */
+    for (unsigned i = 0; i < 12U; i += 2U)
+        if (!ta64_e(a, 0xA9400000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
+    return ta64_e(a, 0x910183FFu) && ta64_e(a, 0xAA0003E0u | (S0 << 16) | 10U) && ta64_e(a, 0xEA00001Fu | (10U << 16) | (10U << 5));   /* add sp ; mov x10, x16 ; tst x10, x10 */
+}
+static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls) { return ta_new_inst_raw(a, cls) && ta_jcc(a, 0x84U, TA_DEOPT) && ta_reg_mov(a, dst, 10U); }
+#define TA64_HAVE_ta_new_inst 1
+#define TA64_HAVE_ta_new_inst_raw 1
+static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {   /* r10 = fn(vm, &frame[slot], tag) */
+    static const unsigned sv[12] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 14, 15};
+    if (!ta64_e(a, 0xD10243FFu)) return 0;                                   /* sub sp, sp, #144 */
+    for (unsigned i = 0; i < 12U; i += 2U)
+        if (!ta64_e(a, 0xA9000000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
+    for (unsigned i = 2; i < 8U; i += 2U)                                    /* stp d2..d7 at sp+96.. */
+        if (!ta64_e(a, 0x6D000000u | (((96U + (i - 2U) * 8U) / 8U) << 15) | ((i + 1U) << 10) | (31U << 5) | i)) return 0;
+    if (!ta64_movi(a, S0, fn) || !ta64_movi(a, S1, (uint64_t)offsetof(VM, ileft)) || !ta64_e(a, 0xCB000000u | (S1 << 16) | (TA64_BP << 5)) ||
+        !ta64_movi(a, S1, (uint64_t)slot * 16U) || !ta64_e(a, 0x8B000000u | (S1 << 16) | (TA64_FR << 5) | 1U) ||     /* add x1, frame, slot*16 */
+        !ta64_movi(a, 2U, tag) || !ta64_e(a, 0xD63F0000u | (S0 << 5))) return 0;
+    if (!ta64_e(a, 0xAA0003E0u | S0)) return 0;                              /* x16 = result */
+    for (unsigned i = 0; i < 12U; i += 2U)
+        if (!ta64_e(a, 0xA9400000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
+    for (unsigned i = 2; i < 8U; i += 2U)
+        if (!ta64_e(a, 0x6D400000u | (((96U + (i - 2U) * 8U) / 8U) << 15) | ((i + 1U) << 10) | (31U << 5) | i)) return 0;
+    return ta64_e(a, 0x910243FFu) && ta64_e(a, 0x2A0003E0u | (S0 << 16) | 10U);   /* add sp ; mov w10, w16 */
+}
+#define TA64_HAVE_ta_ccall 1
+#define TA64_HAVE_ta_gc_check 1
+#define TA64_HAVE_ta_r10_shift_cl 1
+#define TA64_HAVE_ta_sload 1
+#define TA64_HAVE_ta_leaf_call 1
 #include "trace_a64_stubs.inc"
