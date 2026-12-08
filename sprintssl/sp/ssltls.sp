@@ -330,6 +330,7 @@ export class Conn:
     let cert_alg_used = 0        # the algorithm of the CompressedCertificate that was received (0: none)
     let cert_algs = [2, 3, 1]    # client: the algorithms to offer, preferred first (1 zlib, 2 brotli, 3 zstd: all three can be decompressed)
     let cert_was_compressed = false
+    let fuzz_hook = nil          # tests only: function(handshake bytes) -> bytes, applied to every handshake record before it is protected
     let cert_send_algs = []      # server: the algorithms it will send, preferred first (empty: the client's order)
     # 0-RTT (RFC 8446 2.3). Client: set early_data (bytes) before handshake() when session is a ticket that allows it; early_accepted tells whether the server took it
     # (if not, send the data again). Server: set max_early_data > 0 and early_replay (a dict shared by all connections: the anti-replay store); the data arrives in early_received.
@@ -413,6 +414,8 @@ export class Conn:
         self.io.send(sslcore.concat([[type, 3, self.rminor], u16(len(payload)), payload]))
 
     func send_record(self, type, body):
+        if self.fuzz_hook != nil and type == T_HS:
+            body = self.fuzz_hook(body)
         if self.quic != nil:
             if type == T_HS:
                 self.quic.crypto_out(self.wr_level, body)

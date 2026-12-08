@@ -447,11 +447,21 @@ boot-test: $(BUILD)/sprint
 	@SPRINT=$(BUILD)/sprint sh tests/boot/run.sh
 .PHONY: boot-test
 
+# long protocol fuzzing: make fuzz-sprintssl ROUNDS=40 SEEDS=10 (mutated TLS / QUIC / H2 / H3 / QPACK / HPACK input) plus the C decoders under ASan + UBSan
+ROUNDS ?= 40
+SEEDS ?= 10
+fuzz-sprintssl: all
+	@for s in $$(seq 1 $(SEEDS)); do build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_proto.sp $(ROUNDS) $$s | grep -E "FAIL|bad" ; done; true
+	gcc -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -Isprintssl/c tools/fuzz_decoders.c sprintssl/c/brotli.c sprintssl/c/zstd.c sprintssl/c/inflate.c -o $(BUILD)/fuzz_decoders
+	ASAN_OPTIONS=detect_leaks=0 $(BUILD)/fuzz_decoders 1000000 1 sprintssl/tests/data/compress/*.br sprintssl/tests/data/compress/*.zst sprintssl/tests/data/compress/*.raw
+.PHONY: fuzz-sprintssl
+
 # SprintSSL: known answers, X.509, loopback, constant-time/Wycheproof, hardware-vs-portable, and interop with python's ssl (OpenSSL)
 test-sprintssl: all
 	@for t in kat_test x509_test tls_loopback cosapps_test key_test server_test server_fuzz_test ocsp_test h2_test compress_test; do build/sprint run --allow-read=sprintssl sprintssl/tests/$$t.sp | grep -E '^(FAIL|ok.*FAIL)' && exit 1; done; true
 	sh sprintssl/tests/accel_test.sh
 	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_test.sp | grep -q "^true"
+	build/sprint run --allow-read=sprintssl sprintssl/tests/fuzz_proto.sp 3 | tail -1 | grep -q "^true"
 	sh sprintssl/tests/ct_test.sh
 	GOMLKEM=$(GOMLKEM) python3 sprintssl/tests/mlkem_test.py
 	python3 sprintssl/tests/interop.py

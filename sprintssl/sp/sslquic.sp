@@ -17,6 +17,13 @@ export func varint(v):
     return [192 | ((v >> 56) & 63), (v >> 48) & 255, (v >> 40) & 255, (v >> 32) & 255, (v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255]
 
 # [value, bytes used] from b at o; nil when truncated
+# read_varint that refuses to run off the end of a frame
+func rvi(b, o):
+    let r = read_varint(b, o)
+    if r == nil:
+        fail("truncated frame")
+    return r
+
 export func read_varint(b, o):
     if o >= len(b):
         return nil
@@ -1086,9 +1093,7 @@ export class Connection:
         let n = len(payload)
         self.probing = true
         while o < n:
-            let t = read_varint(payload, o)
-            if t == nil:
-                fail("bad frame type")
+            let t = rvi(payload, o)
             o += t[1]
             let ft = t[0]
             if ft == 0:
@@ -1105,9 +1110,9 @@ export class Connection:
                 continue
             eliciting = true
             if ft == 6:
-                let off = read_varint(payload, o)
+                let off = rvi(payload, o)
                 o += off[1]
-                let l = read_varint(payload, o)
+                let l = rvi(payload, o)
                 o += l[1]
                 if o + l[0] > n:
                     fail("truncated CRYPTO frame")
@@ -1122,13 +1127,15 @@ export class Connection:
                 self.confirmed = true
                 self.discard(1)
             elif ft == 0x1c or ft == 0x1d:
-                let code = read_varint(payload, o)
+                let code = rvi(payload, o)
                 o += code[1]
                 if ft == 0x1c:
-                    let x = read_varint(payload, o)
+                    let x = rvi(payload, o)
                     o += x[1]
-                let rl = read_varint(payload, o)
+                let rl = rvi(payload, o)
                 o += rl[1]
+                if o + rl[0] > n:
+                    fail("truncated CONNECTION_CLOSE")
                 let why = sslcore.to_str(payload.slice(o, o + rl[0]))
                 o += rl[0]
                 self.closed = true
@@ -1136,39 +1143,39 @@ export class Connection:
                 self.close_sent = true
                 return nil
             elif ft == 0x10:
-                let v = read_varint(payload, o)
+                let v = rvi(payload, o)
                 o += v[1]
                 self.peer_max_data = mx(self.peer_max_data, v[0])
             elif ft == 0x11:
-                let id = read_varint(payload, o)
+                let id = rvi(payload, o)
                 o += id[1]
-                let v = read_varint(payload, o)
+                let v = rvi(payload, o)
                 o += v[1]
                 let st = self.streams[id[0]]
                 if st != nil:
                     st.peer_max = mx(st.peer_max, v[0])
             elif ft == 0x12:
-                let v = read_varint(payload, o)
+                let v = rvi(payload, o)
                 o += v[1]
                 self.peer_max_bidi = mx(self.peer_max_bidi, v[0])
             elif ft == 0x13:
-                let v = read_varint(payload, o)
+                let v = rvi(payload, o)
                 o += v[1]
                 self.peer_max_uni = mx(self.peer_max_uni, v[0])
             elif ft == 0x14 or ft == 0x16 or ft == 0x17:
-                let v = read_varint(payload, o)
+                let v = rvi(payload, o)
                 o += v[1]
             elif ft == 0x15:
-                let id = read_varint(payload, o)
+                let id = rvi(payload, o)
                 o += id[1]
-                let v = read_varint(payload, o)
+                let v = rvi(payload, o)
                 o += v[1]
             elif ft == 0x18:
-                let seq = read_varint(payload, o)
+                let seq = rvi(payload, o)
                 if seq == nil:
                     fail("bad NEW_CONNECTION_ID")
                 o += seq[1]
-                let rp = read_varint(payload, o)
+                let rp = rvi(payload, o)
                 if rp == nil:
                     fail("bad NEW_CONNECTION_ID")
                 o += rp[1]
@@ -1192,7 +1199,7 @@ export class Connection:
                             if e.seq < rp[0] and e.seq != self.dcid_seq:
                                 self.retire_peer_cid(e.seq)
             elif ft == 0x19:
-                let seq = read_varint(payload, o)
+                let seq = rvi(payload, o)
                 if seq == nil:
                     fail("bad RETIRE_CONNECTION_ID")
                 o += seq[1]
@@ -1219,14 +1226,16 @@ export class Connection:
                 self.on_path_response(payload.slice(o, o + 8))
                 o += 8
             elif ft == 0x07:
-                let l = read_varint(payload, o)
+                let l = rvi(payload, o)
                 o += l[1] + l[0]
+                if o > n:
+                    fail("truncated NEW_TOKEN")
             elif ft == 0x04:
-                let id = read_varint(payload, o)
+                let id = rvi(payload, o)
                 o += id[1]
-                let ec = read_varint(payload, o)
+                let ec = rvi(payload, o)
                 o += ec[1]
-                let fs = read_varint(payload, o)
+                let fs = rvi(payload, o)
                 o += fs[1]
                 let st = self.streams[id[0]]
                 if st != nil:
@@ -1234,9 +1243,9 @@ export class Connection:
                     st.final_size = fs[0]
                     self.mark_readable(st.id)
             elif ft == 0x05:
-                let id = read_varint(payload, o)
+                let id = rvi(payload, o)
                 o += id[1]
-                let ec = read_varint(payload, o)
+                let ec = rvi(payload, o)
                 o += ec[1]
                 let st = self.streams[id[0]]
                 if st != nil and not st.reset_sent:
@@ -1282,15 +1291,15 @@ export class Connection:
         return st
 
     func on_stream(self, p, o, ft):
-        let id = read_varint(p, o)
+        let id = rvi(p, o)
         o += id[1]
         let off = [0, 0]
         if (ft & 4) != 0:
-            off = read_varint(p, o)
+            off = rvi(p, o)
             o += off[1]
         let len_ = 0
         if (ft & 2) != 0:
-            let l = read_varint(p, o)
+            let l = rvi(p, o)
             o += l[1]
             len_ = l[0]
         else:
@@ -1334,13 +1343,13 @@ export class Connection:
 
     # ---- ACK frames ----
     func on_ack(self, sp, p, o, ecn):
-        let largest = read_varint(p, o)
+        let largest = rvi(p, o)
         o += largest[1]
-        let delay = read_varint(p, o)
+        let delay = rvi(p, o)
         o += delay[1]
-        let cnt = read_varint(p, o)
+        let cnt = rvi(p, o)
         o += cnt[1]
-        let first = read_varint(p, o)
+        let first = rvi(p, o)
         o += first[1]
         let ranges = []
         let hi = largest[0]
@@ -1349,9 +1358,9 @@ export class Connection:
             fail("bad ACK range")
         ranges.append([lo, hi])
         for i in range(cnt[0]):
-            let gap = read_varint(p, o)
+            let gap = rvi(p, o)
             o += gap[1]
-            let ln = read_varint(p, o)
+            let ln = rvi(p, o)
             o += ln[1]
             hi = lo - gap[0] - 2
             lo = hi - ln[0]
@@ -1362,7 +1371,7 @@ export class Connection:
         if ecn:
             counts = []
             for i in range(3):
-                let x = read_varint(p, o)
+                let x = rvi(p, o)
                 if x == nil:
                     fail("truncated ACK_ECN")
                 o += x[1]
