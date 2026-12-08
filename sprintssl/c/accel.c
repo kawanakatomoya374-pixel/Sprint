@@ -378,8 +378,50 @@ TARGET int ssl_accel_gcm(int seal, const uint8_t *key, size_t kl, const uint8_t 
     return 0;
 }
 
+/* AES-CBC (legacy TLS 1.0/1.1/1.2 CBC suites): enc != 0 seals, else opens; n is a multiple of 16. Decryption runs four blocks at a time. */
+TARGET int ssl_accel_cbc(int enc, const uint8_t *key, size_t kl, const uint8_t iv[16], const uint8_t *in, size_t n, uint8_t *out) {
+    aesni_key k;
+    if (n % 16 || aesni_setup(&k, key, kl)) return -1;
+    __m128i prev = _mm_loadu_si128((const __m128i *)(const void *)iv);
+    if (enc) {
+        for (size_t o = 0; o < n; o += 16) {
+            prev = aes_block(&k, _mm_xor_si128(prev, _mm_loadu_si128((const __m128i *)(const void *)(in + o))));
+            _mm_storeu_si128((__m128i *)(void *)(out + o), prev);
+        }
+        return 0;
+    }
+    __m128i dk[15];
+    dk[0] = k.rk[k.rounds];
+    for (int i = 1; i < k.rounds; i++) dk[i] = _mm_aesimc_si128(k.rk[k.rounds - i]);
+    dk[k.rounds] = k.rk[0];
+    size_t o = 0;
+    for (; o + 64 <= n; o += 64) {
+        __m128i c0 = _mm_loadu_si128((const __m128i *)(const void *)(in + o)), c1 = _mm_loadu_si128((const __m128i *)(const void *)(in + o + 16));
+        __m128i c2 = _mm_loadu_si128((const __m128i *)(const void *)(in + o + 32)), c3 = _mm_loadu_si128((const __m128i *)(const void *)(in + o + 48));
+        __m128i b0 = _mm_xor_si128(c0, dk[0]), b1 = _mm_xor_si128(c1, dk[0]), b2 = _mm_xor_si128(c2, dk[0]), b3 = _mm_xor_si128(c3, dk[0]);
+        for (int r = 1; r < k.rounds; r++) {
+            b0 = _mm_aesdec_si128(b0, dk[r]); b1 = _mm_aesdec_si128(b1, dk[r]); b2 = _mm_aesdec_si128(b2, dk[r]); b3 = _mm_aesdec_si128(b3, dk[r]);
+        }
+        b0 = _mm_aesdeclast_si128(b0, dk[k.rounds]); b1 = _mm_aesdeclast_si128(b1, dk[k.rounds]);
+        b2 = _mm_aesdeclast_si128(b2, dk[k.rounds]); b3 = _mm_aesdeclast_si128(b3, dk[k.rounds]);
+        _mm_storeu_si128((__m128i *)(void *)(out + o), _mm_xor_si128(b0, prev));
+        _mm_storeu_si128((__m128i *)(void *)(out + o + 16), _mm_xor_si128(b1, c0));
+        _mm_storeu_si128((__m128i *)(void *)(out + o + 32), _mm_xor_si128(b2, c1));
+        _mm_storeu_si128((__m128i *)(void *)(out + o + 48), _mm_xor_si128(b3, c2));
+        prev = c3;
+    }
+    for (; o < n; o += 16) {
+        __m128i c = _mm_loadu_si128((const __m128i *)(const void *)(in + o)), b = _mm_xor_si128(c, dk[0]);
+        for (int r = 1; r < k.rounds; r++) b = _mm_aesdec_si128(b, dk[r]);
+        b = _mm_aesdeclast_si128(b, dk[k.rounds]);
+        _mm_storeu_si128((__m128i *)(void *)(out + o), _mm_xor_si128(b, prev));
+        prev = c;
+    }
+    return 0;
+}
 #else
 int ssl_accel_aesgcm(void) { return 0; }
+int ssl_accel_cbc(int enc, const uint8_t *key, size_t kl, const uint8_t iv[16], const uint8_t *in, size_t n, uint8_t *out) { (void)enc; (void)key; (void)kl; (void)iv; (void)in; (void)n; (void)out; return -1; }
 int ssl_accel_avx2(void) { return 0; }
 size_t ssl_chacha_xor8(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], const uint8_t *in, size_t n, uint8_t *out) {
     (void)key; (void)ctr; (void)nonce; (void)in; (void)n; (void)out;

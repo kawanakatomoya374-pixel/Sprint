@@ -182,7 +182,9 @@ static void laes_dec(const laes *a, const uint8_t in[16], uint8_t out[16]) {
 
 int ssl_cbc_seal(const uint8_t *key, size_t kl, const uint8_t iv[16], const uint8_t *in, size_t n, uint8_t *out) {
     laes a;
-    if (n % 16 || laes_setup(&a, key, kl)) return -1;
+    if (n % 16) return -1;
+    if (ssl_accel_aesgcm() && ssl_accel_cbc(1, key, kl, iv, in, n, out) == 0) return 0;
+    if (laes_setup(&a, key, kl)) return -1;
     uint8_t prev[16], x[16];
     memcpy(prev, iv, 16);
     for (size_t o = 0; o < n; o += 16) {
@@ -194,7 +196,9 @@ int ssl_cbc_seal(const uint8_t *key, size_t kl, const uint8_t iv[16], const uint
 }
 int ssl_cbc_open(const uint8_t *key, size_t kl, const uint8_t iv[16], const uint8_t *in, size_t n, uint8_t *out) {
     laes a;
-    if (n % 16 || laes_setup(&a, key, kl)) return -1;
+    if (n % 16) return -1;
+    if (ssl_accel_aesgcm() && ssl_accel_cbc(0, key, kl, iv, in, n, out) == 0) return 0;
+    if (laes_setup(&a, key, kl)) return -1;
     uint8_t prev[16], x[16], cur[16];
     memcpy(prev, iv, 16);
     for (size_t o = 0; o < n; o += 16) {
