@@ -11,6 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+/* wall clock as a struct timespec: C11 timespec_get everywhere except bionic, which declares it only from API level 29 */
+#if defined(__ANDROID__)
+#define SP_WALLCLOCK(ts) clock_gettime(CLOCK_REALTIME, &(ts))
+#else
+#define SP_WALLCLOCK(ts) timespec_get(&(ts), TIME_UTC)
+#endif
 
 #if defined(__GNUC__)
 #define SP_NORETURN __attribute__((noreturn))
@@ -745,6 +752,10 @@ struct VM {
     size_t outcap, outlen;
 
     jmp_buf fatal_jb;
+#if defined(__aarch64__)
+    /* the JIT's structure layout (layout_a64.h) assumes the glibc size of jmp_buf (312 bytes); bionic's is smaller */
+    char fatal_jb_pad[sizeof(jmp_buf) < 312 ? 312 - sizeof(jmp_buf) : 0];
+#endif
     int fatal_armed;
     int fatal_status;
     RunStatusInt result;

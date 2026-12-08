@@ -373,7 +373,7 @@ void sp_free_buffer(SpVM *vm, void *buf) {
 
 static double now_s(void) {
     struct timespec ts;
-    (void)timespec_get(&ts, TIME_UTC);
+    (void)SP_WALLCLOCK(ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 

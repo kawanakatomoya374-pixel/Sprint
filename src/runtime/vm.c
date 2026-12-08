@@ -503,7 +503,7 @@ static uint64_t tick_refill(VM *vm) {
     if (vm->interrupted) vm_fatal(vm, RS_INTERRUPT, "interrupted");
     if (vm->deadline_s > 0) {
         struct timespec ts;
-        (void)timespec_get(&ts, TIME_UTC);
+        (void)SP_WALLCLOCK(ts);
         if ((double)ts.tv_sec + (double)ts.tv_nsec / 1e9 > vm->deadline_s)
             vm_fatal(vm, RS_TIMEOUT, "runtime limit exceeded");
     }

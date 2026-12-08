@@ -96,7 +96,7 @@ const NativeDesc sys_fns[] = {{"exit", 0, 1, sys_exit}, {NULL, 0, 0, NULL}};
 
 static double now_wall(void) {
     struct timespec ts;
-    (void)timespec_get(&ts, TIME_UTC);
+    (void)SP_WALLCLOCK(ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 static double now_mono(void) {

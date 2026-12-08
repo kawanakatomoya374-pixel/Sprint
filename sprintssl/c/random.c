@@ -6,7 +6,15 @@
 #include <string.h>
 #include "sslcore.h"
 #if !defined(SP_OS) && !defined(SP_OS_USER) && defined(__linux__)
+#if defined(__ANDROID__)
+#include <unistd.h>
+#include <sys/syscall.h>
+/* bionic declares getrandom() only from API level 28; the system call is always there */
+static ssize_t sp_getrandom(void *buf, size_t n, unsigned flags) { return (ssize_t)syscall(SYS_getrandom, buf, n, flags); }
+#else
 #include <sys/random.h>
+#define sp_getrandom getrandom
+#endif
 #endif
 
 static uint8_t drbg_k[32], drbg_v[32];
@@ -77,7 +85,7 @@ int ssl_random(uint8_t *out, size_t n) {
     size_t el = 0;
     int bits = 0;
 #if !defined(SP_OS) && !defined(SP_OS_USER) && defined(__linux__)
-    ssize_t got = getrandom(e, 32, 0);
+    ssize_t got = sp_getrandom(e, 32, 0);
     if (got == 32) { el = 32; bits += 256; }
 #endif
 #if defined(__x86_64__)
