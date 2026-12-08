@@ -1,4 +1,5 @@
-let nan = 0.0 / 0.0
+import math
+let nan = math.nan
 let one = 1.0
 let two = 2.0
 print(one < two, one <= two, one > two, one >= two)
