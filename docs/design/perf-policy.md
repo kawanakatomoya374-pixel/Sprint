@@ -626,3 +626,14 @@ Not done: TraceJIT (`tr_*`, jit_trace.c) and its bridges (`htrace`), `gcls_mod`,
 - `tools/opstat/build.sh` builds `build/sprint-opstat`, an interpreter that counts executed opcodes and consecutive pairs / triples (`SPRINT_OPSTAT_TOP=n build/sprint-opstat run --no-jit file.sp`). Averaged over 112 benchmarks (`--no-jit`) the most frequent opcodes are LOAD_LOCAL 16%, LOAD_MODULE 8%, Q_JUMP_RN 4.5%, STORE_LOCAL 3.4%, CALL 3.1%; the most frequent pairs LOAD_LOCAL LOAD_LOCAL 4.0%, LOAD_MODULE LOAD_LOCAL 2.1%, Q_JUMP_RN LOAD_MODULE 2.0%, LOAD_LOCAL CALL 1.6%. No triple exceeds 0.7%.
 - `OP_Q_LOAD2` (two plain local loads, one dispatch) took the first one: hanoi -20%, tak -8%, 0..4% elsewhere (x86, `--no-jit`). The remaining pairs are 1-2% each and several are already covered by fused forms, so further fusion gains stay around 1% per op; the interpreter's call path (about 200 instructions per fib call, six bytecodes) has no single hot spot left.
 - Code that inspects bytecode after quickening must read `p->ocode` (class.c's constructor-shape analysis did not and broke when the second byte pattern changed).
+
+## JIT coverage survey (x86, threshold 1)
+
+Rejection reasons were aggregated over `tools/bench/*.sp` and `tests/cases`:
+
+- Trace JIT: the most frequent unsupported bytecodes were CONCAT, TRY_BEGIN, MAKE_CELL, FOR_PREP, RANGE_PREP, NOT, CALL_SPREAD, YIELD, CLOSURE.
+  `not cond` feeding a branch is now compiled (the guard is inverted; no IR node needed).
+- Region JIT already handles NOT, CONCAT, RANGE_*/FOR_*; a loop nest whose outer trace is rejected still runs as one region.
+- On the benchmark set the only frequent region failure is "inline: module variable" (an inline attempt of a non-class call, harmless).
+  The remaining ones (class not analysed, member of a non-instance, nonmodule arity) occur in GUI code only.
+- Not JIT-able by design: exceptions (TRY_BEGIN/THROW), coroutine switches (YIELD), I/O and impure natives.
