@@ -3170,6 +3170,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     SpTIRValue known_v[16];           /* values a guard has settled ... */
     uint8_t known_t[16];              /* ... to true (1) or false (2) */
     unsigned nknown = 0U;
+    int flip_next = 0;
     uint8_t *cand = NULL;             /* sink mode: slots that hold a sunk instance across the loop */
     SpTIRValue (*fpar)[8] = NULL;     /* ... their field parameters (entry values) */
     SpTIRValue (*fphi)[8] = NULL;     /* ... and field phis */
@@ -3373,7 +3374,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 continue;
             case OP_NOP: case OP_POP: case OP_DUP: case OP_DUP2:
             case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: case OP_NEG:
-            case OP_BAND: case OP_BOR: case OP_BXOR: case OP_BNOT: case OP_SHL: case OP_SHR:
+            case OP_BAND: case OP_BOR: case OP_BXOR: case OP_BNOT: case OP_SHL: case OP_SHR: case OP_NOT:
             case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
             case OP_GET_INDEX: case OP_SET_INDEX: case OP_TRUE: case OP_FALSE: case OP_NIL:
                 break;
@@ -3664,6 +3665,11 @@ walked:
                     po->op == OP_BAND ? SP_TIR_IAND : po->op == OP_BOR ? SP_TIR_IOR : po->op == OP_BXOR ? SP_TIR_IXOR :
                     po->op == OP_SHL ? SP_TIR_ISHL : SP_TIR_ISHR, a, b, &r)) goto done;
             stack[depth++] = r;
+            break;
+        case OP_NOT:   /* `not c` feeding a branch: the branch tests the other direction */
+            if (depth == 0U || ir->value_types[stack[depth - 1U]] != SP_TIR_T_BOOL || i + 1U >= np ||
+                (path[i + 1U].op != OP_JUMP_IF_FALSE && path[i + 1U].op != OP_JUMP_IF_TRUE) || path[i + 1U].pred == 1U) { why = "not outside a plain branch"; goto done; }
+            flip_next = 1;
             break;
         case OP_BNOT: {
             SpTIRValue ones;
@@ -4291,11 +4297,12 @@ walked:
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: {
             SpTIRValue cond;
             const SpTIRInst *last;
-            int need_true, kn = 0;
+            int need_true, kn = 0, negf;
             unsigned flags = SP_TIR_GUARD_DEOPT;
             uint32_t leave;
             if (depth == 0U || ir->count == 0U) goto done;
             cond = stack[--depth];
+            negf = flip_next; flip_next = 0;
             if (po->pred == 1U) {   /* the stores of the block that follows happen only when the condition holds */
                 if (ir->inst[ir->count - 1U].dst != cond || ir->value_types[cond] != SP_TIR_T_BOOL ||
                     ir->inst[ir->count - 1U].op < SP_TIR_ICMP_EQ || ir->inst[ir->count - 1U].op > SP_TIR_ICMP_GE) { why = "conditional block: not an integer comparison"; goto done; }
@@ -4305,12 +4312,12 @@ walked:
             }
             for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) kn = known_t[k];
             if (kn != 0) {   /* the value's truth was settled by an earlier guard: nothing to test */
-                if ((kn == 1) != (((po->op == OP_JUMP_IF_FALSE) != (po->taken != 0U)) != 0)) { why = "branch contradicts an earlier guard"; goto done; }
+                if ((kn == 1) != (((po->op == OP_JUMP_IF_FALSE) != (po->taken != 0U)) != negf)) { why = "branch contradicts an earlier guard"; goto done; }
                 break;
             }
             last = &ir->inst[ir->count - 1U];
             if (last->dst != cond) { why = "branch condition is not the preceding comparison"; goto done; }
-            need_true = (po->op == OP_JUMP_IF_FALSE) != (po->taken != 0U);
+            need_true = ((po->op == OP_JUMP_IF_FALSE) != (po->taken != 0U)) != negf;
             if (!need_true) flags |= SP_TIR_GUARD_INVERT;
             leave = po->taken ? po->pc + 5U : po->target;   /* where the other direction would go */
             if (!have_exit && !stored && !array_stored && blvl == 0U && depth == stack_depth && leave > backedge) {
