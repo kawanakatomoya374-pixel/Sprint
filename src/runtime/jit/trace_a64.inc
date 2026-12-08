@@ -29,6 +29,20 @@ static int ta_plain(TraceAsm *a, int sid) {
     case ST_tr_div_restore: return ta64_e(a, 0xA9400BE0u | (2U << 10));              /* ldp x0, x2, [sp] */
     case ST_tr_idiv_core: return ta64_divcore(a, 0);
     case ST_tr_imod_core: return ta64_divcore(a, 1);
+    case ST_tr_fcall1: {   /* d0 = (*x10)(d0): the pool registers and d2..d7 survive */
+        static const unsigned sv[12] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 14, 15};
+        if (!ta64_e(a, 0xD10243FFu)) return 0;
+        for (unsigned i = 0; i < 12U; i += 2U)
+            if (!ta64_e(a, 0xA9000000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
+        for (unsigned i = 2; i < 8U; i += 2U)
+            if (!ta64_e(a, 0x6D000000u | (((96U + (i - 2U) * 8U) / 8U) << 15) | ((i + 1U) << 10) | (31U << 5) | i)) return 0;
+        if (!ta64_e(a, 0xD63F0140u)) return 0;                                  /* blr x10 */
+        for (unsigned i = 0; i < 12U; i += 2U)
+            if (!ta64_e(a, 0xA9400000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
+        for (unsigned i = 2; i < 8U; i += 2U)
+            if (!ta64_e(a, 0x6D400000u | (((96U + (i - 2U) * 8U) / 8U) << 15) | ((i + 1U) << 10) | (31U << 5) | i)) return 0;
+        return ta64_e(a, 0x910243FFu);
+    }
     default: a->failed = 1; return 0;
     }
 }
@@ -141,6 +155,7 @@ static int ta_sse_rr(TraceAsm *a, uint8_t prefix, uint8_t op, uint8_t reg, uint8
     case 0x51: return ta64_e(a, 0x1E61C000u | (m << 5) | d);                        /* sqrtsd: fsqrt d, m */
     case 0x57: case 0xef: return ta64_e(a, 0x2E201C00u | (m << 16) | (d << 5) | d); /* xorpd / pxor: eor v.16b */
     case 0x54: return ta64_e(a, 0x0E201C00u | (m << 16) | (d << 5) | d);            /* andpd */
+    case 0x2c: if (prefix == 0xf2U) return ta64_e(a, 0x9E780000u | (m << 5) | R64(reg)); break;   /* cvttsd2si: fcvtzs x, d */
     case 0x2a: if (prefix == 0xf2U) return ta64_e(a, 0x9E620000u | (R64(rm) << 5) | d); break;   /* cvtsi2sd: scvtf d, x */
     default: break;
     }
@@ -252,6 +267,8 @@ static int ta_alu_imm(TraceAsm *a, uint8_t reg, uint8_t ext, int32_t imm) {
         if (!ta64_movi(a, S1, (uint64_t)(int64_t)imm)) return 0;
         return ta64_alu(a, ext == 0U ? 0x01U : ext == 5U ? 0x29U : 0x39U, r, r, S1);
     }
+    if (ext == 3U && imm == 0 && a->fl_fp)   /* sbb r, 0 after a float compare: CF = (below) */
+        return ta64_e(a, 0x9A9F07E0u | ((C_LT ^ 1U) << 12) | S0) && ta64_e(a, 0xCB000000u | (S0 << 16) | (r << 5) | r);
     if (!ta64_movi(a, S1, (uint64_t)(int64_t)imm)) return 0;
     return ta64_alu(a, ext == 4U ? 0x21U : ext == 1U ? 0x09U : 0x31U, r, r, S1);
 }
