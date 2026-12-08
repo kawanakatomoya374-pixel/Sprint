@@ -422,8 +422,9 @@ $(BUILD)/sprint.exe: $(ALLSRC)
 # The AArch64 build has the interpreter plus the pure-function JIT (jit_pure_a64.c); the region and trace JITs are x86-64 only.
 .PHONY: arm64 test-arm64
 arm64: $(BUILD)/sprint-a64
+A64TRACE ?= -DSP_A64_TRACE
 $(BUILD)/sprint-a64: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h
-	$(ZIG) cc -target aarch64-linux-gnu -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION -o $@ $(filter %.c,$^) -lm -ldl
+	$(ZIG) cc -target aarch64-linux-gnu -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm -ldl
 
 # regenerate the AArch64 stencil header (needs zig and qemu-user): layout_a64.h from a target build of tools/jitlayout.c, stencils_a64.h from
 # stencils_a64.S (the stencil list and order come from the x86-64 stencils.h; stencils not yet ported are empty)

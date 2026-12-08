@@ -1049,6 +1049,12 @@ void prog_quicken(Program *pg);
 #else
 #define SP_JIT 0
 #endif
+/* the TraceJIT: x86-64, or AArch64 built with -DSP_A64_REGION -DSP_A64_TRACE */
+#if SP_JIT_X86 || (SP_JIT_A64 && defined(SP_A64_REGION) && defined(SP_A64_TRACE))
+#define SP_JIT_TRACE 1
+#else
+#define SP_JIT_TRACE 0
+#endif
 /* A function compiled as a whole: compiled callers call `entry` directly (r12 = base, r13 = kt). The layout is shared
  * with src/runtime/jit/stencils.S through jit/layout.h. */
 typedef struct JitUnit {

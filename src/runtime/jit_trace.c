@@ -1,9 +1,11 @@
 #include "../sp.h"
-#if SP_JIT_X86
+#if SP_JIT_TRACE
 #include "trace_ir.h"
 #include "jit/internal.h"
 #include "jit/snapshot.h"
+#if SP_JIT_X86
 #include "jit/stencils.h"
+#endif
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
@@ -11,7 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#if SP_JIT_X86
 #include "jit/layout.h"
+#else
+#include "jit/layout_a64.h"
+#endif
 
 static unsigned rd16(const uint8_t *p) {
     return (unsigned)p[0] | ((unsigned)p[1] << 8);
@@ -108,8 +114,9 @@ typedef struct {
 typedef struct {
     uint8_t bytes[16384];
     size_t len;
-    struct { size_t disp; unsigned label; int32_t addend; } fix[512];
+    struct { size_t disp; unsigned label; int32_t addend; uint8_t kind; } fix[512];
     size_t nfix;
+    uint8_t fl_ovf, fl_fp;   /* AArch64: the last flag-setting instruction was an overflow-checked imul / a float compare (jit/trace_a64.inc) */
     size_t labels[10];
     uint8_t label_set[10];
     int failed;
@@ -160,6 +167,7 @@ static int ta_fix_at(TraceAsm *a, size_t disp, unsigned label, int32_t addend) {
 /* TraceJIT consumes the same generated stencil table as the regular JIT.
  * Every atom is copied from stencils.S, then the generator-described holes
  * are patched. Local branches are resolved after all trace labels are laid out. */
+#if SP_JIT_X86
 static int ta_stencil(TraceAsm *a, int sid, const TracePatch *patch) {
     const JStencil *s;
     size_t start;
@@ -215,18 +223,24 @@ static int ta_stencil(TraceAsm *a, int sid, const TracePatch *patch) {
     a->len += s->len;
     return 1;
 }
+#endif
 
+#if SP_JIT_X86
 static int ta_jmp(TraceAsm *a, unsigned label) {
     TracePatch p = ta_patch();
     p.target = label;
     return ta_stencil(a, ST_tr_jmp, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_jcc(TraceAsm *a, uint8_t cc, unsigned label) {
     TracePatch p = ta_patch();
     p.b[0] = cc;
     p.target = label;
     return ta_stencil(a, ST_tr_jcc, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_resolve(TraceAsm *a) {
     if (a->failed) return 0;
     for (size_t i = 0U; i < a->nfix; i++) {
@@ -243,10 +257,15 @@ static int ta_resolve(TraceAsm *a) {
     }
     return 1;
 }
+#endif
 
 /* ---- f64 values live in XMM registers: regs[] holds 16 + n for xmm n (xmm0 / xmm1 are scratch, the pool is xmm2 .. xmm15) ----------- */
 #define TA_XBASE 16U
 static int ta_isx(uint8_t r) { return r >= TA_XBASE && r < 32U; }
+#if !SP_JIT_X86
+#include "jit/trace_a64.inc"
+#endif
+#if SP_JIT_X86
 static int ta_sse_rr(TraceAsm *a, uint8_t prefix, uint8_t op, uint8_t reg, uint8_t rm, int w) {
     TracePatch p = ta_patch();
     p.b[0] = prefix;
@@ -255,6 +274,8 @@ static int ta_sse_rr(TraceAsm *a, uint8_t prefix, uint8_t op, uint8_t reg, uint8
     p.b[3] = (uint8_t)(0xc0U | ((reg & 7U) << 3) | (rm & 7U));
     return ta_stencil(a, ST_tr_sse_rr, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_sse_loc(TraceAsm *a, uint8_t op, uint8_t x, uint32_t local) {   /* movsd xmm, [slot payload] (op 10) / movsd [slot payload], xmm (op 11) */
     TracePatch p = ta_patch();
     uint64_t d = (uint64_t)local * 16U + 8U;
@@ -266,6 +287,8 @@ static int ta_sse_loc(TraceAsm *a, uint8_t op, uint8_t x, uint32_t local) {   /*
     p.b[3] = (uint8_t)(0x84U | ((x & 7U) << 3));
     return ta_stencil(a, ST_tr_sse_loc, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_sse_r10(TraceAsm *a, uint8_t op, uint8_t x) {   /* movsd xmm, [r10 + 8] / movsd [r10 + 8], xmm */
     TracePatch p = ta_patch();
     p.b[0] = 0xf2U;
@@ -274,6 +297,8 @@ static int ta_sse_r10(TraceAsm *a, uint8_t op, uint8_t x) {   /* movsd xmm, [r10
     p.b[3] = (uint8_t)(0x42U | ((x & 7U) << 3));
     return ta_stencil(a, ST_tr_sse_r10, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_sse_base(TraceAsm *a, uint8_t op, uint8_t x, uint8_t base, uint32_t disp) {   /* movsd xmm, [base + disp] / movsd [base + disp], xmm */
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)disp;
@@ -283,10 +308,12 @@ static int ta_sse_base(TraceAsm *a, uint8_t op, uint8_t x, uint8_t base, uint32_
     p.b[3] = (uint8_t)(0x80U | ((x & 7U) << 3) | (base & 7U));
     return ta_stencil(a, ST_tr_sse_base, &p);
 }
+#endif
 static int ta_movapd(TraceAsm *a, uint8_t dx, uint8_t sx) { return dx == sx || ta_sse_rr(a, 0x66U, 0x28U, dx, sx, 0); }
 static int ta_movq_xg(TraceAsm *a, uint8_t x, uint8_t gpr) { return ta_sse_rr(a, 0x66U, 0x6eU, x, gpr, 1); }   /* xmm = gpr */
 static int ta_movq_gx(TraceAsm *a, uint8_t gpr, uint8_t x) { return ta_sse_rr(a, 0x66U, 0x7eU, x, gpr, 1); }   /* gpr = xmm */
 static int ta_f64_compare(TraceAsm *a, uint8_t left, uint8_t right) { return ta_sse_rr(a, 0x66U, 0x2eU, (uint8_t)(left - TA_XBASE), (uint8_t)(right - TA_XBASE), 0); }
+#if SP_JIT_X86
 static int ta_local_type_guard(TraceAsm *a, uint32_t local, uint8_t expected_type) {
     TracePatch p = ta_patch();
     uint64_t d = (uint64_t)local * 16U;
@@ -296,6 +323,8 @@ static int ta_local_type_guard(TraceAsm *a, uint32_t local, uint8_t expected_typ
     p.target = TA_MISS;
     return ta_stencil(a, ST_tr_local_guard, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_local_load_reg(TraceAsm *a, uint32_t local, uint8_t dst) {
     TracePatch p = ta_patch();
     if (ta_isx(dst)) return ta_sse_loc(a, 0x10U, (uint8_t)(dst - TA_XBASE), local);
@@ -306,6 +335,8 @@ static int ta_local_load_reg(TraceAsm *a, uint32_t local, uint8_t dst) {
     p.b[1] = (uint8_t)(0x84U | ((dst & 7U) << 3));
     return ta_stencil(a, ST_tr_local_load, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_local_store_reg(TraceAsm *a, uint32_t local, uint8_t src) {
     TracePatch p = ta_patch();
     if (ta_isx(src)) return ta_sse_loc(a, 0x11U, (uint8_t)(src - TA_XBASE), local);
@@ -316,6 +347,7 @@ static int ta_local_store_reg(TraceAsm *a, uint32_t local, uint8_t src) {
     p.b[1] = (uint8_t)(0x84U | ((src & 7U) << 3));
     return ta_stencil(a, ST_tr_local_store, &p);
 }
+#endif
 static int ta_materialize(const SpTraceIR *ir, const uint8_t *regs, SpTIRValue object, uint32_t slot, TraceAsm *a);
 static int ta_is_virtual(const SpTraceIR *ir, SpTIRValue v) {
     if (v == 0U || v > ir->nvalues) return 0;
@@ -356,6 +388,7 @@ static int ta_emit_snapshot_stores(const SpTraceIR *ir, TraceAsm *a, const SpJit
     return 1;
 }
 
+#if SP_JIT_X86
 static int ta_reg_mov(TraceAsm *a, uint8_t dst, uint8_t src) {
     TracePatch p = ta_patch();
     if (dst == src) return 1;
@@ -366,14 +399,17 @@ static int ta_reg_mov(TraceAsm *a, uint8_t dst, uint8_t src) {
     p.b[1] = (uint8_t)(0xc0U | ((src & 7U) << 3) | (dst & 7U));
     return ta_stencil(a, ST_tr_reg_mov, &p);
 }
+#endif
 
 /* dst = zero-extended low 32 bits of src (mov r32, r32) */
+#if SP_JIT_X86
 static int ta_mov32(TraceAsm *a, uint8_t dst, uint8_t src) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x40U | (src >= 8U ? 0x04U : 0U) | (dst >= 8U ? 0x01U : 0U));
     p.b[1] = (uint8_t)(0xc0U | ((src & 7U) << 3) | (dst & 7U));
     return ta_stencil(a, ST_tr_reg_mov, &p);
 }
+#endif
 
 /* Resolve loop-carried PHI assignments as a parallel copy. Reference locals
  * can flow between PHIs, so emitting moves in source order could clobber a
@@ -429,6 +465,7 @@ static int ta_emit_phi_moves(const SpTraceIR *ir, const uint8_t *regs, TraceAsm 
     }
     return 1;
 }
+#if SP_JIT_X86
 static int ta_reg_imm(TraceAsm *a, uint8_t dst, uint64_t value) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x01U : 0U));
@@ -436,6 +473,8 @@ static int ta_reg_imm(TraceAsm *a, uint8_t dst, uint64_t value) {
     p.q = value;
     return ta_stencil(a, ST_tr_reg_imm, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_reg_binop(TraceAsm *a, uint8_t dst, uint8_t src, uint8_t opcode) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (src >= 8U ? 0x04U : 0U) | (dst >= 8U ? 0x01U : 0U));
@@ -443,24 +482,32 @@ static int ta_reg_binop(TraceAsm *a, uint8_t dst, uint8_t src, uint8_t opcode) {
     p.b[2] = (uint8_t)(0xc0U | ((src & 7U) << 3) | (dst & 7U));
     return ta_stencil(a, ST_tr_reg_binop, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_reg_imul(TraceAsm *a, uint8_t dst, uint8_t src) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U) | (src >= 8U ? 0x01U : 0U));
     p.b[1] = (uint8_t)(0xc0U | ((dst & 7U) << 3) | (src & 7U));
     return ta_stencil(a, ST_tr_reg_imul, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_reg_neg(TraceAsm *a, uint8_t dst) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x01U : 0U));
     p.b[1] = (uint8_t)(0xd8U | (dst & 7U));
     return ta_stencil(a, ST_tr_reg_neg, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_reg_cmp(TraceAsm *a, uint8_t left, uint8_t right) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (right >= 8U ? 0x04U : 0U) | (left >= 8U ? 0x01U : 0U));
     p.b[1] = (uint8_t)(0xc0U | ((right & 7U) << 3) | (left & 7U));
     return ta_stencil(a, ST_tr_reg_cmp, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_reg_setcc(TraceAsm *a, uint8_t dst, uint8_t cc) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x40U | (dst >= 8U ? 0x01U : 0U));
@@ -470,23 +517,31 @@ static int ta_reg_setcc(TraceAsm *a, uint8_t dst, uint8_t cc) {
     p.b[4] = (uint8_t)(0xc0U | ((dst & 7U) << 3) | (dst & 7U));
     return ta_stencil(a, ST_tr_reg_setcc, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_reg_test(TraceAsm *a, uint8_t reg) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (reg >= 8U ? 0x05U : 0U));
     p.b[1] = (uint8_t)(0xc0U | ((reg & 7U) << 3) | (reg & 7U));
     return ta_stencil(a, ST_tr_reg_test, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_fdiv_zero_guard(TraceAsm *a) {
     TracePatch p = ta_patch();
     p.target = TA_DEOPT;
     return ta_stencil(a, ST_tr_fdiv_guard, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_div_guard(TraceAsm *a) {
     TracePatch p = ta_patch();
     p.target = TA_DEOPT;
     return ta_stencil(a, ST_tr_div_guard, &p);
 }
+#endif
 /* shift `reg` by an immediate: ext 4 = shl, 7 = sar */
+#if SP_JIT_X86
 static int ta_shift_imm(TraceAsm *a, uint8_t reg, uint8_t ext, uint8_t count) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (reg >= 8U ? 0x01U : 0U));
@@ -494,8 +549,10 @@ static int ta_shift_imm(TraceAsm *a, uint8_t reg, uint8_t ext, uint8_t count) {
     p.b[2] = count;
     return ta_stencil(a, ST_tr_sar_imm, &p);
 }
+#endif
 static int ta_sar_imm(TraceAsm *a, uint8_t reg, uint8_t count) { return ta_shift_imm(a, reg, 7U, count); }
 /* ror r32, imm8 (REX without W: the upper half is cleared) */
+#if SP_JIT_X86
 static int ta_ror32_imm(TraceAsm *a, uint8_t reg, uint8_t count) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x40U | (reg >= 8U ? 0x01U : 0U));
@@ -503,7 +560,9 @@ static int ta_ror32_imm(TraceAsm *a, uint8_t reg, uint8_t count) {
     p.b[2] = count;
     return ta_stencil(a, ST_tr_sar_imm, &p);
 }
+#endif
 /* r10 <<= cl (ext 4) or r10 >>= cl arithmetic (ext 7), through the generic three-byte register stencil */
+#if SP_JIT_X86
 static int ta_r10_shift_cl(TraceAsm *a, uint8_t ext) {
     TracePatch p = ta_patch();
     p.b[0] = 0x49U;
@@ -511,6 +570,7 @@ static int ta_r10_shift_cl(TraceAsm *a, uint8_t ext) {
     p.b[2] = (uint8_t)(0xc0U | ((unsigned)ext << 3) | 2U);
     return ta_stencil(a, ST_tr_reg_binop, &p);
 }
+#endif
 /* the value of an integer constant defined in this trace, for strength-reducing divisions by a constant */
 static int ta_const_i64(const SpTraceIR *ir, SpTIRValue v, int64_t *out) {
     for (size_t i = 0U; i < ir->count; i++)
@@ -518,6 +578,7 @@ static int ta_const_i64(const SpTraceIR *ir, SpTIRValue v, int64_t *out) {
     return 0;
 }
 /* ALU op `reg op= imm32`: ext 0 add, 5 sub, 7 cmp */
+#if SP_JIT_X86
 static int ta_alu_imm(TraceAsm *a, uint8_t reg, uint8_t ext, int32_t imm) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (reg >= 8U ? 0x01U : 0U));
@@ -525,6 +586,8 @@ static int ta_alu_imm(TraceAsm *a, uint8_t reg, uint8_t ext, int32_t imm) {
     p.h[0] = imm;
     return ta_stencil(a, ST_tr_alu_imm, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_imul_imm(TraceAsm *a, uint8_t dst, uint8_t src, int32_t imm) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U) | (src >= 8U ? 0x01U : 0U));
@@ -532,6 +595,7 @@ static int ta_imul_imm(TraceAsm *a, uint8_t dst, uint8_t src, int32_t imm) {
     p.h[0] = imm;
     return ta_stencil(a, ST_tr_imul_imm, &p);
 }
+#endif
 /* A constant used only as the right operand of + - * and integer comparisons (and small enough for an imm32) needs no register:
  * the operation takes it as an immediate. This saves registers and an instruction per use. */
 static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i);
@@ -599,6 +663,7 @@ static int ta_is_invariant_mem(const SpTraceIR *ir, SpTIRValue phi_dst) {
     }
     return uses > 0;
 }
+#if SP_JIT_X86
 static int ta_alu_mem(TraceAsm *a, uint8_t reg, uint8_t opcode, uint32_t slot) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(slot * 16U + 8U);
@@ -607,6 +672,8 @@ static int ta_alu_mem(TraceAsm *a, uint8_t reg, uint8_t opcode, uint32_t slot) {
     p.b[2] = (uint8_t)(0x84U | ((reg & 7U) << 3));
     return ta_stencil(a, ST_tr_alu_mem, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_imul_mem(TraceAsm *a, uint8_t reg, uint32_t slot) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(slot * 16U + 8U);
@@ -614,13 +681,17 @@ static int ta_imul_mem(TraceAsm *a, uint8_t reg, uint32_t slot) {
     p.b[2] = (uint8_t)(0x84U | ((reg & 7U) << 3));
     return ta_stencil(a, ST_tr_imul_mem, &p);
 }
+#endif
 /* ---- array element access (ALOAD / ASTORE): see the stencils tr_ab_* ------------------------------------------------------ */
+#if SP_JIT_X86
 static int ta_ab_bounds(TraceAsm *a, uint8_t ra, uint8_t rb) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (rb >= 8U ? 0x04U : 0U) | (ra >= 8U ? 0x01U : 0U));
     p.b[1] = (uint8_t)(0x80U | ((rb & 7U) << 3) | (ra & 7U));
     return ta_stencil(a, ST_tr_ab_bounds, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_ab_addr(TraceAsm *a, uint8_t ra, uint8_t rb) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x49U | (rb >= 8U ? 0x04U : 0U));
@@ -629,11 +700,15 @@ static int ta_ab_addr(TraceAsm *a, uint8_t ra, uint8_t rb) {
     p.b[3] = (uint8_t)(0x90U | (ra & 7U));
     return ta_stencil(a, ST_tr_ab_addr, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_ab_tag(TraceAsm *a, uint8_t tag) {
     TracePatch p = ta_patch();
     p.b[0] = tag;
     return ta_stencil(a, ST_tr_ab_tag, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_ab_load(TraceAsm *a, uint8_t dst) {
     TracePatch p = ta_patch();
     if (ta_isx(dst)) return ta_sse_r10(a, 0x10U, (uint8_t)(dst - TA_XBASE));
@@ -641,8 +716,10 @@ static int ta_ab_load(TraceAsm *a, uint8_t dst) {
     p.b[1] = (uint8_t)(0x42U | ((dst & 7U) << 3));
     return ta_stencil(a, ST_tr_ab_load, &p);
 }
+#endif
 /* packed arrays (see SArray): bool / int / float elements are 8-byte payloads and the array's note is their type */
 /* dst / src <-> items[rb] of the packed array in ra: r10 = the data pointer, then one scaled-index access */
+#if SP_JIT_X86
 static int ta_pk_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int store) {
     TracePatch p = ta_patch(), q = ta_patch();
     p.b[0] = (uint8_t)(0x4cU | (ra >= 8U ? 0x01U : 0U));
@@ -659,7 +736,9 @@ static int ta_pk_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int st
     q.b[2] = (uint8_t)(((reg & 7U) << 3) | 4U); q.b[3] = sib;
     return ta_stencil(a, ST_tr_pk_x8, &q);
 }
+#endif
 /* leave (deoptimise) when the array in ra is packed / when its note is not `tag` */
+#if SP_JIT_X86
 static int ta_xt_notpacked(TraceAsm *a, uint8_t ra) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x44U | (ra >= 8U ? 0x01U : 0U));
@@ -667,6 +746,8 @@ static int ta_xt_notpacked(TraceAsm *a, uint8_t ra) {
     p.target = TA_DEOPT;
     return ta_stencil(a, ST_tr_xt_notpacked, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_xt_is(TraceAsm *a, uint8_t ra, uint8_t tag) {
     TracePatch xp = ta_patch();
     xp.b[0] = (uint8_t)(0x40U | (ra >= 8U ? 0x01U : 0U));
@@ -674,6 +755,8 @@ static int ta_xt_is(TraceAsm *a, uint8_t ra, uint8_t tag) {
     xp.b[2] = tag;
     return ta_stencil(a, ST_tr_xt_guard, &xp) && ta_jcc(a, 0x85U, TA_DEOPT);
 }
+#endif
+#if SP_JIT_X86
 static int ta_note_store(TraceAsm *a, uint8_t ra, uint8_t tag) {   /* the array's element-type note, before a store of type `tag` */
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x40U | (ra >= 8U ? 0x01U : 0U));
@@ -682,6 +765,8 @@ static int ta_note_store(TraceAsm *a, uint8_t ra, uint8_t tag) {   /* the array'
     p.b[3] = (uint8_t)(0x40U | (ra & 7U));
     return ta_stencil(a, ST_tr_note_store, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_ab_store(TraceAsm *a, uint8_t tag, uint8_t src) {
     TracePatch p = ta_patch();
     TracePatch q = ta_patch();
@@ -691,16 +776,20 @@ static int ta_ab_store(TraceAsm *a, uint8_t tag, uint8_t src) {
     q.b[1] = (uint8_t)(0x42U | ((src & 7U) << 3));
     return ta_stencil(a, ST_tr_ab_store_tag, &p) && ta_stencil(a, ST_tr_ab_store_val, &q);
 }
+#endif
 /* ---- instance fields (FLOAD / FSTORE / CGUARD): [object + L_SINST_SLOTS + 16 * slot]: tag, then the payload 8 bytes later ---- */
 static uint8_t ta_rex(uint8_t reg, uint8_t base) {
     return (uint8_t)(0x48U | (reg >= 8U ? 0x04U : 0U) | (base >= 8U ? 0x01U : 0U));
 }
+#if SP_JIT_X86
 static int ta_field_tagcmp(TraceAsm *a, uint8_t ra, uint32_t slot, uint8_t tag) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)slot;
     p.b[0] = ta_rex(0U, ra); p.b[1] = (uint8_t)(0xb8U | (ra & 7U)); p.b[2] = tag;
     return ta_stencil(a, ST_tr_obj_tagcmp, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_field_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t slot) {
     TracePatch p = ta_patch();
     if (ta_isx(dst)) return ta_sse_base(a, 0x10U, (uint8_t)(dst - TA_XBASE), ra, slot + 8U);
@@ -708,6 +797,8 @@ static int ta_field_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t slot) {
     p.b[0] = ta_rex(dst, ra); p.b[1] = (uint8_t)(0x80U | ((dst & 7U) << 3) | (ra & 7U));
     return ta_stencil(a, ST_tr_mem_load, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_field_store(TraceAsm *a, uint8_t src, uint8_t ra, uint32_t slot, uint8_t tag) {
     TracePatch p = ta_patch(), q = ta_patch();
     p.h[0] = (int32_t)slot; p.h[1] = (int32_t)tag;
@@ -717,6 +808,7 @@ static int ta_field_store(TraceAsm *a, uint8_t src, uint8_t ra, uint32_t slot, u
     q.b[0] = ta_rex(src, ra); q.b[1] = (uint8_t)(0x80U | ((src & 7U) << 3) | (ra & 7U));
     return ta_stencil(a, ST_tr_mem_store_tag, &p) && ta_stencil(a, ST_tr_mem_store_val, &q);
 }
+#endif
 /* allocation for traces: no collection here (registers hold unrooted references); the back edge checks vm->bytes and leaves the
  * trace, and jit_trace_site collects once the frame is consistent again */
 static void *trace_new_inst(VM *vm, SClass *k) {
@@ -725,6 +817,7 @@ static void *trace_new_inst(VM *vm, SClass *k) {
         for (int i = 0; i < ci->nslots; i++) ci->slots[i] = k->dflt[i];
     return ci;
 }
+#if SP_JIT_X86
 static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(-(ptrdiff_t)offsetof(VM, ileft));
@@ -732,12 +825,15 @@ static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls) {
     return ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&trace_new_inst) && ta_stencil(a, ST_tr_new_inst, &p) &&
            ta_jcc(a, 0x84U, TA_DEOPT) && ta_reg_mov(a, dst, 10U);
 }
+#endif
+#if SP_JIT_X86
 static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) {   /* r10 = a new instance (flags: zero when the allocation failed) */
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(-(ptrdiff_t)offsetof(VM, ileft));
     p.q = cls;
     return ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&trace_new_inst) && ta_stencil(a, ST_tr_new_inst, &p);
 }
+#endif
 static int ta_materialize(const SpTraceIR *ir, const uint8_t *regs, SpTIRValue object, uint32_t slot, TraceAsm *a) {
     uint64_t cls = 0U;
     for (size_t i = 0U; i < ir->count; i++)
@@ -750,13 +846,16 @@ static int ta_materialize(const SpTraceIR *ir, const uint8_t *regs, SpTIRValue o
     }
     return ta_local_store_reg(a, slot, 10U);
 }
+#if SP_JIT_X86
 static int ta_push(TraceAsm *a, uint8_t reg) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x40U | (reg >= 8U ? 0x01U : 0U));
     p.b[1] = (uint8_t)(0x50U | (reg & 7U));
     return ta_stencil(a, ST_tr_push, &p);
 }
+#endif
 /* dst = byte `rb` of the string in ra; an index outside 0 .. len-1 deoptimises */
+#if SP_JIT_X86
 static int ta_sload(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb) {
     TracePatch lp = ta_patch(), dp = ta_patch(), sp = ta_patch();
     lp.b[0] = (uint8_t)(0x44U | (ra >= 8U ? 0x01U : 0U));
@@ -769,34 +868,43 @@ static int ta_sload(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb) {
     return ta_stencil(a, ST_tr_sstr_len, &lp) && ta_reg_binop(a, rb, 10U, 0x39U) && ta_jcc(a, 0x83U, TA_DEOPT) &&
            ta_stencil(a, ST_tr_sstr_dp, &dp) && ta_stencil(a, ST_tr_sload, &sp);
 }
+#endif
+#if SP_JIT_X86
 static int ta_leaf_call(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64_t fn) {
     TracePatch p = ta_patch();
     p.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));
     p.b[1] = (uint8_t)(0x04U | ((dst & 7U) << 3));
     return ta_push(a, ra) && ta_push(a, rb) && ta_reg_imm(a, 10U, fn) && ta_stencil(a, ST_tr_leaf_call, &p) && ta_jcc(a, 0x85U, TA_DEOPT);
 }
+#endif
+#if SP_JIT_X86
 static int ta_gc_check(TraceAsm *a) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)((ptrdiff_t)offsetof(VM, bytes) - (ptrdiff_t)offsetof(VM, ileft));
     p.h[1] = (int32_t)((ptrdiff_t)offsetof(VM, gc_next) - (ptrdiff_t)offsetof(VM, ileft));
     return ta_stencil(a, ST_tr_gc_check, &p) && ta_jcc(a, 0x83U, TA_BUDGET);
 }
+#endif
 /* dst = [ra + off] (a raw 64-bit load) */
+#if SP_JIT_X86
 static int ta_mem_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t off) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)off;
     p.b[0] = ta_rex(dst, ra); p.b[1] = (uint8_t)(0x80U | ((dst & 7U) << 3) | (ra & 7U));
     return ta_stencil(a, ST_tr_mem_load, &p);
 }
+#endif
 static int ta_ref_guard(TraceAsm *a, uint8_t ra, uint64_t ptr) {
     return ta_reg_imm(a, 10U, ptr) && ta_reg_binop(a, ra, 10U, 0x39U) && ta_jcc(a, 0x85U, TA_DEOPT);
 }
+#if SP_JIT_X86
 static int ta_class_guard_to_off(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned target, int32_t off) {
     TracePatch p = ta_patch();
     p.h[0] = off;
     p.b[0] = ta_rex(10U, ra); p.b[1] = (uint8_t)(0x80U | (2U << 3) | (ra & 7U));
     return ta_reg_imm(a, 10U, cls) && ta_stencil(a, ST_tr_cmp_mem_reg, &p) && ta_jcc(a, 0x85U, target);
 }
+#endif
 static int ta_class_guard_to(TraceAsm *a, uint8_t ra, uint64_t cls, unsigned target) { return ta_class_guard_to_off(a, ra, cls, target, (int32_t)L_SINST_CLS); }
 static int ta_class_guard(TraceAsm *a, uint8_t ra, uint64_t cls) { return ta_class_guard_to(a, ra, cls, TA_DEOPT); }
 static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value);
@@ -847,6 +955,7 @@ static unsigned trace_tset(VM *vm, SpValue *argv, unsigned tag) {
     (void)table_set(vm, (STable *)argv[0].as.o, v_int(argv[1].as.i), v_int(argv[2].as.i));
     return 1U;
 }
+#if SP_JIT_X86
 static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(slot * 16U);
@@ -854,8 +963,10 @@ static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {
     p.h[2] = (int32_t)(-(ptrdiff_t)offsetof(VM, ileft));
     return ta_reg_imm(a, 10U, fn) && ta_stencil(a, ST_tr_ccall, &p);
 }
+#endif
 /* a store that runs only when a predicate register is non-zero (`if cond: a[i] = v` merged into the trace): the code of the store is
  * jumped over with a rel32 jz that is patched once the code is in place */
+#if SP_JIT_X86
 static int ta_skip_if_zero(TraceAsm *a, uint8_t pred, size_t *at) {
     if (pred >= 16U || !ta_reg_test(a, pred) || a->len + 6U > sizeof a->bytes) return 0;
     a->bytes[a->len] = 0x0fU; a->bytes[a->len + 1U] = 0x84U;
@@ -864,10 +975,14 @@ static int ta_skip_if_zero(TraceAsm *a, uint8_t pred, size_t *at) {
     a->len += 6U;
     return 1;
 }
+#endif
+#if SP_JIT_X86
 static void ta_skip_here(TraceAsm *a, size_t at) {
     const int32_t d = (int32_t)(a->len - (at + 4U));
     memcpy(&a->bytes[at], &d, sizeof d);
 }
+#endif
+#if SP_JIT_X86
 static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, const size_t *pending, const uint8_t *ppred, size_t npending, uint32_t scratch, TraceAsm *a) {
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
@@ -950,26 +1065,33 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
     }
     return 1;
 }
+#endif
 /* does instruction i, a comparison, feed an entry guard (a loop-invariant test performed once, before the loop label)? */
 static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i) {
     return i + 1U < ir->count && ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE && ir->inst[i + 1U].a == ir->inst[i].dst &&
            (ir->inst[i + 1U].imm & SP_TIR_GUARD_ENTRY) != 0U;
 }
+#if SP_JIT_X86
 static int ta_cmp_mem_imm(TraceAsm *a, uint32_t slot, int32_t imm) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)(slot * 16U + 8U);
     p.h[1] = imm;
     return ta_stencil(a, ST_tr_cmp_mem_imm, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_plain(TraceAsm *a, int sid) {
     TracePatch p = ta_patch();
     return ta_stencil(a, sid, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_fcmp_ne_guard(TraceAsm *a, unsigned target) {
     TracePatch p = ta_patch();
     p.target = target;
     return ta_stencil(a, ST_tr_fcmp_ne_guard, &p);
 }
+#endif
 static int ta_f64_guard_false(TraceAsm *a, SpTIROp op, unsigned target) {
     /* UCOMISD sets PF for unordered operands. Preserve the VM's IEEE rules. */
     switch (op) {
@@ -999,39 +1121,54 @@ static int ta_f64_guard_false(TraceAsm *a, SpTIROp op, unsigned target) {
         return 0;
     }
 }
+#if SP_JIT_X86
 static int ta_load_budget(TraceAsm *a) {
     TracePatch p = ta_patch();
     return ta_stencil(a, ST_tr_load_budget, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_store_budget(TraceAsm *a) {
     TracePatch p = ta_patch();
     return ta_stencil(a, ST_tr_store_budget, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_emit_prologue(TraceAsm *a, size_t frame_size) {
     TracePatch p = ta_patch();
     return frame_size == 16U && ta_stencil(a, ST_tr_prologue, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_emit_epilogue(TraceAsm *a, size_t frame_size) {
     TracePatch p = ta_patch();
     return frame_size == 16U && ta_label(a, TA_EPILOGUE) && ta_stencil(a, ST_tr_epilogue, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_return(TraceAsm *a, uint32_t token) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)token;
     p.target = TA_EPILOGUE;
     return ta_stencil(a, ST_tr_return, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_trace_touch(TraceAsm *a, TraceRuntimeCells *runtime) {
     TracePatch p = ta_patch();
     p.q = (uint64_t)(uintptr_t)runtime;
     return ta_stencil(a, ST_tr_touch, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_deopt_link(TraceAsm *a, TraceRuntimeCells *runtime) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)((ptrdiff_t)offsetof(VM, trace_hops) - (ptrdiff_t)offsetof(VM, ileft));
     p.q = (uint64_t)(uintptr_t)runtime;
     return ta_stencil(a, ST_tr_deopt_link, &p);
 }
+#endif
+#if SP_JIT_X86
 static int ta_trace_exit(TraceAsm *a, uint32_t token, TraceRuntimeCells *runtime) {
     TracePatch p = ta_patch();
     p.h[0] = (int32_t)token;
@@ -1039,6 +1176,22 @@ static int ta_trace_exit(TraceAsm *a, uint32_t token, TraceRuntimeCells *runtime
     p.target = TA_EPILOGUE;
     return ta_stencil(a, ST_tr_exit, &p);
 }
+#endif
+#if SP_JIT_X86
+/* dst = ra + imm without touching the flags */
+static int ta_lea_imm(TraceAsm *a, uint8_t dst, uint8_t ra, int32_t imm) {
+    TracePatch lp = ta_patch();
+    lp.h[0] = imm;
+    lp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U) | (ra >= 8U ? 0x01U : 0U));
+    lp.b[1] = (uint8_t)(0x80U | ((dst & 7U) << 3) | (ra & 7U));
+    return ta_stencil(a, ST_tr_lea_disp, &lp);
+}
+/* the loop budget counter (r11) down by one; the flags say zero */
+static int ta_dec_budget(TraceAsm *a) {
+    TracePatch patch = ta_patch();
+    return ta_stencil(a, ST_tr_dec_r11, &patch);
+}
+#endif
 static uint8_t ta_cmp_cc(SpTIROp op) {
     switch (op) {
     case SP_TIR_ICMP_EQ: return 0x94U;
@@ -1424,11 +1577,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 int64_t kb = 0;
                 if (!ta_const_i64(ir, in->b, &kb)) goto done;
                 if (in->op == SP_TIR_IADD && in->aux == 1U) {   /* cannot overflow (a range counter below its bound): one lea, no check */
-                    TracePatch lp = ta_patch();
-                    lp.h[0] = (int32_t)kb;
-                    lp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U) | (ra >= 8U ? 0x01U : 0U));
-                    lp.b[1] = (uint8_t)(0x80U | ((dst & 7U) << 3) | (ra & 7U));
-                    if (!ta_stencil(a, ST_tr_lea_disp, &lp)) goto done;
+                    if (!ta_lea_imm(a, dst, ra, (int32_t)kb)) goto done;
                     break;
                 }
                 if (!ta_reg_mov(a, dst, ra)) goto done;
@@ -1518,8 +1667,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (!ta_emit_pending_stores(ir, regs, pending, ppred, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
             if (!ta_emit_phi_moves(ir, regs, a)) goto done;
             {
-                TracePatch patch = ta_patch();
-                if (!ta_stencil(a, ST_tr_dec_r11, &patch) ||
+                if (!ta_dec_budget(a) ||
                     !ta_jcc(a, 0x84U, TA_BUDGET) || (ta_has_alloc(ir) && !ta_gc_check(a)) || !ta_jmp(a, TA_LOOP)) goto done;
             }
             break;
@@ -1631,11 +1779,15 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 if (in->aux & 16U) {   /* the key is expected to be absent: the helper */
                     if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
                 } else {   /* inline probe; the helper only serves a table without an index */
+#if !SP_JIT_X86
+                    goto done;
+#else
                     TracePatch tp = ta_patch();
                     tp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));
                     tp.b[1] = (uint8_t)(0x04U | ((dst & 7U) << 3));
                     if (!ta_push(a, ra) || !ta_push(a, rb) || !ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&tr_tget_hit) ||
                         !ta_stencil(a, ST_tr_tget_i, &tp) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
+#endif
                 }
                 break;
             }
@@ -1668,12 +1820,16 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 break;
             }
             if (in->aux == 4U) {   /* entry: every element of the array has the type in->imm (its note) */
+#if !SP_JIT_X86
+                goto done;
+#else
                 TracePatch xp = ta_patch();
                 if (ra >= 16U) goto done;
                 xp.b[0] = (uint8_t)(0x40U | (ra >= 8U ? 0x01U : 0U));
                 xp.b[1] = (uint8_t)(0x78U | (ra & 7U));
                 xp.b[2] = (uint8_t)in->imm;
                 if (!ta_stencil(a, ST_tr_xt_guard, &xp) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
+#endif
                 break;
             }
             if (in->aux == 5U) {   /* the two references differ */
