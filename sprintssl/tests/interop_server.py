@@ -163,7 +163,10 @@ def resuming(*a):
 import tempfile
 o35 = opt("--openssl35")
 if o35 and os.path.exists(o35):
-    ok35 = [run("OpenSSL 3.5 s_client compressed certificate (zlib)", auth="none+cc", client=procclient([o35, "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-ign_eof", "-tls1_3", "-msg"]), expect=["hello from sprint", "CompressedCertificate"])]
+    ok35 = []
+    for nm, a in (("zlib", "1"), ("brotli", "2"), ("zstd", "3")):
+        for cn, cert, key in (("EC", "ec.pem", "ec.key"), ("RSA", "rsa.pem", "rsa.key")):
+            ok35.append(run(f"OpenSSL 3.5 s_client compressed certificate ({nm}, {cn} chain)", cert=cert, key=key, auth="none+cc="+a, client=procclient([o35, "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-ign_eof", "-tls1_3", "-msg"]), expect=["hello from sprint"] + (["cert-alg=0"] if (a, cn) == ("2", "RSA") else ["CompressedCertificate", "cert-alg=" + a])))   # the 572-byte RSA leaf does not shrink with our brotli: it is sent plain
     EF = os.path.join(tempfile.mkdtemp(), "early.txt"); open(EF, "w").write("zero-rtt-payload")
     def early_client(port, n, prev):
         cmd = [o35, "s_client", "-connect", f"127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", os.path.join(data, "root.pem"), "-ign_eof", "-tls1_3", "-sess_out", SESS35]

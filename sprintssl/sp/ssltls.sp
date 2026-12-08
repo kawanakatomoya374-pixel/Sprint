@@ -326,10 +326,11 @@ export class Conn:
     let sr12 = nil
     let hs_done = false
     # QUIC (RFC 9001): when quic is set, handshake messages travel in CRYPTO frames of the QUIC connection instead of TLS records
-    let cert_compress = false    # RFC 8879: offer / accept compressed certificate chains (TLS 1.3); the server sends zlib
+    let cert_compress = false    # RFC 8879: offer / accept compressed certificate chains (TLS 1.3); the server sends brotli, zstd or zlib, in the client's order
     let cert_alg_used = 0        # the algorithm of the CompressedCertificate that was received (0: none)
     let cert_algs = [2, 3, 1]    # client: the algorithms to offer, preferred first (1 zlib, 2 brotli, 3 zstd: all three can be decompressed)
     let cert_was_compressed = false
+    let cert_send_algs = []      # server: the algorithms it will send, preferred first (empty: the client's order)
     # 0-RTT (RFC 8446 2.3). Client: set early_data (bytes) before handshake() when session is a ticket that allows it; early_accepted tells whether the server took it
     # (if not, send the data again). Server: set max_early_data > 0 and early_replay (a dict shared by all connections: the anti-replay store); the data arrives in early_received.
     # ECH (RFC 9849). Client: set ech_config_list (an ECHConfigList) before handshake(); ech_accepted tells the outcome, and when the server refuses, ech_retry holds its new configs.
@@ -1956,11 +1957,22 @@ export class Conn:
                 first = false
                 entries.append(sslcore.concat([vec24(der), vec16(sslcore.concat(xs))]))
             let cert = hs_msg(H_CERT, sslcore.concat([vec8([]), vec24(sslcore.concat(entries))]))
-            if self.cert_compress and ch.cert_algs.contains(1):
-                let z = sslcore.deflate(cert.slice(4))
-                if len(z) + 12 < len(cert) - 4:
-                    cert = hs_msg(H_COMP_CERT, sslcore.concat([u16(1), u24(len(cert) - 4), vec24(z)]))
-                    self.cert_was_compressed = true
+            if self.cert_compress:
+                for alg in (self.cert_send_algs if len(self.cert_send_algs) > 0 else ch.cert_algs):     # by default the client's order is its preference
+                    if not ch.cert_algs.contains(alg):
+                        continue
+                    let z = nil
+                    if alg == 1:
+                        z = sslcore.deflate(cert.slice(4))
+                    elif alg == 2:
+                        z = sslcore.brotli_encode(cert.slice(4))
+                    elif alg == 3:
+                        z = sslcore.zstd_encode(cert.slice(4))
+                    if z != nil and len(z) + 12 < len(cert) - 4:
+                        cert = hs_msg(H_COMP_CERT, sslcore.concat([u16(alg), u24(len(cert) - 4), vec24(z)]))
+                        self.cert_was_compressed = true
+                        self.cert_alg_used = alg
+                        break
             self.send_record(T_HS, cert)
             self.transcript.append(cert)
             let ctx = sslcore.concat([sslcore.from_str("                                                                "), sslcore.from_str("TLS 1.3, server CertificateVerify"), [0], self.th()])

@@ -405,3 +405,236 @@ fail:
     free(o.p);
     return -1;
 }
+
+/* ---- compression: greedy LZ77 (hash chains) in one meta-block, Huffman codes built from the symbol counts, no context modelling or block splitting ---- */
+typedef struct { uint8_t *p; size_t n; uint64_t acc; int na; } bw;
+static void bw_put(bw *w, uint32_t v, int nb) {
+    w->acc |= (uint64_t)(v & (nb >= 32 ? 0xFFFFFFFFu : ((1u << nb) - 1))) << w->na;
+    w->na += nb;
+    while (w->na >= 8) { w->p[w->n++] = (uint8_t)w->acc; w->acc >>= 8; w->na -= 8; }
+}
+static void bw_align(bw *w) { if (w->na > 0) { w->p[w->n++] = (uint8_t)w->acc; w->acc = 0; w->na = 0; } }
+
+typedef struct { uint8_t len[704]; uint16_t code[704]; int n, one; } hcode;   /* one: the sole used symbol (>= 0) when there is exactly one, else -1 */
+
+/* length-limited Huffman lengths (two-queue construction; counts are flattened until the limit holds) */
+static void hf_lengths(const uint32_t *freq, int n, int limit, uint8_t *len) {
+    int idx[704], used = 0;
+    static const int unused = 0; (void)unused;
+    struct { uint32_t w[1408], ws[1408]; int par[1408], depth[1408], ord[704]; } *wkp = malloc(sizeof *wkp);
+    if (!wkp) return;
+#define wk (*wkp)
+    for (int s = 0; s < n; s++) { len[s] = 0; if (freq[s]) idx[used++] = s; }
+    if (used < 2) { free(wkp); return; }
+    for (int shift = 0;; shift++) {
+        uint32_t *w = wk.w, *ws = wk.ws;
+        int *par = wk.par, *depth = wk.depth, *ord = wk.ord;
+        /* leaves in ascending weight (insertion sort by flattened weight, ties by symbol) */
+        for (int i = 0; i < used; i++) {
+            uint32_t f = (freq[idx[i]] + ((1u << shift) - 1)) >> shift;
+            w[i] = f ? f : 1; ord[i] = i;
+        }
+        for (int i = 1; i < used; i++) { int t = ord[i], j = i; while (j > 0 && w[ord[j - 1]] > w[t]) { ord[j] = ord[j - 1]; j--; } ord[j] = t; }
+        /* nodes 0..used-1 are leaves (by index in idx), used.. internal */
+        int nn = used, qa = 0, qb = used;       /* leaf queue position, internal queue position */
+        for (int i = 0; i < used; i++) ws[i] = w[i];
+        while (nn < 2 * used - 1) {
+            int pick[2];
+            for (int k = 0; k < 2; k++) {
+                int takeleaf;
+                if (qa >= used) takeleaf = 0;
+                else if (qb >= nn) takeleaf = 1;
+                else takeleaf = ws[ord[qa]] <= ws[qb];
+                pick[k] = takeleaf ? ord[qa++] : qb++;
+            }
+            ws[nn] = ws[pick[0]] + ws[pick[1]];
+            par[pick[0]] = nn; par[pick[1]] = nn;
+            nn++;
+        }
+        int mx = 0;
+        depth[nn - 1] = 0;
+        for (int v = nn - 2; v >= 0; v--) depth[v] = depth[par[v]] + 1;
+        for (int i = 0; i < used; i++) if (depth[i] > mx) mx = depth[i];
+        if (mx <= limit) { for (int i = 0; i < used; i++) len[idx[i]] = (uint8_t)depth[i]; free(wkp); return; }
+    }
+}
+#undef wk
+/* canonical codes (shorter first, then by symbol), bit-reversed so they can be written LSB-first */
+static void hf_codes(hcode *h) {
+    int cnt[17] = {0}, next[17];
+    for (int s = 0; s < h->n; s++) cnt[h->len[s]]++;
+    cnt[0] = 0;
+    int c = 0;
+    for (int l = 1; l <= 16; l++) { c = (c + cnt[l - 1]) << 1; next[l] = c; }
+    for (int s = 0; s < h->n; s++) {
+        int l = h->len[s];
+        if (!l) continue;
+        int v = next[l]++, r = 0;
+        for (int k = 0; k < l; k++) { r = (r << 1) | (v & 1); v >>= 1; }
+        h->code[s] = (uint16_t)r;
+    }
+}
+/* write the prefix code for the symbols counted in freq[0..n-1] and fill h */
+static void write_prefix(bw *w, hcode *h, const uint32_t *freq, int n) {
+    int used = 0, only = -1;
+    for (int s = 0; s < n; s++) if (freq[s]) { used++; only = s; }
+    h->n = n; h->one = -1;
+    memset(h->len, 0, sizeof h->len);
+    if (used <= 1) {         /* simple code with a single symbol: no bits per symbol */
+        int sym = used ? only : 0, bits = 1;
+        while ((1 << bits) < n) bits++;
+        bw_put(w, 1, 2); bw_put(w, 0, 2); bw_put(w, (uint32_t)sym, bits);
+        h->one = sym;
+        return;
+    }
+    hf_lengths(freq, n, 15, h->len);
+    hf_codes(h);
+    int last = n - 1;
+    while (!h->len[last]) last--;
+    /* code length symbols: 0-15 literal lengths, 17 = run of zeros */
+    uint8_t cs[704 * 2], ce[704 * 2];
+    int ncs = 0;
+    for (int s = 0; s <= last;) {
+        if (h->len[s]) { cs[ncs] = h->len[s]; ce[ncs++] = 0; s++; continue; }
+        int run = 0;
+        while (s + run <= last && !h->len[s + run]) run++;
+        s += run;
+        if (run == 11) { cs[ncs] = 0; ce[ncs++] = 0; run = 10; }
+        if (run < 3) { for (int k = 0; k < run; k++) { cs[ncs] = 0; ce[ncs++] = 0; } }
+        else {
+            int r = run - 3, start = ncs;
+            for (;;) { cs[ncs] = 17; ce[ncs++] = (uint8_t)(r & 7); r >>= 3; if (r == 0) break; r--; }
+            for (int a = start, b = ncs - 1; a < b; a++, b--) { uint8_t t = cs[a]; cs[a] = cs[b]; cs[b] = t; t = ce[a]; ce[a] = ce[b]; ce[b] = t; }
+        }
+    }
+    uint32_t cf[18] = {0};
+    for (int i = 0; i < ncs; i++) cf[cs[i]]++;
+    hcode cl;
+    cl.n = 18;
+    memset(cl.len, 0, sizeof cl.len);
+    int cused = 0;
+    for (int s = 0; s < 18; s++) if (cf[s]) cused++;
+    if (cused == 1) { for (int s = 0; s < 18; s++) if (cf[s]) cl.len[s] = 1; }   /* lone symbol: zero bits per use */
+    else hf_lengths(cf, 18, 5, cl.len);
+    hf_codes(&cl);
+    static const uint8_t cl_bits[6] = {0, 7, 3, 2, 1, 15}, cl_n[6] = {2, 4, 3, 2, 2, 4};
+    bw_put(w, 0, 2);        /* HSKIP 0 */
+    int space = 32;
+    for (int i = 0; i < 18; i++) {
+        int v = cl.len[CL_ORDER[i]];
+        bw_put(w, cl_bits[v], cl_n[v]);
+        if (v) { space -= 32 >> v; if (space <= 0) break; }
+    }
+    for (int i = 0; i < ncs; i++) {
+        if (cused > 1) bw_put(w, cl.code[cs[i]], cl.len[cs[i]]);
+        if (cs[i] == 17) bw_put(w, ce[i], 3);
+    }
+}
+static void put_sym(bw *w, const hcode *h, int s) { if (h->one < 0) bw_put(w, h->code[s], h->len[s]); }
+
+int ssl_brotli_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *outn) {
+    if (n > (1u << 21)) return -1;
+    size_t cap = n * 2 + 8192;
+    uint8_t *o = malloc(cap);
+    if (!o) return -1;
+    bw w = {o, 0, 0, 0};
+    bw_put(&w, 1, 1); bw_put(&w, 5, 3);          /* WBITS 22 */
+    if (n == 0) { bw_put(&w, 3, 2); bw_align(&w); *out = o; *outn = w.n; return 0; }
+    size_t nmax = n / 4 + 2;
+    uint32_t *cm = malloc(sizeof(uint32_t) * 3 * nmax);
+    int32_t *head = malloc(sizeof(int32_t) << 15), *prev = malloc(sizeof(int32_t) * n);
+    if (!cm || !head || !prev) { free(o); free(cm); free(head); free(prev); return -1; }
+    uint32_t *ci = cm, *cc = cm + nmax, *cd = cm + 2 * nmax;
+    memset(head, 0xFF, sizeof(int32_t) << 15);
+    size_t ncmd = 0, i = 0, l0 = 0;
+    while (i + 4 <= n) {
+        uint32_t v;
+        memcpy(&v, in + i, 4);
+        uint32_t h = (v * 2654435761u) >> 17;
+        size_t best = 0, boff = 0;
+        int32_t c = head[h];
+        for (int d = 0; c >= 0 && d < 24; d++, c = prev[c]) {
+            size_t m = 0, mx = n - i;
+            while (m < mx && in[(size_t)c + m] == in[i + m]) m++;
+            if (m > best) { best = m; boff = i - (size_t)c; }
+        }
+        prev[i] = head[h]; head[h] = (int32_t)i;
+        if (best >= 4) {
+            ci[ncmd] = (uint32_t)(i - l0); cc[ncmd] = (uint32_t)best; cd[ncmd] = (uint32_t)boff; ncmd++;
+            for (size_t j = i + 1; j < i + best && j + 4 <= n; j++) {
+                memcpy(&v, in + j, 4);
+                h = (v * 2654435761u) >> 17;
+                prev[j] = head[h]; head[h] = (int32_t)j;
+            }
+            i += best; l0 = i;
+        } else i++;
+    }
+    if (l0 < n) { ci[ncmd] = (uint32_t)(n - l0); cc[ncmd] = 2; cd[ncmd] = 0; ncmd++; }    /* trailing literals: the copy is never executed */
+    int tail = l0 < n;
+    /* symbol counts */
+    uint32_t lf[256] = {0}, kf[704] = {0}, df[64] = {0};
+    {
+        size_t pos = 0;
+        for (size_t k = 0; k < ncmd; k++) {
+            for (size_t j = 0; j < ci[k]; j++) lf[in[pos + j]]++;
+            pos += ci[k];
+            if (!(tail && k == ncmd - 1)) pos += cc[k];
+        }
+    }
+    for (size_t k = 0; k < ncmd; k++) {
+        int a = 0, b = 0;
+        for (int x = 1; x < 24; x++) { if (INS_BASE[x] <= ci[k]) a = x; if (CPY_BASE[x] <= cc[k]) b = x; }
+        int cell = 0;
+        for (; cell < 9; cell++) if (a >= INS_RANGE[cell] && a < INS_RANGE[cell] + 8 && b >= CPY_RANGE[cell] && b < CPY_RANGE[cell] + 8) break;
+        kf[((cell + 2) << 6) | ((a - INS_RANGE[cell]) << 3) | (b - CPY_RANGE[cell])]++;
+        if (!(tail && k == ncmd - 1)) {
+            uint32_t y = cd[k] - 1 + 4;
+            int t = 31 - __builtin_clz(y);
+            df[16 + 2 * (t - 2) + (int)((y >> (t - 1)) & 1)]++;
+        }
+    }
+    /* meta-block header */
+    size_t m1 = n - 1;
+    int nib = m1 < 65536 ? 4 : m1 < (1u << 20) ? 5 : 6;
+    bw_put(&w, 1, 1); bw_put(&w, 0, 1); bw_put(&w, (uint32_t)(nib - 4), 2);
+    bw_put(&w, (uint32_t)m1, nib * 4);
+    bw_put(&w, 0, 1); bw_put(&w, 0, 1); bw_put(&w, 0, 1);     /* one block type for literals, commands, distances */
+    bw_put(&w, 0, 2); bw_put(&w, 0, 4);                       /* NPOSTFIX, NDIRECT */
+    bw_put(&w, 0, 2);                                         /* literal context mode */
+    bw_put(&w, 0, 1); bw_put(&w, 0, 1);                       /* one literal tree, one distance tree */
+    hcode hl, hk, hd;
+    write_prefix(&w, &hl, lf, 256);
+    write_prefix(&w, &hk, kf, 704);
+    write_prefix(&w, &hd, df, 64);
+    size_t pos = 0;
+    for (size_t k = 0; k < ncmd; k++) {
+        int a = 0, b = 0;
+        for (int x = 1; x < 24; x++) { if (INS_BASE[x] <= ci[k]) a = x; if (CPY_BASE[x] <= cc[k]) b = x; }
+        int cell = 0;
+        for (; cell < 9; cell++) if (a >= INS_RANGE[cell] && a < INS_RANGE[cell] + 8 && b >= CPY_RANGE[cell] && b < CPY_RANGE[cell] + 8) break;
+        put_sym(&w, &hk, ((cell + 2) << 6) | ((a - INS_RANGE[cell]) << 3) | (b - CPY_RANGE[cell]));
+        bw_put(&w, ci[k] - INS_BASE[a], INS_EXTRA[a]);
+        bw_put(&w, cc[k] - CPY_BASE[b], CPY_EXTRA[b]);
+        for (size_t j = 0; j < ci[k]; j++) put_sym(&w, &hl, in[pos + j]);
+        pos += ci[k];
+        if (tail && k == ncmd - 1) break;
+        pos += cc[k];
+        uint32_t y = cd[k] - 1 + 4;
+        int t = 31 - __builtin_clz(y);
+        put_sym(&w, &hd, 16 + 2 * (t - 2) + (int)((y >> (t - 1)) & 1));
+        bw_put(&w, y & ((1u << (t - 1)) - 1), t - 1);
+    }
+    bw_align(&w);
+    free(cm); free(head); free(prev);
+    if (w.n >= n + 8 + (size_t)nib) {         /* not worth it: an uncompressed meta-block and an empty last one */
+        w.n = 0; w.acc = 0; w.na = 0;
+        bw_put(&w, 1, 1); bw_put(&w, 5, 3);
+        bw_put(&w, 0, 1); bw_put(&w, (uint32_t)(nib - 4), 2); bw_put(&w, (uint32_t)m1, nib * 4);   /* ISLAST 0, MNIBBLES */
+        bw_put(&w, 1, 1);                     /* ISUNCOMPRESSED */
+        bw_align(&w);
+        memcpy(o + w.n, in, n); w.n += n;
+        bw_put(&w, 3, 2); bw_align(&w);
+    }
+    *out = o; *outn = w.n;
+    return 0;
+}

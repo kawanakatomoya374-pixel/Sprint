@@ -60,6 +60,11 @@ if groups_s != "-":
 if auth.ends_with("+cc"):
     c.cert_compress = true
     auth = auth.slice(0, len(auth) - 3)
+elif auth.contains("+cc="):         # +cc=2 : send brotli (1 zlib, 2 brotli, 3 zstd) when the client offers it
+    let ci = auth.find("+cc=", 0)
+    c.cert_compress = true
+    c.cert_send_algs = ints(auth.slice(ci + 4, ci + 5))
+    auth = auth.slice(0, ci)
 let ech_i = auth.find("+ech=", 0)
 if ech_i >= 0:
     let spec = auth.slice(ech_i + 5, len(auth)).split("|")
@@ -99,7 +104,7 @@ try:
             who = c.peer_chain[0].cn ?? "?"
         let body = sslcore.from_str("hello from sprint " .. to_string(c.negotiated_alpn) .. " sni=" .. to_string(c.server_name) .. " client=" .. who .. " early=" .. (sslcore.to_str(c.early_received) if c.early_received != nil else "-") .. " ech=" .. to_string(c.ech_accepted))
         c.write(sslcore.concat([sslcore.from_str("HTTP/1.0 200 OK\r\nContent-Length: " .. to_string(len(body)) .. "\r\n\r\n"), body]))
-        print("RESULT ok " .. ("12" if c.v12 else "13") .. " " .. to_string(c.suite.name) .. " resumed=" .. to_string(c.resumed) .. " alpn=" .. to_string(c.negotiated_alpn) .. " client=" .. who .. " exp=" .. sslcore.hex(c.export_keying_material("EXPORTER-sprintssl-test", nil, 16)))
+        print("RESULT ok " .. ("12" if c.v12 else "13") .. " " .. to_string(c.suite.name) .. " resumed=" .. to_string(c.resumed) .. " alpn=" .. to_string(c.negotiated_alpn) .. " client=" .. who .. " cert-alg=" .. to_string(c.cert_alg_used) .. " exp=" .. sslcore.hex(c.export_keying_material("EXPORTER-sprintssl-test", nil, 16)))
         c.close()
 catch e:
     print("RESULT error " .. to_string(e))

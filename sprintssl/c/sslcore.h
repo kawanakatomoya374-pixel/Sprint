@@ -28,6 +28,8 @@ int ssl_hmac(int alg, const uint8_t *key, size_t kl, const uint8_t *msg, size_t 
 /* legacy (TLS 1.0/1.1): alg 1 = SHA-1, alg 5 = MD5 */
 /* certificate compression (RFC 8879): Zstandard and Brotli decoders; *out is malloc'ed; return 0 on success, never more than max bytes */
 int ssl_zstd_decompress(const uint8_t *in, size_t n, uint8_t **out, size_t *outn, size_t max);
+int ssl_zstd_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *outn);   /* *out is malloc'ed */
+int ssl_brotli_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *outn);   /* *out is malloc'ed */
 int ssl_brotli_decompress(const uint8_t *in, size_t n, uint8_t **out, size_t *outn, size_t max);
 int ssl_legacy_hash_len(int alg);
 int ssl_legacy_hash(int alg, const uint8_t *p, size_t n, uint8_t *out);

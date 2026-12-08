@@ -190,6 +190,18 @@ func cc_12(c, s):
     s.versions = [0x0303]
 let rcc = ok("TLS 1.3 compressed certificate (RFC 8879)", cc, "TLS 1.3")
 check(rcc.c.cert_was_compressed and rcc.s.cert_was_compressed, "the chain really travelled compressed")
+func cc_alg1(c, s):
+    cc(c, s)
+    s.cert_send_algs = [1]
+func cc_alg2(c, s):
+    cc(c, s)
+    s.cert_send_algs = [2]
+func cc_alg3(c, s):
+    cc(c, s)
+    s.cert_send_algs = [3]
+for a in [1, 2, 3]:
+    rcc = ok("compressed certificate, server sends algorithm " .. to_string(a), [cc_alg1, cc_alg2, cc_alg3][a - 1], "TLS 1.3")
+    check(rcc.c.cert_alg_used == a and rcc.s.cert_alg_used == a, "algorithm " .. to_string(a) .. " was used (" .. to_string(rcc.c.cert_alg_used) .. ")")
 rcc = ok("compression offered, server without it", cc_client_only, "TLS 1.3")
 check(not rcc.c.cert_was_compressed, "server without compression sends it plain")
 ok("TLS 1.2 ignores certificate compression", cc_12, "TLS 1.2")

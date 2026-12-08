@@ -421,3 +421,132 @@ fail:
     if (z.have_huf) free(z.huf.t);
     return rc;
 }
+
+/* ---- compression: greedy LZ77 (hash chains), raw literals, sequences coded with the predefined FSE tables ---- */
+#define ZE_BLK 131072u
+#define ZE_HB 14
+typedef struct { uint8_t *p; size_t n; uint64_t acc; int na; } wbits;
+static void wb_put(wbits *w, uint32_t v, int nb) {
+    w->acc |= (uint64_t)(v & (nb >= 32 ? 0xFFFFFFFFu : ((1u << nb) - 1))) << w->na;
+    w->na += nb;
+    while (w->na >= 8) { w->p[w->n++] = (uint8_t)w->acc; w->acc >>= 8; w->na -= 8; }
+}
+static int fse_first(const fse_tab *t, int sym) {
+    for (int u = 0; u < (1 << t->al); u++) if (t->t[u].sym == sym) return u;
+    return -1;
+}
+/* the state for `sym` from which reading its bits can reach state ns; the bits to emit go to *bits, their count to *nb */
+static int fse_prev(const fse_tab *t, int sym, int ns, uint32_t *bits, int *nb) {
+    for (int u = 0; u < (1 << t->al); u++) {
+        const fse_ent *e = &t->t[u];
+        if (e->sym == sym && ns >= e->base && ns < e->base + (1 << e->nb)) { *bits = (uint32_t)(ns - e->base); *nb = e->nb; return u; }
+    }
+    return -1;
+}
+static int code_of(const uint32_t *base, int n, uint32_t v) { int c = 0; for (int i = 1; i < n; i++) if (base[i] <= v) c = i; return c; }
+
+/* one block [bs, be) -> out (capacity >= 3*len + 64); returns the length, or 0 when it would not be smaller than the raw block */
+static size_t ze_block(const uint8_t *in, size_t bs, size_t be, int32_t *head, int32_t *prev, uint8_t *out) {
+    size_t len = be - bs, ns = 0, nl = 0;
+    uint32_t *sl = malloc(sizeof(uint32_t) * 3 * (len / 4 + 2));
+    uint8_t *lit = malloc(len + 1);
+    if (!sl || !lit) { free(sl); free(lit); return 0; }
+    uint32_t *sm = sl + (len / 4 + 2), *so = sm + (len / 4 + 2);
+    size_t i = bs, l0 = bs;
+    while (i + 4 <= be) {
+        uint32_t v;
+        memcpy(&v, in + i, 4);
+        uint32_t h = (v * 2654435761u) >> (32 - ZE_HB);
+        size_t best = 0, boff = 0;
+        int32_t c = head[h];
+        for (int d = 0; c >= 0 && d < 24; d++, c = prev[c]) {
+            size_t m = 0, mx = be - i;
+            while (m < mx && in[(size_t)c + m] == in[i + m]) m++;
+            if (m > best) { best = m; boff = i - (size_t)c; }
+        }
+        prev[i] = head[h]; head[h] = (int32_t)i;
+        if (best >= 4) {
+            memcpy(lit + nl, in + l0, i - l0); nl += i - l0;
+            sl[ns] = (uint32_t)(i - l0); sm[ns] = (uint32_t)best; so[ns] = (uint32_t)boff + 3; ns++;
+            for (size_t j = i + 1; j < i + best && j + 4 <= be; j++) {
+                memcpy(&v, in + j, 4);
+                h = (v * 2654435761u) >> (32 - ZE_HB);
+                prev[j] = head[h]; head[h] = (int32_t)j;
+            }
+            i += best; l0 = i;
+        } else i++;
+    }
+    memcpy(lit + nl, in + l0, be - l0); nl += be - l0;
+    size_t o = 0;
+    if (nl < 32) out[o++] = (uint8_t)(nl << 3);
+    else if (nl < 4096) { uint32_t hv = ((uint32_t)nl << 4) | 4; out[o++] = (uint8_t)hv; out[o++] = (uint8_t)(hv >> 8); }
+    else { uint32_t hv = ((uint32_t)nl << 4) | 12; out[o++] = (uint8_t)hv; out[o++] = (uint8_t)(hv >> 8); out[o++] = (uint8_t)(hv >> 16); }
+    memcpy(out + o, lit, nl); o += nl;
+    if (ns < 128) out[o++] = (uint8_t)ns;
+    else if (ns < 0x7F00) { out[o++] = (uint8_t)((ns >> 8) + 128); out[o++] = (uint8_t)ns; }
+    else { out[o++] = 255; out[o++] = (uint8_t)(ns - 0x7F00); out[o++] = (uint8_t)((ns - 0x7F00) >> 8); }
+    if (ns) {
+        out[o++] = 0;       /* all three tables predefined */
+        fse_tab TL = {0}, TO = {0}, TM = {0};
+        if (build_fse(&TL, LL_DEF, 36, 6) || build_fse(&TO, OF_DEF, 29, 5) || build_fse(&TM, ML_DEF, 53, 6)) {
+            free_fse(&TL); free_fse(&TO); free_fse(&TM); free(sl); free(lit); return 0;
+        }
+        wbits w = {out + o, 0, 0, 0};
+        int stl = 0, sto = 0, stm = 0;
+        for (size_t k = ns; k-- > 0;) {
+            int lc = code_of(LL_BASE, 36, sl[k]), mc = code_of(ML_BASE, 53, sm[k]), oc = 0;
+            while ((so[k] >> (oc + 1)) != 0) oc++;
+            if (k == ns - 1) { stl = fse_first(&TL, lc); sto = fse_first(&TO, oc); stm = fse_first(&TM, mc); }
+            wb_put(&w, sl[k] - LL_BASE[lc], LL_BITS[lc]);
+            wb_put(&w, sm[k] - ML_BASE[mc], ML_BITS[mc]);
+            wb_put(&w, so[k] - (1u << oc), oc);
+            if (k > 0) {       /* the bits the decoder reads to go from sequence k-1's states to k's */
+                int pl = code_of(LL_BASE, 36, sl[k - 1]), pm = code_of(ML_BASE, 53, sm[k - 1]), po = 0;
+                while ((so[k - 1] >> (po + 1)) != 0) po++;
+                uint32_t b = 0; int nb = 0;
+                int u = fse_prev(&TO, po, sto, &b, &nb); wb_put(&w, b, nb); sto = u;
+                u = fse_prev(&TM, pm, stm, &b, &nb); wb_put(&w, b, nb); stm = u;
+                u = fse_prev(&TL, pl, stl, &b, &nb); wb_put(&w, b, nb); stl = u;
+            }
+        }
+        wb_put(&w, (uint32_t)stm, 6); wb_put(&w, (uint32_t)sto, 5); wb_put(&w, (uint32_t)stl, 6);
+        wb_put(&w, 1, 1);
+        if (w.na > 0) w.p[w.n++] = (uint8_t)w.acc;
+        o += w.n;
+        free_fse(&TL); free_fse(&TO); free_fse(&TM);
+    }
+    free(sl); free(lit);
+    return o;
+}
+
+int ssl_zstd_compress(const uint8_t *in, size_t n, uint8_t **out, size_t *outn) {
+    if (n > (1u << 26)) return -1;
+    size_t nblk = n ? (n + ZE_BLK - 1) / ZE_BLK : 1;
+    uint8_t *o = malloc(n + 3 * nblk + 16), *tmp = malloc(3 * (n < ZE_BLK ? n : ZE_BLK) + 64);
+    int32_t *head = malloc(sizeof(int32_t) << ZE_HB), *prev = malloc(sizeof(int32_t) * (n + 1));
+    if (!o || !tmp || !head || !prev) { free(o); free(tmp); free(head); free(prev); return -1; }
+    memset(head, 0xFF, sizeof(int32_t) << ZE_HB);
+    size_t p = 0;
+    o[p++] = 0x28; o[p++] = 0xB5; o[p++] = 0x2F; o[p++] = 0xFD;
+    o[p++] = 0xA0;     /* single segment, 4-byte content size */
+    for (int k = 0; k < 4; k++) o[p++] = (uint8_t)(n >> (8 * k));
+    size_t bs = 0;
+    do {
+        size_t be = n - bs > ZE_BLK ? bs + ZE_BLK : n, len = be - bs;
+        size_t cl = ze_block(in, bs, be, head, prev, tmp);
+        int last = be == n;
+        if (cl && cl < len) {
+            uint32_t h = (uint32_t)last | (2u << 1) | ((uint32_t)cl << 3);
+            o[p++] = (uint8_t)h; o[p++] = (uint8_t)(h >> 8); o[p++] = (uint8_t)(h >> 16);
+            memcpy(o + p, tmp, cl); p += cl;
+        } else {
+            uint32_t h = (uint32_t)last | ((uint32_t)len << 3);
+            o[p++] = (uint8_t)h; o[p++] = (uint8_t)(h >> 8); o[p++] = (uint8_t)(h >> 16);
+            memcpy(o + p, in + bs, len); p += len;
+        }
+        bs = be;
+    } while (bs < n);
+    free(tmp); free(head); free(prev);
+    *out = o; *outn = p;
+    return 0;
+}
