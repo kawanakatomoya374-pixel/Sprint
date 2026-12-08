@@ -70,7 +70,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
     cfg.read_roots = roots; cfg.read_root_count = 1;
     cfg.deterministic = 1;
     cfg.limits.max_heap_bytes = 256u << 20;
-    cfg.limits.max_instructions = 20u * 1000 * 1000;     /* per sp_run / sp_call: a longer run is a hang */
+    cfg.limits.max_instructions = getenv("COV_BUDGET") ? strtoull(getenv("COV_BUDGET"), 0, 10) : 20u * 1000 * 1000;     /* per sp_run / sp_call: a longer run is a hang */
     cfg.write = sink;
     cfg.loader = loader;
     if (sp_vm_new(&cfg, &vm) != SP_OK) { fprintf(stderr, "vm\n"); exit(2); }
@@ -95,7 +95,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     SpStatus st = sp_call(vm, sp_ref_get(cb), 1, &arr, &ret);
     sp_unref(vm, keep);
     if (st != SP_OK) {
-        fprintf(stderr, "covfuzz: the callback failed with status %d (a hang or out-of-memory)\n", (int)st);
+        fprintf(stderr, "covfuzz: the callback failed with status %d (a hang, out-of-memory or an escaped error)\n", (int)st);
+        SpValue le = sp_last_error(vm);
+        if (le.type == SP_T_STRING) { size_t n; fprintf(stderr, "  %s\n", sp_string_data(le, &n)); }
+        else if (le.type != 0) { SpValue m; if (sp_get_member(vm, le, "message", &m) == SP_OK && m.type == SP_T_STRING) { size_t n; fprintf(stderr, "  %s: %s\n", sp_type_name(le), sp_string_data(m, &n)); } else fprintf(stderr, "  %s\n", sp_type_name(le)); }
+        else { const SpDiagnostic *d = sp_diagnostic(vm, 0); if (d) fprintf(stderr, "  %s: %s\n", d->kind, d->message); }
         abort();
     }
     if (ret.type == SP_T_STRING) {
