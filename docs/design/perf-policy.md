@@ -613,4 +613,5 @@ Not done: TraceJIT (`tr_*`, jit_trace.c) and its bridges (`htrace`), `gcls_mod`,
 - Ported: integer/float ALU, comparisons, guards, divisions, array/field/instance access, pending array stores (including pop, append and table writes through helpers), string byte loads, leaf-function calls, GC poll, instance allocation (`ta_new_inst*`), helper calls (`ta_ccall`).
 - Atoms that are not ported are generated failing stubs (`trace_a64_stubs.inc`), so such a loop is simply not trace-compiled and runs in the region JIT or the interpreter.
 - Over `tests/cases/jit` + `tests/cases/lang`, 519 of the 528 traces that compile on x86 also compile on arm64 (qemu). `make test-arm64` passes 352/352, and the jit tests are clean under `SPRINT_GC_STRESS=1`.
-- Not done yet: inline table probes and inline append (the helpers are used instead), side traces and links between traces, the `htrace` bridge from region code. Native arm64 performance has not been measured.
+- Side traces and links already compile on arm64 with the same counts as x86 in `jit_trace_side` (8) and `jit_trace_cache` (32).
+- Not done yet: inline table probes and inline append (the helpers are used instead), and the `htrace` bridge from region code (`ST_htrace` has no arm64 stencil). Native arm64 performance has not been measured.
