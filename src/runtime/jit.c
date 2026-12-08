@@ -3993,6 +3993,9 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     const SpValue *hint = NULL;
     if (a->hint && a->hint->type == T_ARRAY) hint = array_hint_value(AS_ARRAY(*a->hint));
     int ety = hint ? ty_of(hint, 0) : TY_UNK;
+    /* a row of a matrix (an array of numbers) is a safe thing to guard; an array of arrays that are themselves boxed (a tree: the leaves hold nil)
+     * would leave through the guard at every leaf and the unit would be dropped */
+    if (ety == TY_ARR && !array_packed(AS_ARRAY(*hint))) ety = TY_UNK;
     int64_t kk = b->kind == EK_K ? c->kt[b->idx].as.i : 0;
     if (c->reg_on && (ety == TY_INT || ety == TY_FLT || ety == TY_ARR) && (a->kind == EK_LOC || a->kind == EK_REG) &&
         (b->kind == EK_LOC || b->kind == EK_REG || b->kind == EK_MEM || (b->kind == EK_K && kk >= 0 && kk < (1 << 24)))) {
