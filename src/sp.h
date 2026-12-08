@@ -1116,6 +1116,7 @@ static inline int typed_is(SpValue v) {
 }
 int64_t typed_len(SpValue v);
 SpValue typed_u8_from(VM *vm, const unsigned char *b, size_t n);
+void typed_u8_truncate(SpValue v, size_t n);
 SpValue typed_u8_new_nz(VM *vm, size_t n);   /* contents not cleared: the caller writes every byte (typed_u8_data gives the buffer) */
 unsigned char *typed_u8_data(SpValue v);
 int typed_kind(SpValue v);

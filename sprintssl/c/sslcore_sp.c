@@ -108,7 +108,9 @@ static int sc_hkdf_expand(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 /* aead(kind, key, nonce, aad, data): kind 0 AES-GCM seal, 1 AES-GCM open, 2 ChaCha20-Poly1305 seal, 3 open; open gives nil when the tag is wrong.
  * The result is written straight into the new typed array (no temporary buffer, no clearing).
  * seal also takes an optional prefix: the result is prefix || ciphertext || tag, so a record can be made in one allocation;
- * open also takes (buf, off, len): the sealed bytes are buf[off, off + len), so a record is opened where it lies in the input buffer. */
+ * seal's sixth argument is a content type byte appended to the data before sealing (TLS 1.3 inner plaintext), done inside the result buffer;
+ * open also takes (buf, off, len): the sealed bytes are buf[off, off + len), so a record is opened where it lies in the input buffer;
+ * open's seventh argument 1 returns [content type, plaintext] with the zero padding and the type byte removed (type -1: all zero). */
 static int aead_common(VM *vm, int argc, SpValue *argv, SpValue *ret, int chacha, int open) {
     NEED(key, 0, "key");
     bytes_arg nonce, aad, data, prefix;
@@ -119,7 +121,12 @@ static int aead_common(VM *vm, int argc, SpValue *argv, SpValue *ret, int chacha
     int err = 0;
     const unsigned char *in = data.p;
     size_t inn = data.n;
+    int64_t trailer = -1;
+    int strip = 0;
     if (!open && argc > 4 && get_bytes(vm, argv[4], "prefix", &prefix)) { DONE(key); DONE(nonce); DONE(aad); DONE(data); return 1; }
+    if (!open && argc > 5 && need_int(vm, argv[5], "trailer", &trailer)) { DONE(key); DONE(nonce); DONE(aad); DONE(data); DONE(prefix); return 1; }
+    if (trailer > 255) trailer = 255;
+    if (open && argc > 6) { int64_t f; if (need_int(vm, argv[6], "strip", &f)) { DONE(key); DONE(nonce); DONE(aad); DONE(data); return 1; } strip = f != 0; }
     if (open && argc > 5) {
         int64_t off, ln;
         if (need_int(vm, argv[4], "off", &off) || need_int(vm, argv[5], "len", &ln)) { DONE(key); DONE(nonce); DONE(aad); DONE(data); return 1; }
@@ -132,17 +139,34 @@ static int aead_common(VM *vm, int argc, SpValue *argv, SpValue *ret, int chacha
     else if (!chacha && key.n != 16 && key.n != 32) err = vm_set_error(vm, E_VALUE, "AES key must be 16 or 32 bytes");
     else if (open && inn < 16) { *ret = v_nil(); goto done; }
     if (!err) {
-        size_t outn = open ? inn - 16 : prefix.n + inn + 16;
+        size_t extra = trailer >= 0 ? 1 : 0;
+        size_t outn = open ? inn - 16 : prefix.n + inn + extra + 16;
         SpValue res = typed_u8_new_nz(vm, outn);
         unsigned char *out = typed_u8_data(res);
         int r = 0;
         if (!open && prefix.n) memcpy(out, prefix.p, prefix.n);
         unsigned char *body = out + (open ? 0 : prefix.n);
+        if (!open && extra) {                      /* data || type, then sealed in place */
+            memcpy(body, in, inn);
+            body[inn] = (unsigned char)trailer;
+            in = body;
+            inn += 1;
+        }
         if (chacha && !open) ssl_chacha_seal(key.p, nonce.p, aad.p, aad.n, in, inn, body);
         else if (chacha) r = ssl_chacha_open(key.p, nonce.p, aad.p, aad.n, in, inn, body);
         else if (!open) r = ssl_aes_gcm_seal(key.p, key.n, nonce.p, aad.p, aad.n, in, inn, body);
         else r = ssl_aes_gcm_open(key.p, key.n, nonce.p, aad.p, aad.n, in, inn, body);
-        *ret = r ? v_nil() : res;
+        if (r) *ret = v_nil();
+        else if (open && strip) {
+            int64_t i = (int64_t)outn - 1;
+            while (i >= 0 && out[i] == 0) i--;
+            int64_t type = i >= 0 ? out[i] : -1;
+            typed_u8_truncate(res, i >= 0 ? (size_t)i : 0);
+            SArray *a = vm_new_array(vm, 2);
+            (void)array_push(vm, a, v_int(type));
+            (void)array_push(vm, a, res);
+            *ret = v_obj(T_ARRAY, a);
+        } else *ret = res;
     }
 done:
     DONE(key); DONE(nonce); DONE(aad); DONE(data); DONE(prefix);
@@ -601,7 +625,7 @@ const NativeDesc lib_sslcore_fns[] = {
     {"to_text", 1, 1, sc_to_text},
     {"inflate", 1, 2, sc_inflate}, {"deflate", 1, 1, sc_deflate}, {"zstd_decode",1,2,sc_zstd}, {"zstd_encode",1,1,sc_zstd_encode}, {"brotli_encode",1,1,sc_brotli_encode}, {"brotli_decode", 1, 2, sc_brotli},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
-    {"gcm_seal", 4, 5, sc_gcm_seal}, {"gcm_open", 4, 6, sc_gcm_open}, {"chacha_seal", 4, 5, sc_chacha_seal}, {"chacha_open", 4, 6, sc_chacha_open},
+    {"gcm_seal", 4, 6, sc_gcm_seal}, {"gcm_open", 4, 7, sc_gcm_open}, {"chacha_seal", 4, 6, sc_chacha_seal}, {"chacha_open", 4, 7, sc_chacha_open},
     {"aes_block", 2, 2, sc_aes_block}, {"cbc_seal", 3, 3, sc_cbc_seal}, {"cbc_record_open", 6, 6, sc_cbc_record_open}, {"chacha_hp", 2, 2, sc_chacha_hp},
     {"mlkem_keygen", 1, 1, sc_mlkem_keygen}, {"mlkem_encaps", 2, 2, sc_mlkem_encaps}, {"mlkem_decaps", 2, 2, sc_mlkem_decaps},
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},

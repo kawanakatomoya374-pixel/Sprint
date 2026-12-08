@@ -438,15 +438,14 @@ export class Conn:
             else:
                 self.io.send(sslcore.chacha_seal(self.wr.key, xor_seq(self.wr.iv, seq), aad, body, sslcore.concat([[type, 3, self.rminor], u16(len(body) + 16)])))
             return nil
-        let inner = sslcore.concat([body, [type]])
-        let n = len(inner) + 16
+        let n = len(body) + 17
         let hdr = [23, 3, 3, (n >> 8) & 255, n & 255]
         let nonce = xor_seq(self.wr.iv, self.wr.seq)
         self.wr.seq += 1
         if self.wr.aead == "gcm":
-            self.io.send(sslcore.gcm_seal(self.wr.key, nonce, hdr, inner, hdr))
+            self.io.send(sslcore.gcm_seal(self.wr.key, nonce, hdr, body, hdr, type))      # the content type is appended inside the seal
         else:
-            self.io.send(sslcore.chacha_seal(self.wr.key, nonce, hdr, inner, hdr))
+            self.io.send(sslcore.chacha_seal(self.wr.key, nonce, hdr, body, hdr, type))
 
     # take n bytes from the stream (waiting up to ms in total); nil on timeout
     func need(self, n, ms):
@@ -491,21 +490,18 @@ export class Conn:
         self.rd.seq += 1
         let pt = nil
         if self.rd.aead == "gcm":
-            pt = sslcore.gcm_open(self.rd.key, nonce, hdr, buf, 5, ln)
+            pt = sslcore.gcm_open(self.rd.key, nonce, hdr, buf, 5, ln, 1)       # [content type, plaintext] with the padding stripped
         else:
-            pt = sslcore.chacha_open(self.rd.key, nonce, hdr, buf, 5, ln)
+            pt = sslcore.chacha_open(self.rd.key, nonce, hdr, buf, 5, ln, 1)
         if pt == nil:
             if self.skip_early and self.skipped < 65536 + 16384:
                 self.skipped += ln
                 self.rd.seq -= 1
                 return [T_CCS, []]                       # a 0-RTT record the server could not read (RFC 8446 4.2.10)
             fail("bad record MAC")
-        let i = len(pt) - 1
-        while i >= 0 and pt[i] == 0:
-            i -= 1
-        if i < 0:
+        if pt[0] < 0:
             fail("empty inner plaintext")
-        return [pt[i], pt.slice(0, i)]
+        return pt
 
     func open12(self, type, buf, ln):
         let seq = self.rd.seq

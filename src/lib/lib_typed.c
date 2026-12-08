@@ -133,6 +133,12 @@ SpValue typed_u8_from(VM *vm, const unsigned char *b, size_t n) {
     return v;
 }
 
+/* shorten a typed.u8 in place (the rest of its buffer stays allocated): TLS 1.3 strips the padding and the content type off a decrypted record this way */
+void typed_u8_truncate(SpValue v, size_t n) {
+    TArr *t = tarr(v);
+    if (t->kind == TK_U8 && (int64_t)n < t->len) t->len = (int64_t)n;
+}
+
 SpValue typed_u8_new_nz(VM *vm, size_t n) {
     SNativeObj *o = vm_new_native_obj_nz(vm, &typed_classes[TK_U8], sizeof(TArr) + n);
     TArr *t = (TArr *)o->data;
