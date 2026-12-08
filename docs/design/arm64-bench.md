@@ -57,6 +57,19 @@ Termux のアプリ領域は実行メモリの扱いが `adb shell` と異なる
 - 回数は 5 以上にして **最良値** を使う(`device-bench.sh` の第 3 引数)。
 - 比較は同じ端末の中で行う。「JIT あり / なし」の比(`speedup`)は端末間でも比べやすい。絶対時間は SoC に依存する。
 
+### 例: POCO X7 Pro (Dimensity 8400-Ultra, Cortex-A725 x 8)
+
+8 コアすべてが A725 だが周波数が違う(約 3.25 GHz x1 / 3.0 GHz x3 / 2.1 GHz x4)。どのコア番号がどれかは `cpuinfo_max_freq` で確認してから固定する。
+
+```sh
+adb shell 'for c in 0 1 2 3 4 5 6 7; do echo cpu$c $(cat /sys/devices/system/cpu/cpu$c/cpufreq/cpuinfo_max_freq); done'
+# 例: 3.0 GHz の 3 コア(cpu4-6)だけを使う → マスク 70。最速の 1 コア(cpu7)だけなら 80。
+adb shell 'taskset 70 sh /data/local/tmp/sprint-bench/device-bench.sh /data/local/tmp/sprint-bench/sprint /data/local/tmp/sprint-bench/bench 5'
+```
+
+Sprint の実行は 1 スレッドなので、最速コア(マスク 80 相当)に固定した値と、スケジューラ任せの値の両方を取ると、実使用での差が分かる。
+HyperOS の省電力設定(バッテリー → 制限なし)と、充電中でないこと(充電中は発熱でクロックが落ちやすい)も確認する。
+
 ## 4. 記録するもの
 
 `docs/design/bench-<日付>-arm64-<機種>.txt` として次を残す:
