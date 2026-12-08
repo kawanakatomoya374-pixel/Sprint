@@ -44,16 +44,25 @@ int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start
     }
     size_t i = start;
 #if defined(__SSE2__)
-    {   /* the first and the last byte of the needle are compared at 16 positions at once; only the positions where both match are verified */
-        const __m128i f = _mm_set1_epi8(nd[0]), l = _mm_set1_epi8(nd[nl - 1]);
+    {   /* two needle bytes (the ones that are rarest in text) are compared at 16 positions at once; only the positions where both match are verified */
+        size_t p1 = 0, p2 = nl - 1;
+        unsigned r1 = 1000U, r2 = 1000U;
+        for (size_t k = 0; k < nl && k < 32; k++) {
+            const unsigned char ch = (unsigned char)nd[k];
+            const unsigned rk = ch == ' ' ? 250U : (ch >= 'a' && ch <= 'z') ? 200U : (ch >= '0' && ch <= '9') ? 150U : (ch >= 'A' && ch <= 'Z') ? 100U : 30U;
+            if (rk < r1) { r2 = r1; p2 = p1; r1 = rk; p1 = k; }
+            else if (rk < r2) { r2 = rk; p2 = k; }
+        }
+        if (p1 == p2) p2 = p1 == 0 ? nl - 1 : 0;
+        const __m128i f = _mm_set1_epi8(nd[p1]), l = _mm_set1_epi8(nd[p2]);
         const size_t last = hl - nl;   /* the highest start position */
         while (i + 16 <= last + 1) {
-            const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(h + i));
-            const __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(h + i + nl - 1));
+            const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(h + i + p1));
+            const __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(h + i + p2));
             unsigned m = (unsigned)_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(a, f), _mm_cmpeq_epi8(b, l)));
             while (m) {
                 const unsigned k = (unsigned)__builtin_ctz(m);
-                if (memcmp(h + i + k + 1, nd + 1, nl - 2) == 0) return (int)(i + k);
+                if (memcmp(h + i + k, nd, nl) == 0) return (int)(i + k);
                 m &= m - 1U;
             }
             i += 16;
