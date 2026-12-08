@@ -543,3 +543,11 @@ Next: coroutine ops and for-in over a coroutine.
 ## Calls of pure recursive functions from compiled code (adopted)
 
 - A function the pure compiler (`jit_pure.c`: self-recursive integer arithmetic, no frames) has accepted was only entered natively from the interpreter's CALL. A compiled call site to such a function now calls `jh_pure` (callee check, one tick, `jit_pure_enter`); a refusal (non-int argument, budget, overflow) leaves for the interpreter, which repeats the call. `recursion_fib` 533M -> 144M instructions (-73%), `recursion_deep` 302M -> 81M (-73%), `tools/bench/ackermann.sp` -4%. knuc / wordfreq unchanged; 732 tests, gc-stress pass. Test: `tests/cases/lang/pure_call_jit.sp`.
+
+## 採用: インタプリタの整数キー表 GET_INDEX/SET_INDEX の近道 + 読み位置ヒント (2026-12-08)
+`GET_INDEX`(table, int)は `get_index`→`table_get` を経由せず `table_find_int` を直接呼び、欠落キーは nil。
+`SET_INDEX`(table, int, 非 nil)は既存キーの上書きだけ近道で、`vm->ihint`(直前の整数キー読みで見つけたエントリ位置)をまず試す。
+キーをエントリ側で再確認するので、別テーブル・削除・リビルドの後でも安全(tests/cases/lang/table_int_hint.sp)。
+結果(`--no-jit`): hashint 命令数 1857M→1714M (-7.7%)、histo wall -2〜3%(2 回とも)、hashint wall は不変(メモリ待ち律速)。他ベンチの命令数は同一。
+調査: 全 105 ベンチの実行バイトコード頻度は LOAD_LOCAL 16.6%、LOAD_MODULE 8.8%、Q_JUMP_RN 4.7%、STORE_LOCAL 3.9%、CALL 3.3%。
+計測用に `SP_OPSTAT`(`opstat_note` を外部で定義する)の足場がある。

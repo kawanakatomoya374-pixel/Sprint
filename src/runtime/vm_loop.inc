@@ -508,6 +508,13 @@ extern void opstat_note(unsigned op);
                 if (fe >= 0) { se->site = ipc; se->cls = NULL; se->kind = 4; se->slot = fe; sp--; sp[-1] = gt->ents[fe].val; NEXT(); }
                 sp--; sp[-1] = v_nil();   /* absent key: nil */
                 NEXT();
+            } else if (sp[-2].type == T_TABLE && sp[-1].type == T_INT) {
+                /* integer key: straight into the probe, a missing key reads as nil */
+                const STable *gt = AS_TABLE(sp[-2]);
+                int64_t fe = table_find_int(gt, sp[-1].as.i);
+                vm->ihint = fe;
+                sp--; sp[-1] = fe >= 0 ? gt->ents[fe].val : v_nil();
+                NEXT();
             } else if (sp[-2].type == T_NATIVE && typed_peek(sp[-2], sp[-1], &r)) {
                 sp--;
                 sp[-1] = r;
@@ -535,6 +542,13 @@ extern void opstat_note(unsigned op);
                     fe = table_find_sstr(st, sk);
                     if (fe >= 0) { se->site = ipc; se->cls = NULL; se->kind = 4; se->slot = fe; }
                 }
+                if (fe >= 0) { gc_wb(vm, &st->h, sp[-1]); st->ents[fe].val = sp[-1]; sp -= 3; NEXT(); }
+            } else if (sp[-3].type == T_TABLE && sp[-2].type == T_INT && sp[-1].type != T_NIL) {
+                /* overwrite of an existing integer key; a new key takes the general path */
+                STable *st = AS_TABLE(sp[-3]);
+                int64_t fe = vm->ihint;
+                if (!((uint64_t)fe < (uint64_t)st->nent && st->ents[fe].key.type == T_INT && st->ents[fe].key.as.i == sp[-2].as.i))
+                    fe = table_find_int(st, sp[-2].as.i);
                 if (fe >= 0) { gc_wb(vm, &st->h, sp[-1]); st->ents[fe].val = sp[-1]; sp -= 3; NEXT(); }
             } else if (sp[-3].type == T_NATIVE && typed_poke(sp[-3], sp[-2], sp[-1])) {
                 sp -= 3;

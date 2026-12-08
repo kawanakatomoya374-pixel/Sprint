@@ -822,6 +822,7 @@ struct VM {
     int hof_slot[7];            /* module slots of the __hof_* functions */
     SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
     SICEnt sic[SIC_SIZE];        /* per-site member cache (interpreter): appended last so offsets consumed by native stencils do not move */
+    int64_t ihint;               /* entry index of the last integer-key table read (interpreter): SET_INDEX tries it first; the key is re-checked, so any table or a rebuild is safe */
 };
 
 
