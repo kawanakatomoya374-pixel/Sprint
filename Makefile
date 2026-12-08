@@ -430,7 +430,8 @@ $(BUILD)/sprint-a64: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/la
 # build on an aarch64 machine itself (Termux on Android, a Raspberry Pi ...): make arm64-native CC=clang
 arm64-native: $(BUILD)/sprint-a64-native
 $(BUILD)/sprint-a64-native: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h src/runtime/jit/trace_a64.inc src/runtime/jit/trace_a64_stubs.inc
-	$(CC) -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm
+	$(CC) $(A64OPT) -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm
+A64OPT ?= -O2
 .PHONY: arm64-native
 
 arm64-static: $(BUILD)/sprint-a64-static
