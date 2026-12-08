@@ -1683,8 +1683,9 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (!flush_regs(c)) return 0;
     a = &c->st[pa];
     if (hty == TY_ARR) hty = TY_UNK;
-    int dl;
-    if (!fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
+    int dl = -1;
+    /* a field seen to hold an instance goes through the ordinary store (do_store_local), which guards its class: the local then holds a known class */
+    if (!(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, pa);
     if (hty != TY_UNK && !(dl >= 0 && dl == c->pin)) {   /* the field's type is predicted: guard it right here and keep the payload in rax / xmm0 */
         c->xe = gexit(c);
@@ -3230,7 +3231,7 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
     else if (c->lsample[s] && c->lsample[s]->type == T_ARRAY) hint = array_hint_value(AS_ARRAY(*c->lsample[s]));
     int32_t lo = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     int dl = -1;
-    if (n == 1 && !(c->reg_on && c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + 8, c->dep, &dl)) return 0;   /* instances go through the guarded store */
+    if (n == 1 && !(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + 8, c->dep, &dl)) return 0;   /* instances go through the guarded store */
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, c->dep);
     if (!set_target(c, pc + 8 + (uint32_t)off, pc, 0)) return 0;
     c->xe = -1;
@@ -4048,7 +4049,7 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     a = &c->st[pa]; b = &c->st[pb];
     int dl = -1;
     /* an element seen to be an instance goes through the ordinary store, which guards its class (do_store_local): the local then holds a known class */
-    if (!(c->reg_on && c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
+    if (!(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, pa);
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
@@ -4155,7 +4156,7 @@ static int do_store_local(JC *c, uint32_t pc) {
     int k = (int)rd16(c->code + pc + 1), p = c->dep - 1;
     if (p < c->d0) FAIL("stack underflow");
     if (k >= c->nloc) FAIL("bad local");
-    if (c->reg_on && c->unit) {   /* a function compiled from its entry has no live values: a value taken from a container that held instances of one class (bs[i]) gets its class guarded here, so the local is known to hold one */
+    if (c->unit) {   /* a function compiled from its entry has no live values: a value taken from a container that held instances of one class (bs[i]) gets its class guarded here, so the local is known to hold one */
         const Ent *te = &c->st[p];
         if (te->ty == TY_UNK && te->kind != EK_K && te->kind != EK_MOD && te->hint && te->hint->type == T_INSTANCE) {
             const SClass *ik = AS_INSTANCE(*te->hint)->cls;
