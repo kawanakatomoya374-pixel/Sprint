@@ -219,4 +219,89 @@ cl5.token = nil
 bad.receive(fl[0], 0)
 check(bad.odcid == nil, "Retry: an Initial without a token is not accepted twice")
 
+# ---- connection migration (RFC 9000 9) ----
+# an address-aware loop: the client's datagrams arrive from client_addr (changeable), the server answers to whatever poll_to says; datagrams to an address the client does not own are lost
+class MNet:
+    let cl = nil
+    let sv = nil
+    let caddr = "A"
+    let owned = nil
+    let to_a = 0
+    let to_other = 0
+    let sid = nil
+    let got = nil
+    let spoof = nil
+    let rebind = false
+    func init(self):
+        T[0] = 0
+        self.cl = sslquic.Connection("client", ["h3"], clk)
+        self.cl.tls.server_name = "interop.test"
+        self.cl.tls.roots = roots
+        self.sv = mk_server(false, nil)
+        self.owned = {A: true}
+        self.cl.connect()
+    func step(self):
+        for pr in self.cl.poll_to(T[0]):
+            let label = pr[1] ?? "A"
+            if self.caddr != "A" and self.rebind:
+                label = self.caddr
+            if self.spoof != nil and self.spoof.armed:
+                self.spoof.armed = false
+                self.sv.receive(pr[0], T[0] + 10, self.spoof.addr)          # the attacker's copy gets there first
+            self.sv.receive(pr[0], T[0] + 10, label)
+        for pr in self.sv.poll_to(T[0] + 10):
+            if self.owned[pr[1]] == true:
+                self.cl.receive(pr[0], T[0] + 20, pr[1])
+            else:
+                self.to_other += 1
+        T[0] += 20
+    func run(self, n):
+        for i in range(n):
+            self.step()
+            if self.sid != nil:
+                let r = self.sv.stream_read(self.sid)
+                if r != nil and len(r) > 0:
+                    self.got = r if self.got == nil else sslcore.concat([self.got, r])
+
+let m1 = MNet()
+m1.run(40)
+check(m1.cl.established and m1.sv.established and len(m1.cl.peer_cids) > 1, "migration: the server issued spare connection ids")
+m1.sid = m1.cl.stream_open(true)
+m1.cl.stream_write(m1.sid, payload, true)
+m1.run(1)
+m1.caddr = "B"                                          # NAT rebinding in the middle of the transfer
+m1.rebind = true
+m1.owned = {A: true, B: true}
+m1.run(200)
+check(m1.got != nil and sslcore.eq(m1.got, payload), "migration: NAT rebinding mid-transfer, all 30000 bytes arrive")
+check(m1.sv.cur_addr == "B" and m1.sv.migrations == 1 and m1.sv.path_chal == nil and m1.sv.validated, "migration: the server validated the new path and follows it")
+check(m1.sv.dcid_seq > 0, "migration: the server switched to a fresh connection id for the new path")
+let m2 = MNet()
+m2.run(40)
+m2.sid = m2.cl.stream_open(true)
+m2.cl.stream_write(m2.sid, payload, true)
+m2.run(1)
+check(m2.cl.migrate("B"), "migration: the client starts migrating")
+m2.owned = {A: true, B: true}
+for i in range(60):
+    m2.step()
+    if m2.cl.cur_addr == "B":
+        break
+check(m2.cl.cur_addr == "B" and m2.cl.migrations == 1, "migration: the client moved after the server answered the probe on the new path")
+m2.run(200)
+check(m2.got != nil and sslcore.eq(m2.got, payload) and m2.sv.cur_addr == "B", "migration: client-initiated migration, all data arrives and the server follows")
+# an attacker's copy of a packet from another address: validation fails and the server returns to the real path
+let m3 = MNet()
+m3.run(40)
+m3.sid = m3.cl.stream_open(true)
+m3.cl.stream_write(m3.sid, payload, true)
+m3.spoof = {armed: true, addr: "X"}
+m3.run(400)
+check(m3.sv.cur_addr == "A" and m3.sv.path_chal == nil and m3.got != nil and sslcore.eq(m3.got, payload), "migration: a spoofed address fails validation and the server keeps the real path")
+check(m3.to_other < 12, "migration: only a few datagrams went to the unvalidated address (" .. to_string(m3.to_other) .. ")")
+# a connection id that was never issued is refused
+let m4 = MNet()
+m4.run(40)
+check(m4.sv.local_cids[0].seq == 0 and len(m4.sv.local_cids) == 4, "migration: four connection ids are active")
+
 print(fails == 0)

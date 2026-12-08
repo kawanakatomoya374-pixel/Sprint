@@ -14,7 +14,7 @@ class Bridge:
     def __init__(self, role, a, b, host, mode="echo"):
         self.p = subprocess.Popen([SP, "run", "--allow-read=" + os.path.dirname(D), BR], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.p.stdin.write("\n".join([role, a, b, host, mode]) + "\n"); self.p.stdin.flush()
-        self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None; self.dyn = [0, 0, 0]
+        self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None; self.dyn = [0, 0, 0]; self.labels = []; self.mig = 0
     def ms(self): return int((time.monotonic() - self.t0) * 1000)
     def step(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
@@ -25,7 +25,9 @@ class Bridge:
             l = self.p.stdout.readline()
             if not l: return out
             l = l.strip()
-            if l.startswith("W "): out.append(bytes.fromhex(l[2:]))
+            if l.startswith("W "):
+                f = l.split(); out.append(bytes.fromhex(f[1])); self.labels = self.labels[-200:] + [f[2] if len(f) > 2 else None]
+            elif l.startswith("MIG "): self.mig = int(l[4:])
             elif l.startswith("N "):
                 v = int(l[2:]); self.timeout = None if v < 0 else v; return out
             elif l.startswith("DYN "): self.dyn = [int(x) for x in l.split()[1:]]
@@ -269,6 +271,79 @@ async def zrtt_server_test():  # aioquic client -> Sprint server: second connect
     tk.cancel(); tr.close(); br.p.kill()
     print("aioquic client 0-RTT -> Sprint server:", "ok" if ok else "FAIL (early accepted=%s)" % acc); return ok
 
+async def migrate_client_test():  # Sprint client migrates to a second local socket while talking to aioquic
+    cfg = QuicConfiguration(is_client=False, alpn_protocols=["h3"]); cfg.load_cert_chain(D + "/leaf.pem", D + "/leaf.key")
+    got = {}
+    class S(QuicConnectionProtocol):
+        def quic_event_received(s, ev):
+            if isinstance(ev, StreamDataReceived):
+                got[ev.stream_id] = got.get(ev.stream_id, b"") + ev.data
+                if ev.end_stream:
+                    s._quic.send_stream_data(ev.stream_id, b"echo:" + got[ev.stream_id], end_stream=True); s.transmit()
+    srv = await serve("127.0.0.1", 0, configuration=cfg, create_protocol=S)
+    port = srv._transport.get_extra_info("sockname")[1]
+    br = Bridge("client", D + "/ca.pem", "-", "interop.test", "migrate")
+    loop = asyncio.get_running_loop()
+    socks = {}
+    class P(asyncio.DatagramProtocol):
+        def __init__(s, label): s.label = label
+        def connection_made(s, t): socks[s.label] = t
+        def datagram_received(s, data, addr):
+            send(br.step("R %d %s %s" % (br.ms(), data.hex(), s.label)))
+    def send(ds):
+        for d, lab in zip(ds, br.labels[-len(ds):] if ds else []):
+            socks[lab or "A"].sendto(d, ("127.0.0.1", port))
+    await loop.create_datagram_endpoint(lambda: P("A"), local_addr=("127.0.0.1", 0))
+    await loop.create_datagram_endpoint(lambda: P("B"), local_addr=("127.0.0.1", 0))
+    send(br.read())
+    for _ in range(600):
+        await asyncio.sleep(0.02)
+        send(br.step("P %d" % br.ms()))
+        if br.result: break
+    for t in socks.values(): t.close()
+    br.p.kill(); srv.close()
+    ok = br.result == "RESULT 5005" and br.mig >= 1
+    print("Sprint client migrates (new local socket) -> aioquic server (migrations %d):" % br.mig, "ok" if ok else "FAIL %s" % br.result); return ok
+
+async def rebind_server_test():  # aioquic client changes its source port mid-connection -> Sprint server validates the new path
+    br = Bridge("server", D + "/leaf.pem", D + "/leaf.key", "-"); br.read()
+    loop = asyncio.get_running_loop()
+    class P(asyncio.DatagramProtocol):
+        def connection_made(s, t): s.t = t
+        def datagram_received(s, data, addr):
+            send(br.step("R %d %s %s:%d" % (br.ms(), data.hex(), addr[0], addr[1])))
+    def send(ds):
+        for d, lab in zip(ds, br.labels[-len(ds):] if ds else []):
+            h, p = lab.rsplit(":", 1); tr.sendto(d, (h, int(p)))
+    tr, pr = await loop.create_datagram_endpoint(P, local_addr=("127.0.0.1", 0))
+    port = tr.get_extra_info("sockname")[1]
+    async def ticker():
+        while True:
+            await asyncio.sleep(0.02)
+            send(br.step("P %d" % br.ms()))
+    tk = asyncio.ensure_future(ticker())
+    cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"]); cfg.load_verify_locations(D + "/ca.pem"); cfg.server_name = "interop.test"
+    res = []
+    async with connect("127.0.0.1", port, configuration=cfg) as cl:
+        async def one(n):
+            sid = cl._quic.get_next_available_stream_id(); got = b""; fut = loop.create_future()
+            def h(ev):
+                nonlocal got
+                if isinstance(ev, StreamDataReceived) and ev.stream_id == sid:
+                    got += ev.data
+                    if ev.end_stream and not fut.done(): fut.set_result(got)
+            cl.quic_event_received = h
+            cl._quic.send_stream_data(sid, b"m" * n, end_stream=True); cl.transmit()
+            return await asyncio.wait_for(fut, 15) == b"echo:" + b"m" * n
+        res.append(await one(20000))
+        mig0 = br.mig
+        await loop.create_datagram_endpoint(lambda: cl, remote_addr=("127.0.0.1", port))      # a new local socket: the next datagrams come from another port
+        res.append(await one(60000))
+        await asyncio.sleep(0.3)
+    tk.cancel(); tr.close(); br.p.kill()
+    ok = all(res) and br.mig > mig0
+    print("aioquic client changes source port -> Sprint server (migrations %d):" % br.mig, "ok" if ok else "FAIL %s" % res); return ok
+
 def qpack_test():  # Sprint's QPACK encoder (dynamic table) against pylsqpack's decoder
     import pylsqpack
     qp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "interop", "qpack_peer.sp")
@@ -299,6 +374,6 @@ def qpack_test():  # Sprint's QPACK encoder (dynamic table) against pylsqpack's 
 
 async def main():
     rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test(), await zrtt_client_test(), await zrtt_server_test(), await server_test("retry"), await client_test(True)]
-    rs.append(qpack_test())
+    rs.append(await migrate_client_test()); rs.append(await rebind_server_test()); rs.append(qpack_test())
     sys.exit(0 if all(rs) else 1)
 asyncio.run(main())

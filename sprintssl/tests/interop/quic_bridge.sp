@@ -73,7 +73,10 @@ func pump_h3():
             print("RESULT " .. to_string(r.status) .. " " .. to_string(len(r.body)) .. " " .. to_string(r.headers["x-method"]))
     emit()
 
+let mig_started = [false]
 func pump():
+    if role == "client" and mode == "migrate" and c.established and not mig_started[0] and c.cur_addr != nil:
+        mig_started[0] = c.migrate("B")
     if h3 != nil:
         pump_h3()
         return nil
@@ -100,8 +103,9 @@ func pump():
 func emit():
     if h3 != nil:
         print("DYN " .. to_string(h3.qenc.table.count()) .. " " .. to_string(h3.qenc.known) .. " " .. to_string(h3.qdec.table.count()))
-    for dg in c.poll(T[0]):
-        print("W " .. sslcore.hex(dg))
+    for pr in c.poll_to(T[0]):
+        print("W " .. sslcore.hex(pr[0]) .. ((" " .. pr[1]) if pr[1] != nil else ""))
+    print("MIG " .. to_string(c.migrations))
     if c.closed and not reported[0]:
         reported[0] = true
         print("ERR " .. to_string(c.close_reason))
@@ -132,7 +136,7 @@ while true:
         continue
     T[0] = to_int(parts[1])
     if parts[0] == "R":
-        c.receive(sslcore.unhex(parts[2]), T[0])
+        c.receive(sslcore.unhex(parts[2]), T[0], parts[3] if len(parts) > 3 else nil)
     c.take_pending() if false else nil
     pump()
     if c.closed and done and not zrtt:

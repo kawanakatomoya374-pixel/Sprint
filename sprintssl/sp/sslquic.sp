@@ -290,6 +290,21 @@ export class Connection:
     let orig_odcid = nil         # server: the client's very first destination connection id, taken from the token
     let retried = false          # client: a Retry was accepted
     let retry_scid = nil
+    # Connection migration (RFC 9000 9). Addresses are opaque values (strings or numbers): pass the sender with receive(dg, now, addr) and send what poll_to(now) returns
+    # ([datagram, address] pairs). A server follows a client whose address changed after validating the new path (PATH_CHALLENGE, 3x amplification limit until then, back to
+    # the old path when it fails); a client moves with migrate(addr) once the server has issued spare connection ids.
+    let cur_addr = nil
+    let rx_addr = nil
+    let last_len = 0
+    let probing = true
+    let local_cids = nil
+    let next_local_seq = 1
+    let peer_cids = nil
+    let dcid_seq = 0
+    let path_resp = nil
+    let probe_out = nil
+    let path_chal = nil
+    let migrations = 0
     let token = nil
     let got_peer_cid = false
     let streams = nil
@@ -368,6 +383,10 @@ export class Connection:
         self.order = []
         self.ctrl = []
         self.retry_out = []
+        self.path_resp = []
+        self.probe_out = []
+        self.local_cids = []
+        self.peer_cids = []
         self.discarded = [false, false, false]
         self.readable_set = []
         self.scid = sslcore.random(8)
@@ -533,6 +552,11 @@ export class Connection:
                 self.handshake_done_pending = true
                 self.confirmed = true
                 self.discard(1)
+            self.local_cids = [{seq: 0, cid: self.scid}]
+            self.peer_cids = [{seq: 0, cid: self.dcid, used: true}]
+            self.dcid_seq = 0
+            for i in range(mn(self.peer[0x0e] ?? 2, 4) - 1):
+                self.issue_cid()
         # post-handshake CRYPTO (tickets) at the 1-RTT level
         if self.established:
             let d = self.pull(2)
@@ -607,6 +631,127 @@ export class Connection:
             sp.keys_w = ik.server
             sp.keys_r = ik.client
 
+    # ---- connection ids and paths (RFC 9000 5.1, 9) ----
+    func issue_cid(self):
+        let seq = self.next_local_seq
+        self.next_local_seq += 1
+        let cid = sslcore.random(8)
+        self.local_cids.append({seq: seq, cid: cid})
+        self.ctrl.append(cat([[0x18], vi(seq), vi(0), [8], cid, sslcore.random(16)]))
+
+    func local_cid_known(self, c):
+        if len(self.local_cids) == 0:
+            return sslcore.eq(c, self.scid)
+        for e in self.local_cids:
+            if sslcore.eq(e.cid, c):
+                return true
+        return false
+
+    func unused_peer_cid(self):
+        for e in self.peer_cids:
+            if not e.used:
+                return e
+        return nil
+
+    func retire_peer_cid(self, seq):
+        self.ctrl.append(cat([[0x19], vi(seq)]))
+        let keep = []
+        for e in self.peer_cids:
+            if e.seq != seq:
+                keep.append(e)
+        self.peer_cids = keep
+
+    func reset_path_state(self):
+        self.srtt = nil
+        self.rttvar = 0
+        self.min_rtt = nil
+        self.cwnd = 12000
+        self.ssthresh = nil
+        self.recovery_start = nil
+        self.pto_count = 0
+
+    # the peer's packets now arrive from a new address (server side, RFC 9000 9.3)
+    func start_migration(self, addr):
+        let prev = {addr: self.cur_addr, dcid: self.dcid, seq: self.dcid_seq}
+        self.cur_addr = addr
+        let nc = self.unused_peer_cid()
+        if nc != nil:
+            self.retire_peer_cid(self.dcid_seq)
+            nc.used = true
+            self.dcid = nc.cid
+            self.dcid_seq = nc.seq
+        self.reset_path_state()
+        self.validated = false
+        self.bytes_recv = self.last_len
+        self.bytes_sent = 0
+        let data = sslcore.random(8)
+        self.path_chal = {data: data, addr: addr, t: self.now, tries: 1, next: self.now + 3 * self.pto_interval(self.spaces[2]), prev: prev, active: false}
+        self.ctrl.append(cat([[0x1a], data]))
+        self.migrations += 1
+
+    # client: probe `addr` with a fresh connection id; the connection moves once the server answers there
+    func migrate(self, addr):
+        if self.role != "client" or not self.established or self.closed or self.path_chal != nil or addr == self.cur_addr:
+            return false
+        let nc = self.unused_peer_cid()
+        if nc == nil:
+            return false
+        self.path_chal = {data: sslcore.random(8), addr: addr, t: self.now, tries: 0, next: self.now, prev: nil, active: true, cid: nc}
+        return true
+
+    func on_path_response(self, data):
+        let pc = self.path_chal
+        if pc == nil or not sslcore.eq(data, pc.data) or self.rx_addr != pc.addr:
+            return nil
+        self.path_chal = nil
+        if pc.active:
+            self.retire_peer_cid(self.dcid_seq)
+            pc.cid.used = true
+            self.dcid = pc.cid.cid
+            self.dcid_seq = pc.cid.seq
+            self.cur_addr = pc.addr
+            self.reset_path_state()
+            self.migrations += 1
+        else:
+            self.validated = true
+
+    # PATH_CHALLENGE / PATH_RESPONSE owed to other addresses, and probes of our own, as [datagram, address]
+    func emit_probes(self):
+        let sp = self.spaces[2]
+        if sp.keys_w == nil or self.closed:
+            return nil
+        for pr in self.path_resp:
+            if pr[0] == self.cur_addr or pr[0] == nil:
+                self.ctrl.append(cat([[0x1b], pr[1]]))
+            else:
+                self.probe_out.append([self.make_packet(sp, [cat([[0x1b], pr[1]])], [], 0, false), pr[0]])
+        self.path_resp = []
+        let pc = self.path_chal
+        if pc != nil and self.now >= pc.next:
+            let iv = mx(self.pto_interval(sp), 100)
+            if pc.active:
+                if pc.tries >= 4:
+                    self.path_chal = nil                               # unreachable: stay on the old path
+                else:
+                    let keep = self.dcid
+                    self.dcid = pc.cid.cid
+                    let pkt = self.make_packet(sp, [cat([[0x1a], pc.data])], [], 1200, false)
+                    self.dcid = keep
+                    self.probe_out.append([pkt, pc.addr])
+                    pc.tries += 1
+                    pc.next = self.now + iv * (1 << pc.tries)
+            else:
+                if pc.tries >= 3:
+                    # the new path did not validate: back to the old one
+                    if pc.prev != nil and pc.prev.addr != nil:
+                        self.cur_addr = pc.prev.addr
+                    self.validated = true
+                    self.path_chal = nil
+                else:
+                    self.ctrl.append(cat([[0x1a], pc.data]))
+                    pc.tries += 1
+                    pc.next = self.now + iv * (1 << pc.tries)
+
     # ---- Retry ----
     func token_mac(self, ts, orig):
         let key = self.token_key ?? self.scid
@@ -672,8 +817,12 @@ export class Connection:
         self.close_frame = cat([[0x1d], vi(code), vi(len(why)), sslcore.from_str(why)])
 
     # ---- receiving ----
-    func receive(self, dg, now):
+    func receive(self, dg, now, addr = nil):
         self.now = now
+        self.rx_addr = addr
+        self.last_len = len(dg)
+        if self.cur_addr == nil:
+            self.cur_addr = addr
         self.last_activity = now
         self.stats.received += 1
         self.bytes_recv += len(dg)
@@ -791,7 +940,7 @@ export class Connection:
         # short header
         if o + 1 + 8 + 4 + 16 > len(dg):
             return nil
-        if not sslcore.eq(dg.slice(o + 1, o + 9), self.scid):
+        if not self.local_cid_known(dg.slice(o + 1, o + 9)):
             return nil
         let sp = self.spaces[2]
         if sp.keys_r == nil:
@@ -810,8 +959,11 @@ export class Connection:
                 r = r2
             elif r == nil:
                 return nil
+        let prev_largest = sp.largest_recv
         self.process_payload(2, r.pn, r.payload)
         self.run_tls()
+        if self.role == "server" and self.established and not self.closed and self.rx_addr != nil and self.cur_addr != nil and self.rx_addr != self.cur_addr and not self.probing and r.pn > prev_largest:
+            self.start_migration(self.rx_addr)
         return len(dg) - o
 
     func note_received(self, sp, pn, eliciting):
@@ -859,6 +1011,7 @@ export class Connection:
         let eliciting = false
         let o = 0
         let n = len(payload)
+        self.probing = true
         while o < n:
             let t = read_varint(payload, o)
             if t == nil:
@@ -867,6 +1020,8 @@ export class Connection:
             let ft = t[0]
             if ft == 0:
                 continue
+            if ft != 0x18 and ft != 0x1a and ft != 0x1b:
+                self.probing = false
             if ft == 1:
                 eliciting = true
                 continue
@@ -937,18 +1092,58 @@ export class Connection:
                 o += v[1]
             elif ft == 0x18:
                 let seq = read_varint(payload, o)
+                if seq == nil:
+                    fail("bad NEW_CONNECTION_ID")
                 o += seq[1]
                 let rp = read_varint(payload, o)
+                if rp == nil:
+                    fail("bad NEW_CONNECTION_ID")
                 o += rp[1]
+                if o >= n:
+                    fail("bad NEW_CONNECTION_ID")
                 let l = payload[o]
+                if l < 1 or l > 20 or o + 1 + l + 16 > n or rp[0] > seq[0]:
+                    fail("bad NEW_CONNECTION_ID")
+                let cid = payload.slice(o + 1, o + 1 + l)
                 o += 1 + l + 16
+                let have = false
+                for e in self.peer_cids:
+                    if e.seq == seq[0]:
+                        have = true
+                if not have and self.established:
+                    self.peer_cids.append({seq: seq[0], cid: cid, used: false})
+                    if len(self.peer_cids) > 8:
+                        fail("too many connection ids")
+                    if rp[0] > 0:
+                        for e in self.peer_cids:
+                            if e.seq < rp[0] and e.seq != self.dcid_seq:
+                                self.retire_peer_cid(e.seq)
             elif ft == 0x19:
                 let seq = read_varint(payload, o)
+                if seq == nil:
+                    fail("bad RETIRE_CONNECTION_ID")
                 o += seq[1]
+                if seq[0] >= self.next_local_seq:
+                    fail("RETIRE_CONNECTION_ID for a sequence number never issued")
+                let keep = []
+                let hit = false
+                for e in self.local_cids:
+                    if e.seq == seq[0]:
+                        hit = true
+                    else:
+                        keep.append(e)
+                if hit and len(keep) > 0:
+                    self.local_cids = keep
+                    self.issue_cid()
             elif ft == 0x1a:
-                self.ctrl.append(cat([[0x1b], payload.slice(o, o + 8)]))
+                if o + 8 > n:
+                    fail("truncated PATH_CHALLENGE")
+                self.path_resp.append([self.rx_addr, payload.slice(o, o + 8)])
                 o += 8
             elif ft == 0x1b:
+                if o + 8 > n:
+                    fail("truncated PATH_RESPONSE")
+                self.on_path_response(payload.slice(o, o + 8))
                 o += 8
             elif ft == 0x07:
                 let l = read_varint(payload, o)
@@ -1259,6 +1454,8 @@ export class Connection:
         for sp in self.spaces:
             if sp.ack_due != nil and (best == nil or sp.ack_due < best):
                 best = sp.ack_due
+        if self.path_chal != nil and (best == nil or self.path_chal.next < best):
+            best = self.path_chal.next
         let idle = self.last_activity + self.idle_timeout
         if best == nil or idle < best:
             best = idle
@@ -1292,9 +1489,27 @@ export class Connection:
             return self.bytes_sent + n <= 3 * self.bytes_recv
         return true
 
+    # datagrams for the current path only (single-path users); probes for other addresses are dropped
     func poll(self, now):
+        let r = self.poll_main(now)
+        self.probe_out = []
+        return r
+
+    # [[datagram, destination address] ...]
+    func poll_to(self, now):
+        let r = self.poll_main(now)
+        let res = []
+        for d in r:
+            res.append([d, self.cur_addr])
+        for p in self.probe_out:
+            res.append(p)
+        self.probe_out = []
+        return res
+
+    func poll_main(self, now):
         self.now = now
         self.handle_timers(now)
+        self.emit_probes()
         let out = []
         if len(self.retry_out) > 0:
             out = self.retry_out
