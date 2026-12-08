@@ -165,4 +165,26 @@ let l3 = d.decode(sslcore.unhex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4b
 check(l3[4][0] == "custom-key" and l3[4][1] == "custom-value", "RFC 7541 C.4.3")
 let rt = [[":status", "200"], ["x-long", "the quick brown fox jumps over the lazy dog 0123456789"], ["cookie", "a=b"]]
 check(to_string(d.decode(sslhpack.encode(rt))) == to_string(rt), "encoder / decoder round trip")
+# found by coverage-guided fuzzing: a trailer block with an empty header name raised IndexError instead of a stream error
+class RawTls:
+    let q = nil
+    func init(self, data):
+        self.q = [data]
+    func read(self, max, ms):
+        if len(self.q) == 0:
+            return []
+        return self.q.remove_at(0)
+    func write(self, b):
+        return nil
+    func close(self):
+        return nil
+let crash = sslcore.unhex("505249202a20485454502f322e300d0a0d0a534d0d0a0d0a00000004000000000000000d01f7ffffff013a8701017805022f610f100174000004030100000001626f647900000004000000000000000d01f7ffffff013a300000000000000000022f61")
+let sv0 = sslh2.Server(RawTls(crash), (req) => {status: 200, headers: [], body: "ok"})
+sv0.timeout = 10
+let kind0 = "none"
+try:
+    sv0.serve(10)
+catch e:
+    kind0 = to_string(e)
+check(kind0.find("IndexError", 0) < 0, "empty header name in trailers is not an IndexError (" .. kind0 .. ")")
 print(fails == 0)

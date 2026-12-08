@@ -437,7 +437,7 @@ class Conn:
                 if status == nil or len(status) != 3:
                     self.stream_error(sid, E_PROTOCOL)
                     return nil
-                if status.slice(0, 1) == "1" and status != "101":
+                if status.starts_with("1") and status != "101":
                     return nil                                               # informational: wait for the final response
                 self.check_headers(st, list, false)
             st.headers = list
@@ -449,7 +449,7 @@ class Conn:
             self.stream_error(sid, E_PROTOCOL)
             return nil
         for h in list:
-            if h[0].slice(0, 1) == ":":
+            if h[0].starts_with(":"):
                 self.stream_error(sid, E_PROTOCOL)
                 return nil
         st.trailers = list
@@ -463,7 +463,7 @@ class Conn:
             let n = h[0]
             if n != n.lower() or len(n) == 0:
                 return self.stream_error(st.id, E_PROTOCOL)
-            if n.slice(0, 1) == ":":
+            if n.starts_with(":"):
                 if regular or seen[n] != nil:
                     return self.stream_error(st.id, E_PROTOCOL)
                 seen[n] = true

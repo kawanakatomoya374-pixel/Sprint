@@ -65,7 +65,9 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
     __sanitizer_cov_8bit_counters_init(sp_cov_map, sp_cov_map + sizeof sp_cov_map);
     SpConfig cfg;
     sp_config_init(&cfg);
-    cfg.capabilities = SP_CAP_STDIO_WRITE;
+    static const char *const roots[] = {"sprintssl"};
+    cfg.capabilities = SP_CAP_STDIO_WRITE | SP_CAP_FS_READ;     /* targets read their keys and seeds from sprintssl/tests/data */
+    cfg.read_roots = roots; cfg.read_root_count = 1;
     cfg.deterministic = 1;
     cfg.limits.max_heap_bytes = 256u << 20;
     cfg.limits.max_instructions = 20u * 1000 * 1000;     /* per sp_run / sp_call: a longer run is a hang */
