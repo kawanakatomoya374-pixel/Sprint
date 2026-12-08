@@ -355,10 +355,217 @@ fail:
     return NULL;
 }
 
-struct JitLeaf *jit_leaf_compile(VM *vm, Proto *p) { (void)vm; (void)p; return NULL; }
-void *jit_leaf_fn(const struct JitLeaf *jl) { (void)jl; return NULL; }
-int jit_leaf_is_bool(const struct JitLeaf *jl) { (void)jl; return 0; }
-void jit_leaf_free(struct JitLeaf *jl) { (void)jl; }
+/* ---- leaf functions (see jit_pure.c): a straight-line integer expression with forward jumps (`a < b and c`, `a * b + c`) as a native
+ * function  struct {int64 value; int64 redo} f(int64 a, int64 b, int64 c)  returned in x0:x1.  redo != 0 (overflow) makes the caller leave
+ * through JIT_X so the interpreter repeats the call.  Parameters stay in x0..x2, the operand stack lives in x9..x14, x15 holds immediates. */
+typedef struct JitLeaf {
+    void *mem;
+    size_t msize;
+    void *fn;
+    int nparams;
+    int is_bool;
+} JitLeaf;
+
+static const uint8_t LSR[6] = {9, 10, 11, 12, 13, 14};
+
+struct JitLeaf *jit_leaf_compile(VM *vm, Proto *p) {
+    (void)vm;
+    const uint8_t *code = p->ocode ? p->ocode : p->code;
+    const uint32_t n = p->code_len;
+    const int np = p->nparams;
+    typedef struct { EKind k; int64_t v; int isbool; } LEnt;
+    LEnt st[6];
+    int depth = 0, ret_kind = -1;
+    typedef struct { size_t at; size_t target_pc; int is_fail; unsigned kind; unsigned cc; unsigned rt; } LFix;   /* kind 0: b.cond, 1: cbz, 2: cbnz */
+    LFix fix[MAX_FIX];
+    int nfix = 0;
+    uint32_t *lab = NULL;
+    uint8_t *istart = NULL, *target = NULL;
+    int8_t *tdepth = NULL;
+    Buf c;
+    struct JitLeaf *jl = NULL;
+    size_t reachable = 1, fail_at, page, msize;
+    uint8_t *mem = NULL;
+
+    c.w = NULL;
+    if (np < 1 || np > 3 || p->nlocals != np || p->has_rest || p->ndefaults != 0 || p->nrequired != np || n == 0 || n > 1024) return NULL;
+    lab = (uint32_t *)calloc((size_t)n + 1U, sizeof *lab);
+    istart = (uint8_t *)calloc((size_t)n + 1U, 1U);
+    target = (uint8_t *)calloc((size_t)n + 1U, 1U);
+    tdepth = (int8_t *)calloc((size_t)n + 1U, 1U);
+    c.cap = 4096; c.n = 0; c.ok = 1;
+    c.w = (uint32_t *)malloc(c.cap * sizeof *c.w);
+    if (!lab || !istart || !target || !tdepth || !c.w) goto fail;
+    for (uint32_t pc = 0; pc < n;) {
+        int op = code[pc], len = op_len(op);
+        if (len <= 0 || pc + (uint32_t)len > n) goto fail;
+        istart[pc] = 1;
+        switch (op) {
+        case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
+            int32_t off = (int32_t)((uint32_t)code[pc + 1] | ((uint32_t)code[pc + 2] << 8) | ((uint32_t)code[pc + 3] << 16) | ((uint32_t)code[pc + 4] << 24));
+            int64_t t = (int64_t)pc + 5 + off;
+            if (off <= 0 || t >= (int64_t)n) goto fail;
+            target[t] = 1;
+            break;
+        }
+        case OP_LOAD_LOCAL: case OP_SMALLINT: case OP_CONST: case OP_NOP: case OP_POP:
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
+        case OP_RETURN: case OP_RETURN_NIL:
+            break;
+        default: goto fail;
+        }
+        pc += (uint32_t)len;
+    }
+#define LMAT(i) do { LEnt *e_ = &st[i]; if (e_->k == E_IMM) mov_ri(&c, LSR[i], e_->v); else if (e_->k == E_LOCAL) mov_rr(&c, LSR[i], (unsigned)e_->v); e_->k = E_REG; } while (0)
+    for (uint32_t pc = 0; pc < n;) {
+        int op = code[pc], len = op_len(op);
+        lab[pc] = (uint32_t)c.n;
+        if (target[pc]) {
+            if (reachable) { if (depth != tdepth[pc]) goto fail; }
+            else { depth = tdepth[pc]; if (depth > 0) { st[depth - 1].k = E_REG; st[depth - 1].isbool = 1; st[depth - 1].v = 0; } }
+            reachable = 1;
+        }
+        if (!reachable) { pc += (uint32_t)len; continue; }
+        switch (op) {
+        case OP_NOP: break;
+        case OP_LOAD_LOCAL: {
+            unsigned k = (unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8);
+            if (k >= (unsigned)np || depth >= 6) goto fail;
+            st[depth].k = E_LOCAL; st[depth].v = (int64_t)k; st[depth].isbool = 0; depth++;
+            break;
+        }
+        case OP_SMALLINT:
+            if (depth >= 6) goto fail;
+            st[depth].k = E_IMM; st[depth].v = (int16_t)((unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8)); st[depth].isbool = 0; depth++;
+            break;
+        case OP_CONST: {
+            unsigned k = (unsigned)code[pc + 1] | ((unsigned)code[pc + 2] << 8);
+            if (k >= (unsigned)p->nconsts || p->consts[k].type != T_INT || depth >= 6) goto fail;
+            st[depth].k = E_IMM; st[depth].v = p->consts[k].as.i; st[depth].isbool = 0; depth++;
+            break;
+        }
+        case OP_POP: if (depth == 0) goto fail; depth--; break;
+        case OP_ADD: case OP_SUB: case OP_MUL: {
+            LEnt b;
+            int da;
+            unsigned rb, rd;
+            if (depth < 2) goto fail;
+            b = st[--depth]; da = depth - 1;
+            if (st[da].isbool || b.isbool) goto fail;
+            LMAT(da);
+            rd = LSR[da];
+            if (b.k == E_LOCAL) rb = (unsigned)b.v;
+            else if (b.k == E_IMM) { mov_ri(&c, 15, b.v); rb = 15; }
+            else rb = LSR[da + 1];
+            if (op == OP_MUL) {
+                (void)emit(&c, 0x9B407C00u | (rb << 16) | (rd << 5) | 16u);          /* smulh x16, rd, rb */
+                (void)emit(&c, 0x9B007C00u | (rb << 16) | (rd << 5) | rd);           /* mul rd, rd, rb */
+                (void)emit(&c, 0xEB800000u | (rd << 16) | (63u << 10) | (16u << 5) | 31u);   /* cmp x16, rd, asr #63: the high half is the sign */
+                if (nfix >= MAX_FIX) goto fail;
+                fix[nfix].at = emit(&c, 0); fix[nfix].is_fail = 1; fix[nfix].kind = 0; fix[nfix].cc = CC_NE; nfix++;
+            } else {
+                if (op == OP_ADD) adds_rr(&c, rd, rd, rb); else subs_rr(&c, rd, rd, rb);
+                if (nfix >= MAX_FIX) goto fail;
+                fix[nfix].at = emit(&c, 0); fix[nfix].is_fail = 1; fix[nfix].kind = 0; fix[nfix].cc = CC_VS; nfix++;
+            }
+            st[da].k = E_REG; st[da].isbool = 0;
+            break;
+        }
+        case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
+            LEnt b, a;
+            int da;
+            unsigned ra, rb, cc;
+            if (depth < 2) goto fail;
+            b = st[--depth]; da = depth - 1; a = st[da];
+            if (a.isbool || b.isbool) goto fail;
+            if (a.k == E_LOCAL) ra = (unsigned)a.v; else { LMAT(da); ra = LSR[da]; }
+            if (b.k == E_LOCAL) rb = (unsigned)b.v;
+            else if (b.k == E_IMM) { mov_ri(&c, 15, b.v); rb = 15; }
+            else rb = LSR[da + 1];
+            cmp_rr(&c, ra, rb);
+            switch (op) {
+            case OP_LT: cc = CC_LT; break; case OP_LE: cc = CC_LE; break; case OP_GT: cc = CC_GT; break;
+            case OP_GE: cc = CC_GE; break; case OP_EQ: cc = CC_EQ; break; default: cc = CC_NE; break;
+            }
+            (void)emit(&c, 0x9A9F07E0u | ((cc ^ 1u) << 12) | LSR[da]);              /* cset rd, cc */
+            st[da].k = E_REG; st[da].isbool = 1;
+            break;
+        }
+        case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
+            int32_t off = (int32_t)((uint32_t)code[pc + 1] | ((uint32_t)code[pc + 2] << 8) | ((uint32_t)code[pc + 3] << 16) | ((uint32_t)code[pc + 4] << 24));
+            int64_t t = (int64_t)pc + 5 + off;
+            int d = depth - 1;
+            if (depth < 1 || !st[d].isbool || st[d].k != E_REG) goto fail;
+            if (nfix >= MAX_FIX) goto fail;
+            fix[nfix].at = emit(&c, 0); fix[nfix].is_fail = 0; fix[nfix].target_pc = (size_t)t;
+            fix[nfix].kind = op == OP_JUMP_IF_FALSE_OR_POP ? 1u : 2u; fix[nfix].rt = LSR[d]; nfix++;   /* the value stays when the jump is taken */
+            if (tdepth[t] != 0 && tdepth[t] != depth) goto fail;
+            tdepth[t] = (int8_t)depth;
+            depth--;
+            break;
+        }
+        case OP_RETURN: {
+            LEnt r;
+            int kind;
+            if (depth != 1) goto fail;
+            r = st[--depth];
+            kind = r.isbool ? 1 : 0;
+            if (ret_kind >= 0 && ret_kind != kind) goto fail;
+            ret_kind = kind;
+            if (r.k == E_IMM) mov_ri(&c, 0, r.v);
+            else if (r.k == E_LOCAL) mov_rr(&c, 0, (unsigned)r.v);
+            else mov_rr(&c, 0, LSR[0]);
+            mov_ri(&c, 1, 0);
+            (void)emit(&c, 0xD65F03C0u);                                           /* ret */
+            reachable = 0;
+            break;
+        }
+        default: goto fail;
+        }
+        pc += (uint32_t)len;
+    }
+#undef LMAT
+    if (!c.ok || ret_kind < 0) goto fail;
+    fail_at = c.n;
+    mov_ri(&c, 1, 1);
+    (void)emit(&c, 0xD65F03C0u);
+    if (!c.ok) goto fail;
+    for (int i = 0; i < nfix; i++) {
+        int64_t tgt, rel;
+        if (fix[i].is_fail) tgt = (int64_t)fail_at;
+        else {
+            if (fix[i].target_pc >= n || !istart[fix[i].target_pc]) goto fail;
+            tgt = (int64_t)lab[fix[i].target_pc];
+        }
+        rel = tgt - (int64_t)fix[i].at;
+        if (rel < -(1 << 18) || rel >= (1 << 18)) goto fail;
+        if (fix[i].is_fail || fix[i].kind == 0) c.w[fix[i].at] = 0x54000000u | (((uint32_t)rel & 0x7ffffu) << 5) | fix[i].cc;
+        else c.w[fix[i].at] = (fix[i].kind == 1 ? 0xB4000000u : 0xB5000000u) | (((uint32_t)rel & 0x7ffffu) << 5) | fix[i].rt;
+    }
+    page = (size_t)sysconf(_SC_PAGESIZE);
+    msize = ((c.n * 4 + page - 1) / page) * page;
+    mem = (uint8_t *)mmap(NULL, msize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem == MAP_FAILED) { mem = NULL; goto fail; }
+    memcpy(mem, c.w, c.n * 4);
+    if (mprotect(mem, msize, PROT_READ | PROT_EXEC) != 0) { (void)munmap(mem, msize); goto fail; }
+    __builtin___clear_cache((char *)mem, (char *)mem + c.n * 4);
+    jl = (struct JitLeaf *)calloc(1, sizeof *jl);
+    if (!jl) { (void)munmap(mem, msize); goto fail; }
+    jl->mem = mem; jl->msize = msize; jl->fn = mem; jl->nparams = np; jl->is_bool = ret_kind;
+    if (getenv("SPRINT_PURE_DEBUG")) (void)fprintf(stderr, "leaf a64: compiled %s (%d params, %s)\n", p->name ? p->name : "?", np, ret_kind ? "bool" : "int");
+    free(lab); free(istart); free(target); free(tdepth); free(c.w);
+    return jl;
+fail:
+    free(lab); free(istart); free(target); free(tdepth); free(c.w);
+    return NULL;
+}
+void *jit_leaf_fn(const struct JitLeaf *jl) { return jl->fn; }
+int jit_leaf_is_bool(const struct JitLeaf *jl) { return jl->is_bool; }
+void jit_leaf_free(struct JitLeaf *jl) {
+    if (!jl) return;
+    if (jl->mem) (void)munmap(jl->mem, jl->msize);
+    free(jl);
+}
 
 void jit_pure_free(Proto *p) {
     JitPure *jp = p->pure;

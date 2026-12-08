@@ -593,3 +593,17 @@ arm64 の領域 JIT ステンシルは x86 の 221 個のうち 98 個から始�
 `jit.c` の生成側が `#if SP_JIT_X86` で囲まれていた箇所のうち、ステンシルが揃った 5 箇所(abs/min/max、文字列 len、`to_int`、文字列キー/整数キーの表読み書き)を arm64 でも有効にした。
 検証は qemu-user(`QEMU_LD_PREFIX=/usr/aarch64-linux-gnu qemu-aarch64 build/sprint-a64 ...`)で、`tools/arm64/test.sh` はバイナリを直接実行する前提なので `sed` で qemu 経由に差し替えて使う。
 再生成は `make jit-regen-a64 ZIG="python3 -m ziglang"`。qemu では速度を測れないので、arm64 の性能は未測定(実機が必要)。
+
+## AArch64 status (2026-12-08, stage 2)
+
+Region JIT: stencil-based, compiles everything the x86-64 region compiler compiles except where an x86-only raw-emit path is hit (those
+regions fall back to the interpreter; none show up across tests/cases/{jit,lang,class,syntax,stdlib} with `SPRINT_JIT_DEBUG=1`).
+Done in this stage:
+- comparisons used as values: `a64_icmpv_*` (six int conditions) and `a64_fcmpv_*` (`mi/ls/gt/ge` and their inverses, so `not (a < b)` is
+  right for NaN); the x86 path used register temporaries, which do not exist on arm64 (`reg_on` is x86-only).
+- calls: the generic `ucall_s` / `ucall_k` stencils replace the `*_f1..f8` unrolled-fill variants; no rbp pinning (`pick_pin` is x86-only),
+  so the `*_p` stencils are never emitted.
+- leaf functions: `jit_leaf_compile` for expression leaves (straight-line `+ - * == != < <= > >=`, `and`/`or`, forward jumps, overflow
+  redo) in `jit_pure_a64.c`, called through `leaf1..3`. Loop leaves (`leaf_compile_loop`) are not ported.
+Not done: TraceJIT (`tr_*`, jit_trace.c) and its bridges (`htrace`), `gcls_mod`, loop leaves. Everything is verified under qemu-user only
+(`make test-arm64`); native arm64 performance has not been measured.

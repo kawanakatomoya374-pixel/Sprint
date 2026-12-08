@@ -1968,3 +1968,49 @@ FCMPV nlt, pl
 FCMPV nle, hi
 FCMPV ngt, le
 FCMPV nge, lt
+
+// ---- calls of a prepared leaf function (jit_pure_a64.c): slot H0 = callee, its arguments follow; HQ = the Proto, HQ2 = the native entry, H3 = the result tag
+.macro LEAF_HEAD
+    ldr x0, [x20, :lo12:H0]
+    cmp x0, #T_FUNCTION
+    b.ne JIT_X
+    ldr x0, [x20, :lo12:H0+8]
+    ldr x1, [x0, #L_SFUNC_PROTO]
+    LDI64 2, HQ
+    cmp x1, x2
+    b.ne JIT_X
+.endm
+.macro LEAF_ARG k, off
+    ldr x12, [x20, :lo12:H0+\off]
+    cmp x12, #T_INT
+    b.ne JIT_X
+    ldr x\k, [x20, :lo12:H0+\off+8]
+.endm
+.macro LEAF_TAIL
+    LDI64 16, HQ2
+    blr x16
+    cbnz x1, JIT_X
+    LDI32 9, H3
+    str x9, [x20, :lo12:H0]
+    str x0, [x20, :lo12:H0+8]
+.endm
+ST leaf1
+    LEAF_HEAD
+    LEAF_ARG 0, 16
+    LEAF_TAIL
+ST leaf2
+    LEAF_HEAD
+    LEAF_ARG 9, 16
+    LEAF_ARG 10, 32
+    mov x0, x9
+    mov x1, x10
+    LEAF_TAIL
+ST leaf3
+    LEAF_HEAD
+    LEAF_ARG 9, 16
+    LEAF_ARG 10, 32
+    LEAF_ARG 11, 48
+    mov x0, x9
+    mov x1, x10
+    mov x2, x11
+    LEAF_TAIL
