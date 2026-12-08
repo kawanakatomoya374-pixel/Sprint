@@ -521,6 +521,89 @@ static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {   /
     return ta64_e(a, 0x910243FFu) && ta64_e(a, 0x2A0003E0u | (S0 << 16) | 10U);   /* add sp ; mov w10, w16 */
 }
 #define TA64_HAVE_ta_ccall 1
+
+/* ---- inline table[int] probes and array appends ---------------------------------------------------------------------------------- */
+static void ta64_patch(TraceAsm *a, size_t at, size_t target) {   /* b / b.cond / cbz word at `at` gets its offset to `target` */
+    uint32_t w;
+    const int32_t d = (int32_t)(((int64_t)target - (int64_t)at) / 4);
+    memcpy(&w, a->bytes + at, 4U);
+    if ((w & 0xFC000000u) == 0x14000000u) w = (w & 0xFC000000u) | ((uint32_t)d & 0x03FFFFFFu);
+    else w = (w & 0xFF00001Fu) | (((uint32_t)d & 0x7FFFFu) << 5);
+    memcpy(a->bytes + at, &w, 4U);
+}
+/* The hash probe of table_find_int on a table (ra) and an integer key (rb). Leaves the chain's verdict in the flags: EQ = a hit whose value is an
+ * integer (x13 = the entry), NE = absent / other value type. A table without an index jumps to *slow (patched by the caller). */
+static int ta64_tprobe(TraceAsm *a, uint8_t ra, uint8_t rb, size_t *slow, int store, uint8_t val) {
+    size_t p_absent, p_next, p_t, p_k, p_v, p_ok, loop, next, fail;
+    const unsigned t = R64(ra), k = R64(rb);
+    if (!ta64_e(a, 0xF9400000u | ((L_TAB_IDX / 8U) << 10) | (t << 5) | S0)) return 0;                      /* ldr x16, [t, #idx] */
+    *slow = a->len; if (!ta64_e(a, 0xB4000000u | S0)) return 0;                                              /* cbz x16, slow */
+    if (!ta64_e(a, 0xF9400000u | ((L_TAB_IDXCAP / 8U) << 10) | (t << 5) | 4U) || !ta64_e(a, 0xD1000400u | (4U << 5) | 4U) ||
+        !ta64_e(a, 0xF9400000u | ((L_TAB_ENTS / 8U) << 10) | (t << 5) | 12U) || !ta64_movi(a, S1, UINT64_C(0x9e3779b97f4a7c15)) ||
+        !ta64_e(a, 0x9B007C00u | (k << 16) | (S1 << 5) | S1) || !ta64_e(a, 0xCA400000u | (S1 << 16) | (32U << 10) | (S1 << 5) | S1) ||
+        !ta64_e(a, 0x8A000000u | (4U << 16) | (S1 << 5) | S1)) return 0;
+    loop = a->len;
+    if (!ta64_e(a, 0xB8A07800u | (S1 << 16) | (S0 << 5) | 13U) || !ta64_e(a, 0xB100041Fu | (13U << 5))) return 0;   /* ldrsw x13, [x16, x17, lsl 2] ; cmn x13, #1 */
+    p_absent = a->len; if (!ta64_e(a, 0x54000000u | C_EQ)) return 0;
+    p_next = a->len; if (!ta64_e(a, 0x54000000u | C_LT)) return 0;
+    if (!ta64_e(a, 0x8B000000u | (13U << 16) | (5U << 10) | (12U << 5) | 13U) || !ta64_e(a, 0xF9400000u | (13U << 5) | 10U) ||   /* add x13, x12, x13, lsl 5 ; ldr x10, [x13] */
+        !ta64_e(a, 0xF100001Fu | (2U << 10) | (10U << 5))) return 0;                                         /* cmp x10, #T_INT */
+    p_t = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
+    if (!ta64_e(a, 0xF9400000u | (1U << 10) | (13U << 5) | 10U) || !ta64_e(a, 0xEB00001Fu | (k << 16) | (10U << 5))) return 0;   /* ldr x10, [x13, #8] ; cmp x10, key */
+    p_k = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
+    if (!ta64_e(a, 0xF9400000u | (2U << 10) | (13U << 5) | 10U) || !ta64_e(a, 0xF100001Fu | (2U << 10) | (10U << 5))) return 0;   /* ldr x10, [x13, #16] ; cmp x10, #T_INT */
+    p_v = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
+    if (store) { if (!ta64_e(a, 0xF9000000u | (3U << 10) | (13U << 5) | R64(val))) return 0; }                 /* str val, [x13, #24] */
+    else if (!ta64_e(a, 0xF9400000u | (3U << 10) | (13U << 5) | R64(val))) return 0;                          /* ldr dst, [x13, #24] */
+    if (!ta64_e(a, 0xD2800000u | 10U)) return 0;                                                              /* mov x10, #0 */
+    p_ok = a->len; if (!ta64_e(a, 0x14000000u)) return 0;
+    next = a->len;
+    if (!ta64_e(a, 0x91000400u | (S1 << 5) | S1) || !ta64_e(a, 0x8A000000u | (4U << 16) | (S1 << 5) | S1)) return 0;   /* add x17, x17, #1 ; and x17, x17, x4 */
+    { const size_t pb = a->len; if (!ta64_e(a, 0x14000000u)) return 0; ta64_patch(a, pb, loop); }
+    fail = a->len;
+    if (!ta64_e(a, 0xD2800000u | (1U << 5) | 10U)) return 0;                                                  /* mov x10, #1 */
+    ta64_patch(a, p_absent, fail); ta64_patch(a, p_next, next); ta64_patch(a, p_t, next); ta64_patch(a, p_k, next); ta64_patch(a, p_v, fail);
+    ta64_patch(a, p_ok, a->len);
+    return ta64_e(a, 0xF100001Fu | (10U << 5));                                                               /* cmp x10, #0 */
+}
+static int ta_tget_i(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64_t helper) {
+    size_t slow, over;
+    if (!ta64_tprobe(a, ra, rb, &slow, 0, dst) || !ta_jcc(a, 0x85U, TA_DEOPT)) return 0;
+    over = a->len; if (!ta64_e(a, 0x14000000u)) return 0;
+    ta64_patch(a, slow, a->len);
+    if (!ta_leaf_call(a, dst, ra, rb, helper)) return 0;
+    ta64_patch(a, over, a->len);
+    return 1;
+}
+/* table[key] = val when the key already holds an integer: written in place and *skip is set to the cbz that jumps over the long way */
+static int ta_tset_i(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t rv, size_t *slow, size_t *skip) {
+    if (!ta64_tprobe(a, ra, rb, slow, 1, rv)) return 0;
+    *skip = a->len;
+    if (!ta64_e(a, 0xB4000000u | 10U)) return 0;                                                              /* cbz x10, done */
+    return 1;
+}
+static int ta_append_inline(TraceAsm *a, uint8_t ra, uint8_t tag, uint8_t src, size_t *over) {   /* room in the array and its note matches: append, then *over jumps past the helper */
+    const unsigned t = R64(ra);
+    const int pk = (tag >= (uint8_t)T_BOOL && tag <= (uint8_t)T_FLOAT);
+    size_t p_full, p_xt;
+    if (!ta64_e(a, 0xF9400000u | ((L_SARRAY_LEN / 8U) << 10) | (t << 5) | S0) || !ta64_e(a, 0xF9400000u | ((L_SARRAY_CAP / 8U) << 10) | (t << 5) | S1) ||
+        !ta64_e(a, 0xEB00001Fu | (S1 << 16) | (S0 << 5))) return 0;
+    p_full = a->len; if (!ta64_e(a, 0x54000000u | C_GE)) return 0;
+    if (!ta64_e(a, 0x39400000u | ((uint32_t)L_OBJ_XT << 10) | (t << 5) | 10U) || !ta64_e(a, 0x7100001Fu | ((uint32_t)tag << 10) | (10U << 5))) return 0;
+    p_xt = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
+    if (!ta64_e(a, 0xF9400000u | ((L_SARRAY_ITEMS / 8U) << 10) | (t << 5) | S1)) return 0;
+    if (!ta64_e(a, 0x8B000000u | (S0 << 16) | ((pk ? 3U : 4U) << 10) | (S1 << 5) | S1)) return 0;               /* add x17, x17, len, lsl 3|4 */
+    if (!pk && (!ta64_movi(a, 10U, tag) || !ta64_e(a, 0xF9000000u | (S1 << 5) | 10U))) return 0;              /* the tag word */
+    if (ta_isx(src)) { if (!ta64_e(a, 0xFD000000u | ((pk ? 0U : 1U) << 10) | (S1 << 5) | (unsigned)((src - TA_XBASE) & 31U))) return 0; }
+    else if (!ta64_e(a, 0xF9000000u | ((pk ? 0U : 1U) << 10) | (S1 << 5) | R64(src))) return 0;
+    if (!ta64_e(a, 0x91000400u | (S0 << 5) | S0) || !ta64_e(a, 0xF9000000u | ((L_SARRAY_LEN / 8U) << 10) | (t << 5) | S0)) return 0;
+    *over = a->len; if (!ta64_e(a, 0x14000000u)) return 0;
+    ta64_patch(a, p_full, a->len); ta64_patch(a, p_xt, a->len);
+    return 1;
+}
+#define TA64_HAVE_ta_tget_i 1
+#define TA64_HAVE_ta_tset_i 1
+#define TA64_HAVE_ta_append_inline 1
 #define TA64_HAVE_ta_gc_check 1
 #define TA64_HAVE_ta_r10_shift_cl 1
 #define TA64_HAVE_ta_sload 1

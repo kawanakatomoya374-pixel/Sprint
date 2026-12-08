@@ -1042,9 +1042,12 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
         }
 #else
         if ((st->imm & 3U) == 3U) {   /* a table write: the helper does everything */
-            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U ||
-                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
+            size_t slow, skip, endp;
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U || !ta_tset_i(a, regs[st->a], regs[st->b], regs[st->aux], &slow, &skip)) return 0;
+            ta64_patch(a, slow, a->len);   /* a table without an index takes the long way too */
+            if (!ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
                 !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
+            endp = a->len; ta64_patch(a, skip, endp);
             continue;
         }
 #endif
@@ -1072,8 +1075,11 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
 #else
         if ((st->imm & 3U) == 1U) {   /* an append: the helper does everything */
             if (!ta_store_tag(ir, st, &tag) || regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) ||
-                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->aux]) ||
-                !ta_ccall(a, (uint64_t)(uintptr_t)&trace_arr_append, scratch, tag)) return 0;
+                !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->aux])) return 0;
+            {   size_t over;
+                if (!ta_append_inline(a, regs[st->a], tag, regs[st->aux], &over) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_arr_append, scratch, tag)) return 0;
+                ta64_patch(a, over, a->len);
+            }
             continue;
         }
 #endif
@@ -1803,7 +1809,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
                 } else {   /* inline probe; the helper only serves a table without an index */
 #if !SP_JIT_X86
-                    if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
+                    if (!ta_tget_i(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
 #else
                     TracePatch tp = ta_patch();
                     tp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));
