@@ -1526,6 +1526,36 @@ ST uctor
     UC_EFFECT H1+1, 4, HQ2, x13, x14
 
 // ---- C helpers, continued -----------------------------------------------------------------------------------------------------------------
+// A traced inner loop called from the region (see the x86 htrace): HQ(vm, frame base, H0 = the loop header's pc, H1 = operand stack depth, H2 = the pc the
+// loop leaves at, cell = HQ2) runs jit_trace_site. 0: no trace ran; 1: it ran and left at the loop's exit (JIT_T); 2: it ran and the frame is set (JIT_X).
+ST htrace
+    LDI64 9, HQ2
+    ldr w10, [x9, #16]                  // BridgeCell.gen: armed, the trace left at its own exit last time
+    cbz w10, 1f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x9
+    mov w3, #0
+    ldr x16, [x9, #24]                  // BridgeCell.fast = jit_trace_bridge: 1 = ran and left at the exit, -1 = not run
+    blr x16
+    cmp w0, #1
+    b.eq JIT_T
+    LDI64 9, HQ2
+    cmn w0, #1
+    b.eq 1f
+    str w0, [x9, #20]                   // BridgeCell.pending: jh_trace finishes it
+1:  mov x0, x19
+    mov x1, x20
+    LDU32 2, H0
+    LDU32 3, H1
+    LDU32 4, H2
+    LDI64 5, HQ2
+    LDI64 16, HQ
+    blr x16
+    cmp w0, #1
+    b.eq JIT_T
+    b.hi JIT_X
+
 ST hnat                                 // slot H0 <- HQ2(vm, the H2 args from slot H1) through the helper HQ: a pure native; H3 = stack top, H4 = expected result tag (0xff: any)
     LDI32 6, H3
     add x6, x20, x6
