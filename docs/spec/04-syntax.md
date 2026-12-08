@@ -17,12 +17,13 @@ simple_stmt     = "pass" | let_decl | const_decl | import_stmt | from_import
                 | panic_stmt ;
 let_decl        = "let" , IDENT , [ "=" , rhs ] | destructure ;
 const_decl      = "const" , IDENT , "=" , rhs | destructure ;
-destructure     = ( "let" | "const" ) , ( "[" , dname , { "," , dname } , [ "," , "..." , IDENT ] , [ "," ] , "]"
-                                        | "{" , dentry , { "," , dentry } , [ "," ] , "}" ) , "=" , expression ;
-dpattern        = "[" , dname , { "," , dname } , [ "," , "..." , IDENT ] , [ "," ] , "]"
+destructure     = ( "let" | "const" ) , dpattern , "=" , expression ;
+dpattern        = "[" , ditem , { "," , ditem } , [ "," , "..." , IDENT ] , [ "," ] , "]"
                 | "{" , dentry , { "," , dentry } , [ "," ] , "}" ;               (* 2.3: for・内包表記のループ変数 *)
+dtarget         = IDENT | dpattern ;                                              (* ネスト可 *)
+ditem           = dtarget , [ "=" , expression ] ;                                (* 既定値: 要素が無いときだけ評価 *)
 dname           = IDENT ;
-dentry          = IDENT | NAME , ":" , IDENT ;
+dentry          = ( IDENT | NAME , ":" , dtarget ) , [ "=" , expression ] ;       (* 既定値: キーが無いときだけ評価 *)
 rhs             = expression | yield_expr ;
 import_stmt     = "import" , module_path , [ "as" , IDENT ] ;
 from_import     = "from" , module_path , "import" , import_item , { "," , import_item } ;

@@ -1,0 +1,7 @@
+hello, world
+0
+HELLO, ANN
+0
+error: unknown option --bogus
+usage: cli_tool [--name NAME] [--shout]
+2

@@ -21,6 +21,13 @@ for f in examples/basics/*.sp examples/gfx/*.sp examples/gui/*.sp examples/os/*.
     if [ "$out" = "$(cat "$exp")" ] && [ "$rc" = 0 ]; then pass=$((pass+1))
     else fail=$((fail+1)); echo "FAIL $f (rc=$rc)"; fi
 done
+# templates/: every template runs as-is and matches tests/templates/NAME.out
+for f in templates/*.sp; do
+    b=$(basename "${f%.sp}")
+    out=$("$SPRINT" run --deterministic "$f" 2>/dev/null); rc=$?
+    if [ "$out" = "$(cat "tests/templates/$b.out")" ] && [ "$rc" = 0 ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "FAIL $f (rc=$rc)"; fi
+done
 # SprintSSL: known-answer, X.509 and TLS loopback tests print "true" as their last line when every check passed
 for f in sprintssl/tests/*.sp; do
     out=$("$SPRINT" run --deterministic --allow-read=sprintssl/tests "$f" 2>/dev/null | tail -n 1); rc=$?
