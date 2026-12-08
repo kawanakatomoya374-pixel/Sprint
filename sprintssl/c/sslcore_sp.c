@@ -105,40 +105,53 @@ static int sc_hkdf_expand(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
-/* aead(kind, key, nonce, aad, data): kind 0 AES-GCM seal, 1 AES-GCM open, 2 ChaCha20-Poly1305 seal, 3 open; open gives nil when the tag is wrong */
-static int aead_common(VM *vm, SpValue *argv, SpValue *ret, int chacha, int open) {
+/* aead(kind, key, nonce, aad, data): kind 0 AES-GCM seal, 1 AES-GCM open, 2 ChaCha20-Poly1305 seal, 3 open; open gives nil when the tag is wrong.
+ * The result is written straight into the new typed array (no temporary buffer, no clearing).
+ * seal also takes an optional prefix: the result is prefix || ciphertext || tag, so a record can be made in one allocation;
+ * open also takes (buf, off, len): the sealed bytes are buf[off, off + len), so a record is opened where it lies in the input buffer. */
+static int aead_common(VM *vm, int argc, SpValue *argv, SpValue *ret, int chacha, int open) {
     NEED(key, 0, "key");
-    bytes_arg nonce, aad, data;
+    bytes_arg nonce, aad, data, prefix;
+    prefix.tmp = NULL; prefix.p = NULL; prefix.n = 0;
     if (get_bytes(vm, argv[1], "nonce", &nonce)) { DONE(key); return 1; }
     if (get_bytes(vm, argv[2], "aad", &aad)) { DONE(key); DONE(nonce); return 1; }
     if (get_bytes(vm, argv[3], "data", &data)) { DONE(key); DONE(nonce); DONE(aad); return 1; }
     int err = 0;
+    const unsigned char *in = data.p;
+    size_t inn = data.n;
+    if (!open && argc > 4 && get_bytes(vm, argv[4], "prefix", &prefix)) { DONE(key); DONE(nonce); DONE(aad); DONE(data); return 1; }
+    if (open && argc > 5) {
+        int64_t off, ln;
+        if (need_int(vm, argv[4], "off", &off) || need_int(vm, argv[5], "len", &ln)) { DONE(key); DONE(nonce); DONE(aad); DONE(data); return 1; }
+        if (off < 0 || ln < 0 || (uint64_t)off > data.n || (uint64_t)ln > data.n - (uint64_t)off) err = vm_set_error(vm, E_INDEX, "aead open: range outside the buffer");
+        else { in = data.p + off; inn = (size_t)ln; }
+    }
+    if (err) goto done;
     if (nonce.n != 12) err = vm_set_error(vm, E_VALUE, "nonce must be 12 bytes");
     else if (chacha && key.n != 32) err = vm_set_error(vm, E_VALUE, "ChaCha20 key must be 32 bytes");
     else if (!chacha && key.n != 16 && key.n != 32) err = vm_set_error(vm, E_VALUE, "AES key must be 16 or 32 bytes");
-    else if (open && data.n < 16) { *ret = v_nil(); goto done; }
+    else if (open && inn < 16) { *ret = v_nil(); goto done; }
     if (!err) {
-        size_t outn = open ? data.n - 16 : data.n + 16;
-        unsigned char *out = malloc(outn + 1);
-        if (!out) err = vm_set_error(vm, E_MEMORY, "out of memory");
-        else {
-            int r = 0;
-            if (chacha && !open) ssl_chacha_seal(key.p, nonce.p, aad.p, aad.n, data.p, data.n, out);
-            else if (chacha) r = ssl_chacha_open(key.p, nonce.p, aad.p, aad.n, data.p, data.n, out);
-            else if (!open) r = ssl_aes_gcm_seal(key.p, key.n, nonce.p, aad.p, aad.n, data.p, data.n, out);
-            else r = ssl_aes_gcm_open(key.p, key.n, nonce.p, aad.p, aad.n, data.p, data.n, out);
-            *ret = r ? v_nil() : typed_u8_from(vm, out, outn);
-            free(out);
-        }
+        size_t outn = open ? inn - 16 : prefix.n + inn + 16;
+        SpValue res = typed_u8_new_nz(vm, outn);
+        unsigned char *out = typed_u8_data(res);
+        int r = 0;
+        if (!open && prefix.n) memcpy(out, prefix.p, prefix.n);
+        unsigned char *body = out + (open ? 0 : prefix.n);
+        if (chacha && !open) ssl_chacha_seal(key.p, nonce.p, aad.p, aad.n, in, inn, body);
+        else if (chacha) r = ssl_chacha_open(key.p, nonce.p, aad.p, aad.n, in, inn, body);
+        else if (!open) r = ssl_aes_gcm_seal(key.p, key.n, nonce.p, aad.p, aad.n, in, inn, body);
+        else r = ssl_aes_gcm_open(key.p, key.n, nonce.p, aad.p, aad.n, in, inn, body);
+        *ret = r ? v_nil() : res;
     }
 done:
-    DONE(key); DONE(nonce); DONE(aad); DONE(data);
+    DONE(key); DONE(nonce); DONE(aad); DONE(data); DONE(prefix);
     return err;
 }
-static int sc_gcm_seal(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return aead_common(vm, argv, ret, 0, 0); }
-static int sc_gcm_open(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return aead_common(vm, argv, ret, 0, 1); }
-static int sc_chacha_seal(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return aead_common(vm, argv, ret, 1, 0); }
-static int sc_chacha_open(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return aead_common(vm, argv, ret, 1, 1); }
+static int sc_gcm_seal(VM *vm, int argc, SpValue *argv, SpValue *ret) { return aead_common(vm, argc, argv, ret, 0, 0); }
+static int sc_gcm_open(VM *vm, int argc, SpValue *argv, SpValue *ret) { return aead_common(vm, argc, argv, ret, 0, 1); }
+static int sc_chacha_seal(VM *vm, int argc, SpValue *argv, SpValue *ret) { return aead_common(vm, argc, argv, ret, 1, 0); }
+static int sc_chacha_open(VM *vm, int argc, SpValue *argv, SpValue *ret) { return aead_common(vm, argc, argv, ret, 1, 1); }
 
 static int sc_x25519(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
@@ -588,7 +601,7 @@ const NativeDesc lib_sslcore_fns[] = {
     {"to_text", 1, 1, sc_to_text},
     {"inflate", 1, 2, sc_inflate}, {"deflate", 1, 1, sc_deflate}, {"zstd_decode",1,2,sc_zstd}, {"zstd_encode",1,1,sc_zstd_encode}, {"brotli_encode",1,1,sc_brotli_encode}, {"brotli_decode", 1, 2, sc_brotli},
     {"hash", 2, 2, sc_hash}, {"hmac", 3, 3, sc_hmac}, {"hkdf_extract", 3, 3, sc_hkdf_extract}, {"hkdf_expand", 4, 4, sc_hkdf_expand},
-    {"gcm_seal", 4, 4, sc_gcm_seal}, {"gcm_open", 4, 4, sc_gcm_open}, {"chacha_seal", 4, 4, sc_chacha_seal}, {"chacha_open", 4, 4, sc_chacha_open},
+    {"gcm_seal", 4, 5, sc_gcm_seal}, {"gcm_open", 4, 6, sc_gcm_open}, {"chacha_seal", 4, 5, sc_chacha_seal}, {"chacha_open", 4, 6, sc_chacha_open},
     {"aes_block", 2, 2, sc_aes_block}, {"cbc_seal", 3, 3, sc_cbc_seal}, {"cbc_record_open", 6, 6, sc_cbc_record_open}, {"chacha_hp", 2, 2, sc_chacha_hp},
     {"mlkem_keygen", 1, 1, sc_mlkem_keygen}, {"mlkem_encaps", 2, 2, sc_mlkem_encaps}, {"mlkem_decaps", 2, 2, sc_mlkem_decaps},
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},

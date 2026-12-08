@@ -133,6 +133,14 @@ SpValue typed_u8_from(VM *vm, const unsigned char *b, size_t n) {
     return v;
 }
 
+SpValue typed_u8_new_nz(VM *vm, size_t n) {
+    SNativeObj *o = vm_new_native_obj_nz(vm, &typed_classes[TK_U8], sizeof(TArr) + n);
+    TArr *t = (TArr *)o->data;
+    t->len = (int64_t)n;
+    t->kind = TK_U8;
+    return v_obj(T_NATIVE, o);
+}
+
 /* the bytes of a typed.u8 (NULL for any other value): lets natives such as sslcore read and fill byte buffers without copying */
 unsigned char *typed_u8_data(SpValue v) { return typed_is(v) && tarr(v)->kind == TK_U8 ? tarr(v)->b : NULL; }
 

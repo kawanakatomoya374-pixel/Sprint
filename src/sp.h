@@ -903,6 +903,7 @@ int table_init_small(STable *t, const SpValue *kv, unsigned n); /* table literal
 int table_init_distinct(STable *t, const SpValue *kv, unsigned n);
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out);
 SNativeObj *vm_new_native_obj(VM *vm, const NativeClass *cls, size_t size);
+SNativeObj *vm_new_native_obj_nz(VM *vm, const NativeClass *cls, size_t size);
 int lib_fs_check(VM *vm, SpValue pv, int write, const char *op, char *out);
 int lib_io_fail(VM *vm, int err, const char *op, const char *path);
 extern const NativeDesc lib_gfx_fns[];
@@ -1115,6 +1116,7 @@ static inline int typed_is(SpValue v) {
 }
 int64_t typed_len(SpValue v);
 SpValue typed_u8_from(VM *vm, const unsigned char *b, size_t n);
+SpValue typed_u8_new_nz(VM *vm, size_t n);   /* contents not cleared: the caller writes every byte (typed_u8_data gives the buffer) */
 unsigned char *typed_u8_data(SpValue v);
 int typed_kind(SpValue v);
 int typed_peek(SpValue o, SpValue k, SpValue *out);

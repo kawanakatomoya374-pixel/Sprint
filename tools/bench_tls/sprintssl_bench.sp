@@ -98,13 +98,14 @@ let dt = time.monotonic() - t0
 print("handshake (client + server, TLS 1." .. (to_string(ver - 10)) .. ", ECDHE P-256, ECDSA P-256, AES-128-GCM): " .. to_string(dt / N * 1000) .. " ms each, " .. to_string(N / dt) .. " /s")
 
 # bulk: 8 MiB written by the client, echoed back by the server: 16 MiB of record processing in each direction pair
+let BULK = to_int(sys.args[2]) if len(sys.args) > 2 else 8 * 1024 * 1024
 let p = pair()
 let cl = p[0]
 cl.handshake()
 let chunk = sslcore.random(16000)
 let total = 0
 let t1 = time.monotonic()
-while total < 8 * 1024 * 1024:
+while total < BULK:
     cl.write(chunk)
     let got = 0
     while got < len(chunk):

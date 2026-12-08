@@ -689,6 +689,16 @@ SNativeObj *vm_new_native_obj(VM *vm, const NativeClass *cls, size_t size) {
     return o;
 }
 
+/* the same without clearing the data: for callers that write every byte before the object is visible (record encryption into its own result) */
+SNativeObj *vm_new_native_obj_nz(VM *vm, const NativeClass *cls, size_t size) {
+    void *data = vm_mem(vm, NULL, 0, size ? size : 1);
+    SNativeObj *o = new_obj(vm, sizeof *o, T_NATIVE, 1);
+    o->cls = cls;
+    o->size = size ? size : 1;
+    o->data = data;
+    return o;
+}
+
 SError *vm_new_error_obj(VM *vm) { return new_obj(vm, sizeof(SError), T_ERROR, 1); }
 
 /* ---------------------------------------------------------------- */

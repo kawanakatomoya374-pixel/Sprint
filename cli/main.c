@@ -226,6 +226,10 @@ int main(int argc, char **argv) {
     /* big arrays and strings are mmap'ed and handed back to the system as soon as they are freed (glibc would otherwise
      * raise the threshold after the first big free and keep such blocks in the heap): peak memory follows live data */
     (void)mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+    /* the GC frees garbage in batches: with the default 128 KiB trim threshold the heap top is handed back after every batch and the next
+     * allocations fault the same pages in again (a 16 KB buffer cost 5 us, mostly page faults). Keep up to 16 MiB of free top space. */
+    (void)mallopt(M_TRIM_THRESHOLD, 16 * 1024 * 1024);
+    (void)mallopt(M_TOP_PAD, 1024 * 1024);
 #endif
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];

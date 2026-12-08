@@ -34,6 +34,7 @@ const SUITES = {
     0xc013: {name: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", hash: 256, klen: 16, aead: "cbc", v12: true, kx: "rsa"},
     0xc014: {name: "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", hash: 256, klen: 32, aead: "cbc", v12: true, kx: "rsa"}
 }
+const EMPTY = sslcore.concat([[]])      # shared empty byte buffer (never written to)
 const H_SERVER_KEY_EXCHANGE = 12
 const H_SERVER_HELLO_DONE = 14
 const H_CLIENT_KEY_EXCHANGE = 16
@@ -373,7 +374,7 @@ export class Conn:
         self.io = io
         self.rd = Dir()
         self.wr = Dir()
-        self.inbuf = sslcore.concat([[]])
+        self.inbuf = EMPTY
         self.hsbuf = sslcore.concat([[]])
         self.transcript = []
         self.tickets = []
@@ -431,24 +432,21 @@ export class Conn:
             self.wr.seq += 1
             let sb = seq8(seq)
             let aad = sslcore.concat([sb, [type, 3, 3], u16(len(body))])
-            let payload = nil
+            # the whole record (header, explicit nonce, ciphertext, tag) is made in one buffer: the seal takes the header as its prefix
             if self.wr.aead == "gcm":
-                payload = sslcore.concat([sb, sslcore.gcm_seal(self.wr.key, sslcore.concat([self.wr.iv, sb]), aad, body)])
+                self.io.send(sslcore.gcm_seal(self.wr.key, sslcore.concat([self.wr.iv, sb]), aad, body, sslcore.concat([[type, 3, self.rminor], u16(len(body) + 24), sb])))
             else:
-                payload = sslcore.chacha_seal(self.wr.key, xor_seq(self.wr.iv, seq), aad, body)
-            self.io.send(sslcore.concat([[type, 3, self.rminor], u16(len(payload)), payload]))
+                self.io.send(sslcore.chacha_seal(self.wr.key, xor_seq(self.wr.iv, seq), aad, body, sslcore.concat([[type, 3, self.rminor], u16(len(body) + 16)])))
             return nil
         let inner = sslcore.concat([body, [type]])
         let n = len(inner) + 16
         let hdr = [23, 3, 3, (n >> 8) & 255, n & 255]
         let nonce = xor_seq(self.wr.iv, self.wr.seq)
         self.wr.seq += 1
-        let ct = nil
         if self.wr.aead == "gcm":
-            ct = sslcore.gcm_seal(self.wr.key, nonce, hdr, inner)
+            self.io.send(sslcore.gcm_seal(self.wr.key, nonce, hdr, inner, hdr))
         else:
-            ct = sslcore.chacha_seal(self.wr.key, nonce, hdr, inner)
-        self.io.send(sslcore.concat([hdr, ct]))
+            self.io.send(sslcore.chacha_seal(self.wr.key, nonce, hdr, inner, hdr))
 
     # take n bytes from the stream (waiting up to ms in total); nil on timeout
     func need(self, n, ms):
@@ -458,7 +456,7 @@ export class Conn:
                 return false
             if len(part) == 0:
                 fail("connection closed")
-            self.inbuf = sslcore.concat([self.inbuf, part])
+            self.inbuf = part if len(self.inbuf) == 0 else sslcore.concat([self.inbuf, part])
         return true
 
     # the next record: [type, bytes] with encryption removed; nil on timeout
@@ -470,31 +468,32 @@ export class Conn:
             fail("record too long")
         if not self.need(5 + ln, 5000 if ms < 5000 else ms):
             fail("timed out inside a record")
-        let hdr = self.inbuf.slice(0, 5)
-        let body = self.inbuf.slice(5, 5 + ln)
-        self.inbuf = self.inbuf.slice(5 + ln)
-        let type = hdr[0]
+        # the record stays where it lies in the input buffer (AEAD opens it there); only what follows it is copied out
+        let buf = self.inbuf
+        let type = buf[0]
+        self.inbuf = EMPTY if len(buf) == 5 + ln else buf.slice(5 + ln)
         if type == T_CCS:
             if self.v12 and self.rd.pending:
                 self.rd.on = true
                 self.rd.pending = false
                 self.rd.seq = 0
-            return [T_CCS, body]
+            return [T_CCS, buf.slice(5, 5 + ln)]
         if not self.rd.on:
-            return [type, body]
+            return [type, buf.slice(5, 5 + ln)]
         if self.v12:
-            return self.open12(type, body)
+            return self.open12(type, buf, ln)
+        let hdr = buf.slice(0, 5)
         if type == T_ALERT and not self.hs_done:
-            return [type, body]          # the peer can still be sending in the clear while it gives up on the handshake
+            return [type, buf.slice(5, 5 + ln)]          # the peer can still be sending in the clear while it gives up on the handshake
         if type != T_APP:
             fail("unencrypted record after the handshake keys")
         let nonce = xor_seq(self.rd.iv, self.rd.seq)
         self.rd.seq += 1
         let pt = nil
         if self.rd.aead == "gcm":
-            pt = sslcore.gcm_open(self.rd.key, nonce, hdr, body)
+            pt = sslcore.gcm_open(self.rd.key, nonce, hdr, buf, 5, ln)
         else:
-            pt = sslcore.chacha_open(self.rd.key, nonce, hdr, body)
+            pt = sslcore.chacha_open(self.rd.key, nonce, hdr, buf, 5, ln)
         if pt == nil:
             if self.skip_early and self.skipped < 65536 + 16384:
                 self.skipped += ln
@@ -508,27 +507,27 @@ export class Conn:
             fail("empty inner plaintext")
         return [pt[i], pt.slice(0, i)]
 
-    func open12(self, type, body):
+    func open12(self, type, buf, ln):
         let seq = self.rd.seq
         self.rd.seq += 1
         let pt = nil
         if self.rd.aead == "cbc":
+            let body = buf.slice(5, 5 + ln)
             let ex = self.pver != 0x0301
             let hdr = sslcore.concat([seq8(seq), [type, 3, self.rminor, 0, 0]])
             pt = sslcore.cbc_record_open(self.rd.key, self.rd.mac, self.rd.iv, hdr, 1 if ex else 0, body)
             if not ex and len(body) >= 16:
                 self.rd.iv = body.slice(len(body) - 16)
         elif self.rd.aead == "gcm":
-            if len(body) < 24:
+            if ln < 24:
                 fail("short record")
-            let ct = body.slice(8)
-            let aad = sslcore.concat([seq8(seq), [type, 3, 3], u16(len(ct) - 16)])
-            pt = sslcore.gcm_open(self.rd.key, sslcore.concat([self.rd.iv, body.slice(0, 8)]), aad, ct)
+            let aad = sslcore.concat([seq8(seq), [type, 3, 3], u16(ln - 24)])
+            pt = sslcore.gcm_open(self.rd.key, sslcore.concat([self.rd.iv, buf.slice(5, 13)]), aad, buf, 13, ln - 8)
         else:
-            if len(body) < 16:
+            if ln < 16:
                 fail("short record")
-            let aad = sslcore.concat([seq8(seq), [type, 3, 3], u16(len(body) - 16)])
-            pt = sslcore.chacha_open(self.rd.key, xor_seq(self.rd.iv, seq), aad, body)
+            let aad = sslcore.concat([seq8(seq), [type, 3, 3], u16(ln - 16)])
+            pt = sslcore.chacha_open(self.rd.key, xor_seq(self.rd.iv, seq), aad, buf, 5, ln)
         if pt == nil:
             fail("bad record MAC")
         return [type, pt]
@@ -2329,7 +2328,7 @@ export class Conn:
             let n = len(data) - o
             if n > 16384:
                 n = 16384
-            self.send_record(T_APP, data.slice(o, o + n))
+            self.send_record(T_APP, data if n == len(data) else data.slice(o, o + n))
             o += n
         return len(data)
 
@@ -2356,6 +2355,10 @@ export class Conn:
             else:
                 fail("unexpected record type")
         let n = max if max < len(self.app) else len(self.app)
+        if n == len(self.app):
+            let all = self.app
+            self.app = EMPTY
+            return all
         let out = self.app.slice(0, n)
         self.app = self.app.slice(n)
         return out
