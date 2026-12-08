@@ -67,6 +67,42 @@
 70:
 .endm
 
+// Barrier stencils for code the region emitter writes by hand (the register path): the object is in x0; x0..x3 and d0/d1 are preserved (the
+// callee-saved register pool always is); the flags are not.
+.macro WBX
+    sub sp, sp, #80
+    stp x0, x1, [sp]
+    stp x2, x3, [sp, #16]
+    stp d0, d1, [sp, #32]
+    mov x1, x0
+    mov x0, x19
+    ldr x16, [x19, #L_VM_JITWB]
+    blr x16
+    ldp d0, d1, [sp, #32]
+    ldp x2, x3, [sp, #16]
+    ldp x0, x1, [sp]
+    add sp, sp, #80
+.endm
+ST wbk                                  // the value is known to be a reference
+    ldrb w16, [x0, #L_OBJ_MARKED]
+    and w16, w16, #6
+    cmp w16, #2
+    b.ne 71f
+    WBX
+71:
+
+ST wbm                                  // the value's type word is at frame slot H0
+    ldrb w16, [x0, #L_OBJ_MARKED]
+    and w16, w16, #6
+    cmp w16, #2
+    b.ne 71f
+    ldr x17, [x20, :lo12:H0]
+    sub x17, x17, #T_STRING
+    cmp x17, #(T_CELL - T_STRING)
+    b.hi 71f
+    WBX
+71:
+
 // ---- frame: entry, exit ---------------------------------------------------------------------------------
 ST entry                                // loop region: x0 = VM, x1 = frame base, x2 = constants, x3 = current Frame
     stp x29, x30, [sp, #-160]!
