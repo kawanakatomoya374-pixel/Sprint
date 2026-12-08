@@ -556,3 +556,9 @@ Next: coroutine ops and for-in over a coroutine.
 `OP_LT/LE/GT/GE` で両辺が float のとき `compare()`/`num_cmp()` を呼ばず IEEE 比較を直接行う(NaN は全部 false で、従来の unordered 結果と同じ。tests/cases/lang/float_compare_nan.sp)。
 `--no-jit` の wall(交互 best-of-9、直前版比): minmax -17.7%、mandel -13.7%、nbody_obj -6.3%、mathfn は不変。minmax の命令数 3116M→2462M (-21%)。
 融合命令(`Q_LLI_*` など)は float で毎回 deopt して非融合の命令列に戻る。float 用の融合形(LOAD_LOCAL, LOAD_LOCAL, 比較/算術)は未実装で、次の候補。
+
+## 棄却: 整数キー表の近道を noinline 関数へ出す / `-falign-labels=16|32|64` (2026-12-08)
+整数キー表の近道を入れると命令数は同一のまま oop_field +19%、nqueens_bits +5% と配置だけで遅くなる(float 比較の追加で戻った)。
+対策として (1) 近道を `noinline` 関数へ出す: 配置は直らず(oop_field +11%)hashint の命令数が +4%。(2) `-falign-labels`: 16/32/64 は
+ベンチごとに ±10% 以上、向きがばらばら。全 104 本の交互比較(n=5、基準版比)で labels=32 は geomean -0.9% だが floyd +73%、tblit +28%、oopv_ctor +29%、matmul -30% と
+幅が大きく、効果とみなせない。どちらも不採用。配置の影響は 1 本の実測では判断できない: 判断は全ベンチの交互比較(/tmp/aball.py 相当)で行う。
