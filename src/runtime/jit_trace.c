@@ -982,7 +982,6 @@ static void ta_skip_here(TraceAsm *a, size_t at) {
     memcpy(&a->bytes[at], &d, sizeof d);
 }
 #endif
-#if SP_JIT_X86
 static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, const size_t *pending, const uint8_t *ppred, size_t npending, uint32_t scratch, TraceAsm *a) {
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
@@ -1009,6 +1008,7 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
                 !ta_field_store(a, regs[st->aux], regs[st->a], (uint32_t)st->imm, tag)) return 0;
             continue;
         }
+#if SP_JIT_X86
         if (st->imm & 0x1000U) {   /* array.pop(): the length becomes b */
             TracePatch lp = ta_patch();
             if (regs[st->a] >= 16U || regs[st->b] >= 16U) return 0;
@@ -1017,6 +1017,10 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             if (!ta_stencil(a, ST_tr_setlen, &lp)) return 0;
             continue;
         }
+#else
+        if (st->imm & 0x1000U) return 0;   /* not ported to AArch64 yet */
+#endif
+#if SP_JIT_X86
         if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
             size_t at;
             TracePatch tp = ta_patch();
@@ -1033,6 +1037,10 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             { const int32_t d = (int32_t)(a->len - (at + 4U)); memcpy(&a->bytes[at], &d, sizeof d); }
             continue;
         }
+#else
+        if ((st->imm & 3U) == 3U) return 0;   /* not ported to AArch64 yet */
+#endif
+#if SP_JIT_X86
         if ((st->imm & 3U) == 1U) {   /* an append: the array and the payload go to two scratch slots, the helper does the rest */
             if (!ta_store_tag(ir, st, &tag) || regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) ||
                 !ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->aux])) return 0;
@@ -1053,6 +1061,9 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             }
             continue;
         }
+#else
+        if ((st->imm & 3U) == 1U) return 0;   /* not ported to AArch64 yet */
+#endif
         if (pr && !ta_skip_if_zero(a, ppred[k], &pat)) return 0;
         if ((st->imm & 3U) == 2U) {   /* a packed array holding this type: store the payload */
             if ((regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_pk_access(a, regs[st->a], regs[st->b], regs[st->aux], 1)) return 0;
@@ -1065,7 +1076,6 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
     }
     return 1;
 }
-#endif
 /* does instruction i, a comparison, feed an entry guard (a loop-invariant test performed once, before the loop label)? */
 static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i) {
     return i + 1U < ir->count && ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE && ir->inst[i + 1U].a == ir->inst[i].dst &&
@@ -1820,16 +1830,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 break;
             }
             if (in->aux == 4U) {   /* entry: every element of the array has the type in->imm (its note) */
-#if !SP_JIT_X86
-                goto done;
-#else
-                TracePatch xp = ta_patch();
-                if (ra >= 16U) goto done;
-                xp.b[0] = (uint8_t)(0x40U | (ra >= 8U ? 0x01U : 0U));
-                xp.b[1] = (uint8_t)(0x78U | (ra & 7U));
-                xp.b[2] = (uint8_t)in->imm;
-                if (!ta_stencil(a, ST_tr_xt_guard, &xp) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
-#endif
+                if (ra >= 16U || !ta_xt_is(a, ra, (uint8_t)in->imm)) goto done;
                 break;
             }
             if (in->aux == 5U) {   /* the two references differ */

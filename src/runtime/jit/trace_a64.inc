@@ -357,10 +357,18 @@ static int ta_deopt_link(TraceAsm *a, TraceRuntimeCells *runtime) {
 #define TA64_HAVE_ta_trace_exit 1
 #define TA64_HAVE_ta_deopt_link 1
 
-/* pending array stores are not ported yet: a trace that has any is not compiled */
-static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, const size_t *pending, const uint8_t *ppred, size_t npending, uint32_t scratch, TraceAsm *a) {
-    (void)ir; (void)regs; (void)pending; (void)ppred; (void)scratch; (void)a;
-    return npending == 0U;
+/* `if cond: a[i] = v` merged into the trace: the store code is jumped over when the predicate register is zero */
+static int ta_skip_if_zero(TraceAsm *a, uint8_t pred, size_t *at) {
+    if (pred >= 16U || !ta_reg_test(a, pred)) return 0;
+    *at = a->len;
+    return ta64_e(a, 0x54000000u | C_EQ);
+}
+static void ta_skip_here(TraceAsm *a, size_t at) {
+    uint32_t w;
+    const uint32_t rel = (uint32_t)((a->len - at) / 4U);
+    memcpy(&w, a->bytes + at, 4U);
+    w |= (rel & 0x7ffffU) << 5;
+    memcpy(a->bytes + at, &w, 4U);
 }
 
 /* ---- integer floor division / modulo: dividend in x0 (rax), divisor in x10; the result goes to x10 ---- */
@@ -385,7 +393,7 @@ static int ta_ab_bounds(TraceAsm *a, uint8_t ra, uint8_t rb) {   /* flags of rb 
     return ta64_mem(a, 0, S0, R64(ra), L_SARRAY_LEN) && ta64_alu(a, 0x39U, 31U, R64(rb), S0);
 }
 static int ta_ab_addr(TraceAsm *a, uint8_t ra, uint8_t rb) {   /* r10 = &items[rb] */
-    return ta64_mem(a, 0, 10U, R64(ra), L_SARRAY_ITEMS) && ta64_e(a, 0x8B000000u | (R64(rb) << 16) | (4U << 10) | (10U << 5) | 10U);
+    return ta64_mem(a, 0, S0, R64(ra), L_SARRAY_ITEMS) && ta64_e(a, 0x8B000000u | (R64(rb) << 16) | (4U << 10) | (S0 << 5) | 10U);   /* rb may be r10 itself */
 }
 static int ta_ab_tag(TraceAsm *a, uint8_t tag) {   /* flags of (the element tag at r10) - tag */
     return ta64_mem(a, 0, S0, 10U, 0) && ta64_e(a, 0xF100001Fu | ((uint32_t)tag << 10) | (S0 << 5));
@@ -395,9 +403,9 @@ static int ta_ab_load(TraceAsm *a, uint8_t dst) {
     return ta64_mem(a, 0, R64(dst), 10U, 8);
 }
 static int ta_pk_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int store) {   /* packed 8-byte elements */
-    if (!ta64_mem(a, 0, 10U, R64(ra), L_SARRAY_ITEMS)) return 0;
-    if (ta_isx(reg)) return ta64_e(a, (store ? 0xFC207800u : 0xFC607800u) | (R64(rb) << 16) | (10U << 5) | (unsigned)((reg - TA_XBASE) & 31U));
-    return ta64_e(a, (store ? 0xF8207800u : 0xF8607800u) | (R64(rb) << 16) | (10U << 5) | R64(reg));
+    if (!ta64_mem(a, 0, S0, R64(ra), L_SARRAY_ITEMS)) return 0;
+    if (ta_isx(reg)) return ta64_e(a, (store ? 0xFC207800u : 0xFC607800u) | (R64(rb) << 16) | (S0 << 5) | (unsigned)((reg - TA_XBASE) & 31U));
+    return ta64_e(a, (store ? 0xF8207800u : 0xF8607800u) | (R64(rb) << 16) | (S0 << 5) | R64(reg));
 }
 static int ta_xt_notpacked(TraceAsm *a, uint8_t ra) {   /* a packed array (note 1..3) leaves */
     return ta64_mem(a, 2, 10U, R64(ra), L_OBJ_XT) && ta64_e(a, 0x51000400u | (10U << 5) | 10U) && ta64_e(a, 0x7100081Fu | (10U << 5)) &&

@@ -423,7 +423,7 @@ $(BUILD)/sprint.exe: $(ALLSRC)
 .PHONY: arm64 test-arm64
 arm64: $(BUILD)/sprint-a64
 A64TRACE ?= -DSP_A64_TRACE
-$(BUILD)/sprint-a64: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h
+$(BUILD)/sprint-a64: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h src/runtime/jit/trace_a64.inc src/runtime/jit/trace_a64_stubs.inc
 	$(ZIG) cc -target aarch64-linux-gnu -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm -ldl
 
 # regenerate the AArch64 stencil header (needs zig and qemu-user): layout_a64.h from a target build of tools/jitlayout.c, stencils_a64.h from
