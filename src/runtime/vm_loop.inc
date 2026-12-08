@@ -212,6 +212,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
         [OP_Q_SETIDX_LLL] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_SETIDX_LLB] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_LL_IDX] = &&L_OP_Q_LL_IDX,
+        [OP_Q_LOAD2] = &&L_OP_Q_LOAD2,
         [OP_Q_INVOKE_STR_FIRST ... OP_Q_INVOKE_STR_LAST] = &&call_general,
         [OP_Q_INVOKE_CO_RESUME] = &&L_OP_Q_INVOKE_CO_RESUME,
         [OP_Q_INVOKE_CO_STATUS] = &&L_OP_Q_INVOKE_CO_STATUS
@@ -1780,6 +1781,7 @@ extern void opstat_note(unsigned op);
             }
             goto q_deopt;
         }
+        case OP_Q_LOAD2: L_OP_Q_LOAD2: sp[0] = base[rd16(ipc + 1)]; sp[1] = base[rd16(ipc + 4)]; sp += 2; pc = ipc + 6; NEXT();
         case OP_Q_LL_IDX: L_OP_Q_LL_IDX: {
             SpValue qa = base[rd16(ipc + 1)], qb = base[rd16(ipc + 4)];
             if (qa.type == T_ARRAY && qb.type == T_INT) {
@@ -1810,7 +1812,6 @@ extern void opstat_note(unsigned op);
             }
 
         /* every byte value has a case, so the compiler needs no range check before the jump table */
-        case 0xE6:
         case 0xE7: case 0xE8: case 0xE9: case 0xEA:
         case 0xEB: case 0xEC: case 0xED: case 0xEE: case 0xEF: case 0xF0: case 0xF1: case 0xF2:
         case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF7: case 0xF8: case 0xF9: case 0xFA:

@@ -557,7 +557,8 @@ enum Op {
     /* Operation-specialized accumulator opcodes. The original 14-byte
      * instruction layout is retained; the operation is encoded in the opcode. */
     OP_Q_ACC_I_MOD = 0xE0, OP_Q_ACC_I_MUL, OP_Q_ACC_I_SUB,
-    OP_Q_ACC_IM_MOD, OP_Q_ACC_IM_MUL, OP_Q_ACC_IM_SUB
+    OP_Q_ACC_IM_MOD, OP_Q_ACC_IM_MUL, OP_Q_ACC_IM_SUB,
+    OP_Q_LOAD2   /* LOAD_LOCAL a; LOAD_LOCAL b: pushes both (the second instruction stays in place for jumps into it) */
 };
 #define OP_Q_INVOKE_STR_FIRST OP_Q_INVOKE_STR_SLICE
 #define OP_Q_INVOKE_STR_LAST OP_Q_INVOKE_STR_CODEPOINTS
