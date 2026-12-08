@@ -28,19 +28,22 @@ tools/arm64/adb-bench.sh 5                       # 5 回の最良値。名前を
 
 `/data/local/tmp` 以外(アプリ専用領域や SD カード)に置くと、実行権限が付かないことがある。
 
-## 2. 方法 B: Termux で端末内ビルド
+## 2. 方法 B: Android だけで完結(Termux、PC 不要)
 
-adb を使わず端末だけで済ませたい場合。
+PC なしで、端末の中でビルドから測定まで行う。**この手順は実機で未検証**(私は端末を持っていないため)。詰まったら出力を教えてほしい。
 
-```sh
-pkg install clang make git
-git clone <このリポジトリ> && cd Sprint
-make arm64 ZIG=clang     # ※ Makefile の -target 指定が zig 用なので、通らなければ下の直接コンパイルを使う
-```
+1. Google Play ではなく **F-Droid か GitHub 版の Termux** を入れる(Play 版は更新されておらず、パッケージが取れない)。
+2. Termux で:
+   ```sh
+   pkg install clang make git
+   git clone <このリポジトリ> && cd Sprint
+   git checkout ccr-4a4237ff-sjpcgc          # arm64 対応のブランチ
+   sh tools/arm64/termux-bench.sh 5          # ビルド → テスト → ベンチ(5 回の最良値)
+   ```
+   ビルドは数分かかる。内部では `make arm64-native CC=clang` を使う。
+3. 結果の表をそのままコピーして記録する。
 
-直接コンパイルする場合は、`make -n arm64 ZIG="python3 -m ziglang"` で出るソース一覧から `-target aarch64-linux-gnu` を外し、`clang -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION -DSP_A64_TRACE ... -lm` に置き換える。
-bionic では `-ldl` は不要。測定は `sh tools/arm64/device-bench.sh ./sprint tools/bench 5`。
-Termux のアプリ領域は実行メモリの扱いが `adb shell` と異なる場合があるので、JIT が効かない(`jit_ms` と `nojit_ms` が同じ)ときは方法 A を試す。
+注意: Termux のアプリ領域は `adb shell` と実行メモリの扱いが違う場合がある。`jit_ms` と `nojit_ms` がほぼ同じなら JIT が効いていない可能性があるので、方法 A(adb)でも測って比べる。
 
 ## 3. 測定の作法
 
