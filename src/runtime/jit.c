@@ -3641,6 +3641,10 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
             if (he >= 0) rhint = &ht->ents[he].val;
         }
+        if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
+            const int tk = typed_kind(*ha->hint);
+            rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
+        }
     }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
