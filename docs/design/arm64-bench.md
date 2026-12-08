@@ -86,3 +86,9 @@ HyperOS の省電力設定(バッテリー → 制限なし)と、充電中で�
 
 - `tests/cases/lang/mathfast.sp` の `math.exp(1)` は libm(musl / glibc / bionic)で最後の桁が変わりうる。実機でこのテストだけ落ちても JIT の不具合ではない。
 - 実機で `device-tests.sh` が落ちたら、`SPRINT_JIT=0` と `SPRINT_TRACE_JIT=0` を順に付けて切り分け、`SPRINT_TRACE_JIT_DEBUG=1` / `SPRINT_JIT_DEBUG=1` の出力を添えて報告する(qemu で再現するかも確認する)。
+
+## Profile-guided build on the device
+`sh tools/arm64/device-pgo.sh [quick|full]` (Termux: `pkg install clang llvm libcompiler-rt`) builds an instrumented interpreter, trains it on the
+benchmarks (quick: 25 of them, full: all) and the language tests, rebuilds with `-fprofile-instr-use`, and prints best-of-3 times of the plain -O2
+build against the profile build, with and without the JIT, plus an output check. The result is `build-pgo/use/sprint-a64-native`. On x86 the same
+technique gave about 7% (see docs/design/bench-luajit-gap.md); the phone numbers are not measured yet.
