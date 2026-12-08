@@ -2,7 +2,7 @@
 
 ## 作業場所
 - リポジトリ: `/home/user/Sprint`(GitHub `kawanakatomoya374-pixel/Sprint`)
-- **開発ブランチ: `ccr-4a4237ff-sjpcgc`**(この文書のコミットを含む。PR は頼まれるまで作らない)。同じ作業の元のブランチ `ccr-1a7448e8-jrnnvl`(`06bcb5d` まで)も origin に残っている。別系統として `claude/sprint-sprintos-handoff-9lkfcb`(SprintOS / JIT の作業。`docs/design/handoff-next-session.md`)があり、こちらとは混ぜない。
+- **開発ブランチ: `ccr-4a4237ff-sjpcgc`**(この文書のコミットを含む。PR は頼まれるまで作らない)。同じ作業の元のブランチ `ccr-1a7448e8-jrnnvl`(`638d8fd` まで。以後の更新は入っていない)も origin に残っている。別系統として `claude/sprint-sprintos-handoff-9lkfcb`(SprintOS / JIT の作業。`docs/design/handoff-next-session.md`)があり、こちらとは混ぜない。
 - 返答は日本語。コミット末尾に必ず:
   `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` と `Claude-Session: https://claude.ai/code/session_01FXpEw1NcLtjiBiW2anCDnf`
 - 機能ごとに「README(`sprintssl/README.md`)と計画(`docs/design/sprintssl-plan.md`)を更新 → 全テスト → コミット・push → 日本語で報告」。
