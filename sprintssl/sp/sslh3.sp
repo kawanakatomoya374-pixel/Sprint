@@ -11,8 +11,11 @@ import sslqpack
 
 const T_DATA = 0
 const T_HEADERS = 1
+const T_CANCEL_PUSH = 3
 const T_SETTINGS = 4
+const T_PUSH_PROMISE = 5
 const T_GOAWAY = 7
+const T_MAX_PUSH_ID = 13
 const E_NO_ERROR = 0x100
 const E_GENERAL = 0x101
 const E_STREAM_CREATION = 0x103
@@ -50,6 +53,7 @@ class Req:
     let answered = false
     let bad = false
     let blocked = false          # its field section waits for QPACK inserts
+    let push = nil               # the push id when this is a pushed response
     let early = false            # some of it arrived in 0-RTT packets (replayable)
     func init(self, id):
         self.id = id
@@ -72,6 +76,15 @@ export class H3:
     let ctrl_id = nil
     let enc_id = nil
     let dec_id = nil
+    # server push (RFC 9114 4.6). Client: enable_push(max_push_id) after construction; promises show up in push_ids(), push_promise(id) is the promised request's headers
+    # and push_response(id) the pushed response once complete. Server: a handler result may carry pushes: [{path, request_headers, status, headers, body}]; they are sent
+    # when the client allowed pushing (MAX_PUSH_ID) and has not cancelled.
+    let max_push_sent = nil
+    let max_push_id = nil
+    let next_push = 0
+    let promises = nil
+    let pushed = nil
+    let cancelled = nil
     let finished = nil           # request streams that are complete (late duplicates of their data are ignored)
     let qenc = nil
     let qdec = nil
@@ -84,6 +97,9 @@ export class H3:
         self.uni = {}
         self.results = {}
         self.finished = {}
+        self.promises = {}
+        self.pushed = {}
+        self.cancelled = {}
         self.qenc = sslqpack.Encoder()
         self.qdec = sslqpack.Decoder(QPACK_CAP, QPACK_BLOCKED)
 
@@ -110,8 +126,40 @@ export class H3:
         c.stream_write(enc, [2], false)
         c.stream_write(dec, [3], false)
         self.started = true
+        if self.max_push_sent != nil:
+            c.stream_write(ctrl, frame(T_MAX_PUSH_ID, sslquic.varint(self.max_push_sent)), false)
 
     # ---- client ----
+    func enable_push(self, max_push_id):
+        if self.role != "client":
+            throw error("EH3", "only clients allow pushes")
+        self.max_push_sent = max_push_id
+        if self.started:
+            self.conn.stream_write(self.ctrl_id, frame(T_MAX_PUSH_ID, sslquic.varint(max_push_id)), false)
+
+    func cancel_push(self, id):
+        if self.promises[id] != nil:
+            self.promises[id].cancelled = true
+        if self.started:
+            self.conn.stream_write(self.ctrl_id, frame(T_CANCEL_PUSH, sslquic.varint(id)), false)
+
+    func push_ids(self):
+        let out = []
+        for id in self.promises:
+            out.append(id)
+        return out
+
+    func push_promise(self, id):
+        let p = self.promises[id]
+        return p.headers if p != nil else nil
+
+    func push_response(self, id):
+        let r = self.pushed[id]
+        if r == nil:
+            return nil
+        self.pushed[id] = nil
+        return r
+
     func request(self, method, authority, path, headers = [], body = nil, scheme = "https"):
         if not self.started:
             self.start()
@@ -180,9 +228,21 @@ export class H3:
             catch e:
                 self.fail(self.err_code if self.err_code != 0 else E_GENERAL, to_string(e))
                 return nil
+        # push streams that arrived before their PUSH_PROMISE
+        for id in self.uni:
+            let u = self.uni[id]
+            if u != nil and u.kind == 1 and u.rq == nil and len(u.buf) > 0 and not c.closed:
+                try:
+                    self.on_stream(id)
+                catch e:
+                    self.fail(self.err_code if self.err_code != 0 else E_GENERAL, to_string(e))
+                    return nil
         # sections that waited for encoder-stream data
         let nb = 0
+        let rids = []
         for id in self.reqs:
+            rids.append(id)
+        for id in rids:
             let rq = self.reqs[id]
             if rq != nil and rq.blocked:
                 nb += 1
@@ -204,7 +264,7 @@ export class H3:
         if isuni:
             let u = self.uni[id]
             if u == nil:
-                u = {kind: nil, buf: cat([[]])}
+                u = {kind: nil, buf: cat([[]]), rq: nil}
                 self.uni[id] = u
             if data != nil:
                 u.buf = cat([u.buf, data])
@@ -219,7 +279,10 @@ export class H3:
                         self.raise(E_STREAM_CREATION, "second control stream")
                     self.control_seen = true
                 elif u.kind == 1:
-                    self.raise(E_ID_ERROR if self.role == "client" else E_STREAM_CREATION, "unexpected push stream")
+                    if self.role != "client":
+                        self.raise(E_STREAM_CREATION, "a client opened a push stream")
+                    if self.max_push_sent == nil:
+                        self.raise(E_ID_ERROR, "push stream without MAX_PUSH_ID")
             self.on_uni(id, u)
             if c.stream_done(id) and (u.kind == 0 or u.kind == 2 or u.kind == 3):
                 self.raise(E_CLOSED_CRITICAL, "a critical stream was closed")
@@ -282,6 +345,28 @@ export class H3:
                     if v == nil:
                         self.raise(E_FRAME_ERROR, "bad GOAWAY")
                     self.goaway = v[0]
+                elif f[0] == T_MAX_PUSH_ID:
+                    if self.role != "server":
+                        self.raise(E_FRAME_UNEXPECTED, "MAX_PUSH_ID from a server")
+                    let v = sslquic.read_varint(f[1], 0)
+                    if v == nil or v[1] != len(f[1]):
+                        self.raise(E_FRAME_ERROR, "bad MAX_PUSH_ID")
+                    if self.max_push_id != nil and v[0] < self.max_push_id:
+                        self.raise(E_ID_ERROR, "MAX_PUSH_ID decreased")
+                    self.max_push_id = v[0]
+                elif f[0] == T_CANCEL_PUSH:
+                    let v = sslquic.read_varint(f[1], 0)
+                    if v == nil or v[1] != len(f[1]):
+                        self.raise(E_FRAME_ERROR, "bad CANCEL_PUSH")
+                    if self.role == "server":
+                        if self.max_push_id == nil or v[0] > self.max_push_id:
+                            self.raise(E_ID_ERROR, "CANCEL_PUSH above MAX_PUSH_ID")
+                        self.cancelled[v[0]] = true
+                    else:
+                        if self.max_push_sent == nil or v[0] > self.max_push_sent:
+                            self.raise(E_ID_ERROR, "CANCEL_PUSH above MAX_PUSH_ID")
+                        if self.promises[v[0]] != nil:
+                            self.promises[v[0]].cancelled = true
         elif u.kind == 2:
             let n = 0
             try:
@@ -296,6 +381,30 @@ export class H3:
             catch e:
                 self.raise(E_QPACK_DECODER, to_string(e))
             u.buf = u.buf.slice(n)
+        elif u.kind == 1:
+            if u.rq == nil:
+                let v = sslquic.read_varint(u.buf, 0)
+                if v == nil:
+                    return nil
+                if v[0] > self.max_push_sent:
+                    self.raise(E_ID_ERROR, "push stream above MAX_PUSH_ID")
+                if self.promises[v[0]] == nil:
+                    return nil                                 # the PUSH_PROMISE (another stream) has not arrived yet: wait
+                u.buf = u.buf.slice(v[1])
+                u.rq = Req(id)
+                u.rq.push = v[0]
+                self.reqs[id] = u.rq
+            let rq = u.rq
+            rq.buf = cat([rq.buf, u.buf])
+            u.buf = cat([[]])
+            self.on_request_frames(rq)
+            if self.conn.stream_done(id) and not rq.done and not rq.blocked:
+                if len(rq.buf) != 0:
+                    self.raise(E_FRAME_ERROR, "truncated frame at the end of a push stream")
+                if rq.headers == nil:
+                    self.raise(E_FRAME_UNEXPECTED, "push stream ended without HEADERS")
+                rq.done = true
+                self.finish_response(rq)
         else:
             u.buf = cat([[]])                                      # unknown types: ignored
 
@@ -326,11 +435,20 @@ export class H3:
                 break
             let t = f[0]
             let list = nil
-            if t == T_HEADERS:
+            let pid = nil
+            if t == T_PUSH_PROMISE:
+                if self.role != "client":
+                    self.raise(E_FRAME_UNEXPECTED, "PUSH_PROMISE from a client")
+                pid = sslquic.read_varint(f[1], 0)
+                if pid == nil:
+                    self.raise(E_FRAME_ERROR, "bad PUSH_PROMISE")
+                if self.max_push_sent == nil or pid[0] > self.max_push_sent:
+                    self.raise(E_ID_ERROR, "PUSH_PROMISE above MAX_PUSH_ID")
+            if t == T_HEADERS or t == T_PUSH_PROMISE:
                 if len(f[1]) > MAX_HEADERS:
                     self.raise(E_EXCESSIVE_LOAD, "field section too large")
                 try:
-                    list = self.qdec.decode_section(f[1], rq.id, MAX_HEADERS)
+                    list = self.qdec.decode_section(f[1] if pid == nil else f[1].slice(pid[1]), rq.id, MAX_HEADERS)
                 catch e:
                     self.raise(E_QPACK_DECOMPRESSION, to_string(e))
                 if list == nil:
@@ -346,6 +464,12 @@ export class H3:
                     rq.trailers = list
                 else:
                     self.raise(E_FRAME_UNEXPECTED, "HEADERS after trailers")
+            elif t == T_PUSH_PROMISE:
+                let old = self.promises[pid[0]]
+                if old == nil:
+                    self.promises[pid[0]] = {headers: list, stream: rq.id, cancelled: false}
+                elif len(old.headers) != len(list):
+                    self.raise(E_GENERAL, "a push id was promised twice with different headers")
             elif t == T_DATA:
                 if rq.headers == nil or rq.trailers != nil:
                     self.raise(E_FRAME_UNEXPECTED, "DATA out of order")
@@ -353,7 +477,7 @@ export class H3:
                 rq.body_len += len(f[1])
                 if rq.body_len > 268435456:
                     self.raise(E_EXCESSIVE_LOAD, "body too large")
-            elif t == T_SETTINGS or t == T_GOAWAY or t == 3 or t == 13:
+            elif t == T_SETTINGS or t == T_GOAWAY or t == T_CANCEL_PUSH or t == T_MAX_PUSH_ID:
                 self.raise(E_FRAME_UNEXPECTED, "frame not allowed on a request stream")
             # unknown frame types are ignored
 
@@ -367,7 +491,12 @@ export class H3:
                 hd[h[0]] = h[1]
             else:
                 hd[h[0]] = hd[h[0]] .. (("; " if h[0] == "cookie" else ", ") .. h[1])
-        self.results[rq.id] = {status: status, headers: hd, header_list: rq.headers, body: cat(rq.parts), trailers: rq.trailers}
+        let result = {status: status, headers: hd, header_list: rq.headers, body: cat(rq.parts), trailers: rq.trailers}
+        if rq.push != nil:
+            result.promise = self.promises[rq.push].headers
+            self.pushed[rq.push] = result
+        else:
+            self.results[rq.id] = result
         self.reqs[rq.id] = nil
         self.finished[rq.id] = true
 
@@ -433,6 +562,34 @@ export class H3:
                 res = self.handler({method: method, path: path, authority: authority, scheme: scheme, headers: hd, header_list: rq.headers, body: cat(rq.parts), trailers: rq.trailers, stream: rq.id, early: rq.early})
             catch e:
                 res = {status: 500, headers: [["content-type", "text/plain"]], body: "internal error"}
+        let promised = []
+        let parts = []
+        if res.pushes != nil and self.max_push_id != nil and not rq.early and ok:
+            for ps in res.pushes:
+                if self.next_push > self.max_push_id:
+                    break
+                let pid = self.next_push
+                self.next_push += 1
+                let ph = [[":method", "GET"], [":scheme", scheme], [":authority", authority], [":path", ps.path]]
+                for h in ps.request_headers ?? []:
+                    ph.append([h[0].lower(), h[1]])
+                parts.append(frame(T_PUSH_PROMISE, cat([sslquic.varint(pid), self.encode_headers(ph, rq.id)])))
+                promised.append([pid, ps])
+        for p in self.response_frames(res, rq.id):
+            parts.append(p)
+        self.conn.stream_write(rq.id, cat(parts), true)
+        for pr in promised:
+            if self.cancelled[pr[0]] == true:
+                continue
+            let sid = self.conn.stream_open(false)
+            if sid == nil:
+                continue
+            let ps = pr[1]
+            let fr = self.response_frames({status: ps.status ?? 200, headers: ps.headers, body: ps.body}, sid)
+            self.conn.stream_write(sid, cat([[1], sslquic.varint(pr[0]), cat(fr)]), true)
+
+    # HEADERS and DATA frames of a response on `stream`
+    func response_frames(self, res, stream):
         let list = [[":status", to_string(res.status)]]
         let has_cl = false
         for h in res.headers ?? []:
@@ -449,10 +606,10 @@ export class H3:
             body = sslcore.from_str(body)
         if not has_cl:
             list.append(["content-length", to_string(len(body))])
-        let parts = [frame(T_HEADERS, self.encode_headers(list, rq.id))]
+        let parts = [frame(T_HEADERS, self.encode_headers(list, stream))]
         let o = 0
         while o < len(body):
             let n = 16384 if len(body) - o > 16384 else len(body) - o
             parts.append(frame(T_DATA, body.slice(o, o + n)))
             o += n
-        self.conn.stream_write(rq.id, cat(parts), true)
+        return parts

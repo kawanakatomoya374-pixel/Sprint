@@ -232,6 +232,11 @@ class MNet:
     let got = nil
     let spoof = nil
     let rebind = false
+    let pref = false
+    let bleach = false
+    let ce_every = 0
+    let nmarked = 0
+    let ecn_seen = 0
     func init(self):
         T[0] = 0
         self.cl = sslquic.Connection("client", ["h3"], clk)
@@ -248,13 +253,30 @@ class MNet:
             if self.spoof != nil and self.spoof.armed:
                 self.spoof.armed = false
                 self.sv.receive(pr[0], T[0] + 10, self.spoof.addr)          # the attacker's copy gets there first
-            self.sv.receive(pr[0], T[0] + 10, label)
+            let e = self.path_ecn(pr[2])
+            if label == "127.0.0.1:4434":
+                self.sv.receive(pr[0], T[0] + 10, "A", e, "pref")          # the client went to the server's preferred address
+            else:
+                self.sv.receive(pr[0], T[0] + 10, label, e)
         for pr in self.sv.poll_to(T[0] + 10):
-            if self.owned[pr[1]] == true:
-                self.cl.receive(pr[0], T[0] + 20, pr[1])
+            if pr[1] == "A@pref":
+                self.cl.receive(pr[0], T[0] + 20, "127.0.0.1:4434", self.path_ecn(pr[2]))
+            elif self.owned[pr[1]] == true:
+                self.cl.receive(pr[0], T[0] + 20, pr[1], self.path_ecn(pr[2]))
             else:
                 self.to_other += 1
         T[0] += 20
+    # what the network does to the IP ECN field: nothing, bleach it, or mark every Nth ECT(0) datagram CE
+    func path_ecn(self, e):
+        if e != 0:
+            self.ecn_seen += 1
+        if self.bleach:
+            return 0
+        if self.ce_every > 0 and e == 2:
+            self.nmarked += 1
+            if self.nmarked % self.ce_every == 0:
+                return 3
+        return e
     func run(self, n):
         for i in range(n):
             self.step()
@@ -304,4 +326,61 @@ let m4 = MNet()
 m4.run(40)
 check(m4.sv.local_cids[0].seq == 0 and len(m4.sv.local_cids) == 4, "migration: four connection ids are active")
 
+# preferred_address (RFC 9000 9.6)
+let m5 = MNet()
+m5.sv.preferred = {ip4: [127, 0, 0, 1], port4: 4434}
+m5.run(1)
+m5.sid = m5.cl.stream_open(true)
+m5.cl.stream_write(m5.sid, payload, true)
+m5.run(300)
+check(m5.cl.cur_addr == "127.0.0.1:4434" and m5.cl.migrations == 1, "preferred_address: the client moved to the server's preferred address")
+check(m5.got != nil and sslcore.eq(m5.got, payload), "preferred_address: all data arrives")
+check(m5.sv.cur_addr == "A@pref" and m5.sv.validated, "preferred_address: the server validated the new path (from its preferred socket)")
+let m6 = MNet()
+m6.run(40)
+check(m6.cl.pref_label == nil and m6.cl.migrations == 0, "preferred_address: without one the client stays put")
+# ECN (RFC 9000 13.4)
+let e0 = MNet()
+e0.run(40)
+e0.sid = e0.cl.stream_open(true)
+e0.cl.stream_write(e0.sid, payload, true)
+e0.run(200)
+check(e0.ecn_seen == 0 and e0.cl.spaces[2].ecn_sent == 0 and e0.sv.spaces[2].ecn_in[0] == 0, "ECN: nothing is marked unless enabled")
+let e1 = MNet()
+e1.cl.ecn = true
+e1.sv.ecn = true
+e1.run(40)
+e1.sid = e1.cl.stream_open(true)
+e1.cl.stream_write(e1.sid, payload, true)
+e1.run(200)
+check(e1.got != nil and sslcore.eq(e1.got, payload), "ECN: 30000 bytes with ECT(0) marking")
+check(e1.cl.ecn_state == "capable" and e1.sv.ecn_state == "capable", "ECN: validation succeeds on both ends")
+check(e1.sv.spaces[2].ecn_in[0] > 0 and e1.cl.spaces[2].ecn_peer[0] > 0 and e1.cl.spaces[2].ecn_peer[2] == 0, "ECN: counts are reported back in ACK_ECN frames (no CE)")
+let e2 = MNet()
+e2.cl.ecn = true
+e2.sv.ecn = true
+e2.ce_every = 4
+e2.run(40)
+e2.sid = e2.cl.stream_open(true)
+e2.cl.stream_write(e2.sid, payload, true)
+e2.run(300)
+check(e2.got != nil and sslcore.eq(e2.got, payload) and e2.cl.ecn_state == "capable", "ECN: transfer completes with CE marks and ECN stays on")
+check(e2.cl.stats.ce > 0 and e2.cl.stats.lost == 0, "ECN: CE marks are congestion events without any loss (" .. to_string(e2.cl.stats.ce) .. ")")
+let e3 = MNet()
+e3.cl.ecn = true
+e3.bleach = true
+e3.run(40)
+e3.sid = e3.cl.stream_open(true)
+e3.cl.stream_write(e3.sid, payload, true)
+e3.run(300)
+check(e3.got != nil and sslcore.eq(e3.got, payload) and e3.cl.ecn_state == "failed", "ECN: a path that bleaches the marks fails validation and the connection carries on")
+let e4 = MNet()
+e4.cl.ecn = true
+e4.run(40)
+e4.sid = e4.cl.stream_open(true)
+e4.cl.stream_write(e4.sid, payload, true)
+# a peer that claims more ECT(0) than we sent is caught
+e4.cl.spaces[2].ecn_sent = -1000
+e4.run(300)
+check(e4.cl.ecn_state == "failed" and e4.got != nil and sslcore.eq(e4.got, payload), "ECN: counts above what was sent fail validation")
 print(fails == 0)

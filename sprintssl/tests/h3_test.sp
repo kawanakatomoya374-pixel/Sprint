@@ -29,6 +29,8 @@ func clk():
 func handler(req):
     if req.path == "/echo":
         return {status: 200, headers: [["content-type", "application/octet-stream"], ["x-method", req.method]], body: req.body}
+    if req.path == "/page":
+        return {status: 200, headers: [["content-type", "text/html"]], body: "<html>page</html>", pushes: [{path: "/style.css", status: 200, headers: [["content-type", "text/css"]], body: "body{}"}, {path: "/app.js", request_headers: [["accept", "*/*"]], status: 200, headers: [["content-type", "text/javascript"]], body: "let x = 1"}]}
     if req.path == "/big":
         let b = []
         for i in range(300000):
@@ -144,4 +146,48 @@ for i in range(8):
     if rr == nil or rr.status != 200:
         okq = false
 check(okq and q2.hc.qenc.known > 0, "QPACK dynamic table with ~14% loss (also covers late duplicates on finished streams)")
+# server push (RFC 9114 4.6)
+let pn = Net(0)
+pn.hc.enable_push(10)
+let pr = pn.get("GET", "/page", nil)
+for i in range(100):
+    pn.step()
+check(pr != nil and pr.status == 200 and sslcore.to_str(pr.body) == "<html>page</html>", "push: the page itself is delivered")
+check(len(pn.hc.push_ids()) == 2, "push: two PUSH_PROMISE frames arrived")
+let p0 = pn.hc.push_response(0)
+let p1 = pn.hc.push_response(1)
+check(p0 != nil and p0.status == 200 and sslcore.to_str(p0.body) == "body{}" and p0.headers["content-type"] == "text/css", "push: the first pushed response")
+check(p1 != nil and sslcore.to_str(p1.body) == "let x = 1", "push: the second pushed response")
+let pm = pn.hc.push_promise(0)
+let pp = {}
+for h in pm:
+    pp[h[0]] = h[1]
+check(pp[":method"] == "GET" and pp[":path"] == "/style.css" and pp[":authority"] == "interop.test", "push: the promised request is a GET for /style.css")
+check(pn.hs.next_push == 2, "push: the server used push ids 0 and 1")
+let pn2 = Net(0)
+let pr2 = pn2.get("GET", "/page", nil)
+for i in range(100):
+    pn2.step()
+check(pr2 != nil and len(pn2.hc.push_ids()) == 0 and pn2.hs.next_push == 0, "push: nothing is pushed to a client that did not allow it")
+let pn3 = Net(0)
+pn3.hc.enable_push(0)
+let pr3 = pn3.get("GET", "/page", nil)
+for i in range(100):
+    pn3.step()
+check(len(pn3.hc.push_ids()) == 1, "push: MAX_PUSH_ID 0 allows exactly one push")
+let pn4 = Net(7)
+pn4.hc.enable_push(5)
+let pr4 = pn4.get("GET", "/page", nil)
+for i in range(400):
+    pn4.step()
+check(pr4 != nil and len(pn4.hc.push_ids()) == 2 and pn4.hc.push_response(1) != nil, "push: with ~14% loss")
+# a server that pushes without permission is a protocol error
+let pn5 = Net(0)
+for i in range(60):
+    pn5.step()
+let ps5 = pn5.sv.stream_open(false)
+pn5.sv.stream_write(ps5, sslcore.unhex("0100"), false)
+for i in range(60):
+    pn5.step()
+check(pn5.cl.closed, "push: a push stream without MAX_PUSH_ID closes the connection")
 print(fails == 0)

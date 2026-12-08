@@ -163,6 +163,12 @@ const RETRY_NONCE = "461599d35d632bf2239825bb"
 func retry_tag(odcid, body):
     return sslcore.gcm_seal(sslcore.unhex(RETRY_KEY), sslcore.unhex(RETRY_NONCE), sslcore.concat([[len(odcid)], odcid, body]), [])
 
+func zeros16():
+    let z = []
+    for i in range(16):
+        z.append(0)
+    return z
+
 func fail(msg):
     throw error("EQUIC", msg)
 
@@ -262,8 +268,13 @@ class Space:
     let loss_time = nil
     let last_eliciting = nil
     let probe = 0
+    let ecn_in = nil             # ECT(0), ECT(1), CE counts of the packets received in this space
+    let ecn_peer = nil           # the counts the peer last reported to us
+    let ecn_sent = 0             # packets sent marked ECT(0)
     func init(self, level):
         self.level = level
+        self.ecn_in = [0, 0, 0]
+        self.ecn_peer = [0, 0, 0]
         self.ranges = []
         self.cbuf = cat([[]])
         self.cpending = []
@@ -305,6 +316,24 @@ export class Connection:
     let probe_out = nil
     let path_chal = nil
     let migrations = 0
+    # preferred_address (RFC 9000 9.6). Server: preferred = {ip4: [a, b, c, d], port4: n, ip6: [16 bytes] or nil, port6: n}; a datagram that arrives on that address is passed to receive() with
+    # local = "<any label>", and the reply goes to the "<client address>@<label>" that poll_to names (send it from that socket). Client: connects to the address by itself once
+    # the handshake is confirmed; poll_to then names it as "ip:port" (or "[v6]:port"), and datagrams from it go to receive() with that same string as their address.
+    let rx_ecn = 0
+    # ECN (RFC 9000 13.4, RFC 9002 7.1): set ecn = true to mark outgoing packets ECT(0): poll_to(now) then returns [datagram, address, codepoint] with codepoint 2 for ECT(0) and 0
+    # otherwise (set that as the IP ECN field), and receive(dg, now, addr, ecn) takes the IP ECN field of the datagram (0 / 1 ECT(1) / 2 ECT(0) / 3 CE). Counts are reported back
+    # in ACK_ECN frames whatever this flag says. Marking stops when the peer's counts do not validate; a CE increase is a congestion signal like loss.
+    let ecn = false
+    let ecn_state = "testing"
+    let ecn_test_lost = 0
+    let ecn_flags = nil
+    let dg_marked = false
+    let nomark = false
+    let preferred = nil
+    let pref_cid = nil
+    let pref_label = nil
+    let pref_disabled = false
+    let rx_local = nil
     let token = nil
     let got_peer_cid = false
     let streams = nil
@@ -383,6 +412,7 @@ export class Connection:
         self.order = []
         self.ctrl = []
         self.retry_out = []
+        self.ecn_flags = []
         self.path_resp = []
         self.probe_out = []
         self.local_cids = []
@@ -392,7 +422,7 @@ export class Connection:
         self.scid = sslcore.random(8)
         self.next_bidi = 0 if role == "client" else 1
         self.next_uni = 2 if role == "client" else 3
-        self.stats = {sent: 0, lost: 0, retrans: 0, received: 0}
+        self.stats = {sent: 0, lost: 0, retrans: 0, received: 0, ce: 0}
         self.now = clock()
         self.last_activity = self.now
 
@@ -408,6 +438,11 @@ export class Connection:
             addb(0, self.orig_odcid ?? self.odcid)
             if self.orig_odcid != nil:
                 addb(0x10, self.scid)
+        if self.role == "server" and self.preferred != nil:
+            let pa = self.preferred
+            if self.pref_cid == nil:
+                self.pref_cid = {cid: sslcore.random(8), token: sslcore.random(16)}
+            ps.append(cat([vi(0x0d), vi(4 + 2 + 16 + 2 + 1 + 8 + 16), pa.ip4 ?? [0, 0, 0, 0], [((pa.port4 ?? 0) >> 8) & 255, (pa.port4 ?? 0) & 255], pa.ip6 ?? zeros16(), [((pa.port6 ?? 0) >> 8) & 255, (pa.port6 ?? 0) & 255], [8], self.pref_cid.cid, self.pref_cid.token]))
         add(1, self.idle_timeout)
         add(4, self.local_max_data)
         add(5, 1048576)
@@ -555,8 +590,15 @@ export class Connection:
             self.local_cids = [{seq: 0, cid: self.scid}]
             self.peer_cids = [{seq: 0, cid: self.dcid, used: true}]
             self.dcid_seq = 0
-            for i in range(mn(self.peer[0x0e] ?? 2, 4) - 1):
+            let spare = mn(self.peer[0x0e] ?? 2, 4) - 1
+            if self.role == "server" and self.pref_cid != nil:
+                self.local_cids.append({seq: 1, cid: self.pref_cid.cid})
+                self.next_local_seq = 2
+                spare -= 1
+            for i in range(spare):
                 self.issue_cid()
+            if self.role == "client" and self.peer[0x0d] != nil and not self.pref_disabled:
+                self.note_preferred(self.peer[0x0d])
         # post-handshake CRYPTO (tickets) at the 1-RTT level
         if self.established:
             let d = self.pull(2)
@@ -632,6 +674,24 @@ export class Connection:
             sp.keys_r = ik.client
 
     # ---- connection ids and paths (RFC 9000 5.1, 9) ----
+    func note_preferred(self, b):
+        if len(b) < 4 + 2 + 16 + 2 + 1:
+            return nil
+        let l = b[24]
+        if l < 1 or l > 20 or len(b) != 25 + l + 16:
+            fail("bad preferred_address")
+        let label = nil
+        let any4 = (b[0] | b[1] | b[2] | b[3]) != 0 or ((b[4] << 8) | b[5]) != 0
+        if any4:
+            label = to_string(b[0]) .. "." .. to_string(b[1]) .. "." .. to_string(b[2]) .. "." .. to_string(b[3]) .. ":" .. to_string((b[4] << 8) | b[5])
+        else:
+            let g = []
+            for i in range(8):
+                g.append(sslcore.hex(b.slice(6 + 2 * i, 8 + 2 * i)))
+            label = "[" .. g.join(":") .. "]:" .. to_string((b[22] << 8) | b[23])
+        self.peer_cids.append({seq: 1, cid: b.slice(25, 25 + l), used: false})
+        self.pref_label = label
+
     func issue_cid(self):
         let seq = self.next_local_seq
         self.next_local_seq += 1
@@ -720,6 +780,11 @@ export class Connection:
         let sp = self.spaces[2]
         if sp.keys_w == nil or self.closed:
             return nil
+        self.nomark = true                                         # probes to other paths are not ECN-tested
+        if self.pref_label != nil and self.confirmed and self.path_chal == nil:
+            let lab = self.pref_label
+            self.pref_label = nil
+            self.migrate(lab)
         for pr in self.path_resp:
             if pr[0] == self.cur_addr or pr[0] == nil:
                 self.ctrl.append(cat([[0x1b], pr[1]]))
@@ -751,6 +816,7 @@ export class Connection:
                     self.ctrl.append(cat([[0x1a], pc.data]))
                     pc.tries += 1
                     pc.next = self.now + iv * (1 << pc.tries)
+        self.nomark = false
 
     # ---- Retry ----
     func token_mac(self, ts, orig):
@@ -817,9 +883,10 @@ export class Connection:
         self.close_frame = cat([[0x1d], vi(code), vi(len(why)), sslcore.from_str(why)])
 
     # ---- receiving ----
-    func receive(self, dg, now, addr = nil):
+    func receive(self, dg, now, addr = nil, ecn = 0, local = nil):
         self.now = now
-        self.rx_addr = addr
+        self.rx_addr = addr if local == nil or addr == nil else addr .. "@" .. local
+        self.rx_ecn = ecn
         self.last_len = len(dg)
         if self.cur_addr == nil:
             self.cur_addr = addr
@@ -1008,6 +1075,12 @@ export class Connection:
         for r in sp.ranges:
             if pn >= r[0] and pn <= r[1]:
                 return nil
+        if self.rx_ecn == 2:
+            sp.ecn_in[0] += 1
+        elif self.rx_ecn == 1:
+            sp.ecn_in[1] += 1
+        elif self.rx_ecn == 3:
+            sp.ecn_in[2] += 1
         let eliciting = false
         let o = 0
         let n = len(payload)
@@ -1285,16 +1358,21 @@ export class Connection:
             if lo < 0:
                 fail("bad ACK range")
             ranges.append([lo, hi])
+        let counts = nil
         if ecn:
+            counts = []
             for i in range(3):
                 let x = read_varint(p, o)
+                if x == nil:
+                    fail("truncated ACK_ECN")
                 o += x[1]
+                counts.append(x[0])
         if largest[0] >= sp.next_pn:
             fail("an ACK for a packet that was never sent")
-        self.handle_ack(sp, ranges, largest[0], delay[0] * 8)
+        self.handle_ack(sp, ranges, largest[0], delay[0] * 8, counts)
         return o
 
-    func handle_ack(self, sp, ranges, largest, delay_us):
+    func handle_ack(self, sp, ranges, largest, delay_us, counts = nil):
         let newly = []
         let keep = []
         for r in sp.sent:
@@ -1313,6 +1391,8 @@ export class Connection:
             return nil
         if largest > sp.largest_acked:
             sp.largest_acked = largest
+        if self.ecn and self.ecn_state != "failed":
+            self.ecn_validate(sp, newly, counts)
         let eliciting_newly = false
         for r in newly:
             if r.pn == largest and r.eliciting:
@@ -1330,6 +1410,36 @@ export class Connection:
                 self.cc_on_ack(r)
         self.pto_count = 0
         self.detect_loss(sp)
+
+    # RFC 9000 13.4.2.1: the peer's counts must account for every newly acknowledged marked packet, never exceed what we sent, never grow ECT(1)
+    func ecn_validate(self, sp, newly, counts):
+        let nm = 0
+        let latest = 0
+        for r in newly:
+            if r.ecn:
+                nm += 1
+                if r.t > latest:
+                    latest = r.t
+        if nm == 0 and counts == nil:
+            return nil
+        if counts == nil:
+            self.ecn_state = "failed"                                  # marked packets were acknowledged without counts
+            return nil
+        let d0 = counts[0] - sp.ecn_peer[0]
+        let d1 = counts[1] - sp.ecn_peer[1]
+        let dce = counts[2] - sp.ecn_peer[2]
+        if d0 < 0 or d1 != 0 or dce < 0 or d0 + dce < nm or counts[0] + counts[2] > sp.ecn_sent:
+            self.ecn_state = "failed"
+            return nil
+        sp.ecn_peer = counts
+        if nm > 0 and self.ecn_state == "testing":
+            self.ecn_state = "capable"
+        if dce > 0:
+            self.stats.ce += 1
+            if self.recovery_start == nil or latest > self.recovery_start:
+                self.recovery_start = self.now                         # a congestion event without loss (RFC 9002 7.1)
+                self.ssthresh = mx(self.cwnd // 2, 2 * MSS)
+                self.cwnd = self.ssthresh
 
     func update_rtt(self, rtt, ack_delay):
         self.latest_rtt = rtt
@@ -1382,6 +1492,10 @@ export class Connection:
     func on_lost(self, r):
         r.lost = true
         self.stats.lost += 1
+        if r.ecn and self.ecn_state == "testing":
+            self.ecn_test_lost += 1
+            if self.ecn_test_lost >= 10:
+                self.ecn_state = "failed"                              # nothing marked ever got through
         if r.inflight:
             self.in_flight -= r.size
             if self.recovery_start == nil or r.t > self.recovery_start:
@@ -1493,17 +1607,21 @@ export class Connection:
     func poll(self, now):
         let r = self.poll_main(now)
         self.probe_out = []
+        self.ecn_flags = []
         return r
 
     # [[datagram, destination address] ...]
     func poll_to(self, now):
         let r = self.poll_main(now)
         let res = []
-        for d in r:
-            res.append([d, self.cur_addr])
+        let k = len(self.ecn_flags) - len(r)
+        for i in range(len(r)):
+            let mk = k >= 0 and self.ecn_flags[k + i]
+            res.append([r[i], self.cur_addr, 2 if mk else 0])
         for p in self.probe_out:
-            res.append(p)
+            res.append([p[0], p[1], 0])
         self.probe_out = []
+        self.ecn_flags = []
         return res
 
     func poll_main(self, now):
@@ -1522,10 +1640,12 @@ export class Connection:
                     out.append(dg)
             return out
         for i in range(64):
+            self.dg_marked = false
             let dg = self.build_datagram()
             if dg == nil:
                 break
             out.append(dg)
+            self.ecn_flags.append(self.dg_marked)
         return out
 
     func build_close(self):
@@ -1567,8 +1687,12 @@ export class Connection:
         else:
             pkt = protect(sp.keys_w, sp.hp, pn, header, payload)
         sp.next_pn = sp.next_pn
+        let mark = self.ecn and self.ecn_state != "failed" and not self.nomark
+        if mark:
+            sp.ecn_sent += 1
+            self.dg_marked = true
         if eliciting or len(frames) > 0:
-            let rec = {pn: pn, t: self.now, size: len(pkt), eliciting: eliciting, inflight: eliciting or true, frames: rec_frames, acked: false, lost: false, level: sp.level, zrtt: self.in_zrtt}
+            let rec = {pn: pn, t: self.now, size: len(pkt), eliciting: eliciting, inflight: eliciting or true, frames: rec_frames, acked: false, lost: false, level: sp.level, zrtt: self.in_zrtt, ecn: mark}
             if eliciting:
                 sp.last_eliciting = self.now
                 self.in_flight += len(pkt)
@@ -1600,6 +1724,11 @@ export class Connection:
             prev_lo = rs[i][0]
             cnt += 1
             i -= 1
+        if sp.ecn_in[0] + sp.ecn_in[1] + sp.ecn_in[2] > 0:
+            parts[0] = [3]
+            parts.append(vi(sp.ecn_in[0]))
+            parts.append(vi(sp.ecn_in[1]))
+            parts.append(vi(sp.ecn_in[2]))
         return cat(parts)
 
     # one datagram of coalesced packets, or nil when there is nothing to send

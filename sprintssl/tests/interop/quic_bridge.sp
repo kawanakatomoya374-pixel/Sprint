@@ -36,6 +36,9 @@ func mk_conn(session):
         k.tls.chain = chain
         k.tls.server_key = skey
         k.retry = mode == "retry"
+        k.ecn = mode == "ecn"
+        if mode == "pref":
+            k.preferred = {ip4: [127, 0, 0, 1], port4: to_int(host)}
         if zrtt:
             k.tls.ticket_key = TKEY
             k.zero_rtt = true
@@ -43,6 +46,7 @@ func mk_conn(session):
     else:
         k.tls.server_name = host
         k.tls.roots = roots
+        k.ecn = mode == "ecn"
         if session != nil:
             k.session = session
         k.connect()
@@ -104,8 +108,9 @@ func emit():
     if h3 != nil:
         print("DYN " .. to_string(h3.qenc.table.count()) .. " " .. to_string(h3.qenc.known) .. " " .. to_string(h3.qdec.table.count()))
     for pr in c.poll_to(T[0]):
-        print("W " .. sslcore.hex(pr[0]) .. ((" " .. pr[1]) if pr[1] != nil else ""))
+        print("W " .. sslcore.hex(pr[0]) .. " " .. (pr[1] if pr[1] != nil else "-") .. " " .. to_string(pr[2]))
     print("MIG " .. to_string(c.migrations))
+    print("ECN " .. c.ecn_state .. " " .. to_string(c.stats.ce))
     if c.closed and not reported[0]:
         reported[0] = true
         print("ERR " .. to_string(c.close_reason))
@@ -136,7 +141,7 @@ while true:
         continue
     T[0] = to_int(parts[1])
     if parts[0] == "R":
-        c.receive(sslcore.unhex(parts[2]), T[0], parts[3] if len(parts) > 3 else nil)
+        c.receive(sslcore.unhex(parts[2]), T[0], (parts[3] if parts[3] != "-" else nil) if len(parts) > 3 else nil, to_int(parts[4]) if len(parts) > 4 else 0, parts[5] if len(parts) > 5 else nil)
     c.take_pending() if false else nil
     pump()
     if c.closed and done and not zrtt:

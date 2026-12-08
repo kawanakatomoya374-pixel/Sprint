@@ -14,7 +14,7 @@ class Bridge:
     def __init__(self, role, a, b, host, mode="echo"):
         self.p = subprocess.Popen([SP, "run", "--allow-read=" + os.path.dirname(D), BR], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.p.stdin.write("\n".join([role, a, b, host, mode]) + "\n"); self.p.stdin.flush()
-        self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None; self.dyn = [0, 0, 0]; self.labels = []; self.mig = 0
+        self.t0 = time.monotonic(); self.result = None; self.timeout = None; self.first = None; self.dyn = [0, 0, 0]; self.labels = []; self.tos = []; self.ecn = None; self.mig = 0
     def ms(self): return int((time.monotonic() - self.t0) * 1000)
     def step(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
@@ -26,8 +26,9 @@ class Bridge:
             if not l: return out
             l = l.strip()
             if l.startswith("W "):
-                f = l.split(); out.append(bytes.fromhex(f[1])); self.labels = self.labels[-200:] + [f[2] if len(f) > 2 else None]
+                f = l.split(); out.append(bytes.fromhex(f[1])); self.labels = self.labels[-200:] + [f[2] if len(f) > 2 and f[2] != "-" else None]; self.tos = self.tos[-200:] + [int(f[3]) if len(f) > 3 else 0]
             elif l.startswith("MIG "): self.mig = int(l[4:])
+            elif l.startswith("ECN "): self.ecn = l.split()[1:]
             elif l.startswith("N "):
                 v = int(l[2:]); self.timeout = None if v < 0 else v; return out
             elif l.startswith("DYN "): self.dyn = [int(x) for x in l.split()[1:]]
@@ -344,6 +345,86 @@ async def rebind_server_test():  # aioquic client changes its source port mid-co
     ok = all(res) and br.mig > mig0
     print("aioquic client changes source port -> Sprint server (migrations %d):" % br.mig, "ok" if ok else "FAIL %s" % res); return ok
 
+async def preferred_server_test():  # Sprint server advertises preferred_address; aioquic client migrates to it
+    loop = asyncio.get_running_loop()
+    br = None
+    socks = {}
+    got_pref = [0]
+    class P(asyncio.DatagramProtocol):
+        def __init__(s, local): s.local = local
+        def connection_made(s, t): socks[s.local] = t
+        def datagram_received(s, data, addr):
+            if s.local == "pref": got_pref[0] += 1
+            send(br.step("R %d %s %s:%d 0 %s" % (br.ms(), data.hex(), addr[0], addr[1], s.local)))
+    def send(ds):
+        for d, lab in zip(ds, br.labels[-len(ds):] if ds else []):
+            peer, _, loc = lab.partition("@")
+            h, p = peer.rsplit(":", 1)
+            socks[loc or "main"].sendto(d, (h, int(p)))
+    tm, _ = await loop.create_datagram_endpoint(lambda: P("main"), local_addr=("127.0.0.1", 0))
+    tp, _ = await loop.create_datagram_endpoint(lambda: P("pref"), local_addr=("127.0.0.1", 0))
+    pport = tp.get_extra_info("sockname")[1]; port = tm.get_extra_info("sockname")[1]
+    br = Bridge("server", D + "/leaf.pem", D + "/leaf.key", str(pport), "pref"); br.read()
+    async def ticker():
+        while True:
+            await asyncio.sleep(0.02)
+            send(br.step("P %d" % br.ms()))
+    tk = asyncio.ensure_future(ticker())
+    cfg = QuicConfiguration(is_client=True, alpn_protocols=["h3"]); cfg.load_verify_locations(D + "/ca.pem"); cfg.server_name = "interop.test"
+    res = []
+    async with connect("127.0.0.1", port, configuration=cfg) as cl:
+        async def one(n):
+            sid = cl._quic.get_next_available_stream_id(); got = b""; fut = loop.create_future()
+            def h(ev):
+                nonlocal got
+                if isinstance(ev, StreamDataReceived) and ev.stream_id == sid:
+                    got += ev.data
+                    if ev.end_stream and not fut.done(): fut.set_result(got)
+            cl.quic_event_received = h
+            cl._quic.send_stream_data(sid, b"p" * n, end_stream=True); cl.transmit()
+            return await asyncio.wait_for(fut, 15) == b"echo:" + b"p" * n
+        res.append(await one(20000))
+        await asyncio.sleep(1.0)                          # aioquic probes the preferred address once the handshake is confirmed
+        res.append(await one(40000))
+        await asyncio.sleep(0.3)
+    tk.cancel(); tm.close(); tp.close(); br.p.kill()
+    ok = all(res) and got_pref[0] > 0
+    print("aioquic client -> Sprint server preferred_address (datagrams on the preferred socket: %d, server migrations %d):" % (got_pref[0], br.mig), "ok" if ok else "FAIL %s" % res); return ok
+
+def ecn_test():  # two Sprint endpoints over real loopback UDP sockets with the kernel's IP ECN field
+    import socket
+    a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for x in (a, b):
+        x.bind(("127.0.0.1", 0)); x.setsockopt(socket.IPPROTO_IP, socket.IP_RECVTOS, 1); x.setblocking(False)
+    seen = {"ect0": 0, "ce": 0}
+    cl = Bridge("client", D + "/ca.pem", "-", "interop.test", "ecn"); sv = Bridge("server", D + "/leaf.pem", D + "/leaf.key", "-", "ecn")
+    sv.read()
+    def out(br, sock, dest, first=False):
+        for d, tos in zip(br.last, br.tos[-len(br.last):] if br.last else []):
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, tos)
+            sock.sendto(d, dest)
+    def feed(br, sock, label):
+        while True:
+            try: data, anc, _, addr = sock.recvmsg(4096, 64)
+            except BlockingIOError: return
+            tos = 0
+            for lvl, typ, val in anc:
+                if lvl == socket.IPPROTO_IP and typ == socket.IP_TOS: tos = val[0]
+            if tos & 3 == 2: seen["ect0"] += 1
+            br.last = br.step("R %d %s %s %d" % (br.ms(), data.hex(), label, tos & 3))
+            out(br, sock, addr)
+    cl.last = cl.read(); out(cl, a, b.getsockname())
+    import time
+    for _ in range(600):
+        time.sleep(0.01)
+        cl.last = cl.step("P %d" % cl.ms()); out(cl, a, b.getsockname())
+        sv.last = sv.step("P %d" % sv.ms()); out(sv, b, a.getsockname())
+        feed(sv, b, "c"); feed(cl, a, "s")
+        if cl.result: break
+    cl.p.kill(); sv.p.kill(); a.close(); b.close()
+    ok = cl.result == "RESULT 5005" and seen["ect0"] > 0 and cl.ecn and cl.ecn[0] == "capable" and sv.ecn and sv.ecn[0] == "capable"
+    print("Sprint <-> Sprint over loopback UDP with ECN (ECT(0) datagrams seen by the kernel: %d, client %s, server %s):" % (seen["ect0"], cl.ecn, sv.ecn), "ok" if ok else "FAIL %s" % cl.result); return ok
+
 def qpack_test():  # Sprint's QPACK encoder (dynamic table) against pylsqpack's decoder
     import pylsqpack
     qp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "interop", "qpack_peer.sp")
@@ -374,6 +455,6 @@ def qpack_test():  # Sprint's QPACK encoder (dynamic table) against pylsqpack's 
 
 async def main():
     rs = [await server_test(), await client_test(), await h3_server_test(), await h3_client_test(), await zrtt_client_test(), await zrtt_server_test(), await server_test("retry"), await client_test(True)]
-    rs.append(await migrate_client_test()); rs.append(await rebind_server_test()); rs.append(qpack_test())
+    rs.append(await migrate_client_test()); rs.append(await rebind_server_test()); rs.append(await preferred_server_test()); rs.append(ecn_test()); rs.append(qpack_test())
     sys.exit(0 if all(rs) else 1)
 asyncio.run(main())
