@@ -1,0 +1,202 @@
+diff --git a/Makefile b/Makefile
+index 32439d6..e6a309d 100644
+--- a/Makefile
++++ b/Makefile
+@@ -89,7 +89,7 @@ LDFLAGS_DBG := -fsanitize=address,undefined
+ FRONT_SRC   := src/front/lexer.c src/front/parser.c src/front/parse_expr.c src/front/compiler.c src/front/cmp_util.c src/front/cmp_expr.c src/front/cmp_stmt.c src/front/cmp_class.c src/front/cmp_import.c src/front/disasm.c src/front/loader.c
+ RUNTIME_SRC := src/runtime/value.c src/runtime/table.c src/runtime/format.c \
+                src/runtime/gc.c src/runtime/vm_core.c src/runtime/vm.c \
+-               src/runtime/vm/quickening.c src/runtime/vm/class.c \
++               src/runtime/vm/quickening.c src/runtime/vm/class.c src/runtime/vm_tc.c \
+                src/runtime/vm/trace_record.c src/runtime/image.c \
+                src/runtime/sha256.c src/runtime/verify.c src/runtime/embed.c \
+                src/runtime/trace_ir.c src/runtime/jit/regalloc.c src/runtime/jit/snapshot.c \
+diff --git a/src/runtime/vm.c b/src/runtime/vm.c
+index cce7063..ac1687b 100644
+--- a/src/runtime/vm.c
++++ b/src/runtime/vm.c
+@@ -548,6 +548,12 @@ static int hof_find(const SString *mname, int nargs) {
+     return -1;
+ }
+ 
++#ifdef SP_TC
++typedef struct { const uint8_t *pc; SpValue *sp; } TCR;
++TCR sp_tc_run(const uint8_t *ipc, SpValue *sp, SpValue *base, const SpValue *consts, uint64_t *left);
++extern const uint8_t sp_tc_hot[];
++extern const unsigned sp_tc_nhot;
++#endif
+ /* the rarely used interpreter state that must survive a switch between the two variants */
+ typedef struct RunCold { int nargs, call_kind, defer_mode; SpValue call_uev, ev, defer_ev; } RunCold;
+ 
+diff --git a/src/runtime/vm_loop.inc b/src/runtime/vm_loop.inc
+index 134936e..932e2fc 100644
+--- a/src/runtime/vm_loop.inc
++++ b/src/runtime/vm_loop.inc
+@@ -216,6 +216,16 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
+         [OP_Q_INVOKE_CO_RESUME] = &&L_OP_Q_INVOKE_CO_RESUME,
+         [OP_Q_INVOKE_CO_STATUS] = &&L_OP_Q_INVOKE_CO_STATUS
+     };
++#if defined(SP_TC) && !RUN_LOOP_RECORDING
++    static const void *dtabt[256];
++    static int dtabt_ready;
++    if (!dtabt_ready) {
++        memcpy(dtabt, dtab, sizeof dtab);
++        const char *tce = getenv("SPRINT_TC");
++        if (!tce || tce[0] != '0') for (unsigned ti = 0; ti < sp_tc_nhot; ti++) dtabt[sp_tc_hot[ti]] = &&L_TC;
++        dtabt_ready = 1;
++    }
++#endif
+ #pragma GCC diagnostic pop
+ #if RUN_LOOP_RECORDING
+ #define TRACE_STEP(IP) do { \
+@@ -261,7 +271,13 @@ extern void opstat_note(unsigned op);
+ #else
+ #define OPSTAT(IP) ((void)0)
+ #endif
+-#define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); COVSTEP(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
++#undef DTAB_NEXT
++#if defined(SP_TC) && !RUN_LOOP_RECORDING
++#define DTAB_NEXT dtabt
++#else
++#define DTAB_NEXT dtab
++#endif
++#define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); COVSTEP(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *DTAB_NEXT[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
+     for (;;) {
+         ipc = pc;
+         TRACE_STEP(ipc);
+@@ -1792,6 +1808,16 @@ extern void opstat_note(unsigned op);
+             }
+             goto q_deopt;
+         }
++#if defined(SP_TC) && !RUN_LOOP_RECORDING
++        L_TC: {
++            if (jit_enabled) goto *dtab[*ipc];
++            vm->ileft = left;
++            TCR tr = sp_tc_run(ipc, sp, base, proto->consts, &vm->ileft);
++            left = vm->ileft;
++            sp = tr.sp; ipc = tr.pc; pc = ipc + 1;
++            goto *dtab[*ipc];
++        }
++#endif
+         q_deopt:
+             /* run the original first instruction; the rest follow normally */
+             pc = ipc + 1;
+diff --git a/src/runtime/vm_tc.c b/src/runtime/vm_tc.c
+new file mode 100644
+index 0000000..3b76d4e
+--- /dev/null
++++ b/src/runtime/vm_tc.c
+@@ -0,0 +1,113 @@
++/* SPIKE: tail-call threaded handlers for a few hot interpreter instructions (the Wasm3 / Deegen style).
++ * Each handler is its own function; the state travels in argument registers and the next handler is a guaranteed tail call.
++ * A handler that meets an instruction it does not know, or a type it does not handle, returns the pc of that instruction and the
++ * stack pointer: the main loop (vm_loop.inc) executes it and may re-enter. Compile with clang (musttail). */
++#ifdef SP_TC
++#include "vm_int.h"
++
++typedef struct { const uint8_t *pc; SpValue *sp; } TCR;
++typedef TCR (*TCH)(const uint8_t *ipc, SpValue *sp, SpValue *base, const SpValue *consts, uint64_t *left);
++
++#define H(name) static TCR name(const uint8_t *ipc, SpValue *sp, SpValue *base, const SpValue *consts, uint64_t *left)
++#define NEXTOP(p) do { const uint8_t *np_ = (p); __attribute__((musttail)) return htab[*np_](np_, sp, base, consts, left); } while (0)
++#define BAIL() return (TCR){ipc, sp}
++static const TCH htab[256];
++
++static inline unsigned r16(const uint8_t *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
++static inline int32_t r32(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24)); }
++
++H(h_bail) { (void)base; (void)consts; (void)left; BAIL(); }
++H(h_load_local) { *sp++ = base[r16(ipc + 1)]; NEXTOP(ipc + 3); }
++H(h_store_local) { base[r16(ipc + 1)] = *--sp; NEXTOP(ipc + 3); }
++H(h_const) { *sp++ = consts[r16(ipc + 1)]; NEXTOP(ipc + 3); }
++H(h_smallint) { *sp++ = v_int((int16_t)(uint16_t)r16(ipc + 1)); NEXTOP(ipc + 3); }
++
++#define ARITH2(NAME, OVF, FOP) \
++H(NAME) { \
++    SpValue a = sp[-2], b = sp[-1]; int64_t r; \
++    if (a.type == T_INT && b.type == T_INT) { if (OVF(a.as.i, b.as.i, &r)) BAIL(); sp--; sp[-1] = v_int(r); NEXTOP(ipc + 1); } \
++    if (a.type == T_FLOAT && b.type == T_FLOAT) { sp--; sp[-1] = v_float(a.as.f FOP b.as.f); NEXTOP(ipc + 1); } \
++    BAIL(); }
++ARITH2(h_add, __builtin_add_overflow, +)
++ARITH2(h_sub, __builtin_sub_overflow, -)
++ARITH2(h_mul, __builtin_mul_overflow, *)
++
++#define CMP2(NAME, OP) \
++H(NAME) { \
++    SpValue a = sp[-2], b = sp[-1]; \
++    if (a.type == T_INT && b.type == T_INT) { sp--; sp[-1] = v_bool(a.as.i OP b.as.i); NEXTOP(ipc + 1); } \
++    if (a.type == T_FLOAT && b.type == T_FLOAT) { sp--; sp[-1] = v_bool(a.as.f OP b.as.f); NEXTOP(ipc + 1); } \
++    BAIL(); }
++CMP2(h_lt, <) CMP2(h_le, <=) CMP2(h_gt, >) CMP2(h_ge, >=)
++
++static inline const uint8_t *jump_to(const uint8_t *ipc, int32_t off) { return ipc + 5 + off; }
++#define TICK_OR_BAIL(off) do { if ((off) < 0) { if (*left == 0) BAIL(); --*left; } } while (0)
++H(h_jump) { int32_t off = r32(ipc + 1); TICK_OR_BAIL(off); NEXTOP(jump_to(ipc, off)); }
++H(h_jif) { int32_t off = r32(ipc + 1); SpValue c = *--sp; if (!sp_truthy(c)) { TICK_OR_BAIL(off); NEXTOP(jump_to(ipc, off)); } NEXTOP(ipc + 5); }
++H(h_jif_or_pop) {
++    int32_t off = r32(ipc + 1);
++    if (!sp_truthy(sp[-1])) { TICK_OR_BAIL(off); NEXTOP(jump_to(ipc, off)); }
++    sp--; NEXTOP(ipc + 5);
++}
++
++#define LLL(NAME, OVF, FOP) \
++H(NAME) { \
++    SpValue x = base[r16(ipc + 1)], y = base[r16(ipc + 4)]; int64_t r; \
++    if (x.type == T_FLOAT && y.type == T_FLOAT) { *sp++ = v_float(x.as.f FOP y.as.f); NEXTOP(ipc + 7); } \
++    if (x.type != T_INT || y.type != T_INT || OVF(x.as.i, y.as.i, &r)) BAIL(); \
++    *sp++ = v_int(r); NEXTOP(ipc + 7); }
++LLL(h_lll_add, __builtin_add_overflow, +)
++LLL(h_lll_sub, __builtin_sub_overflow, -)
++LLL(h_lll_mul, __builtin_mul_overflow, *)
++
++#define XL(NAME, OVF, FOP) \
++H(NAME) { \
++    SpValue a = sp[-1], b = base[r16(ipc + 1)]; int64_t r; \
++    if (a.type == T_INT && b.type == T_INT) { if (OVF(a.as.i, b.as.i, &r)) BAIL(); sp[-1] = v_int(r); NEXTOP(ipc + 4); } \
++    if (a.type == T_FLOAT && b.type == T_FLOAT) { sp[-1] = v_float(a.as.f FOP b.as.f); NEXTOP(ipc + 4); } \
++    BAIL(); }
++XL(h_add_l, __builtin_add_overflow, +)
++XL(h_sub_l, __builtin_sub_overflow, -)
++XL(h_mul_l, __builtin_mul_overflow, *)
++
++H(h_lli_lt) {
++    SpValue x = base[r16(ipc + 1)]; int64_t k = (int16_t)(uint16_t)r16(ipc + 4);
++    if (x.type != T_INT) BAIL();
++    *sp++ = v_bool(x.as.i < k); NEXTOP(ipc + 7);
++}
++H(h_lli_add_st) {
++    SpValue x = base[r16(ipc + 1)]; int64_t k = (int16_t)(uint16_t)r16(ipc + 4), r;
++    if (x.type != T_INT || __builtin_add_overflow(x.as.i, k, &r)) BAIL();
++    base[r16(ipc + 8)] = v_int(r); NEXTOP(ipc + 10);
++}
++H(h_lli_sub_st) {
++    SpValue x = base[r16(ipc + 1)]; int64_t k = (int16_t)(uint16_t)r16(ipc + 4), r;
++    if (x.type != T_INT || __builtin_sub_overflow(x.as.i, k, &r)) BAIL();
++    base[r16(ipc + 8)] = v_int(r); NEXTOP(ipc + 10);
++}
++
++#define D(op, h) [op] = h
++static const TCH htab[256] = {
++    [0 ... 255] = h_bail,
++    D(OP_LOAD_LOCAL, h_load_local), D(OP_STORE_LOCAL, h_store_local), D(OP_CONST, h_const), D(OP_SMALLINT, h_smallint),
++    D(OP_ADD, h_add), D(OP_SUB, h_sub), D(OP_MUL, h_mul),
++    D(OP_LT, h_lt), D(OP_LE, h_le), D(OP_GT, h_gt), D(OP_GE, h_ge),
++    D(OP_JUMP, h_jump), D(OP_JUMP_IF_FALSE, h_jif), D(OP_JUMP_IF_FALSE_OR_POP, h_jif_or_pop),
++    D(OP_Q_LLL_ADD, h_lll_add), D(OP_Q_LLL_SUB, h_lll_sub), D(OP_Q_LLL_MUL, h_lll_mul),
++    D(OP_Q_ADD_L, h_add_l), D(OP_Q_SUB_L, h_sub_l), D(OP_Q_MUL_L, h_mul_l),
++    D(OP_Q_LLI_LT, h_lli_lt), D(OP_Q_LLI_ADD_ST, h_lli_add_st), D(OP_Q_LLI_SUB_ST, h_lli_sub_st),
++};
++
++/* the opcodes the main loop sends here */
++const uint8_t sp_tc_hot[] = {
++    OP_LOAD_LOCAL, OP_STORE_LOCAL, OP_CONST, OP_SMALLINT, OP_ADD, OP_SUB, OP_MUL, OP_LT, OP_LE, OP_GT, OP_GE,
++    OP_JUMP, OP_JUMP_IF_FALSE, OP_JUMP_IF_FALSE_OR_POP, OP_Q_LLL_ADD, OP_Q_LLL_SUB, OP_Q_LLL_MUL,
++    OP_Q_ADD_L, OP_Q_SUB_L, OP_Q_MUL_L, OP_Q_LLI_LT, OP_Q_LLI_ADD_ST, OP_Q_LLI_SUB_ST,
++};
++const unsigned sp_tc_nhot = (unsigned)sizeof sp_tc_hot;
++
++TCR sp_tc_run(const uint8_t *ipc, SpValue *sp, SpValue *base, const SpValue *consts, uint64_t *left) {
++    return htab[*ipc](ipc, sp, base, consts, left);
++}
++
++#endif /* SP_TC */

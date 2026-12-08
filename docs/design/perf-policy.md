@@ -562,3 +562,15 @@ Next: coroutine ops and for-in over a coroutine.
 対策として (1) 近道を `noinline` 関数へ出す: 配置は直らず(oop_field +11%)hashint の命令数が +4%。(2) `-falign-labels`: 16/32/64 は
 ベンチごとに ±10% 以上、向きがばらばら。全 104 本の交互比較(n=5、基準版比)で labels=32 は geomean -0.9% だが floyd +73%、tblit +28%、oopv_ctor +29%、matmul -30% と
 幅が大きく、効果とみなせない。どちらも不採用。配置の影響は 1 本の実測では判断できない: 判断は全ベンチの交互比較(/tmp/aball.py 相当)で行う。
+
+## 試作・棄却: Wasm3 / Deegen 方式の命令ごとの関数 + 末尾呼び出し (2026-12-08)
+パッチ: `docs/design/spikes/tailcall-handlers.patch`(`patch -p1`、clang の `musttail` 必須、`-DSP_TC` と `CC=clang-18`)。
+内容: ホットな 23 命令(LOAD/STORE_LOCAL、CONST、SMALLINT、ADD/SUB/MUL、比較 4 種、JUMP 系 3 種、Q_LLL_*、Q_*_L、Q_LLI_*)だけを
+別関数のハンドラにし(状態は引数レジスタ、次の命令は `musttail`)、未対応の命令や型は「その命令の pc と sp を返して」今のループに戻す。
+`SPRINT_TC=0` で無効化できる。結果(`--no-jit`、clang-18、交互 median n=7、同一バイナリで TC=0 と TC=1 を比較):
+- mandel 3.59→2.99 s (-17%、clang 基準版比 -8%): ホット命令だけが続くコードでは効く。
+- nbody_obj +44%、fannkuch +28%、sieve +9%(基準版比 +31%、+32%、+29%): 非ホット命令(GET_INDEX、メンバ参照、呼び出し)と交互になると、
+  切り替え(関数呼び出しと復帰、`vm->ileft` の出し入れ)で悪化する。loop(融合命令 1 個)も +12%。
+- 同じソースで TC を無効にしたバイナリも clang 基準版より +3〜18% 遅く、巨大関数の配置の揺れは別の形で残る。
+結論: 混在コードで勝つには全 180 命令をハンドラ化(ループ全体の書き直し + JIT フック、例外巻き戻し、`TICK`、`SYNC` の作り直し)が前提で、
+そこまでの効果は未確認。gcc 13 では `musttail` が使えず clang 専用になる。現状では採用しない。
