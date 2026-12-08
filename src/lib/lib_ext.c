@@ -316,6 +316,24 @@ static int j_number(JParse *J, SpValue *out) {
         long long v = strtoll(tmp, &end, 10);
         if (errno == 0) { *out = v_int((int64_t)v); return 0; }
     }
+    if (len <= 17) {   /* plain decimals of up to 15 digits: mantissa and 10^k are exact doubles, the division is correctly rounded */
+        static const double pw[16] = {1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+        uint64_t m = 0;
+        unsigned nd = 0, fr = 0;
+        int dot = 0, neg = 0, okf = 1;
+        for (size_t q = 0; q < len && okf; q++) {
+            const char ch = tmp[q];
+            if (ch == '-' && q == 0) neg = 1;
+            else if (ch == '.' && !dot) dot = 1;
+            else if (ch >= '0' && ch <= '9') { m = m * 10U + (uint64_t)(ch - '0'); nd++; if (dot) fr++; }
+            else okf = 0;
+        }
+        if (okf && nd <= 15 && fr <= 15 && !(neg && m == 0)) {
+            const double dv = (double)m / pw[fr];
+            *out = v_float(neg ? -dv : dv);
+            return 0;
+        }
+    }
     errno = 0;
     double d = strtod(tmp, NULL);
     if (isinf(d)) { J->p = st; return j_fail(J, "number out of range"); }
