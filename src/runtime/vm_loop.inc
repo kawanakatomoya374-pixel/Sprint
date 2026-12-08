@@ -472,7 +472,11 @@ extern void opstat_note(unsigned op);
             SpValue a = sp[-2], b = sp[-1];
             int c;
             if (a.type == T_INT && b.type == T_INT) { c = a.as.i < b.as.i ? -1 : a.as.i > b.as.i; un = 0; }
-            else {
+            else if (a.type == T_FLOAT && b.type == T_FLOAT) {
+                /* IEEE comparison: a NaN makes every one of < <= > >= false, the same as the unordered result of compare() */
+                int fr_ = op == OP_LT ? a.as.f < b.as.f : op == OP_LE ? a.as.f <= b.as.f : op == OP_GT ? a.as.f > b.as.f : a.as.f >= b.as.f;
+                sp--; sp[-1] = v_bool(fr_); NEXT();
+            } else {
                 c = compare(vm, a, b, &un);
                 if (c == 2) RAISE();
             }

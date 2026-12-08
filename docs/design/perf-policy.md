@@ -551,3 +551,8 @@ Next: coroutine ops and for-in over a coroutine.
 結果(`--no-jit`): hashint 命令数 1857M→1714M (-7.7%)、histo wall -2〜3%(2 回とも)、hashint wall は不変(メモリ待ち律速)。他ベンチの命令数は同一。
 調査: 全 105 ベンチの実行バイトコード頻度は LOAD_LOCAL 16.6%、LOAD_MODULE 8.8%、Q_JUMP_RN 4.7%、STORE_LOCAL 3.9%、CALL 3.3%。
 計測用に `SP_OPSTAT`(`opstat_note` を外部で定義する)の足場がある。
+
+## 採用: インタプリタの float 同士の比較 (< <= > >=) の近道 (2026-12-08)
+`OP_LT/LE/GT/GE` で両辺が float のとき `compare()`/`num_cmp()` を呼ばず IEEE 比較を直接行う(NaN は全部 false で、従来の unordered 結果と同じ。tests/cases/lang/float_compare_nan.sp)。
+`--no-jit` の wall(交互 best-of-9、直前版比): minmax -17.7%、mandel -13.7%、nbody_obj -6.3%、mathfn は不変。minmax の命令数 3116M→2462M (-21%)。
+融合命令(`Q_LLI_*` など)は float で毎回 deopt して非融合の命令列に戻る。float 用の融合形(LOAD_LOCAL, LOAD_LOCAL, 比較/算術)は未実装で、次の候補。
