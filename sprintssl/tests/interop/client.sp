@@ -79,7 +79,7 @@ func once(session, early = nil):
         c.cert_algs = [3]
     elif mode == "certcomp:zlib":
         c.cert_algs = [1]
-    if mode == "legacy":
+    if mode == "legacy" or mode == "legacy-resume":
         c.min_version = 0x0301
     if mode.starts_with("ech="):
         c.ech_config_list = fs.read_bytes(mode.slice(4))
@@ -114,7 +114,7 @@ try:
         r = b[1]
         if not c.resumed:
             throw error("ETLS", "the second connection was not resumed")
-    if mode == "resume":
+    if mode == "resume" or mode == "legacy-resume":
         if len(c.tickets) == 0:
             throw error("ETLS", "the server sent no ticket")
         let b = once(c.tickets[len(c.tickets) - 1])

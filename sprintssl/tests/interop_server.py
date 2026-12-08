@@ -257,5 +257,15 @@ for vn, vs, ov, bv in (("TLS 1.0", "10", "-tls1", "TLS10"), ("TLS 1.1", "11", "-
             legacy.append(run(f"BearSSL {vn} {nm}", cert=cert, key=key, versions=vs, suites=sid, client=procclient([brssl, "client", "127.0.0.1:{port}", "-sni", "interop.test", "-CA", "{data}/root.pem", "-vmin", bv, "-vmax", bv, "-cs", bs]), expect=["Handshake completed"]))
         if goclient and os.path.exists(goclient):
             legacy.append(run(f"Go {vn} {nm}", cert=cert, key=key, versions=vs, suites=sid, client=goc("-min", vn[4:], "-max", vn[4:], "-suites", gs), expect=["hello from sprint"]))
+# client certificates below TLS 1.2
+for vn, vs, ov, gv in (("TLS 1.0", "10", "-tls1", "1.0"), ("TLS 1.1", "11", "-tls1_1", "1.1")):
+    for cn, cs_, csn in (("ec256", "ec.pem", "ec.key"), ("rsa", "ec.pem", "ec.key")):
+        if goclient and os.path.exists(goclient):
+            legacy.append(run(f"Go {vn} client certificate ({cn})", cert="ec.pem", key="ec.key", versions=vs, suites="49161", auth="require", croots="clientca.pem", client=goc("-min", gv, "-max", gv, "-suites", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", "-cert", data + f"/client_{cn}.pem", "-key", data + f"/client_{cn}.key"), expect=[f"client {cn}"]))
+        if shutil.which("openssl"):
+            legacy.append(run(f"openssl s_client {vn} client certificate ({cn})", cert="ec.pem", key="ec.key", versions=vs, suites="49161", auth="require", croots="clientca.pem", client=procclient(["openssl", "s_client", "-connect", "127.0.0.1:{port}", "-servername", "interop.test", "-CAfile", "{data}/root.pem", "-verify_return_error", "-quiet", "-ign_eof", ov, "-cipher", "ECDHE-ECDSA-AES128-SHA:@SECLEVEL=0", "-cert", data + f"/client_{cn}.pem", "-key", data + f"/client_{cn}.key"]), expect=["hello from sprint"]))
+if shutil.which("openssl"):
+    for vn, vs, ov in (("TLS 1.0", "10", "-tls1"), ("TLS 1.1", "11", "-tls1_1")):
+        legacy.append(run(f"openssl {vn} ticket resumption (second connection resumes)", cert="ec.pem", key="ec.key", versions=vs, suites="49161", tkey=TICKET_KEY, runs=2, client=resuming(ov, "-cipher", "ECDHE-ECDSA-AES128-SHA:@SECLEVEL=0"), expect=["Reused"]))
 res += legacy
 print("interop_server:", "all passed" if all(res) else f"{res.count(False)} failed"); sys.exit(0 if all(res) else 1)

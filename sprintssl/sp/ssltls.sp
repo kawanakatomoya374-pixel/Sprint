@@ -1246,7 +1246,7 @@ export class Conn:
         let ss = self.session
         if ss != nil and ss.v12 == true and len(sv.sid) > 0 and sslcore.eq(sv.sid, sid):
             # the server accepted our ticket: abbreviated handshake (RFC 5077): its CCS + Finished first, then ours
-            if sv.suite != ss.suite or sv.ems != ss.ems:
+            if sv.suite != ss.suite or sv.ems != ss.ems or sv.legacy != ss.pver:
                 fail("the server resumed a session with different parameters")
             self.resumed = true
             let master = ss.master
@@ -1324,7 +1324,7 @@ export class Conn:
         if msg[0] == H_CERT_REQ:
             cert_req = true
             let rq = msg[1]
-            if len(rq) >= 1 and 1 + rq[0] + 2 <= len(rq):
+            if self.pver >= 0x0303 and len(rq) >= 1 and 1 + rq[0] + 2 <= len(rq):
                 let ao = 1 + rq[0]
                 let al = rd16(rq, ao)
                 req_algs = []
@@ -1340,7 +1340,7 @@ export class Conn:
         let signing = false
         if cert_req:
             let entries = []
-            if self.client_chain != nil and self.client_key != nil and self.pver >= 0x0303:      # (no client certificates below TLS 1.2)
+            if self.client_chain != nil and self.client_key != nil:
                 for der in self.client_chain:
                     entries.append(sslcore.concat([u24(len(der)), der]))
                 signing = true
@@ -1362,10 +1362,17 @@ export class Conn:
         self.transcript.append(cke)
         let sess_hash = self.th()                      # RFC 7627: up to and including the ClientKeyExchange (not the CertificateVerify)
         if signing:
-            let sg = self.client_sign(sslcore.concat(self.transcript), req_algs)
-            if sg == nil:
-                fail("no signature scheme for the client certificate is acceptable to the server")
-            let cvm = hs_msg(H_CERT_VERIFY, sslcore.concat([u16(sg[0]), vec16(sg[1])]))
+            let cvm = nil
+            if self.pver < 0x0303:
+                let ls = sslkey.legacy_scheme(self.client_key)         # TLS 1.0/1.1: no scheme on the wire; RSA over MD5 || SHA-1, ECDSA over SHA-1
+                if ls == nil:
+                    fail("this client key cannot sign for TLS 1.0/1.1")
+                cvm = hs_msg(H_CERT_VERIFY, vec16(sslkey.sign(self.client_key, ls, sslcore.concat(self.transcript))))
+            else:
+                let sg = self.client_sign(sslcore.concat(self.transcript), req_algs)
+                if sg == nil:
+                    fail("no signature scheme for the client certificate is acceptable to the server")
+                cvm = hs_msg(H_CERT_VERIFY, sslcore.concat([u16(sg[0]), vec16(sg[1])]))
             self.send_record(T_HS, cvm)
             self.transcript.append(cvm)
         let master = nil
@@ -1717,10 +1724,10 @@ export class Conn:
         if self.ticket_key == nil or len(t) < 12 + 16 + 12:
             return nil
         let pt = sslcore.gcm_open(self.ticket_key, t.slice(0, 12), sslcore.from_str("sprintssl ticket 1"), t.slice(12))
-        if pt == nil or len(pt) < 60 or pt[0] != 2:
+        if pt == nil or len(pt) < 62 or pt[0] != 3:
             return nil
-        let r = {suite: rd16(pt, 1), created: u32v(pt.slice(3, 7)), ems: pt[7] == 1, master: pt.slice(8, 56), alpn: nil, sni: nil}
-        let o = 56
+        let r = {suite: rd16(pt, 1), created: u32v(pt.slice(3, 7)), ems: pt[7] == 1, master: pt.slice(8, 56), pver: rd16(pt, 56), alpn: nil, sni: nil}
+        let o = 58
         let al = pt[o]
         r.alpn = sslcore.to_str(pt.slice(o + 1, o + 1 + al)) if al > 0 else nil
         o += 1 + al
@@ -1736,7 +1743,7 @@ export class Conn:
         let alpn = sslcore.from_str(self.negotiated_alpn) if self.negotiated_alpn != nil else []
         let sni = sslcore.from_str(self.server_name) if self.server_name != nil else []
         let created = self.now if self.now != nil else 0
-        let pt = sslcore.concat([[2], u16(suite), u32(created), [1 if ems else 0], master, vec8(alpn), vec8(sni)])
+        let pt = sslcore.concat([[3], u16(suite), u32(created), [1 if ems else 0], master, u16(self.pver), vec8(alpn), vec8(sni)])
         let nonce = sslcore.random(12)
         return sslcore.concat([nonce, sslcore.gcm_seal(self.ticket_key, nonce, sslcore.from_str("sprintssl ticket 1"), pt)])
 
@@ -2114,15 +2121,15 @@ export class Conn:
             srnd = sslcore.concat([srnd.slice(0, 24), sslcore.unhex(DOWNGRADE_12)])
         # a ticket we issued earlier: abbreviated handshake (RFC 5077)
         let rt = nil
-        if pv >= 0x0303 and ch.ticket_ext and ch.ticket != nil and len(ch.ticket) > 0 and len(ch.sid) > 0 and self.ticket_key != nil:
+        if ch.ticket_ext and ch.ticket != nil and len(ch.ticket) > 0 and len(ch.sid) > 0 and self.ticket_key != nil:
             rt = self.open_ticket12(ch.ticket)
-            if rt != nil and (not ch.suites.contains(rt.suite) or rt.ems != ch.ems or rt.alpn != self.negotiated_alpn or (rt.sni != nil and rt.sni != ch.sni)):
+            if rt != nil and (rt.pver != pv or not ch.suites.contains(rt.suite) or rt.ems != ch.ems or rt.alpn != self.negotiated_alpn or (rt.sni != nil and rt.sni != ch.sni)):
                 rt = nil
         if rt != nil:
             self.server12_resume(msg, ch, rt, srnd)
             return nil
         let exts = []
-        let tickets_ok = pv >= 0x0303 and ch.ticket_ext and self.ticket_key != nil
+        let tickets_ok = ch.ticket_ext and self.ticket_key != nil
         if tickets_ok:
             exts.append(ext(35, []))
         if ch.reneg:
@@ -2166,12 +2173,10 @@ export class Conn:
         self.send_record(T_HS, ske)
         self.transcript.append(ske)
         let asked = self.client_auth != "none"
-        if pv < 0x0303:
-            if self.client_auth == "require":
-                fail("client certificates need TLS 1.2")
-            asked = false
         if asked:
             let cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([64, 1, 80]), vec16(sslcore.concat([u16(0x0807), u16(0x0403), u16(0x0503), u16(0x0603), u16(0x0804), u16(0x0805), u16(0x0806), u16(0x0401), u16(0x0501), u16(0x0601)])), vec16([])]))
+            if pv < 0x0303:
+                cr = hs_msg(H_CERT_REQ, sslcore.concat([vec8([1, 64]), vec16([])]))      # no signature_algorithms field before TLS 1.2
             self.send_record(T_HS, cr)
             self.transcript.append(cr)
         let done = hs_msg(H_SERVER_HELLO_DONE, [])
@@ -2221,7 +2226,13 @@ export class Conn:
             if m[0] != H_CERT_VERIFY:
                 fail("expected the client's CertificateVerify")
             let cvb = m[1]
-            self.check_ske_sig(self.peer_chain[0], rd16(cvb, 0), sslcore.concat(self.transcript), cvb.slice(4, 4 + rd16(cvb, 2)), "CertificateVerify")
+            if pv < 0x0303:
+                let lf = self.peer_chain[0]
+                if len(cvb) < 2 or 2 + rd16(cvb, 0) != len(cvb):
+                    fail("bad CertificateVerify")
+                self.check_ske_sig(lf, 0xff01 if lf.key_alg == "1.2.840.113549.1.1.1" else 0x0203, sslcore.concat(self.transcript), cvb.slice(2), "CertificateVerify")
+            else:
+                self.check_ske_sig(self.peer_chain[0], rd16(cvb, 0), sslcore.concat(self.transcript), cvb.slice(4, 4 + rd16(cvb, 2)), "CertificateVerify")
             self.transcript.append(m[2])
         let master = nil
         if ch.ems:
@@ -2256,7 +2267,7 @@ export class Conn:
     func server12_resume(self, msg, ch, rt, srnd):
         self.suite = SUITES[rt.suite]
         self.resumed = true
-        let h = self.suite.hash
+        let h = self.ph()
         let exts = []
         if ch.reneg:
             exts.append(ext(0xff01, vec8([])))
@@ -2264,7 +2275,7 @@ export class Conn:
             exts.append(ext(23, []))
         if self.negotiated_alpn != nil:
             exts.append(ext(16, vec16(vec8(sslcore.from_str(self.negotiated_alpn)))))
-        let sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[3, 3], srnd, vec8(ch.sid), u16(rt.suite), [0], vec16(sslcore.concat(exts))]))
+        let sh = hs_msg(H_SERVER_HELLO, sslcore.concat([[rt.pver >> 8, rt.pver & 255], srnd, vec8(ch.sid), u16(rt.suite), [0], vec16(sslcore.concat(exts))]))
         self.transcript = [msg[2], sh]
         self.send_record(T_HS, sh)
         let master = rt.master
@@ -2354,12 +2365,12 @@ export class Conn:
 
     # a TLS 1.2 NewSessionTicket (RFC 5077): lifetime, ticket
     func take_ticket12(self, b, master, ems):
-        if len(b) < 6 or self.pver < 0x0303:
+        if len(b) < 6:
             return nil
         let tl = rd16(b, 4)
         if tl == 0 or 6 + tl > len(b):
             return nil
-        self.tickets.append({v12: true, ticket: b.slice(6, 6 + tl), master: master, suite: self.suite, ems: ems, lifetime: (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3],
+        self.tickets.append({v12: true, pver: self.pver, ticket: b.slice(6, 6 + tl), master: master, suite: self.suite, ems: ems, lifetime: (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3],
                              received: self.now, server_name: self.server_name, alpn: self.negotiated_alpn})
 
     # NewSessionTicket (RFC 8446 4.6.1): keep the PSK it offers; unusable tickets are dropped silently

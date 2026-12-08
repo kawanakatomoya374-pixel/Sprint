@@ -143,7 +143,7 @@ refused("TLS 1.0 server, default client (min_version 1.2)", (c, s) => legacy_off
 func legacy_off(c, s):
     legacy(c, s, 0x0301, 0xc009, false)
     c.min_version = 0x0303
-refused("TLS 1.1 server with client certificates required", (c, s) => legacy_ca(c, s))
+refused("TLS 1.1 server requiring a client certificate, client has none", (c, s) => legacy_ca(c, s))
 func legacy_ca(c, s):
     legacy(c, s, 0x0302, 0xc009, false)
     s.client_auth = "require"
@@ -364,6 +364,38 @@ func wrongkey(c, s):
 let third = connect((c, s) => wrongkey(c, s))
 check(third.err == nil and not third.c.resumed and third.got == "ping", "a ticket from another key falls back to a full handshake")
 
+# resumption below TLS 1.3: tickets also work for TLS 1.0 / 1.1 (RFC 5077)
+for ver in [0x0301, 0x0302, 0x0303]:
+    let nm = "TLS 1.0" if ver == 0x0301 else ("TLS 1.1" if ver == 0x0302 else "TLS 1.2 CBC")
+    func lg1(c, s):
+        legacy(c, s, ver, 0xc009, false)
+        s.ticket_key = TKEY
+    let lf = connect((c, s) => lg1(c, s))
+    check(lf.err == nil and len(lf.c.tickets) > 0 and lf.c.tickets[0].pver == ver, nm .. ": the server issues a ticket")
+    let lsaved = lf.c.tickets[0]
+    func lg2(c, s):
+        lg1(c, s)
+        c.session = lsaved
+    let ls = connect((c, s) => lg2(c, s))
+    check(ls.err == nil and ls.c.resumed and ls.s.resumed and ls.got == "ping", nm .. ": abbreviated handshake with a ticket")
+    func lg3(c, s):
+        lg1(c, s)
+        s.ticket_key = sslcore.unhex("ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100")
+        c.session = lsaved
+    let lw = connect((c, s) => lg3(c, s))
+    check(lw.err == nil and not lw.c.resumed and lw.got == "ping", nm .. ": a ticket from another key falls back to a full handshake")
+# a ticket from TLS 1.0 is not used for a TLS 1.1 connection
+func vmix1(c, s):
+    legacy(c, s, 0x0301, 0xc009, false)
+    s.ticket_key = TKEY
+let vf = connect((c, s) => vmix1(c, s))
+func vmix2(c, s):
+    legacy(c, s, 0x0302, 0xc009, false)
+    s.ticket_key = TKEY
+    c.session = vf.c.tickets[0]
+let vm = connect((c, s) => vmix2(c, s))
+check(vm.err == nil and not vm.c.resumed and vm.got == "ping", "a TLS 1.0 ticket does not resume a TLS 1.1 connection")
+
 # client certificates
 func auth(c, s, name, mode = "require"):
     s.client_auth = mode
@@ -378,6 +410,18 @@ for name in ["ec256", "ec384", "ed", "rsa"]:
 func auth12(c, s, name):
     auth(c, s, name)
     c.offer = [0xc02b]
+# client certificates below TLS 1.2: no signature scheme on the wire (RSA signs MD5 || SHA-1, ECDSA signs SHA-1)
+func authl(c, s, name, ver, suite):
+    auth(c, s, name)
+    legacy(c, s, ver, suite, false)
+    s.client_auth = "require"
+for ver in [0x0301, 0x0302]:
+    let nm = "TLS 1.0" if ver == 0x0301 else "TLS 1.1"
+    for name in ["ec256", "ec384", "rsa"]:
+        let rl = ok("client certificate " .. name .. " (" .. nm .. ")", (c, s) => authl(c, s, name, ver, 0xc009), nm)
+        check(rl.s.peer_chain != nil and rl.s.peer_chain[0].cn == "client " .. name, "the " .. nm .. " server saw the " .. name .. " certificate")
+    refused("an Ed25519 client certificate cannot be used in " .. nm, (c, s) => authl(c, s, "ed", ver, 0xc009))
+    refused("a required client certificate is missing (" .. nm .. ")", (c, s) => authl(c, s, nil, ver, 0xc009))
 refused("a required client certificate is missing", (c, s) => auth(c, s, nil))
 let opt = ok("an optional client certificate may be absent", (c, s) => auth(c, s, nil, "request"))
 check(opt.s.peer_chain == nil, "no certificate was recorded")
