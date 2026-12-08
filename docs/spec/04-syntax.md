@@ -19,7 +19,7 @@ let_decl        = "let" , IDENT , [ "=" , rhs ] | destructure ;
 const_decl      = "const" , IDENT , "=" , rhs | destructure ;
 destructure     = ( "let" | "const" ) , dpattern , "=" , expression ;
 dpattern        = "[" , ditem , { "," , ditem } , [ "," , "..." , IDENT ] , [ "," ] , "]"
-                | "{" , dentry , { "," , dentry } , [ "," ] , "}" ;               (* 2.3: for・内包表記のループ変数 *)
+                | "{" , dentry , { "," , dentry } , [ "," , "..." , IDENT ] , [ "," ] , "}" ;   (* 2.3: for・内包表記のループ変数 *)
 dtarget         = IDENT | dpattern ;                                              (* ネスト可 *)
 ditem           = dtarget , [ "=" , expression ] ;                                (* 既定値: 要素が無いときだけ評価 *)
 dname           = IDENT ;
@@ -171,3 +171,6 @@ A target may be a nested pattern, and any target may carry a default `= expr`.
 The default is evaluated only when the element is absent (array index >= length,
 or table key not present); a present `nil` is kept. `let [a, b = 5, [c]] = xs`
 and `let {x, y = 2, z: {w = 4}} = t` are valid, also as `for` loop patterns.
+
+The table pattern accepts a final `...name`, which binds a new table holding every entry whose key was not named by an earlier
+entry of the same pattern (`let {a, ...rest} = t`). It is a copy; `t` is unchanged.

@@ -622,7 +622,7 @@ static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
         if (ni == 256) perr_at(P, cur(P), "too many names in destructuring (limit 256)");
         DItem *it = &items[ni];
         memset(it, 0, sizeof *it);
-        if (arr && at(P, TK_ELLIPSIS)) {
+        if (at(P, TK_ELLIPSIS)) {
             advance(P);
             it->rest = 1;
             it->name = expect(P, TK_IDENT, "name after '...'");
@@ -671,7 +671,20 @@ static void emit_pattern(Parser *P, int is_const, const DItem *items, int ni, in
     for (int i = 0; i < ni; i++) {
         const Token *nt = items[i].pos;
         Node *init;
-        if (arr && items[i].rest) {
+        if (!arr && items[i].rest) {
+            Node *c = mk(P, N_CALL, nt);
+            c->a = dname(P, nt, "$tomit", 6);
+            c->n = i + 1;
+            c->list = arena_alloc(P->A, sizeof(Node *) * (size_t)(i + 1));
+            c->list[0] = dname(P, nt, tmp, tl);
+            for (int j = 0; j < i; j++) {
+                Node *ks = mk(P, N_STRING, nt);
+                ks->str = arena_strndup(P->A, items[j].key->s, items[j].key->len);
+                ks->slen = items[j].key->len;
+                c->list[j + 1] = ks;
+            }
+            init = c;
+        } else if (arr && items[i].rest) {
             Node *m = mk(P, N_MEMBER, nt);
             m->a = dname(P, nt, tmp, tl);
             m->str = arena_strndup(P->A, "slice", 5);

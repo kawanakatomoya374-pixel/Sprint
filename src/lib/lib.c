@@ -288,6 +288,22 @@ static int n_delete(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
+/* `{a, ...rest}`: a copy of the table without the listed keys */
+static int n_tomit(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (argv[0].type != T_TABLE) return vm_set_error(vm, E_TYPE, "cannot destructure %s with a table pattern", type_name(argv[0]));
+    STable *t = AS_TABLE(argv[0]);
+    STable *n = vm_new_table(vm, t->count);
+    SpValue k, v;
+    int64_t c = 0;
+    while ((c = table_next(t, c, &k, &v)) >= 0) {
+        int skip = 0;
+        for (int i = 1; i < argc; i++) if (value_eq(k, argv[i])) { skip = 1; break; }
+        if (!skip && table_set(vm, n, k, v)) return 1;
+    }
+    *ret = v_obj(T_TABLE, n);
+    return 0;
+}
+
 static int deep_eq(VM *vm, SpValue a, SpValue b, int depth, int *res) {
     if (depth > 256) return vm_set_error(vm, E_VALUE, "deep_equal: nesting too deep (or cyclic structure)");
     if (a.type == T_ARRAY && b.type == T_ARRAY) {
@@ -361,6 +377,7 @@ static const NativeDesc prelude_fns[] = {
     {"delete", 2, 2, n_delete},      {"deep_equal", 2, 2, n_deep_equal},
     {"classof", 1, 1, n_classof},    {"class_name", 1, 1, n_class_name},
     {"is_instance", 2, 2, n_is_instance},
+    {"$tomit", 1, -1, n_tomit},
     {"$len", 1, 1, n_len}, {"$has", 2, 2, n_has}, /* destructuring defaults; unshadowable */
     {"$in", 2, 2, n_in}, /* target of `x in c`; not an identifier, so only the parser can name it */
     {NULL, 0, 0, NULL}};
