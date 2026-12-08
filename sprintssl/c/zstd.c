@@ -225,7 +225,7 @@ static int set_fse(zstate *z, int which, int mode, const uint8_t **pp, const uin
     if (mode == 2) {
         int nsym, al;
         long d = read_fse_desc(*pp, (size_t)(end - *pp), which == 1 ? 31 : (which == 0 ? 35 : 52), maxal, norm, &nsym, &al);
-        if (d < 0) return -1;
+        if (d < 0 || d > end - *pp) return -1;      /* never step past the end of the section */
         *pp += d;
         free_fse(t);
         z->have[which] = 1;

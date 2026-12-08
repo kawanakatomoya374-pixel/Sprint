@@ -3,6 +3,9 @@
  * addition formulas of Renes-Costello-Batina and a constant-time table scan, so no branch or memory index depends on the secret scalar.
  * ECDSA verification and RSA public operations only handle public values and keep the faster variable-time point multiplication. */
 #include <string.h>
+#if defined(__x86_64__) && defined(__clang__)
+#include <cpuid.h>
+#endif
 #include "sslcore.h"
 
 /* ctgrind builds (-DSSL_CTGRIND) declassify the few values that are public by construction: "the result is the point at infinity", signatures, parity of a prime */
@@ -475,7 +478,14 @@ static inline __attribute__((always_inline)) void fsub_n(const curve *c, uint64_
 #include "bn_adx.inc"
 static int adx_state = -1;                                    /* 1: MULX + ADCX/ADOX available (BMI2, ADX) */
 static inline int have_adx(void) {
-    if (__builtin_expect(adx_state < 0, 0)) { __builtin_cpu_init(); adx_state = __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("adx"); }
+    if (__builtin_expect(adx_state < 0, 0)) {
+#if defined(__clang__)      /* clang's __builtin_cpu_supports does not know "adx" */
+        unsigned a, b, c, d;
+        adx_state = __get_cpuid_count(7, 0, &a, &b, &c, &d) && ((b >> 8) & 1) && ((b >> 19) & 1);      /* BMI2, ADX */
+#else
+        __builtin_cpu_init(); adx_state = __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("adx");
+#endif
+    }
     return adx_state;
 }
 static inline __attribute__((always_inline)) void fmul_adx_n(const curve *c, uint64_t *r, const uint64_t *a, const uint64_t *b, const size_t N) {

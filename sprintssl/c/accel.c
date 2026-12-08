@@ -11,6 +11,7 @@
 
 #if defined(__x86_64__) && defined(__GNUC__)
 #include <immintrin.h>
+#include <cpuid.h>
 
 #define TARGET __attribute__((target("aes,pclmul,sse4.1,ssse3")))
 
@@ -301,8 +302,15 @@ __attribute__((target("avx2"))) size_t ssl_chacha_xor8(const uint8_t key[32], ui
 int ssl_accel_sha256(void) {
     static int state;
     if (state == 0) {
+#if defined(__clang__)      /* clang's __builtin_cpu_supports does not know "sha" */
+        unsigned a, b, c, d, has_sha = 0, has_sse41 = 0, has_ssse3 = 0;
+        if (__get_cpuid(1, &a, &b, &c, &d)) { has_sse41 = (c >> 19) & 1; has_ssse3 = (c >> 9) & 1; }
+        if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) has_sha = (b >> 29) & 1;
+        state = (has_sha && has_sse41 && has_ssse3) ? 1 : 2;
+#else
         __builtin_cpu_init();
         state = (__builtin_cpu_supports("sha") && __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("ssse3")) ? 1 : 2;
+#endif
     }
     return state == 1;
 }
