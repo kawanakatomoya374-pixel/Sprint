@@ -34,6 +34,8 @@ SpValue vstr(VM *vm, const char *s, size_t n) { return v_obj(T_STRING, vm_new_st
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start) {
     if (nl == 0) return start <= hl ? (int)start : -1;
@@ -64,6 +66,32 @@ int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start
                 const unsigned k = (unsigned)__builtin_ctz(m);
                 if (memcmp(h + i + k, nd, nl) == 0) return (int)(i + k);
                 m &= m - 1U;
+            }
+            i += 16;
+        }
+    }
+#elif defined(__ARM_NEON)
+    {   /* the same scan with NEON: a 4-bit-per-byte match mask */
+        size_t p1 = 0, p2 = nl - 1;
+        unsigned r1 = 1000U, r2 = 1000U;
+        for (size_t k = 0; k < nl && k < 32; k++) {
+            const unsigned char ch = (unsigned char)nd[k];
+            const unsigned rk = ch == ' ' ? 250U : (ch >= 'a' && ch <= 'z') ? 200U : (ch >= '0' && ch <= '9') ? 150U : (ch >= 'A' && ch <= 'Z') ? 100U : 30U;
+            if (rk < r1) { r2 = r1; p2 = p1; r1 = rk; p1 = k; }
+            else if (rk < r2) { r2 = rk; p2 = k; }
+        }
+        if (p1 == p2) p2 = p1 == 0 ? nl - 1 : 0;
+        const uint8x16_t f = vdupq_n_u8((uint8_t)nd[p1]), l = vdupq_n_u8((uint8_t)nd[p2]);
+        const size_t last = hl - nl;
+        while (i + 16 <= last + 1) {
+            const uint8x16_t a = vld1q_u8((const uint8_t *)(h + i + p1));
+            const uint8x16_t b = vld1q_u8((const uint8_t *)(h + i + p2));
+            const uint8x16_t x = vandq_u8(vceqq_u8(a, f), vceqq_u8(b, l));
+            uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(x), 4)), 0);
+            while (m) {
+                const unsigned k = (unsigned)__builtin_ctzll(m) >> 2;
+                if (memcmp(h + i + k, nd, nl) == 0) return (int)(i + k);
+                m &= ~(0xFULL << (k * 4U));
             }
             i += 16;
         }
