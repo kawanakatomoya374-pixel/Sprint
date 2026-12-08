@@ -574,3 +574,15 @@ Next: coroutine ops and for-in over a coroutine.
 - 同じソースで TC を無効にしたバイナリも clang 基準版より +3〜18% 遅く、巨大関数の配置の揺れは別の形で残る。
 結論: 混在コードで勝つには全 180 命令をハンドラ化(ループ全体の書き直し + JIT フック、例外巻き戻し、`TICK`、`SYNC` の作り直し)が前提で、
 そこまでの効果は未確認。gcc 13 では `musttail` が使えず clang 専用になる。現状では採用しない。
+
+## 採用: 呼び出しのフレーム書き込みを減らす (2026-12-08)
+- 通常フレーム(FK_NORMAL)の `Frame.uev`(16 B)を書かない。`uev` は FK_DEFER_UNWIND と FK_CTOR のフレームでしか読まれないので、GC のマーク(`mark_exec`、`exec_children`)をその 2 種に限った。
+  インタプリタの `OP_CALL` 高速パスと、JIT の `ucall_s0` / `UCK_BODY` から 2 ストアを削除。
+- JIT の呼び出しのフレーム数チェックを `nframes` の読み込み + `jit_fmax` との比較から、`r15`(現在のフレーム)と `vm->jit_flim`(= `&frames[jit_fmax - 1]`)のポインタ比較 1 回に。
+  `inc ecx; mov nframes` は `incl nframes`。`jit_flim` は `jit_fmax` と同じ箇所で更新(`jit_site`、`jit_run`)。VM 構造体のレイアウトが変わるので `make jit-regen` と
+  `make jit-regen-a64 ZIG="python3 -m ziglang"`(qemu-user と libc6-arm64-cross が要る)で `layout*.h` と `stencils*.h` を再生成済み。
+- 結果: hanoi(JIT 有り)命令数 5134M→4933M (-3.9%)、wall -3.7%(n=15 交互)。`--no-jit` fib 命令数 -1.5%、hanoi wall -7.5% min。他は有意差なし。
+- 確認: 通常/`SPRINT_JIT=0`/`SPRINT_JIT_THRESHOLD=1` で 753 件、arm64(qemu)340 件、defer/class/err 系を `SPRINT_GC_STRESS=1` で JIT 有無とも差分なし。
+- 調査: 呼び出し 1 回の内訳は、hanoi(JIT)で約 100 命令: 引数コピー約 20(16 B スロットを 8 B×2 で 4 命令/個)、ガード約 18、フレーム書き込み約 14。
+  引き継ぎ文書の「呼び出し 20〜40% 減」という見積もりはこの構造のままでは届かず、今回の削減は 1 呼び出しあたり約 4 命令。
+  次の候補: 引数コピーを式の結果から直接スロットへ(コピーを消す)、`ILEFT` の cmp + dec の統合、`kind`/`dbase` を 1 ストアに。

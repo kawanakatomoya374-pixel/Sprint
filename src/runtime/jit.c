@@ -94,7 +94,7 @@ _Static_assert(L_FRAME == sizeof(Frame) && L_FR_FN == offsetof(Frame, fn) && L_F
 _Static_assert(L_VM_SLOTS == offsetof(VM, slots) && L_VM_ILEFT == offsetof(VM, ileft) &&
                L_VM_NFRAMES == offsetof(VM, nframes) && L_VM_STACK_END == offsetof(VM, stack_end) &&
                L_VM_NDR == offsetof(VM, ndr) && L_VM_JCUR == offsetof(VM, jit_cur) &&
-               L_VM_JRSP == offsetof(VM, jit_rsp) && L_VM_JFMAX == offsetof(VM, jit_fmax), "VM layout");
+               L_VM_JRSP == offsetof(VM, jit_rsp) && L_VM_JFMAX == offsetof(VM, jit_fmax) && L_VM_JFLIM == offsetof(VM, jit_flim), "VM layout");
 _Static_assert(L_JU_PROTO == offsetof(JitUnit, proto) && L_PROTO_CODE == offsetof(Proto, code), "JIT layout 2");
 _Static_assert(L_VM_JITWB == offsetof(VM, jit_wb) && L_OBJ_MARKED == offsetof(Obj, marked) && L_VM_REMN == offsetof(VM, rem_n) &&
                L_VM_REMCAP == offsetof(VM, rem_cap) && L_VM_REMBUF == offsetof(VM, rem_buf), "write barrier layout");
@@ -247,6 +247,7 @@ void jit_configure(VM *vm) {
     vm->jit_cur = NULL;
     vm->jit_rsp = NULL;
     vm->jit_fmax = 0;
+    vm->jit_flim = NULL;
     vm->jit_new = jit_new_inst;
 }
 
@@ -5564,6 +5565,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
     /* inlined calls build their frames only when they are left: the room they would need is checked here, once */
     if (r->inl_extent && (vm->nframes >= vm->jit_fmax || (char *)base + r->inl_extent > (char *)vm->stack_end)) return 0;
     uint64_t before = vm->ileft;
@@ -5627,6 +5629,7 @@ void jit_run(VM *vm, JitUnit *u, SpValue *base) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
     int id = u->tramp(vm, base, u->kt, fr);
     if (id < 0) {                       /* returned: the result sits below the base, the frame is gone */
         vm->sp = base;

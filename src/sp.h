@@ -686,6 +686,7 @@ struct VM {
     void *jit_cur;                   /* JIT: region whose exit stub ran last */
     void *jit_rsp;                   /* JIT: native stack pointer to unwind to when compiled code exits */
     int jit_fmax;                    /* JIT: frame count compiled code must not call deeper than */
+    Frame *jit_flim;                 /* JIT: &frames[jit_fmax - 1]: a call from the frame at or above it is refused (NULL: every call) */
     void *(*jit_new)(VM *, SClass *); /* JIT: allocates an instance (may collect garbage) */
     Obj *objs;
     void *pool_free[17]; /* size-class free lists for small objects (16-byte classes) */

@@ -78,7 +78,7 @@ static void mark_exec(VM *vm, const ExecState *st) {
     for (const SpValue *p = st->stack; p < st->sp; p++) mark_val(vm, *p);
     for (int i = 0; i < st->nframes; i++) {
         mark_obj(vm, (Obj *)st->frames[i].fn);
-        mark_val(vm, st->frames[i].uev);
+        if (st->frames[i].kind == FK_DEFER_UNWIND || st->frames[i].kind == FK_CTOR) mark_val(vm, st->frames[i].uev);   /* uev is only written for these kinds */
     }
     for (int i = 0; i < st->ndv; i++) mark_val(vm, st->dvals[i]);
     for (int i = 0; i < st->ndr; i++)
@@ -232,7 +232,7 @@ static void exec_children(VM *vm, Obj *parent, const ExecState *st, ChildFn f, v
     for (const SpValue *p = st->stack; p < st->sp; p++) f(vm, parent, *p, ctx);
     for (int i = 0; i < st->nframes; i++) {
         f(vm, parent, v_obj(T_FUNCTION, st->frames[i].fn), ctx);
-        f(vm, parent, st->frames[i].uev, ctx);
+        if (st->frames[i].kind == FK_DEFER_UNWIND || st->frames[i].kind == FK_CTOR) f(vm, parent, st->frames[i].uev, ctx);
     }
     for (int i = 0; i < st->ndv; i++) f(vm, parent, st->dvals[i], ctx);
     for (int i = 0; i < st->ndr; i++)

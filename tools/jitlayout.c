@@ -25,6 +25,7 @@ int main(void) {
     P("L_VM_SP", offsetof(VM, sp));
     P("L_VM_JNEW", offsetof(VM, jit_new));
     P("L_VM_JFMAX", offsetof(VM, jit_fmax));
+    P("L_VM_JFLIM", offsetof(VM, jit_flim));
     P("L_INST_CLS", offsetof(SInstance, cls));
     P("L_INST_SLOTS", offsetof(SInstance, slots));
     P("L_SFUNC_PROTO", offsetof(SFunc, proto));

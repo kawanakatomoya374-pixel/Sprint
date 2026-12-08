@@ -670,8 +670,7 @@ extern void opstat_note(unsigned op);
                     vm->nframes++;
                     nf->fn = cf;
                     nf->base = nb;
-                    nf->kind = FK_NORMAL;
-                    nf->uev = v_nil();
+                    nf->kind = FK_NORMAL;   /* uev is not written: it is only read (and marked by the GC) for FK_DEFER_UNWIND and FK_CTOR frames */
                     nf->dbase = vm->ndr;
                     nf->pc = cp->code;
 #if (SP_JIT || SP_JIT_A64) && !RUN_LOOP_RECORDING
