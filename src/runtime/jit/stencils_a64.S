@@ -16,6 +16,7 @@
 #define T_FLOAT 3
 #define T_STRING 4
 #define T_ARRAY 5
+#define T_TABLE 6
 #define T_FUNCTION 7
 #define T_INSTANCE 9
 #define T_CELL 15
@@ -1692,3 +1693,243 @@ ST ff_rf64
 ST ff_rnil
     str xzr, [x20, :lo12:H0]
     str xzr, [x20, :lo12:H0+8]
+
+// ---- scalar helpers ported from stencils.S ---------------------------------------------------------------------
+ST f2i                                  // slot H0 <- to_int(float slot H1); NaN and out of range leave for the interpreter (fcvtzs saturates, NaN gives 0)
+    ldr d0, [x20, :lo12:H1+8]
+    fcmp d0, d0
+    b.vs JIT_X
+    fcvtzs x0, d0
+    movz x1, #0x8000, lsl #48           // INT64_MIN: also what the x86 stencil leaves for (saturated)
+    cmp x0, x1
+    b.eq JIT_X
+    mvn x1, x1                          // INT64_MAX: positive saturation
+    cmp x0, x1
+    b.eq JIT_X
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST iabs                                 // |INT64_MIN| overflows: left for the interpreter
+    ldr x0, [x20, :lo12:H1+8]
+    negs x1, x0
+    b.vs JIT_X
+    cmp x0, #0
+    csel x0, x1, x0, mi
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST imax
+    ldr x0, [x20, :lo12:H1+8]
+    ldr x1, [x20, :lo12:H2+8]
+    cmp x0, x1
+    csel x0, x1, x0, lt
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST imin
+    ldr x0, [x20, :lo12:H1+8]
+    ldr x1, [x20, :lo12:H2+8]
+    cmp x0, x1
+    csel x0, x1, x0, gt
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST slen                                 // slot H0 <- len(string slot H1); anything else leaves for the interpreter; H3 = offsetof(SString, len)
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_STRING
+    b.ne JIT_X
+    ldr x0, [x20, :lo12:H1+8]
+    ldr w0, [x0, :lo12:H3]
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+// ---- inline table probes (stencils.S hget_sk / hset_sk / hget_ti / hset_ti): the hot case without a helper call -------------------------------
+.macro HELPER_GET                       // slot H0 <- HQ(vm, slot H1, slot H2, slot H0 as the output)
+    mov x0, x19
+    LDI32 1, H1
+    add x1, x20, x1
+    LDI32 2, H2
+    add x2, x20, x2
+    LDI32 3, H0
+    add x3, x20, x3
+    LDI64 16, HQ
+    blr x16
+    cbz w0, JIT_X
+.endm
+.macro HELPER_SET                       // HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
+    LDI32 4, H0
+    add x4, x20, x4
+    str x4, [x19, #L_VM_SP]
+    mov x0, x19
+    LDI32 1, H1
+    add x1, x20, x1
+    LDI32 2, H2
+    add x2, x20, x2
+    LDI32 3, H3
+    add x3, x20, x3
+    LDI64 16, HQ
+    blr x16
+    cbz w0, JIT_X
+.endm
+.macro HASH_INT                         // x3 = the key; leaves x4 = start slot, x5 = mask, x2 = idx, x6 = entries (table in x1)
+    movz x4, #0x7c15
+    movk x4, #0x7f4a, lsl #16
+    movk x4, #0x79b9, lsl #32
+    movk x4, #0x9e37, lsl #48
+    mul x4, x3, x4
+    eor x4, x4, x4, lsr #32
+    ldr x5, [x1, #L_TAB_IDXCAP]
+    sub x5, x5, #1
+    and x4, x4, x5
+    ldr x6, [x1, #L_TAB_ENTS]
+.endm
+
+ST hget_sk                              // slot H0 <- table(H1)[string(H2)]: the entry H4 (byte offset H3) held the key at compile time; HQ = the helper
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_NENT]
+    LDI32 3, H4
+    cmp x2, x3
+    b.ls 9f
+    ldr x4, [x1, #L_TAB_ENTS]
+    LDI32 5, H3
+    add x4, x4, x5
+    ldr x6, [x4]
+    cmp x6, #T_STRING
+    b.ne 9f
+    ldr x7, [x20, :lo12:H2+8]
+    ldr x8, [x4, #8]
+    cmp x8, x7
+    b.ne 9f
+    ldr x9, [x4, #16]
+    ldr x10, [x4, #24]
+    str x9, [x20, :lo12:H0]
+    str x10, [x20, :lo12:H0+8]
+    b 3f
+9:  HELPER_GET
+3:
+
+ST hset_sk                              // table(H1)["name"] = scalar slot H3 where the entry H4 held the key; others go through HQ
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x0, [x20, :lo12:H3]
+    sub x0, x0, #1
+    cmp x0, #2
+    b.hi 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_NENT]
+    LDI32 3, H4
+    cmp x2, x3
+    b.ls 9f
+    lsl x3, x3, #5
+    ldr x4, [x1, #L_TAB_ENTS]
+    add x4, x4, x3
+    ldr x5, [x4]
+    cmp x5, #T_STRING
+    b.ne 9f
+    ldr x6, [x20, :lo12:H2+8]
+    ldr x7, [x4, #8]
+    cmp x7, x6
+    b.ne 9f
+    ldr x8, [x20, :lo12:H3]
+    ldr x9, [x20, :lo12:H3+8]
+    str x8, [x4, #16]
+    str x9, [x4, #24]
+    b 3f
+9:  HELPER_SET
+3:
+
+ST hget_ti                              // slot H0 <- table(H1)[int(H2)]: the hash probe of table_find_int inline; a hit or a miss records the lookup in vm->lk_*
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x0, [x20, :lo12:H2]
+    cmp x0, #T_INT
+    b.ne 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_IDX]
+    cbz x2, 9f
+    ldr x3, [x20, :lo12:H2+8]
+    HASH_INT
+1:  ldrsw x7, [x2, x4, lsl #2]
+    cmn x7, #1
+    b.eq 4f
+    b.lt 2f
+    add x8, x6, x7, lsl #5
+    ldr x9, [x8]
+    cmp x9, #T_INT
+    b.ne 2f
+    ldr x9, [x8, #8]
+    cmp x9, x3
+    b.ne 2f
+    str x1, [x19, #L_VM_LKT]
+    str x7, [x19, #L_VM_LKE]
+    str x3, [x19, #L_VM_LKK]
+    ldr x10, [x1, #L_TAB_VERSION]
+    str x10, [x19, #L_VM_LKVER]
+    ldr x9, [x8, #16]
+    ldr x10, [x8, #24]
+    str x9, [x20, :lo12:H0]
+    str x10, [x20, :lo12:H0+8]
+    b 3f
+2:  add x4, x4, #1
+    and x4, x4, x5
+    b 1b
+4:  str x1, [x19, #L_VM_LKT]
+    movn x10, #0
+    str x10, [x19, #L_VM_LKE]
+    str x3, [x19, #L_VM_LKK]
+    ldr x10, [x1, #L_TAB_VERSION]
+    str x10, [x19, #L_VM_LKVER]
+    str xzr, [x20, :lo12:H0]            // T_NIL
+    str xzr, [x20, :lo12:H0+8]
+    b 3f
+9:  HELPER_GET
+3:
+
+ST hset_ti                              // table(H1)[int(H2)] = scalar slot H3: an existing key is overwritten in place; a new key goes through HQ
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x0, [x20, :lo12:H2]
+    cmp x0, #T_INT
+    b.ne 9f
+    ldr x0, [x20, :lo12:H3]
+    sub x0, x0, #1
+    cmp x0, #2
+    b.hi 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_IDX]
+    cbz x2, 9f
+    ldr x3, [x20, :lo12:H2+8]
+    HASH_INT
+1:  ldrsw x7, [x2, x4, lsl #2]
+    cmn x7, #1
+    b.eq 4f
+    b.lt 2f
+    add x8, x6, x7, lsl #5
+    ldr x9, [x8]
+    cmp x9, #T_INT
+    b.ne 2f
+    ldr x9, [x8, #8]
+    cmp x9, x3
+    b.ne 2f
+    ldr x9, [x20, :lo12:H3]
+    ldr x10, [x20, :lo12:H3+8]
+    str x9, [x8, #16]
+    str x10, [x8, #24]
+    b 3f
+2:  add x4, x4, #1
+    and x4, x4, x5
+    b 1b
+4:  str x1, [x19, #L_VM_LKT]            // the chain ended: the key is absent; the helper inserts it without searching again
+    movn x10, #0
+    str x10, [x19, #L_VM_LKE]
+    str x3, [x19, #L_VM_LKK]
+    ldr x10, [x1, #L_TAB_VERSION]
+    str x10, [x19, #L_VM_LKVER]
+9:  HELPER_SET
+3:

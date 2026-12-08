@@ -2111,7 +2111,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     double (*lf)(double) = is_sqrt ? NULL : libm_fn(nd->name);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
         if (!(math_pure_native(nd) || gfx_pure_native(nd)) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
-#if SP_JIT_X86   /* (the AArch64 stencil header needs `make jit-regen-a64`, which needs zig) */
+#if SP_JIT_X86 || SP_JIT_A64
         {   /* abs / min / max of ints that are known to be ints: three instructions inline instead of a helper call */
             int ist = -1;
             if (argc == 1 && !strcmp(nd->name, "abs")) ist = ST_iabs;
@@ -2800,7 +2800,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             const Ent *ae = &c->st[c->dep - 1];
             if (ae->kind != EK_K && ae->kind != EK_MOD && (ae->ty == TY_ARR || (ae->ty == TY_UNK && ae->hint && ae->hint->type == T_ARRAY)))
                 return do_call_len(c, pc, len, skip);
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
             if (ae->kind != EK_K && ae->kind != EK_MOD && ae->ty == TY_UNK && ae->hint && ae->hint->type == T_STRING) {   /* a string (guarded): its length field */
                 if (!flush_regs(c)) return 0;
                 for (int q = c->dep - 1; q <= c->dep - 1; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
@@ -2854,7 +2854,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             c->st[c->dep - 1].hint = &g_hint_string;
             return 1;
         }
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
         if (argc == 1 && strcmp(nd->name, "to_int") == 0 && c->st[c->dep - 1].ty == TY_FLT && c->st[c->dep - 1].kind != EK_K) {
             if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
             c->xe = gexit(c);
@@ -3642,7 +3642,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     Ent *a = &c->st[pa], *b = &c->st[pb];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hget_sk, soff(c, pa), roff(c, a, pa), roff(c, b, pb), (int32_t)(he * (int64_t)sizeof(TEntry)), (int32_t)he, (uint64_t)(uintptr_t)jh_getidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else
@@ -3672,7 +3672,7 @@ static int do_set_index_h(JC *c) {
     Ent *a = &c->st[pa], *i = &c->st[pi], *v = &c->st[pv];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hset_sk, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), (int32_t)he, (uint64_t)(uintptr_t)jh_setidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else

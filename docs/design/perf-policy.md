@@ -586,3 +586,10 @@ Next: coroutine ops and for-in over a coroutine.
 - 調査: 呼び出し 1 回の内訳は、hanoi(JIT)で約 100 命令: 引数コピー約 20(16 B スロットを 8 B×2 で 4 命令/個)、ガード約 18、フレーム書き込み約 14。
   引き継ぎ文書の「呼び出し 20〜40% 減」という見積もりはこの構造のままでは届かず、今回の削減は 1 呼び出しあたり約 4 命令。
   次の候補: 引数コピーを式の結果から直接スロットへ(コピーを消す)、`ILEFT` の cmp + dec の統合、`kind`/`dbase` を 1 ストアに。
+
+## arm64 移植メモ (2026-12-08)
+arm64 の領域 JIT ステンシルは x86 の 221 個のうち 98 個から始め、`f2i iabs imax imin slen hget_sk hset_sk hget_ti hset_ti` を移植した。
+抜けているステンシルがあっても、その命令を含む領域は「stencil not available」でコンパイルされずインタプリタで動くだけで、結果は変わらない。
+`jit.c` の生成側が `#if SP_JIT_X86` で囲まれていた箇所のうち、ステンシルが揃った 5 箇所(abs/min/max、文字列 len、`to_int`、文字列キー/整数キーの表読み書き)を arm64 でも有効にした。
+検証は qemu-user(`QEMU_LD_PREFIX=/usr/aarch64-linux-gnu qemu-aarch64 build/sprint-a64 ...`)で、`tools/arm64/test.sh` はバイナリを直接実行する前提なので `sed` で qemu 経由に差し替えて使う。
+再生成は `make jit-regen-a64 ZIG="python3 -m ziglang"`。qemu では速度を測れないので、arm64 の性能は未測定(実機が必要)。
