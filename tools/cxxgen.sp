@@ -102,15 +102,208 @@ func tokenize(src):
             i += 1
     return toks
 
+# ---- token cleanup: attributes, export macros -------------------------------------------------------------
+let ALIASES = {}   # using X = ...; / typedef ... X;  (name -> tokens)
+let CONSTS = {}    # integer constants known so far (enum values, constexpr variables)
+let STRIP = []     # extra macro names to drop (--strip)
+
+func is_strip_macro(tk):
+    if STRIP.contains(tk):
+        return true
+    if len(tk) < 4 or not (tk[0] >= 65 and tk[0] <= 90):
+        return false
+    for suf in ["_API", "_EXPORT", "_EXPORTS", "_DLL", "_PUBLIC", "_LOCAL", "_DEPRECATED", "_NOEXCEPT", "_CONSTEXPR", "_INLINE", "_FORCEINLINE"]:
+        if tk.ends_with(suf):
+            return true
+    return tk == "API" or tk == "EXPORT"
+
+func skip_parens(toks, i):
+    # toks[i] is "(": the index after its match
+    let d = 0
+    while i < len(toks):
+        if toks[i] == "(":
+            d += 1
+        elif toks[i] == ")":
+            d -= 1
+            if d == 0:
+                return i + 1
+        i += 1
+    return i
+
+func clean_tokens(toks):
+    let out = []
+    let i = 0
+    while i < len(toks):
+        let tk = toks[i]
+        let nx = toks[i + 1] if i + 1 < len(toks) else ""
+        if tk == "[" and nx == "[":
+            i += 2
+            while i + 1 < len(toks) and not (toks[i] == "]" and toks[i + 1] == "]"):
+                i += 1
+            i += 2
+        elif (tk == "__attribute__" or tk == "alignas" or tk == "__declspec" or tk == "_Alignas" or tk == "__asm__") and nx == "(":
+            i = skip_parens(toks, i + 1)
+        elif is_strip_macro(tk):
+            i += 1
+            if i < len(toks) and toks[i] == "(":
+                i = skip_parens(toks, i)
+        else:
+            out.append(tk)
+            i += 1
+    return out
+
+func expand_aliases(toks):
+    let cur = toks
+    for rounds in range(4):
+        let out = []
+        let hit = false
+        for k in range(len(cur)):
+            let tk = cur[k]
+            if has(ALIASES, tk) and not (k > 0 and cur[k - 1] == "::"):
+                for x in ALIASES[tk]:
+                    out.append(x)
+                hit = true
+            else:
+                out.append(tk)
+        cur = out
+        if not hit:
+            break
+    return cur
+
+func record_alias(d):
+    if len(d) >= 4 and d[0] == "using" and d[2] == "=":
+        ALIASES[d[1]] = d.slice(3, len(d))
+    elif len(d) >= 3 and d[0] == "typedef" and not d.contains("(") and not d.contains("{"):
+        ALIASES[d[len(d) - 1]] = d.slice(1, len(d) - 1)
+
+# integer constant expressions: literals, enum names, + - * / % << >> & | ^ ~ ( )
+func int_lit(tk):
+    let t = tk
+    while len(t) > 1 and (t.ends_with("u") or t.ends_with("U") or t.ends_with("l") or t.ends_with("L")):
+        t = t.slice(0, len(t) - 1)
+    if t.starts_with("0x") or t.starts_with("0X"):
+        let v = 0
+        for k in range(2, len(t)):
+            let c = t[k]
+            let d = c - 48 if c <= 57 else (c - 87 if c >= 97 else c - 55)
+            if d < 0 or d > 15:
+                return nil
+            v = v * 16 + d
+        return v
+    if t.contains(".") or t.contains("e") or t.contains("E"):
+        return nil
+    for k in range(len(t)):
+        if not is_digit(t[k]):
+            return nil
+    return to_int(t)
+
+func ev_peek(st):
+    return st.t[st.i] if st.i < len(st.t) else ""
+
+func ev_primary(st):
+    let tk = ev_peek(st)
+    if tk == "(":
+        st.i += 1
+        let v = ev_bin(st, 0)
+        if ev_peek(st) == ")":
+            st.i += 1
+        return v
+    if tk == "-" or tk == "+" or tk == "~":
+        st.i += 1
+        let v = ev_primary(st)
+        if v == nil:
+            return nil
+        return (0 - v) if tk == "-" else (v if tk == "+" else (0 - v) - 1)
+    if tk == "":
+        return nil
+    if is_digit(tk[0]):
+        st.i += 1
+        return int_lit(tk)
+    if tk[0] == 39 and len(tk) >= 3:
+        st.i += 1
+        return tk[1]
+    if is_id_start(tk[0]):
+        let name = tk
+        st.i += 1
+        while ev_peek(st) == "::":
+            name = st.t[st.i + 1] if st.i + 1 < len(st.t) else name
+            st.i += 2
+        if has(st.env, name):
+            return st.env[name]
+        if has(CONSTS, name):
+            return CONSTS[name]
+        return nil
+    return nil
+
+const EV_LEVELS = [["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
+
+# the operator at the cursor on this level: "<<" and ">>" are two tokens
+func ev_op(st, ops):
+    let tk = ev_peek(st)
+    let nx = st.t[st.i + 1] if st.i + 1 < len(st.t) else ""
+    if (tk == "<" and nx == "<") or (tk == ">" and nx == ">"):
+        let o = tk .. nx
+        if ops.contains(o):
+            return o
+        return nil
+    if ops.contains(tk):
+        return tk
+    return nil
+
+func ev_bin(st, lvl):
+    if lvl >= len(EV_LEVELS):
+        return ev_primary(st)
+    let l = ev_bin(st, lvl + 1)
+    while true:
+        let o = ev_op(st, EV_LEVELS[lvl])
+        if o == nil:
+            return l
+        st.i += len(o)
+        let r = ev_bin(st, lvl + 1)
+        if l == nil or r == nil:
+            l = nil
+            continue
+        if o == "|":
+            l = l | r
+        elif o == "^":
+            l = l ^ r
+        elif o == "&":
+            l = l & r
+        elif o == "<<":
+            l = l << r
+        elif o == ">>":
+            l = l >> r
+        elif o == "+":
+            l = l + r
+        elif o == "-":
+            l = l - r
+        elif o == "*":
+            l = l * r
+        elif o == "/":
+            l = nil if r == 0 else l // r
+        else:
+            l = nil if r == 0 else l % r
+
+func eval_const(toks, env):
+    if len(toks) == 0:
+        return nil
+    let st = {t: toks, i: 0, env: env}
+    let v = ev_bin(st, 0)
+    if st.i < len(toks):
+        return nil
+    return v
+
 # ---- parser state ------------------------------------------------------------------------------------------
 class Model:
     let classes = []
     let funcs = []
     let enums = []
+    let consts = []
     func init(self):
         self.classes = []
         self.funcs = []
         self.enums = []
+        self.consts = []
 
 class P:
     let t = []
@@ -213,7 +406,8 @@ func parse_type(toks):
     return {base: b, ptr: ptr, ref: ref, const: is_const, raw: toks.join(" ")}
 
 # parameter tokens -> {type, name, def}
-func parse_param(toks):
+func parse_param(toks0):
+    let toks = expand_aliases(toks0)
     let def = nil
     let k = 0
     while k < len(toks) and toks[k] != "=":
@@ -257,16 +451,26 @@ func parse_func(toks, cname):
         return nil
     let before = toks.slice(0, p0)
     let name = before[len(before) - 1]
-    if before.contains("operator") or before.contains("template") or before.contains("friend") or before.contains("using") or before.contains("typedef"):
+    let opsym = nil
+    let oi = -1
+    for k in range(len(before)):
+        if before[k] == "operator":
+            oi = k
+    if oi >= 0:
+        opsym = before.slice(oi + 1, len(before)).join("")
+        before = before.slice(0, oi + 1)
+        name = "operator"
+    if before.contains("template") or before.contains("friend") or before.contains("using") or before.contains("typedef"):
         return nil
-    let f = {name: name, ret: nil, params: [], const: false, static: before.contains("static"), virtual: before.contains("virtual"), pure: false, ctor: false, dtor: false}
+    let f = {name: name, ret: nil, params: [], const: false, static: before.contains("static"), virtual: before.contains("virtual"), pure: false, ctor: false, dtor: false, deleted: false, ns: "", cxx: nil, hook: nil, field: nil}
     if before.contains("~"):
         f.dtor = true
         return f
-    let ret = []
+    let ret0 = []
     for k in range(len(before) - 1):
         if not SKIP_WORDS.contains(before[k]):
-            ret.append(before[k])
+            ret0.append(before[k])
+    let ret = expand_aliases(ret0)
     if cname != nil and name == cname and len(ret) == 0:
         f.ctor = true
     else:
@@ -291,11 +495,27 @@ func parse_func(toks, cname):
     if not (len(inner) == 1 and inner[0] == "void"):
         for ps in split_params(inner):
             f.params.append(parse_param(ps))
+    if opsym != nil:
+        const OPS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod", "==": "eq", "!=": "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge", "[]": "at"}
+        if not has(OPS, opsym) or f.ctor or len(f.params) > 1:
+            return nil
+        let on = OPS[opsym]
+        if len(f.params) == 0:
+            if opsym != "-":
+                return nil
+            on = "neg"
+        f.cxx = "operator" .. opsym
+        f.name = "op_" .. on
+        if len(f.params) == 1 and (on == "add" or on == "sub" or on == "mul" or on == "div" or on == "mod"):
+            f.hook = "__" .. on
+        elif len(f.params) == 1 and on == "at":
+            f.hook = "__index"
     let rest = toks.slice(q + 1, len(toks))
     for tk in rest:
         if tk == "const":
             f.const = true
     f.pure = rest.contains("=") and rest.contains("0")
+    f.deleted = rest.contains("=") and rest.contains("delete")
     return f
 
 # ---- declarations ------------------------------------------------------------------------------------------
@@ -325,16 +545,15 @@ func parse_enum(p):
             while p.more() and p.peek() != "," and p.peek() != "}":
                 e.append(p.peek())
                 p.i += 1
-            let txt = e.join("")
-            if len(e) == 1 and (is_digit(e[0][0])):
-                v = to_int(e[0])
-            elif len(e) == 2 and e[0] == "-" and is_digit(e[1][0]):
-                v = 0 - to_int(e[1])
-            else:
-                v = nil
-                warn("enum " .. name .. "::" .. nm .. " has a non-literal value `" .. txt .. "`: skipped")
+            let env = {}
+            for pr in vals:
+                env[pr[0]] = pr[1]
+            v = eval_const(e, env)
+            if v == nil:
+                warn("enum " .. name .. "::" .. nm .. " has a value that is not a constant expression (`" .. e.join(" ") .. "`): skipped")
         if v != nil:
             vals.append([nm, v])
+            CONSTS[nm] = v
             nextv = v + 1
         if p.peek() == ",":
             p.i += 1
@@ -343,6 +562,32 @@ func parse_enum(p):
     if p.peek() == ";":
         p.i += 1
     p.m.enums.append({name: name, qname: qual(p.ns, name), ns: p.ns.join("::"), scoped: scoped, values: vals})
+
+# public data members: `double x = 0, y;` -> cls.fields
+func parse_fields(cls, d):
+    if d.contains("static") or d.contains("[") or d.contains(":") or d.contains("friend") or d.contains("enum") or d.contains("operator") or d.contains("template"):
+        return
+    let is_const = d.contains("const") and not d.contains("*")
+    let segs = split_params(d)
+    if len(segs) == 0:
+        return
+    let first = segs[0]
+    let k = 0
+    while k < len(first) and first[k] != "=":
+        k += 1
+    let head = first.slice(0, k)
+    let ty = []
+    for tk in head.slice(0, len(head) - 1):
+        if not SKIP_WORDS.contains(tk):
+            ty.append(tk)
+    if len(head) < 2 or len(ty) == 0:
+        return
+    let tt = parse_type(expand_aliases(ty))
+    cls.fields.append({name: head[len(head) - 1], type: tt, const: is_const})
+    for q in range(1, len(segs)):
+        let sg = segs[q]
+        if len(sg) > 0 and is_id_start(sg[0][0]):
+            cls.fields.append({name: sg[0], type: tt, const: is_const})
 
 func parse_class(p, is_struct):
     p.i += 1
@@ -372,7 +617,7 @@ func parse_class(p, is_struct):
         read_decl(p)
         return
     p.i += 1
-    let cls = {name: name, qname: qual(p.ns, name), ns: p.ns.join("::"), bases: bases, ctors: [], methods: [], abstract: false, pub: is_struct, has_dtor: false}
+    let cls = {name: name, qname: qual(p.ns, name), ns: p.ns.join("::"), bases: bases, ctors: [], methods: [], fields: [], abstract: false, pub: is_struct, has_dtor: false}
     p.m.classes.append(cls)
     p.ns.append(name)
     while p.more() and p.peek() != "}":
@@ -395,13 +640,21 @@ func parse_class(p, is_struct):
             read_decl(p)
             continue
         let d = read_decl(p)
+        if len(d) > 0 and (d[0] == "using" or d[0] == "typedef"):
+            record_alias(d)
+            continue
         if not cls.pub or len(d) == 0:
+            continue
+        if not d.contains("("):
+            parse_fields(cls, d)
             continue
         let f = parse_func(d, name)
         if f == nil:
             continue
         if f.dtor:
             cls.has_dtor = true
+            continue
+        if f.deleted:
             continue
         if f.pure:
             cls.abstract = true
@@ -417,33 +670,10 @@ func parse_class(p, is_struct):
 
 func parse_top(p):
     while p.more():
-        let tk = p.peek()
-        if tk == "namespace":
-            p.i += 1
-            let nm = []
-            while p.more() and p.peek() != "{" and p.peek() != ";" and p.peek() != "=":
-                if p.peek() != "::":
-                    nm.append(p.peek())
-                p.i += 1
-            if p.peek() == "{":
-                p.i += 1
-                for x in nm:
-                    p.ns.append(x)
-                let depth = len(nm)
-                # parse until the matching }
-                parse_scope(p)
-                for x in nm:
-                    p.ns.pop()
-            else:
-                read_decl(p)
-        elif tk == "extern" and p.peek(1) == "\"C\"":
-            p.i += 2
-            if p.peek() == "{":
-                p.i += 1
-        elif tk == "}":
+        if p.peek() == "}":
             p.i += 1
         else:
-            parse_scope_item(p)
+            parse_scope_item_ns(p)
 
 func parse_scope(p):
     while p.more() and p.peek() != "}":
@@ -452,7 +682,11 @@ func parse_scope(p):
         p.i += 1
 
 func parse_scope_item_ns(p):
-    if p.peek() == "namespace":
+    let tk = p.peek()
+    if tk == "inline" and p.peek(1) == "namespace":
+        p.i += 1
+        tk = "namespace"
+    if tk == "namespace":
         p.i += 1
         let nm = []
         while p.more() and p.peek() != "{" and p.peek() != ";" and p.peek() != "=":
@@ -460,6 +694,9 @@ func parse_scope_item_ns(p):
                 nm.append(p.peek())
             p.i += 1
         if p.peek() == "{":
+            if len(nm) == 0:   # an anonymous namespace is internal
+                skip_braces(p)
+                return
             p.i += 1
             for x in nm:
                 p.ns.append(x)
@@ -467,9 +704,35 @@ func parse_scope_item_ns(p):
             for x in nm:
                 p.ns.pop()
         else:
-            read_decl(p)
+            let d = read_decl(p)
+        return
+    if tk == "extern" and (p.peek(1) == "\"C\"" or p.peek(1) == "\"C++\""):
+        p.i += 2
+        if p.peek() == "{":
+            p.i += 1
+            parse_scope(p)
+        else:
+            parse_scope_item_ns(p)
         return
     parse_scope_item(p)
+
+func record_const(p, d):
+    let k = 0
+    while k < len(d) and d[k] != "=":
+        k += 1
+    if k == 0 or k >= len(d) or not (d.contains("const") or d.contains("constexpr")):
+        return
+    let name = d[k - 1]
+    let v = eval_const(d.slice(k + 1, len(d)), {})
+    if v != nil:
+        CONSTS[name] = v
+        p.m.consts.append({name: name, value: to_string(v)})
+        return
+    if k + 2 == len(d) and d[k + 1].contains(".") and is_digit(d[k + 1][0]):
+        let t = d[k + 1]
+        if t.ends_with("f") or t.ends_with("F"):
+            t = t.slice(0, len(t) - 1)
+        p.m.consts.append({name: name, value: t})
 
 func parse_scope_item(p):
     let tk = p.peek()
@@ -483,14 +746,15 @@ func parse_scope_item(p):
         p.i += 1
         read_decl(p)
     elif tk == "using" or tk == "typedef":
-        read_decl(p)
+        record_alias(read_decl(p))
     else:
         let d = read_decl(p)
         if len(d) == 0:
-            if p.more() and (p.peek() == "}" ):
-                return
             if p.more() and p.peek() == ";":
                 p.i += 1
+            return
+        if not d.contains("(") and d.contains("="):
+            record_const(p, d)
             return
         let f = parse_func(d, nil)
         if f != nil and not f.dtor:
@@ -568,6 +832,8 @@ func classify_seq(m, t, is_ret, ns):
     let parts = split_params(inner)
     if head == "optional" or head == "pair" or head == "shared_ptr" or head == "unique_ptr":
         return classify_wrap(m, head, parts, t, ns)
+    if head == "function":
+        return classify_fn(m, inner, t, ns)
     if head != "vector" and head != "map" and head != "unordered_map":
         return nil
     let want = 1 if head == "vector" else 2
@@ -618,6 +884,69 @@ func classify_wrap(m, head, parts, t, ns):
             return nil
         return {k: "sptr" if head == "shared_ptr" else "uptr", cls: c, cpp: cpp, ctype: "void *"}
     return nil
+
+# the C type and conversions of one callback parameter / result (a restricted set of kinds)
+func fn_part(m, t, ns):
+    let ci = classify(m, t, ns, false)
+    if ci == nil:
+        return nil
+    if not (ci.k == "int" or ci.k == "float" or ci.k == "bool" or ci.k == "enum" or ci.k == "str" or ci.k == "cstr" or ci.k == "obj" or ci.k == "void"):
+        return nil
+    ci.text = t.raw.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ",").replace(" & ", "&").replace(" * ", "*").replace(" &", "&").replace(" *", "*")
+    return ci
+
+# std::function<R(A...)>
+func classify_fn(m, inner, t, ns):
+    let k = 0
+    while k < len(inner) and inner[k] != "(":
+        k += 1
+    if k == 0 or k >= len(inner):
+        return nil
+    let depth = 0
+    let q = k
+    let argt = []
+    while q < len(inner):
+        if inner[q] == "(":
+            depth += 1
+            if depth > 1:
+                argt.append(inner[q])
+        elif inner[q] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+            argt.append(inner[q])
+        else:
+            argt.append(inner[q])
+        q += 1
+    let r = fn_part(m, parse_type(expand_aliases(inner.slice(0, k))), ns)
+    if r == nil or r.k == "str" or r.k == "cstr" or r.k == "obj":
+        return nil
+    let args = []
+    if not (len(argt) == 1 and argt[0] == "void") and len(argt) > 0:
+        for sp in split_params(argt):
+            # a parameter may carry a name: drop a trailing identifier that follows another type token
+            let pr = parse_param(sp)
+            let a = fn_part(m, pr.type, ns)
+            if a == nil or a.k == "void":
+                return nil
+            args.append(a)
+    let cpp = t.base.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ",").replace(" ( ", "(").replace(" )", ")").replace("( ", "(")
+    return {k: "fn", ret: r, fargs: args, cpp: cpp, ctype: "void *", scoped: t.ref == 1}
+
+func fn_arg_to_c(ci, x):
+    if ci.k == "bool":
+        return "(" .. x .. " ? 1 : 0)"
+    if ci.k == "enum":
+        return "static_cast<int32_t>(" .. x .. ")"
+    if ci.k == "str":
+        return "std::string(" .. x .. ").c_str()"
+    if ci.k == "cstr":
+        return x
+    if ci.k == "obj":
+        if ci.how == "ptr":
+            return "static_cast<void *>(" .. x .. ")"
+        return "static_cast<void *>(const_cast<" .. ci.cls.qname .. " *>(&" .. x .. "))"
+    return "static_cast<" .. ci.ctype .. ">(" .. x .. ")"
 
 func scalar_cparam(e, n):
     if e.kind == "num":
@@ -687,6 +1016,8 @@ func classify(m, t, ns, is_ret):
         return {k: "void", ctype: "void"}
     if (b == "std::string" or b == "string") and t.ptr == 0:
         return {k: "str", ctype: "const char *", byval: t.ref == 0}
+    if (b == "std::string_view" or b == "string_view") and t.ptr == 0:
+        return {k: "str", ctype: "const char *", byval: true, view: true}
     let sq = classify_seq(m, t, is_ret, ns)
     if sq != nil:
         return sq
@@ -723,6 +1054,25 @@ func cname(prefix, parts):
 
 func arg_expr(ci, i):
     let a = "a" .. to_string(i)
+    if ci.k == "fn":
+        let ps = []
+        let cs = []
+        let cts = []
+        for q in range(len(ci.fargs)):
+            let fa = ci.fargs[q]
+            ps.append(fa.text .. " x" .. to_string(q))
+            cs.append(fn_arg_to_c(fa, "x" .. to_string(q)))
+            cts.append(fa.ctype)
+        let rc = ci.ret.ctype
+        let fty = rc .. " (*)(" .. (cts.join(", ") if len(cts) > 0 else "void") .. ")"
+        let call = "f(" .. cs.join(", ") .. ")"
+        let rt = ci.ret.text
+        let stmt = call .. ";"
+        if ci.ret.k == "bool":
+            stmt = "return " .. call .. " != 0;"
+        elif ci.ret.k != "void":
+            stmt = "return static_cast<" .. rt .. ">(" .. call .. ");"
+        return "(" .. a .. " ? " .. ci.cpp .. "([f = reinterpret_cast<" .. fty .. ">(" .. a .. ")](" .. ps.join(", ") .. ") -> " .. rt .. " { " .. stmt .. " }) : " .. ci.cpp .. "())"
     if ci.k == "opt":
         return "(" .. a .. "_has ? " .. ci.cpp .. "(" .. scalar_cexpr(ci.e, a) .. ") : " .. ci.cpp .. "())"
     if ci.k == "pair":
@@ -740,6 +1090,8 @@ func arg_expr(ci, i):
     if ci.k == "enum":
         return "static_cast<" .. ci.cpp .. ">(" .. a .. ")"
     if ci.k == "str":
+        if has(ci, "view") and ci.view:
+            return "std::string_view(" .. a .. " ? " .. a .. " : \"\")"
         return "std::string(" .. a .. " ? " .. a .. " : \"\")"
     if ci.k == "obj":
         let q = ci.cls.qname
@@ -779,12 +1131,16 @@ func wrap_func(m, out, prefix, f, cls, owner_cls, ns, kind):
         call_args.append(arg_expr(args[i], i))
     let callee = ""
     if kind == "method":
-        callee = "static_cast<" .. owner_cls.qname .. " *>(self)->" .. f.name
+        callee = "static_cast<" .. owner_cls.qname .. " *>(self)->" .. (f.cxx if f.cxx != nil else f.name)
     elif kind == "static":
         callee = cls.qname .. "::" .. f.name
     elif kind == "free":
         callee = (f.ns .. "::" if f.ns != "" else "") .. f.name
     let call = callee .. "(" .. call_args.join(", ") .. ")"
+    if f.field == "get":
+        call = callee
+    elif f.field == "set":
+        call = callee .. " = " .. call_args[0]
     let rt = "void"
     let body = ""
     if kind == "ctor":
@@ -811,7 +1167,7 @@ func wrap_func(m, out, prefix, f, cls, owner_cls, ns, kind):
         elif ret.k == "map":
             body = "auto r = " .. call .. "; g_retk.clear(); g_retv.clear(); for (const auto &kv : r) { " .. put_stmt(ret.kk, "g_retk", "kv.first", ret.own) .. " " .. put_stmt(ret.e, "g_retv", "kv.second", ret.own) .. " } return static_cast<int64_t>(r.size());"
         elif ret.k == "str":
-            body = "g_ret = " .. call .. "; return g_ret.c_str();"
+            body = "g_ret = std::string(" .. call .. "); return g_ret.c_str();"
         elif ret.k == "cstr":
             body = "return " .. call .. ";"
         elif ret.k == "ptr":
@@ -864,6 +1220,57 @@ func class_methods(m, cls, seen):
         out.append(f)
     return out
 
+# a function with default arguments becomes one function per argument count (the C++ default applies in the call that omits them)
+func clone_fn(f, params):
+    let g = {}
+    for k in ["name", "ret", "const", "static", "virtual", "pure", "ctor", "dtor", "deleted", "ns", "cxx", "hook", "field"]:
+        g[k] = f[k] if has(f, k) else nil
+    let ps = []
+    for q in params:
+        ps.append({type: q.type, name: q.name, def: nil})
+    g.params = ps
+    return g
+
+func expand_defaults(fl):
+    let out = []
+    for f in fl:
+        let first = len(f.params)
+        for k in range(len(f.params)):
+            if f.params[k].def != nil:
+                first = k
+                break
+        if first == len(f.params):
+            out.append(f)
+            continue
+        let n = len(f.params)
+        while n >= first:
+            out.append(clone_fn(f, f.params.slice(0, n)))
+            n -= 1
+    return out
+
+# getters / setters for the public data members of a class and its bases
+func field_accessors(m, cls, seen):
+    let out = []
+    for b in cls.bases:
+        let bc = find_class(m, b, cls.ns)
+        if bc != nil and not seen.contains(bc.qname):
+            seen.append(bc.qname)
+            for x in field_accessors(m, bc, seen):
+                out.append(x)
+    for fd in cls.fields:
+        let rt = fd.type
+        let gt = {base: rt.base, ptr: rt.ptr, ref: rt.ref, const: rt.const, raw: rt.raw}
+        let ci = nil
+        if gt.ptr == 0 and gt.ref == 0 and find_class(m, gt.base, cls.ns) != nil:
+            gt.ref = 1
+        out.append({name: "get_" .. fd.name, ret: gt, params: [], const: true, static: false, virtual: false, pure: false, ctor: false, dtor: false, deleted: false, ns: "", cxx: fd.name, hook: nil, field: "get"})
+        if not fd.const:
+            let st = {base: rt.base, ptr: rt.ptr, ref: 0, const: true, raw: rt.raw}
+            if st.ptr == 0 and find_class(m, st.base, cls.ns) != nil:
+                st.ref = 1
+            out.append({name: "set_" .. fd.name, ret: {base: "void", ptr: 0, ref: 0, const: false, raw: "void"}, params: [{type: st, name: "v", def: nil}], const: false, static: false, virtual: false, pure: false, ctor: false, dtor: false, deleted: false, ns: "", cxx: fd.name, hook: nil, field: "set"})
+    return out
+
 func pyname(s):
     return s.replace("::", "_")
 
@@ -890,12 +1297,48 @@ func seq_buf_ct(e):
         return "int64_t"
     return "int32_t" if e.kind == "bool" else e.ct
 
+let POST = []   # statements to run right after the call (releasing scoped callbacks)
+
+func fn_conv_in(ci, c):
+    if ci.k == "bool":
+        return "(" .. c .. " != 0)"
+    if ci.k == "obj":
+        return "_wrap_" .. ci.cls.sname .. "(" .. c .. ", false)"
+    return c
+
+func flush_post(L, pad):
+    for ln in POST:
+        L.append(pad .. ln)
+    POST.clear()
+
 func prep_args(L, args, exprs, pad):
     let out = []
+    POST.clear()
     for i in range(len(args)):
         let ci = args[i]
         let x = exprs[i]
         let ix = to_string(i)
+        if ci.k == "fn":
+            let names = []
+            let cts = []
+            for q in range(len(ci.fargs)):
+                names.append("c" .. to_string(q))
+                cts.append(ci.fargs[q].ctype)
+            let conv = []
+            for q in range(len(ci.fargs)):
+                conv.append(fn_conv_in(ci.fargs[q], "c" .. to_string(q)))
+            let body = "_fn" .. ix .. "(" .. conv.join(", ") .. ")"
+            if ci.ret.k == "bool":
+                body = "(1 if " .. body .. " else 0)"
+            L.append(pad .. "let _fn" .. ix .. " = " .. x)
+            L.append(pad .. "let _cb" .. ix .. " = nil")
+            L.append(pad .. "if _fn" .. ix .. " != nil:")
+            L.append(pad .. "    _cb" .. ix .. " = ffi.callback(\"" .. ci.ret.ctype .. "(" .. cts.join(", ") .. ")\", (" .. names.join(", ") .. ") => " .. body .. ")")
+            out.append("_cb" .. ix)
+            if ci.scoped:
+                POST.append("if _cb" .. ix .. " != nil:")
+                POST.append("    _cb" .. ix .. ".release()")
+            continue
         if ci.k == "vec":
             if ci.e.kind == "str":
                 L.append(pad .. "let _b" .. ix .. " = _buf_str(" .. x .. ")")
@@ -992,6 +1435,8 @@ func conv_ret(ci, expr):
     return expr
 
 func kind_of(ci):
+    if ci.k == "fn":
+        return "fn"
     if ci.k == "pair":
         return "arr"
     if ci.k == "opt":
@@ -1051,6 +1496,9 @@ func main():
         elif a[i] == "--out" and i + 1 < len(a):
             outdir = a[i + 1]
             i += 2
+        elif a[i] == "--strip" and i + 1 < len(a):
+            STRIP.append(a[i + 1])
+            i += 2
         else:
             hdrs.append(a[i])
             i += 1
@@ -1059,7 +1507,7 @@ func main():
         sys.exit(2)
     let m = Model()
     for h in hdrs:
-        let p = P(tokenize(fs.read_file(h)), m)
+        let p = P(clean_tokens(tokenize(fs.read_file(h))), m)
         parse_top(p)
     generate(m, modname, libpath, outdir, hdrs)
 
@@ -1092,6 +1540,7 @@ func generate(m, modname, libpath, outdir, hdrs):
         cpp.append("#include \"" .. base .. "\"")
     cpp.append("#include <cstring>")
     cpp.append("#include <memory>")
+    cpp.append("#include <string_view>")
     cpp.append("#include <optional>")
     cpp.append("#include <utility>")
     cpp.append("template <class T> static std::shared_ptr<T> cxxgen_sp(void *p, void *s) { if (s) return *static_cast<std::shared_ptr<T> *>(s); if (!p) return nullptr; return std::shared_ptr<T>(static_cast<T *>(p), [](T *) {}); }")
@@ -1104,11 +1553,11 @@ func generate(m, modname, libpath, outdir, hdrs):
     cpp.append("template <class T, class P> static std::vector<T> cxxgen_mkvec(const P *p, int64_t n) { std::vector<T> v; v.reserve(static_cast<size_t>(n)); for (int64_t i = 0; i < n; i++) v.push_back(static_cast<T>(p[i])); return v; }")
     cpp.append("template <class T> static std::vector<T> cxxgen_mkvec_o(void *const *p, int64_t n) { std::vector<T> v; for (int64_t i = 0; i < n; i++) v.push_back(*static_cast<T *>(p[i])); return v; }")
     cpp.append("template <class T> static std::vector<T *> cxxgen_mkvec_op(void *const *p, int64_t n) { std::vector<T *> v; for (int64_t i = 0; i < n; i++) v.push_back(static_cast<T *>(p[i])); return v; }")
-    cpp.append("static void cxxgen_put_p(std::string &b, void *p) { b.append(reinterpret_cast<const char *>(&p), sizeof p); }")
-    cpp.append("static std::vector<std::string> cxxgen_mkvec_s(const char *p, int64_t n) { std::vector<std::string> v; for (int64_t i = 0; i < n; i++) { v.emplace_back(p); p += std::strlen(p) + 1; } return v; }")
+    cpp.append("[[maybe_unused]] static void cxxgen_put_p(std::string &b, void *p) { b.append(reinterpret_cast<const char *>(&p), sizeof p); }")
+    cpp.append("[[maybe_unused]] static std::vector<std::string> cxxgen_mkvec_s(const char *p, int64_t n) { std::vector<std::string> v; for (int64_t i = 0; i < n; i++) { v.emplace_back(p); p += std::strlen(p) + 1; } return v; }")
     cpp.append("template <class M, class K, class V> static M cxxgen_mkmap(const K &k, const V &v) { M m; for (size_t i = 0; i < k.size(); i++) m.emplace(k[i], v[i]); return m; }")
     cpp.append("template <class C, class X> static void cxxgen_put(std::string &b, const X &x) { C c = static_cast<C>(x); b.append(reinterpret_cast<const char *>(&c), sizeof c); }")
-    cpp.append("static void cxxgen_put_s(std::string &b, const std::string &x) { b.append(x); b.push_back('\\0'); }")
+    cpp.append("[[maybe_unused]] static void cxxgen_put_s(std::string &b, const std::string &x) { b.append(x); b.push_back('\\0'); }")
     cpp.append("extern \"C\" const void *" .. modname .. "_retk(void) { return g_retk.data(); }")
     cpp.append("extern \"C\" int64_t " .. modname .. "_retk_len(void) { return static_cast<int64_t>(g_retk.size()); }")
     cpp.append("extern \"C\" const void *" .. modname .. "_retv(void) { return g_retv.data(); }")
@@ -1123,7 +1572,7 @@ func generate(m, modname, libpath, outdir, hdrs):
         let info = {cls: cls, ctors: [], methods: [], statics: []}
         if not cls.abstract:
             let nth = 0
-            for f in cls.ctors:
+            for f in expand_defaults(cls.ctors):
                 let w = wrap_func(m, cpp, modname, f, cls, cls, cls.ns, "ctor")
                 if w != nil:
                     w.name = w.name .. "_new" .. ("" if nth == 0 else to_string(nth))
@@ -1134,7 +1583,9 @@ func generate(m, modname, libpath, outdir, hdrs):
                 let w = wrap_func(m, cpp, modname, f0, cls, cls, cls.ns, "ctor")
                 w.name = w.name .. "_new"
                 info.ctors.append(w)
-        let all = class_methods(m, cls, [])
+        let all = expand_defaults(class_methods(m, cls, []))
+        for fa in field_accessors(m, cls, []):
+            all.append(fa)
         let nth = {}
         for f in all:
             let w = wrap_func(m, cpp, modname, f, cls, cls, cls.ns, "static" if f.static else "method")
@@ -1154,7 +1605,7 @@ func generate(m, modname, libpath, outdir, hdrs):
         cls_info.append(info)
     let free = []
     let nthf = {}
-    for f in m.funcs:
+    for f in expand_defaults(m.funcs):
         let w = wrap_func(m, cpp, modname, f, nil, nil, f.ns, "free")
         if w == nil:
             continue
@@ -1229,9 +1680,11 @@ func emit_call_body(L, w, indent, self_expr):
     let c = call_expr(L, w, self_expr, pad)
     if w.rt == "void" and w.kind != "ctor":
         L.append(pad .. c)
+        flush_post(L, pad)
         L.append(pad .. "_check()")
         return
     L.append(pad .. "let r = " .. c)
+    flush_post(L, pad)
     L.append(pad .. "_check()")
     if w.kind == "ctor":
         L.append(pad .. "return r")
@@ -1377,6 +1830,8 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("        return 2 if t == \"bool\" else (1 if t == \"int\" else 0)")
     L.append("    if k == \"str\":")
     L.append("        return 2 if t == \"string\" else 0")
+    L.append("    if k == \"fn\":")
+    L.append("        return 2 if t == \"function\" or x == nil else 0")
     L.append("    if k == \"arr\":")
     L.append("        return 2 if t == \"array\" else 0")
     L.append("    if k == \"tab\":")
@@ -1407,6 +1862,8 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("        throw error(\"TypeError\", \"no overload matches these arguments\")")
     L.append("    return best")
     L.append("")
+    for c in m.consts:
+        L.append("export let " .. c.name .. " = " .. c.value)
     # enums
     for en in m.enums:
         let tn = en.sname
@@ -1478,6 +1935,7 @@ func emit_class(L, modname, info):
             L.append("        " .. ("if" if k == 0 else "elif") .. " k == " .. to_string(k) .. ":")
             let cs = prep_args(L, w.args, ex, "            ")
             L.append("            self.h = _f." .. w.name .. "(" .. cs.join(", ") .. ")")
+            flush_post(L, "            ")
             L.append("            _check()")
         L.append("        self.own = true")
         L.append("        _own(self, _f." .. cname(modname, [info.cls.qname]) .. "_delete, self.h)")
@@ -1537,11 +1995,39 @@ func emit_class(L, modname, info):
                 for c in prep_args(L, w.args, ex, "            "):
                     cs.append(c)
                 L.append("            let r = _f." .. w.name .. "(" .. cs.join(", ") .. ")")
+                flush_post(L, "            ")
                 L.append("            _check()")
                 if w.rt == "void":
                     L.append("            return nil")
                 else:
                     L.append("            return " .. conv_ret(w.ret, "r"))
+    # public data members: x.field / x.field = v ; operators: the hooks of the arithmetic operators
+    let getters = []
+    let setters = []
+    for w in info.methods:
+        if w.f.field == "get":
+            getters.append(w.f.cxx)
+        elif w.f.field == "set":
+            setters.append(w.f.cxx)
+    if len(getters) > 0:
+        L.append("    func __get(self, name):")
+        for g in getters:
+            L.append("        if name == \"" .. g .. "\":")
+            L.append("            return self.get_" .. g .. "()")
+        L.append("        throw error(\"NameError\", \"" .. cn .. " has no member '\" .. to_string(name) .. \"'\")")
+        L.append("    func __set(self, name, v):")
+        for g in setters:
+            L.append("        if name == \"" .. g .. "\":")
+            L.append("            self.set_" .. g .. "(v)")
+            L.append("            return")
+        L.append("        throw error(\"NameError\", \"" .. cn .. " has no writable member '\" .. to_string(name) .. \"'\")")
+    let hooked = []
+    for nm in order:
+        let hk = groups[nm][0].f.hook
+        if hk != nil and not hooked.contains(hk):
+            hooked.append(hk)
+            L.append("    func " .. hk .. "(self, a0):")
+            L.append("        return self." .. nm .. "(a0)")
     L.append("")
     L.append("_cls[\"" .. cn .. "\"] = " .. cn)
     L.append("")

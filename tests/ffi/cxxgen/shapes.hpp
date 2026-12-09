@@ -1,5 +1,7 @@
 // A small C++ API for the cxxgen test: classes, overloads, std::string, references, exceptions, namespaces, enums.
 #pragma once
+#include <functional>
+#include <string_view>
 #include <cstdint>
 #include <stdexcept>
 #include <map>
@@ -114,5 +116,23 @@ std::map<std::string, int> word_count(const std::vector<std::string> &w);
 int sum_map(const std::map<int, double> &m);
 std::map<int, std::string> index_names(const std::vector<std::string> &names);
 std::vector<bool> flip(const std::vector<bool> &b);   // writes n squares into out
+
+constexpr int kBase = 10;
+constexpr int kFlagA = 1 << 0;
+constexpr int kFlagB = 1 << 2;
+
+struct Acc {
+    double x;
+    int n = 0;
+    explicit Acc(double v = 0) : x(v) {}
+    Acc operator+(const Acc &o) const { return Acc(x + o.x); }
+    bool operator==(const Acc &o) const { return x == o.x; }
+    int mix(int a = kBase * 2, int f = kFlagA | kFlagB) const { return a + f; }
+};
+double apply_fn(std::function<double(double)> f, double x);
+int each_word(const std::vector<std::string> &w, const std::function<bool(const std::string &, int)> &fn);
+void on_ping(std::function<void(int)> cb);
+void ping(int v);
+std::string_view sv_name();
 
 }  // namespace geo

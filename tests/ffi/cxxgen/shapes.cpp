@@ -109,4 +109,14 @@ std::map<std::string, int> word_count(const std::vector<std::string> &w) { std::
 int sum_map(const std::map<int, double> &m) { double s = 0; for (auto &kv : m) s += kv.first * kv.second; return static_cast<int>(s); }
 std::map<int, std::string> index_names(const std::vector<std::string> &names) { std::map<int, std::string> m; for (size_t i = 0; i < names.size(); i++) m[static_cast<int>(i)] = names[i]; return m; }
 std::vector<bool> flip(const std::vector<bool> &b) { std::vector<bool> o; for (bool x : b) o.push_back(!x); return o; }
+static std::function<void(int)> g_ping;
+double apply_fn(std::function<double(double)> f, double x) { return f ? f(x) * 2 : -1; }
+int each_word(const std::vector<std::string> &w, const std::function<bool(const std::string &, int)> &fn) {
+    int c = 0;
+    for (size_t i = 0; i < w.size(); i++) { if (!fn(w[i], static_cast<int>(i))) break; c++; }
+    return c;
+}
+void on_ping(std::function<void(int)> cb) { g_ping = cb; }
+void ping(int v) { if (g_ping) g_ping(v); }
+std::string_view sv_name() { return "geo"; }
 }  // namespace geo
