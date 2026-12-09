@@ -729,9 +729,10 @@ static void parse_target(Parser *P, DItem *it) {
 
 /* parses [a, b = 1, [c, d], ...rest] or {x, y: z = 2, w: {q}} (the opening bracket is the current token) */
 static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
-    int arr = at(P, TK_LBRACK);
-    const Token *open = advance(P);
-    int close = arr ? TK_RBRACK : TK_RBRACE;
+    int bare = !at(P, TK_LBRACK) && !at(P, TK_LBRACE);   /* `let a, b = ...` is `let [a, b] = ...` */
+    int arr = bare || at(P, TK_LBRACK);
+    const Token *open = bare ? cur(P) : advance(P);
+    int close = bare ? TK_ASSIGN : arr ? TK_RBRACK : TK_RBRACE;
     int ni = 0;
     enter(P);
     while (!at(P, close)) {
@@ -760,11 +761,11 @@ static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
             else if (k->kind != TK_IDENT) perr_at(P, k, "keyword '%.*s' needs a binding name ('key: name')", (int)k->len, k->s);
             else it->name = k;
         }
-        if (accept(P, TK_ASSIGN)) it->def = expression(P);
+        if (!bare && accept(P, TK_ASSIGN)) it->def = expression(P);
         ni++;
         if (!accept(P, TK_COMMA)) break;
     }
-    expect(P, close, arr ? "']'" : "'}'");
+    if (!bare) expect(P, close, arr ? "']'" : "'}'");
     leave(P);
     if (ni == 0) perr_at(P, open, "empty destructuring pattern");
     *parr = arr;
@@ -1009,7 +1010,8 @@ static Node *simple_statement(Parser *P) {
         break;
     case TK_KW_LET:
     case TK_KW_CONST:
-        if (peek_at(P, 1)->kind == TK_LBRACK || peek_at(P, 1)->kind == TK_LBRACE) {
+        if (peek_at(P, 1)->kind == TK_LBRACK || peek_at(P, 1)->kind == TK_LBRACE ||
+            (peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_COMMA)) {
             n = parse_destructure(P);
             break;
         }
@@ -1040,7 +1042,18 @@ static Node *simple_statement(Parser *P) {
     case TK_KW_RETURN:
         advance(P);
         n = mk(P, S_RETURN, t);
-        if (!at(P, TK_NEWLINE) && !at(P, TK_EOF)) n->a = expression(P);
+        if (!at(P, TK_NEWLINE) && !at(P, TK_EOF)) {
+            n->a = expression(P);
+            if (at(P, TK_COMMA)) {   /* return a, b  returns [a, b] */
+                NodeVec rv = {0};
+                nv_push(P, &rv, n->a);
+                while (accept(P, TK_COMMA)) nv_push(P, &rv, expression(P));
+                Node *arr = mk(P, N_ARRAY, t);
+                arr->list = rv.v;
+                arr->n = rv.n;
+                n->a = arr;
+            }
+        }
         break;
     case TK_KW_BREAK:
     case TK_KW_CONTINUE:
