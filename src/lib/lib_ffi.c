@@ -38,7 +38,13 @@ static int asm_unsupported(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 int ffi_jit_safe(const NativeDesc *d) { (void)d; return 0; }
 int ffi_jit_info(const NativeDesc *d, FfiJit *out) { (void)d; (void)out; return 0; }
+int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out) { (void)vm; (void)in; (void)k; (void)out; return 0; }
+int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v) { (void)vm; (void)in; (void)k; (void)v; return 0; }
+int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out) { (void)vm; (void)in; (void)name; (void)out; return 0; }
+int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) { (void)vm; (void)in; (void)name; (void)v; return 0; }
+static int f_noop(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (void)argc; (void)argv; *ret = v_nil(); return 0; }
 const NativeDesc lib_ffi_fns[] = {
+    {"register_views", 4, 4, f_noop}, {"tcode", 1, 1, f_noop},
     {"open", 1, 1, ffi_unsupported}, {"sym", 2, 2, ffi_unsupported}, {"call", 3, 3, ffi_unsupported},
     {"alloc", 1, 1, ffi_unsupported}, {"peek", 2, 2, ffi_unsupported}, {"poke", 3, 3, ffi_unsupported},
     {"string_at", 1, 2, ffi_unsupported}, {"copy_in", 2, 2, ffi_unsupported}, {"callback", 2, 2, ffi_unsupported},
@@ -927,6 +933,106 @@ static int f_release_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return vm_set_error(vm, E_VALUE, "not an ffi callback address");
 }
 
+
+/* ---- fast paths for ffi views --------------------------------------------------------------------------------------------
+ * a[i], a[i] = v on Arr / Ptr and s.x, s.x = v on Struct run here, in the interpreter's slow path for instances, instead of calling the
+ * Sprint methods (__index -> get -> at -> peek). The classes register themselves (register_views) and are recognised by pointer; the
+ * slot numbers come from their field tables. Only plain numeric elements and fields are handled; anything else (bit-fields, strings,
+ * arrays and structs inside structs, type errors, range errors) returns 0 and takes the ordinary Sprint path, which also reports errors. */
+static const SClass *g_vc_arr, *g_vc_st, *g_vc_ptr;
+static int vs_arr_base, vs_arr_tc, vs_arr_esize, vs_arr_n;
+static int vs_ptr_base, vs_ptr_tc, vs_ptr_esize;
+static int vs_st_base, vs_st_fast;
+
+static int view_slot(VM *vm, const SClass *k, const char *name, int *out) {
+    SpValue v;
+    if (!table_get_sstr(k->fields, vm_new_string(vm, name, strlen(name)), &v) || v.type != T_INT) return 1;
+    *out = (int)v.as.i;
+    return 0;
+}
+static int f_register_views(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    *ret = v_nil();
+    for (int i = 0; i < 4; i++) if (argv[i].type != T_CLASS) return vm_set_error(vm, E_TYPE, "register_views takes classes");
+    const SClass *a = AS_CLASS(argv[0]), *st = AS_CLASS(argv[1]), *pt = AS_CLASS(argv[2]);
+    g_vc_arr = g_vc_st = g_vc_ptr = NULL;
+    if (view_slot(vm, a, "base", &vs_arr_base) || view_slot(vm, a, "tc", &vs_arr_tc) || view_slot(vm, a, "esize", &vs_arr_esize) || view_slot(vm, a, "n", &vs_arr_n) ||
+        view_slot(vm, pt, "base", &vs_ptr_base) || view_slot(vm, pt, "tc", &vs_ptr_tc) || view_slot(vm, pt, "esize", &vs_ptr_esize) ||
+        view_slot(vm, st, "base", &vs_st_base) || view_slot(vm, st, "fast", &vs_st_fast)) return 0;
+    g_vc_arr = a; g_vc_st = st; g_vc_ptr = pt;
+    return 0;
+}
+static int f_tcode(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)vm; (void)argc;
+    *ret = v_int(argv[0].type == T_STRING ? (int64_t)parse_type(AS_STR(argv[0])->dp, AS_STR(argv[0])->len) : (int64_t)C_BAD);
+    return 0;
+}
+static int view_ok(const VM *vm) { return (vm->caps & CAP_FFI) && !vm->deterministic; }
+static int view_numeric(int64_t t) { return t >= C_I8 && t <= C_PTR; }
+static int view_get(int64_t t, const unsigned char *p, SpValue *out) { if (!view_numeric(t)) return 0; *out = load_scalar((CType)t, p); return 1; }
+static int view_set(int64_t t, unsigned char *p, SpValue v) {
+    if (!view_numeric(t)) return 0;
+    if (t == C_F32) { float f; if (v.type == T_FLOAT) f = (float)v.as.f; else if (v.type == T_INT) f = (float)v.as.i; else return 0; memcpy(p, &f, 4); return 1; }
+    if (t == C_F64) { double d; if (v.type == T_FLOAT) d = v.as.f; else if (v.type == T_INT) d = (double)v.as.i; else return 0; memcpy(p, &d, 8); return 1; }
+    int64_t x;
+    if (v.type == T_INT) x = v.as.i;
+    else if (v.type == T_NIL && t == C_PTR) x = 0;
+    else return 0;
+    switch (t) {
+    case C_I8: case C_U8: memcpy(p, &x, 1); break;
+    case C_I16: case C_U16: memcpy(p, &x, 2); break;
+    case C_I32: case C_U32: memcpy(p, &x, 4); break;
+    default: memcpy(p, &x, 8); break;
+    }
+    return 1;
+}
+int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out) {
+    if (k.type != T_INT || !view_ok(vm)) return 0;
+    if (in->cls == g_vc_arr) {
+        int64_t i = k.as.i, n = in->slots[vs_arr_n].as.i;
+        if (i < 0 || i >= n || in->slots[vs_arr_base].type != T_INT) return 0;
+        return view_get(in->slots[vs_arr_tc].as.i, (const unsigned char *)(uintptr_t)(in->slots[vs_arr_base].as.i + i * in->slots[vs_arr_esize].as.i), out);
+    }
+    if (in->cls == g_vc_ptr) {
+        int64_t base = in->slots[vs_ptr_base].as.i;
+        if (base == 0 || in->slots[vs_ptr_tc].type != T_INT) return 0;
+        return view_get(in->slots[vs_ptr_tc].as.i, (const unsigned char *)(uintptr_t)(base + k.as.i * in->slots[vs_ptr_esize].as.i), out);
+    }
+    return 0;
+}
+int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v) {
+    if (k.type != T_INT || !view_ok(vm)) return 0;
+    if (in->cls == g_vc_arr) {
+        int64_t i = k.as.i, n = in->slots[vs_arr_n].as.i;
+        if (i < 0 || i >= n || in->slots[vs_arr_base].type != T_INT) return 0;
+        return view_set(in->slots[vs_arr_tc].as.i, (unsigned char *)(uintptr_t)(in->slots[vs_arr_base].as.i + i * in->slots[vs_arr_esize].as.i), v);
+    }
+    if (in->cls == g_vc_ptr) {
+        int64_t base = in->slots[vs_ptr_base].as.i;
+        if (base == 0 || in->slots[vs_ptr_tc].type != T_INT) return 0;
+        return view_set(in->slots[vs_ptr_tc].as.i, (unsigned char *)(uintptr_t)(base + k.as.i * in->slots[vs_ptr_esize].as.i), v);
+    }
+    return 0;
+}
+static int struct_field(const SInstance *in, const SString *name, int64_t *addr, int64_t *tc) {
+    if (in->cls != g_vc_st || in->slots[vs_st_fast].type != T_TABLE || in->slots[vs_st_base].type != T_INT) return 0;
+    SpValue f;
+    if (!table_get_sstr(AS_TABLE(in->slots[vs_st_fast]), name, &f) || f.type != T_INT) return 0;
+    *addr = in->slots[vs_st_base].as.i + (f.as.i & 0xffffffff);
+    *tc = f.as.i >> 32;
+    return 1;
+}
+int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out) {
+    int64_t a, t;
+    if (!view_ok(vm) || !struct_field(in, name, &a, &t)) return 0;
+    return view_get(t, (const unsigned char *)(uintptr_t)a, out);
+}
+int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) {
+    int64_t a, t;
+    if (!view_ok(vm) || !struct_field(in, name, &a, &t)) return 0;
+    return view_set(t, (unsigned char *)(uintptr_t)a, v);
+}
+
 /* ---- calls ----------------------------------------------------------------------- */
 typedef int64_t (*FnI)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
 typedef double (*FnD)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
@@ -1522,6 +1628,7 @@ static int f_asm(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 const NativeDesc lib_ffi_fns[] = {
+    {"register_views", 4, 4, f_register_views}, {"tcode", 1, 1, f_tcode},
     {"open", 1, 1, f_open}, {"sym", 2, 2, f_sym}, {"call", 3, 3, f_call}, {"alloc", 1, 1, cb_alloc},
     {"peek", 2, 2, f_peek}, {"poke", 3, 3, f_poke}, {"string_at", 1, 2, f_string_at}, {"copy_in", 2, 2, f_copy_in},
     {"callback", 2, 2, f_callback}, {"release_callback", 1, 1, f_release_callback}, {"abi", 0, 0, f_abi},

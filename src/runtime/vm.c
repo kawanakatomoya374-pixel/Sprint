@@ -225,6 +225,7 @@ static int get_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
         if (typed_is(o)) return typed_get(vm, o, k, out);
         return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
     case T_INSTANCE: {
+        if (ffi_view_index(vm, AS_INSTANCE(o), k, out)) return 0;
         int rc = inst_call(vm, o, "__index", 1, &k, out);
         if (rc >= 0) return rc;
         return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
@@ -249,6 +250,7 @@ static int set_index(VM *vm, SpValue o, SpValue k, SpValue v) {
         if (typed_is(o)) return typed_set(vm, o, k, v);
         return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
     case T_INSTANCE: {
+        if (ffi_view_setindex(vm, AS_INSTANCE(o), k, v)) return 0;
         SpValue kv[2] = { k, v };
         int rc = inst_call(vm, o, "__setindex", 2, kv, NULL);
         if (rc >= 0) return rc;
@@ -375,6 +377,7 @@ static int get_member(VM *vm, SpValue o, SString *name, SpValue *out) {
         SInstance *in = AS_INSTANCE(o);
         const ICEnt *ce = ic_find(vm, in->cls, name);
         if (ce) { *out = ce->kind == 1 ? in->slots[ce->slot] : ce->fn; return 0; }
+        if (ffi_view_member(vm, in, name, out)) return 0;
         if (hook_member(vm, in, "__get", 5, o, name, v_nil(), 0, out)) return vm->hook_rc;
         return vm_set_error(vm, E_NAME, "'%s' instance has no field or method '%s'", in->cls->name->dp, name->dp);
     }
@@ -404,6 +407,7 @@ static int set_member(VM *vm, SpValue o, SString *name, SpValue v) {
         if (ce && ce->kind == 1) { gc_wb(vm, &in->h, v); in->slots[ce->slot] = v; return 0; }
         if (ce)
             return vm_set_error(vm, E_TYPE, "cannot assign to method '%s'", name->dp);
+        if (ffi_view_setmember(vm, in, name, v)) return 0;
         if (hook_member(vm, in, "__set", 5, o, name, v, 1, NULL)) return vm->hook_rc;
         return vm_set_error(vm, E_NAME, "'%s' instance has no field '%s'", in->cls->name->dp, name->dp);
     }

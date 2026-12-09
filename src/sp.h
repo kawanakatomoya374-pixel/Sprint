@@ -944,6 +944,11 @@ static inline size_t sp_udigits(uint64_t u) {
 extern const NativeDesc math_fns[];
 extern const int math_fns_count;
 int math_fast1(const NativeDesc *d, double x, double *out);
+/* ffi views (Arr / Ptr / Struct) read and write numeric elements and fields without running Sprint code (lib_ffi.c); 1 = handled, 0 = not */
+int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out);
+int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v);
+int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out);
+int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v);
 int ffi_jit_safe(const NativeDesc *d); /* prepared numeric-only ffi function: compiled code may call it (lib_ffi.c) */
 /* A prepared ffi function that compiled code can call directly (stencils ff_*): at most 6 integer and 8 floating-point
  * arguments, every one of them i64/u64/f64. cls[i] is 'i' or 'd'; ret is one of the FFJ_* kinds. */

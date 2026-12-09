@@ -36,7 +36,7 @@
 | `ffi.cast(type, v)` | `"struct P"`は`Struct`の窓、`"int *"`・`"void *"`・`"char *"`は`Ptr`（`p[i]` `p[i] = v` `p + n` `p - n` `p - q` `p.str()` `p.is_null()` `p.addr()`）、`"uint8_t"`・`"double"`などはCの規則で変換した数値 |
 | `ffi.metatype(type, mt)` | 構造体に`mt`の`__index`（メソッドのtableか`function(self, key)`）・`__newindex`・`__add` `__sub` `__mul` `__div` `__mod`（左右どちらが構造体でも）・`__len`・`__tostring`（`s.tostring()`）を与える |
 | `ffi.tonumber(x)` / `ffi.copy(dst, "text"[, n])` | 数値はそのまま、ポインタ・viewはアドレス / 文字列のコピー（`n`省略時はNULも書く） |
-| `a[i]` / `len(a)` | `Arr` `StructArr` `Ptr`で使える（クラスの`__index` `__setindex` `__len`、§10） |
+| `a[i]` / `len(a)` | `Arr` `StructArr` `Ptr`で使える（クラスの`__index` `__setindex` `__len`、§10）。数値の要素・フィールド（`a[i]`、`s.x`）はインタプリタがSprintコードを介さずに直接読み書きする（`Arr`の添字は約20ns）。ビットフィールド・文字列・入れ子・範囲外・型違いは通常の経路でエラーになる。コンパイル済みコード（JIT）はこの読み書きをまだインライン化しない |
 
 `long double`（x86-64のみ）はx87の80ビット拡張型（16バイト、コード`"f80"`）。引数はスタック渡し（16バイト境界）、返り値は`st(0)`で、関数・コールバック・構造体メンバ・配列に使える。Sprintの浮動小数はdoubleなので、値は出入りでdoubleに丸められる。`long double`を含む構造体の値渡しは未対応（エラー）。
 

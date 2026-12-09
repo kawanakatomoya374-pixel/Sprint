@@ -488,6 +488,15 @@ func parse_struct_body(p, tag, is_union = false):
         p.expect(";")
     p.expect("}")
     lay.size = align_up(off, lay.align)
+    # plain numeric fields, for the interpreter's native field access: name -> offset | type code << 32
+    let fast = {}
+    for name in lay.order:
+        let f = lay.fields[name]
+        if f.n == 0 and f.st == nil and f.bits == 0 and f.code != "s":
+            let tc = _ffi.tcode(f.code)
+            if tc > 0 and tc <= 11:
+                fast[name] = f.off | (tc << 32)
+    lay["fast"] = fast
     return lay
 
 # ---- cdef --------------------------------------------------------------------------
@@ -559,11 +568,13 @@ export class Arr:
     let code = "i32"
     let esize = 4
     let n = 0
+    let tc = 0
     let keep = nil
     let guard = nil
     func init(self, base, code, n, keep = nil):
         self.base = base
         self.code = code
+        self.tc = _ffi.tcode(code)
         self.esize = SIZE[code]
         self.n = n
         self.keep = keep
@@ -631,11 +642,13 @@ export class Struct:
     let kind = "struct"
     let layout = nil
     let base = 0
+    let fast = nil
     let keep = nil
     let guard = nil
     let owned = []
     func init(self, layout, base, keep = nil):
         self.layout = layout
+        self.fast = layout["fast"] if has(layout, "fast") else nil
         self.base = base
         self.keep = keep
     func addr(self):
@@ -792,10 +805,12 @@ export class Ptr:
     let code = "i8"
     let esize = 1
     let layout = nil
+    let tc = -1
     let keep = nil
     func init(self, base, code, esize, layout = nil, keep = nil):
         self.base = base
         self.code = code
+        self.tc = -1 if layout != nil else _ffi.tcode(code)
         self.esize = esize
         self.layout = layout
         self.keep = keep
@@ -1351,3 +1366,6 @@ export func load(name):
         catch e:
             last = e
     throw last
+
+# the interpreter reads and writes numeric elements and fields of these views natively (see lib_ffi.c)
+_ffi.register_views(Arr, Struct, Ptr, StructArr)
