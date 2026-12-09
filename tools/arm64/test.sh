@@ -19,6 +19,8 @@ for f in tests/ffi/ffi_union_bits tests/ffi/ffi_global tests/ffi/ffi_callback_li
 done
 out=$(timeout 300 tools/arm64/sprint-a64 run --allow-ffi --allow-asm tests/arm64/ffi_asm.sp 2>/dev/null)
 if [ "$out" = "$(cat tests/arm64/ffi_asm.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tests/arm64/ffi_asm"; fi
+out=$(timeout 300 tools/arm64/sprint-a64 run --allow-ffi --allow-asm tests/arm64/neon_asm.sp 2>/dev/null)
+if [ "$out" = "$(cat tests/arm64/neon_asm.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tests/arm64/neon_asm"; fi
 # ffi tests against the cross-built libctest (needs build/libctest_a64.so: zig cc -target aarch64-linux-gnu -shared -fPIC tests/ffi/ctest.c);
 # the x86-64 machine-code and long double tests do not apply
 if [ -f build/libctest_a64.so ]; then

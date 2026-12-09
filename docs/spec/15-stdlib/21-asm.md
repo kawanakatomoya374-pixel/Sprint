@@ -39,6 +39,6 @@
 
 **構造体**: `struc 名前` … `endstruc`（メンバーは`.x: resd 1`、`alignb N`。`名前.x`と`名前_size`が定数になる）、`istruc 名前` / `at 名前.x, データ` / `iend`。
 
-**AArch64**: `asm.assemble(src, {arch: "arm64"})`（モジュール`asm_a64`を直接importしてもよい）はAArch64の整数・ロード/ストア（排他・LSEアトミック・ペア・プリフェッチ）・分岐・条件・ビットフィールド・乗除算・浮動小数点（FP16含む）・システム命令を、GNU/LLVM構文（ローカルラベル`1b`/`1f`、`:lo12:`、`.`、`.equ`・`.word`・`.quad`・`.ascii`・`.align`など）で組む。`{bytes, symbols, size, base}`を返す。エンコードは`llvm-mc`と約4000行で突き合わせ済み（`make asm-a64-check`）。**未対応**: Advanced SIMD（NEON）、SVE。
+**AArch64**: `asm.assemble(src, {arch: "arm64"})`（モジュール`asm_a64`を直接importしてもよい）はAArch64の整数・ロード/ストア（排他・LSEアトミック・ペア・プリフェッチ）・分岐・条件・ビットフィールド・乗除算・浮動小数点（FP16含む）・システム命令に加え、Advanced SIMD（NEON: 整数・浮動小数点の3オペランド/2オペランド演算、比較、シフト、拡張・縮小、by-element、zip/uzp/trn/ext/tbl、dup/ins/umov/smov、movi/mvni/orr/bic即値、across-lanes、dot、`ld1`〜`ld4`/`st1`〜`st4`と単一レーン・複製ロード）を、GNU/LLVM構文（ローカルラベル`1b`/`1f`、`:lo12:`、`.`、`.equ`・`.word`・`.quad`・`.ascii`・`.align`など）で組む。`{bytes, symbols, size, base}`を返す。エンコードは`llvm-mc`と約4000行で突き合わせ済み（`make asm-a64-check`）。NEONも`make asm-a64-check`で突き合わせ済み。**未対応**: SVE、NEONのFP16ベクトル・暗号拡張・スカラ版の整数/FP演算。
 
-**未対応**: AVX-512のIFMA・VBMI2の一部、32ビットELFオブジェクト・COFFオブジェクト、AArch64のNEON・SVE。
+**未対応**: AVX-512のIFMA・VBMI2の一部、32ビットELFオブジェクト・COFFオブジェクト、AArch64のSVE。

@@ -1618,9 +1618,752 @@ func h_fmadd(c, mn, ops):
     let base = {fmadd: 0x1F000000, fmsub: 0x1F008000, fnmadd: 0x1F200000, fnmsub: 0x1F208000}[mn]
     return base | (fp_type(c, d) << 22) | (m.n << 16) | (a.n << 10) | (n.n << 5) | d.n
 
-# ---- Advanced SIMD (filled in below) -------------------------------------------------------------------------
+# ---- Advanced SIMD (NEON) --------------------------------------------------------------------------------
+# U, opcode, kind: 0 = b h s d, 1 = b h s, 2 = h s, 3 = b only
+const V3I = {add: [0, 0x10, 0], sub: [1, 0x10, 0], cmeq: [1, 0x11, 0], cmtst: [0, 0x11, 0], cmgt: [0, 0x06, 0], cmge: [0, 0x07, 0],
+             cmhi: [1, 0x06, 0], cmhs: [1, 0x07, 0], sshl: [0, 0x08, 0], ushl: [1, 0x08, 0], srshl: [0, 0x0A, 0], urshl: [1, 0x0A, 0],
+             sqshl: [0, 0x09, 0], uqshl: [1, 0x09, 0], sqrshl: [0, 0x0B, 0], uqrshl: [1, 0x0B, 0], sqadd: [0, 0x01, 0], uqadd: [1, 0x01, 0],
+             sqsub: [0, 0x05, 0], uqsub: [1, 0x05, 0], addp: [0, 0x17, 0],
+             mul: [0, 0x13, 1], mla: [0, 0x12, 1], mls: [1, 0x12, 1], smax: [0, 0x0C, 1], smin: [0, 0x0D, 1], umax: [1, 0x0C, 1], umin: [1, 0x0D, 1],
+             sabd: [0, 0x0E, 1], uabd: [1, 0x0E, 1], saba: [0, 0x0F, 1], uaba: [1, 0x0F, 1], shadd: [0, 0x00, 1], uhadd: [1, 0x00, 1],
+             srhadd: [0, 0x02, 1], urhadd: [1, 0x02, 1], shsub: [0, 0x04, 1], uhsub: [1, 0x04, 1], smaxp: [0, 0x14, 1], umaxp: [1, 0x14, 1],
+             sminp: [0, 0x15, 1], uminp: [1, 0x15, 1], sqdmulh: [0, 0x16, 2], sqrdmulh: [1, 0x16, 2], pmul: [1, 0x13, 3]}
+const V3L = {and: [0, 0], bic: [0, 1], orr: [0, 2], orn: [0, 3], eor: [1, 0], bsl: [1, 1], bit: [1, 2], bif: [1, 3]}
+# U, opcode, size high bit
+const V3F = {fmaxnm: [0, 0x18, 0], fminnm: [0, 0x18, 1], fmla: [0, 0x19, 0], fmls: [0, 0x19, 1], fadd: [0, 0x1A, 0], fsub: [0, 0x1A, 1],
+             fmulx: [0, 0x1B, 0], fcmeq: [0, 0x1C, 0], fmax: [0, 0x1E, 0], fmin: [0, 0x1E, 1], frecps: [0, 0x1F, 0], frsqrts: [0, 0x1F, 1],
+             fmaxnmp: [1, 0x18, 0], fminnmp: [1, 0x18, 1], faddp: [1, 0x1A, 0], fabd: [1, 0x1A, 1], fmul: [1, 0x1B, 0], fcmge: [1, 0x1C, 0],
+             facge: [1, 0x1D, 0], fmaxp: [1, 0x1E, 0], fminp: [1, 0x1E, 1], fdiv: [1, 0x1F, 0], fcmgt: [1, 0x1C, 1], facgt: [1, 0x1D, 1]}
+# U, opcode, kind (0 = b h s d, 1 = b h s, 2 = b h, 3 = b)
+const V2I = {rev64: [0, 0x00, 1], rev32: [1, 0x00, 4], rev16: [0, 0x01, 3], suqadd: [0, 0x03, 0],
+             usqadd: [1, 0x03, 0], cls: [0, 0x04, 1], clz: [1, 0x04, 1], cnt: [0, 0x05, 3], 
+             sqabs: [0, 0x07, 0], sqneg: [1, 0x07, 0], abs: [0, 0x0B, 0], neg: [1, 0x0B, 0]}
+const V2P = {saddlp: [0, 0x02], uaddlp: [1, 0x02], sadalp: [0, 0x06], uadalp: [1, 0x06]}
+const V2Z = {cmgt: [0, 0x08], cmge: [1, 0x08], cmeq: [0, 0x09], cmle: [1, 0x09], cmlt: [0, 0x0A]}
+const V2FZ = {fcmgt: [0, 0x0C], fcmge: [1, 0x0C], fcmeq: [0, 0x0D], fcmle: [1, 0x0D], fcmlt: [0, 0x0E]}
+const V2F = {fabs: [0, 0x0F, 1], fneg: [1, 0x0F, 1], fsqrt: [1, 0x1F, 1], frecpe: [0, 0x1D, 1], frsqrte: [1, 0x1D, 1], frintn: [0, 0x18, 0],
+             frintm: [0, 0x19, 0], frintp: [0, 0x18, 1], frintz: [0, 0x19, 1], frinta: [1, 0x18, 0], frintx: [1, 0x19, 0], frinti: [1, 0x19, 1],
+             fcvtns: [0, 0x1A, 0], fcvtms: [0, 0x1B, 0], fcvtas: [0, 0x1C, 0], scvtf: [0, 0x1D, 0], fcvtps: [0, 0x1A, 1], fcvtzs: [0, 0x1B, 1],
+             fcvtnu: [1, 0x1A, 0], fcvtmu: [1, 0x1B, 0], fcvtau: [1, 0x1C, 0], ucvtf: [1, 0x1D, 0], fcvtpu: [1, 0x1A, 1], fcvtzu: [1, 0x1B, 1]}
+# widening / narrowing three-different: U, opcode, shape (0 = long, 1 = wide, 2 = narrow)
+const V3D = {saddl: [0, 0, 0], saddw: [0, 1, 1], ssubl: [0, 2, 0], ssubw: [0, 3, 1], addhn: [0, 4, 2], sabal: [0, 5, 0], subhn: [0, 6, 2],
+             sabdl: [0, 7, 0], smlal: [0, 8, 0], smlsl: [0, 10, 0], smull: [0, 12, 0], uaddl: [1, 0, 0], uaddw: [1, 1, 1], usubl: [1, 2, 0],
+             usubw: [1, 3, 1], raddhn: [1, 4, 2], uabal: [1, 5, 0], rsubhn: [1, 6, 2], uabdl: [1, 7, 0], umlal: [1, 8, 0], umlsl: [1, 10, 0],
+             umull: [1, 12, 0]}
+const VSHR = {sshr: [0, 0x00, 1], ssra: [0, 0x02, 1], srshr: [0, 0x04, 1], srsra: [0, 0x06, 1], ushr: [1, 0x00, 1], usra: [1, 0x02, 1],
+              urshr: [1, 0x04, 1], ursra: [1, 0x06, 1], sri: [1, 0x08, 1], shl: [0, 0x0A, 0], sli: [1, 0x0A, 0], sqshl: [0, 0x0E, 0],
+              uqshl: [1, 0x0E, 0], sqshlu: [1, 0x0C, 0]}
+const VELEM = {mul: [0, 8, 0], mla: [1, 0, 0], mls: [1, 4, 0], sqdmulh: [0, 12, 0], sqrdmulh: [0, 13, 0], fmla: [0, 1, 1], fmls: [0, 5, 1],
+               fmul: [0, 9, 1], fmulx: [1, 9, 1]}
+const VPERM = {uzp1: 1, trn1: 2, zip1: 3, uzp2: 5, trn2: 6, zip2: 7}
+const VACROSS = {addv: [0, 0x1B], smaxv: [0, 0x0A], sminv: [0, 0x1A], umaxv: [1, 0x0A], uminv: [1, 0x1A], saddlv: [0, 0x03], uaddlv: [1, 0x03]}
+const VEC_ONLY = {sqxtn2: 1, uqxtn2: 1, sqxtun2: 1, movi: 1, mvni: 1, ext: 1, tbl: 1, tbx: 1, ld1: 1, ld2: 1, ld3: 1, ld4: 1, st1: 1, st2: 1, st3: 1, st4: 1, ld1r: 1, ld2r: 1,
+                  ld3r: 1, ld4r: 1, dup: 1, ins: 1, umov: 1, smov: 1, xtn: 1, xtn2: 1, sxtl: 1, sxtl2: 1, uxtl: 1, uxtl2: 1, sshll: 1, sshll2: 1,
+                  ushll: 1, ushll2: 1, shll: 1, shll2: 1, shrn: 1, shrn2: 1, rshrn: 1, rshrn2: 1, fcvtn: 1, fcvtn2: 1, fcvtl: 1, fcvtl2: 1,
+                  sqxtn: 1, uqxtn: 1, sqxtun: 1, sdot: 1, udot: 1, not: 1, bsl: 1, bit: 1, bif: 1, pmull: 1, pmull2: 1, ushr: 1, ssra: 1,
+                  usra: 1, sri: 1, sli: 1, addv: 1, saddlv: 1, uaddlv: 1, smaxv: 1, sminv: 1, umaxv: 1, uminv: 1}
 const VEC_OPS = {}
+
+func has_vec_operand(ops):
+    for o in ops:
+        if o.v != nil or o.list != nil:
+            return true
+    return false
+
+# an arrangement operand: {n, esz, cnt, q, size}
+func varr(c, o):
+    if o.v == nil or o.v.arr == "" or o.v.lane >= 0:
+        fail("vector register with arrangement expected, got '" .. o.s .. "'", c.ln)
+    let v = o.v
+    let bits = v.esz * v.cnt
+    if not ((bits == 64 or bits == 128) and (v.esz == 8 or v.esz == 16 or v.esz == 32 or v.esz == 64) and v.cnt >= 1):
+        fail("bad vector arrangement '" .. v.arr .. "'", c.ln)
+    if v.esz == 64 and v.cnt == 1 and bits == 64:
+        return {n: v.n, esz: 64, cnt: 1, q: 0, size: 3, one_d: true}
+    return {n: v.n, esz: v.esz, cnt: v.cnt, q: 1 if bits == 128 else 0, size: ilog2(v.esz / 8), one_d: false}
+
+func vsame(c, a, b):
+    if a.esz != b.esz or a.cnt != b.cnt:
+        fail("vector arrangements differ", c.ln)
+
+func vkind_ok(c, a, kind):
+    if a.one_d:
+        fail("invalid arrangement", c.ln)
+    let ok = true
+    if kind == 1:
+        ok = a.esz != 64
+    elif kind == 2:
+        ok = a.esz == 16 or a.esz == 32
+    elif kind == 3:
+        ok = a.esz == 8
+    elif kind == 4:
+        ok = a.esz == 8 or a.esz == 16
+    if not ok:
+        fail("arrangement not allowed for this instruction", c.ln)
+
+func vfp_ok(c, a):
+    if a.one_d or not (a.esz == 32 or a.esz == 64) or (a.esz == 64 and a.q == 0):
+        fail("s or d arrangement expected", c.ln)
+    return 1 if a.esz == 64 else 0
+
+func vh3(c, mn, ops):
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    let m = varr(c, ops[2])
+    vsame(c, d, n)
+    vsame(c, d, m)
+    return [d, n, m]
+
+func h_v3(c, mn, ops):
+    need(c, ops, 3)
+    let r = vh3(c, mn, ops)
+    let d = r[0]
+    let t = V3I[mn]
+    vkind_ok(c, d, t[2])
+    return 0x0E200400 | (d.q << 30) | (t[0] << 29) | (d.size << 22) | (r[2].n << 16) | (t[1] << 11) | (r[1].n << 5) | d.n
+
+func h_vlogic(c, mn, ops):
+    let t = V3L[mn]
+    if (mn == "orr" or mn == "bic") and ops[1].v == nil:
+        return h_vimm(c, mn, ops)
+    need(c, ops, 3)
+    let r = vh3(c, mn, ops)
+    if r[0].esz != 8:
+        fail("8b or 16b arrangement expected", c.ln)
+    return 0x0E201C00 | (r[0].q << 30) | (t[0] << 29) | (t[1] << 22) | (r[2].n << 16) | (r[1].n << 5) | r[0].n
+
+func h_vfp3(c, mn, ops):
+    let t = V3F[mn]
+    let r = vh3(c, mn, ops)
+    let sz = vfp_ok(c, r[0])
+    return 0x0E200400 | (r[0].q << 30) | (t[0] << 29) | (t[2] << 23) | (sz << 22) | (r[2].n << 16) | (t[1] << 11) | (r[1].n << 5) | r[0].n
+
+func zero_op(c, o, fp):
+    if not is_imm(o):
+        return false
+    let s = o.s
+    if s.starts_with("#"):
+        s = s.slice(1)
+    s = trim(s)
+    if fp:
+        return s == "0" or s == "0.0"
+    return s == "0"
+
+func h_v2(c, mn, ops):
+    need(c, ops, 2, 3)
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    if not has(V2P, mn):
+        vsame(c, d, n)
+    if has(V2P, mn):
+        let t = V2P[mn]
+        if len(ops) != 2 or d.esz != n.esz * 2 or d.q != n.q or n.esz == 64 or n.one_d:
+            fail("bad arrangements", c.ln)
+        return 0x0E200800 | (n.q << 30) | (t[0] << 29) | (n.size << 22) | (t[1] << 12) | (n.n << 5) | d.n
+    if has(V2I, mn) and len(ops) == 2:
+        let t = V2I[mn]
+        vkind_ok(c, d, t[2])
+        return 0x0E200800 | (d.q << 30) | (t[0] << 29) | (d.size << 22) | (t[1] << 12) | (n.n << 5) | d.n
+    if len(ops) == 3:
+        if has(V2Z, mn):
+            if not zero_op(c, ops[2], false):
+                fail("#0 expected", c.ln)
+            vkind_ok(c, d, 0)
+            let t = V2Z[mn]
+            return 0x0E200800 | (d.q << 30) | (t[0] << 29) | (d.size << 22) | (t[1] << 12) | (n.n << 5) | d.n
+        if has(V2FZ, mn):
+            if not zero_op(c, ops[2], true):
+                fail("#0.0 expected", c.ln)
+            let sz = vfp_ok(c, d)
+            let t = V2FZ[mn]
+            return 0x0EA00800 | (d.q << 30) | (t[0] << 29) | (sz << 22) | (t[1] << 12) | (n.n << 5) | d.n
+        fail("unsupported operands", c.ln)
+    if has(V2F, mn):
+        let t = V2F[mn]
+        let sz = vfp_ok(c, d)
+        return 0x0E200800 | (d.q << 30) | (t[0] << 29) | (t[2] << 23) | (sz << 22) | (t[1] << 12) | (n.n << 5) | d.n
+    if mn == "not" or mn == "mvn":
+        if d.esz != 8:
+            fail("8b or 16b arrangement expected", c.ln)
+        return 0x2E205800 | (d.q << 30) | (n.n << 5) | d.n
+    if mn == "rbit":
+        if d.esz != 8:
+            fail("8b or 16b arrangement expected", c.ln)
+        return 0x2E605800 | (d.q << 30) | (n.n << 5) | d.n
+    fail("unsupported operands", c.ln)
+
+# xtn / sqxtn / fcvtn: destination is the narrow arrangement
+func h_vnarrow(c, mn, ops):
+    need(c, ops, 2)
+    let hi = mn.ends_with("2")
+    let b = mn.slice(0, len(mn) - 1) if hi else mn
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    if n.esz != d.esz * 2 or n.q != 1 or d.q != (1 if hi else 0) or d.one_d:
+        fail("bad arrangements", c.ln)
+    if b == "fcvtn":
+        if not (n.esz == 32 or n.esz == 64):
+            fail("bad arrangements", c.ln)
+        return 0x0E216800 | (d.q << 30) | ((1 if n.esz == 64 else 0) << 22) | (n.n << 5) | d.n
+    let t = {xtn: [0, 0x12], sqxtn: [0, 0x14], uqxtn: [1, 0x14], sqxtun: [1, 0x12]}[b]
+    return 0x0E200800 | (d.q << 30) | (t[0] << 29) | (d.size << 22) | (t[1] << 12) | (n.n << 5) | d.n
+
+func h_vwiden(c, mn, ops):
+    need(c, ops, 2)
+    let hi = mn.ends_with("2")
+    let b = mn.slice(0, len(mn) - 1) if hi else mn
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    if d.esz != n.esz * 2 or d.q != 1 or n.q != (1 if hi else 0):
+        fail("bad arrangements", c.ln)
+    if b == "fcvtl":
+        return 0x0E217800 | (n.q << 30) | ((1 if d.esz == 64 else 0) << 22) | (n.n << 5) | d.n
+    if d.esz == 128 or n.esz == 64:
+        fail("bad arrangements", c.ln)
+    # sxtl / uxtl are sshll / ushll #0
+    return 0x0F00A400 | (n.q << 30) | ((1 if b == "uxtl" else 0) << 29) | ((n.esz) << 16) | (n.n << 5) | d.n
+
+func h_vshll(c, mn, ops):
+    need(c, ops, 3)
+    let hi = mn.ends_with("2")
+    let b = mn.slice(0, len(mn) - 1) if hi else mn
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    let sh = imm(c, ops[2])
+    if d.esz != n.esz * 2 or d.q != 1 or n.q != (1 if hi else 0) or n.esz == 64:
+        fail("bad arrangements", c.ln)
+    if b == "shll":
+        if sh != n.esz:
+            fail("shift must equal the element size", c.ln)
+        return 0x2E213800 | (n.q << 30) | (n.size << 22) | (n.n << 5) | d.n
+    range_check(c, sh, 0, n.esz - 1, "shift")
+    return 0x0F00A400 | (n.q << 30) | ((1 if b == "ushll" else 0) << 29) | ((n.esz + sh) << 16) | (n.n << 5) | d.n
+
+func h_vshrn(c, mn, ops):
+    need(c, ops, 3)
+    let hi = mn.ends_with("2")
+    let b = mn.slice(0, len(mn) - 1) if hi else mn
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    let sh = imm(c, ops[2])
+    if n.esz != d.esz * 2 or n.q != 1 or d.q != (1 if hi else 0) or d.one_d:
+        fail("bad arrangements", c.ln)
+    range_check(c, sh, 1, d.esz, "shift")
+    return 0x0F008400 | (d.q << 30) | (((2 * d.esz) - sh) << 16) | ((1 if b == "rshrn" else 0) << 11) | (n.n << 5) | d.n
+
+func h_vshift(c, mn, ops):
+    need(c, ops, 3)
+    let t = VSHR[mn]
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    vsame(c, d, n)
+    if d.one_d:
+        fail("invalid arrangement", c.ln)
+    let sh = imm(c, ops[2])
+    let immhb = 0
+    if t[2] == 1:
+        range_check(c, sh, 1, d.esz, "shift")
+        immhb = (2 * d.esz) - sh
+    else:
+        range_check(c, sh, 0, d.esz - 1, "shift")
+        immhb = d.esz + sh
+    return 0x0F000400 | (d.q << 30) | (t[0] << 29) | (immhb << 16) | (t[1] << 11) | (n.n << 5) | d.n
+
+func vlane(c, o, esz):
+    if o.v == nil or o.v.lane < 0 or o.v.esz != esz:
+        fail("vector element expected, got '" .. o.s .. "'", c.ln)
+    return o.v
+
+func lane_ok(c, esz, lane):
+    range_check(c, lane, 0, (128 / esz) - 1, "lane")
+
+func h_velem(c, mn, ops):
+    need(c, ops, 3)
+    let t = VELEM[mn]
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    vsame(c, d, n)
+    if ops[2].v == nil or ops[2].v.lane < 0:
+        fail("vector element expected", c.ln)
+    let e = ops[2].v
+    let size = 0
+    if t[2] == 1:
+        let sz = vfp_ok(c, d)
+        size = 2 | sz
+        if e.esz != d.esz:
+            fail("element size differs", c.ln)
+    else:
+        vkind_ok(c, d, 2)
+        size = d.size
+        if e.esz != d.esz:
+            fail("element size differs", c.ln)
+    lane_ok(c, e.esz, e.lane)
+    let h = 0
+    let l = 0
+    let m = 0
+    let rm = e.n
+    if e.esz == 16:
+        if e.n > 15:
+            fail("register v0-v15 expected", c.ln)
+        h = e.lane >> 2
+        l = (e.lane >> 1) & 1
+        m = e.lane & 1
+    elif e.esz == 32:
+        h = e.lane >> 1
+        l = e.lane & 1
+        m = e.n >> 4
+        rm = e.n & 15
+    else:
+        if e.lane > 1 or d.q == 0:
+            fail("bad lane", c.ln)
+        h = e.lane
+        m = e.n >> 4
+        rm = e.n & 15
+    return 0x0F000000 | (d.q << 30) | (t[0] << 29) | (size << 22) | (l << 21) | (m << 20) | (rm << 16) | (t[1] << 12) | (h << 11) | (n.n << 5) | d.n
+
+func h_vdiff(c, mn, ops):
+    need(c, ops, 3)
+    let hi = mn.ends_with("2")
+    let b = mn.slice(0, len(mn) - 1) if hi else mn
+    if mn == "smull" and false:
+        return 0
+    let t = V3D[b]
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    let m = varr(c, ops[2])
+    let q = 1 if hi else 0
+    let nar = n
+    if t[2] == 0:
+        nar = n
+        if m.esz != n.esz or m.cnt != n.cnt or d.esz != n.esz * 2 or d.q != 1 or n.q != q or n.one_d and false:
+            fail("bad arrangements", c.ln)
+    elif t[2] == 1:
+        nar = m
+        if d.esz != n.esz or d.cnt != n.cnt or d.q != 1 or m.esz * 2 != d.esz or m.q != q:
+            fail("bad arrangements", c.ln)
+    else:
+        nar = d
+        if n.esz != d.esz * 2 or m.esz != n.esz or n.q != 1 or m.q != 1 or d.q != q:
+            fail("bad arrangements", c.ln)
+    if nar.esz == 64 or (nar.esz == 8 and false):
+        fail("bad arrangements", c.ln)
+    return 0x0E200000 | (q << 30) | (t[0] << 29) | (nar.size << 22) | (m.n << 16) | (t[1] << 12) | (n.n << 5) | d.n
+
+func h_vpmull(c, mn, ops):
+    need(c, ops, 3)
+    let hi = mn.ends_with("2")
+    let n = varr(c, ops[1])
+    let m = varr(c, ops[2])
+    let q = 1 if hi else 0
+    let is_q = ops[0].v != nil and ops[0].v.arr == "1q"
+    if is_q:
+        return 0x0E20E000 | (q << 30) | (3 << 22) | (m.n << 16) | (n.n << 5) | ops[0].v.n if (n.esz == 64 and m.esz == 64 and n.q == q and m.q == q) else fail("bad arrangements", c.ln)
+    let d = varr(c, ops[0])
+    if n.esz != 8 or m.esz != 8 or n.q != q or m.q != q or d.esz != 16:
+        fail("bad arrangements", c.ln)
+    return 0x0E20E000 | (q << 30) | (m.n << 16) | (n.n << 5) | d.n
+
+func h_vperm(c, mn, ops):
+    need(c, ops, 3)
+    let r = vh3(c, mn, ops)
+    let d = r[0]
+    if d.one_d:
+        fail("invalid arrangement", c.ln)
+    if d.esz == 64 and d.q == 0:
+        fail("invalid arrangement", c.ln)
+    return 0x0E000800 | (d.q << 30) | (d.size << 22) | (r[2].n << 16) | (VPERM[mn] << 12) | (r[1].n << 5) | d.n
+
+func h_vext(c, mn, ops):
+    need(c, ops, 4)
+    let r = vh3(c, mn, [ops[0], ops[1], ops[2]])
+    let d = r[0]
+    if d.esz != 8:
+        fail("8b or 16b arrangement expected", c.ln)
+    let i4 = imm(c, ops[3])
+    range_check(c, i4, 0, 15 if d.q == 1 else 7, "index")
+    return 0x2E000000 | (d.q << 30) | (r[2].n << 16) | (i4 << 11) | (r[1].n << 5) | d.n
+
+func h_vtbl(c, mn, ops):
+    need(c, ops, 3)
+    let d = varr(c, ops[0])
+    let m = varr(c, ops[2])
+    if ops[1].list == nil or d.esz != 8 or m.esz != 8 or d.cnt != m.cnt:
+        fail("bad operands", c.ln)
+    let regs = ops[1].list.regs
+    if len(regs) < 1 or len(regs) > 4 or ops[1].list.lane >= 0:
+        fail("1 to 4 registers expected", c.ln)
+    let k = 1
+    while k < len(regs):
+        if regs[k].n != (regs[k - 1].n + 1) % 32:
+            fail("registers must be consecutive", c.ln)
+        k += 1
+    return 0x0E000000 | (d.q << 30) | (m.n << 16) | ((len(regs) - 1) << 13) | ((1 if mn == "tbx" else 0) << 12) | (regs[0].n << 5) | d.n
+
+func vac_dest(c, o):
+    if o.f == nil:
+        fail("scalar destination register expected", c.ln)
+    return o.f
+
+func h_vacross(c, mn, ops):
+    need(c, ops, 2)
+    let t = VACROSS[mn]
+    let d = vac_dest(c, ops[0])
+    let n = varr(c, ops[1])
+    vkind_ok(c, n, 1)
+    if n.esz == 32 and n.q == 0:
+        fail("invalid arrangement", c.ln)
+    let want = n.esz
+    if mn == "saddlv" or mn == "uaddlv":
+        want = n.esz * 2
+    if d.bits != want:
+        fail("destination register size mismatch", c.ln)
+    return 0x0E300800 | (n.q << 30) | (t[0] << 29) | (n.size << 22) | (t[1] << 12) | (n.n << 5) | d.n
+
+func h_vpair(c, mn, ops):
+    need(c, ops, 2)
+    let d = vac_dest(c, ops[0])
+    let n = varr(c, ops[1])
+    if mn == "addp":
+        if not (n.esz == 64 and n.q == 1 and d.bits == 64):
+            fail("bad operands", c.ln)
+        return 0x5EF1B800 | (n.n << 5) | d.n
+    if not ((n.esz == 32 and n.cnt == 2 and d.bits == 32) or (n.esz == 64 and n.q == 1 and d.bits == 64)):
+        fail("bad operands", c.ln)
+    return 0x7E30D800 | ((1 if n.esz == 64 else 0) << 22) | (n.n << 5) | d.n
+
+# imm5 element selector
+func imm5_of(c, esz, lane):
+    lane_ok(c, esz, lane)
+    if esz == 8:
+        return (lane << 1) | 1
+    if esz == 16:
+        return (lane << 2) | 2
+    if esz == 32:
+        return (lane << 3) | 4
+    return (lane << 4) | 8
+
+func h_vdup(c, mn, ops):
+    need(c, ops, 2)
+    if ops[0].f != nil and ops[1].v != nil and ops[1].v.lane >= 0:   # scalar dup (= mov Sd, Vn.S[i])
+        let e = ops[1].v
+        if ops[0].f.bits != e.esz:
+            fail("register sizes differ", c.ln)
+        return 0x5E000400 | (imm5_of(c, e.esz, e.lane) << 16) | (e.n << 5) | ops[0].f.n
+    let d = varr(c, ops[0])
+    if d.one_d:
+        fail("invalid arrangement", c.ln)
+    if ops[1].r != nil:
+        let r = ops[1].r
+        if r.sp or r.x != (d.esz == 64):
+            fail("register size mismatch", c.ln)
+        return 0x0E000C00 | (d.q << 30) | (imm5_of(c, d.esz, 0) << 16) | (r.n << 5) | d.n
+    let e = ops[1].v
+    if e == nil or e.lane < 0 or e.esz != d.esz:
+        fail("vector element expected", c.ln)
+    return 0x0E000400 | (d.q << 30) | (imm5_of(c, d.esz, e.lane) << 16) | (e.n << 5) | d.n
+
+func h_vins(c, mn, ops):
+    need(c, ops, 2)
+    let d = ops[0].v
+    if d == nil or d.lane < 0 or d.esz == 0:
+        fail("vector element expected", c.ln)
+    if ops[1].r != nil:
+        let r = ops[1].r
+        if r.sp or r.x != (d.esz == 64):
+            fail("register size mismatch", c.ln)
+        return 0x4E001C00 | (imm5_of(c, d.esz, d.lane) << 16) | (r.n << 5) | d.n
+    let e = ops[1].v
+    if e == nil or e.lane < 0 or e.esz != d.esz:
+        fail("vector element expected", c.ln)
+    lane_ok(c, d.esz, e.lane)
+    return 0x6E000400 | (imm5_of(c, d.esz, d.lane) << 16) | ((e.lane << ilog2(d.esz / 8)) << 11) | (e.n << 5) | d.n
+
+func h_vumov(c, mn, ops):
+    need(c, ops, 2)
+    let r = gpr(c, ops[0])
+    let e = ops[1].v
+    if e == nil or e.lane < 0 or e.esz == 0:
+        fail("vector element expected", c.ln)
+    let i5 = imm5_of(c, e.esz, e.lane)
+    if mn == "smov":
+        if e.esz == 64 or (e.esz == 32 and not r.x) or (r.x == false and false):
+            fail("bad operands", c.ln)
+        return 0x0E002C00 | ((1 if r.x else 0) << 30) | (i5 << 16) | (e.n << 5) | r.n
+    if (e.esz == 64) != r.x:
+        fail("register size mismatch", c.ln)
+    return 0x0E003C00 | ((1 if r.x else 0) << 30) | (i5 << 16) | (e.n << 5) | r.n
+
+# movi / mvni / orr / bic (vector, immediate) / fmov (vector, immediate)
+func vimm_value(c, o):
+    return imm(c, o)
+
+func h_vimm(c, mn, ops):
+    need(c, ops, 2, 3)
+    let d = varr(c, ops[0]) if ops[0].v != nil else nil
+    if d == nil and ops[0].f != nil and mn == "movi" and ops[0].f.bits == 64:
+        let v = imm(c, ops[1])
+        let i8 = bytemask(c, v)
+        return 0x2F00E400 | ((i8 >> 5) << 16) | ((i8 & 31) << 5) | ops[0].f.n
+    if d == nil:
+        fail("vector register expected", c.ln)
+    if mn == "fmov":
+        let s = ops[1].s
+        if s.starts_with("#"):
+            s = s.slice(1)
+        let v = to_float(trim(s))
+        let i8 = fp_imm8(v)
+        if i8 == nil:
+            fail("floating-point immediate cannot be encoded: " .. ops[1].s, c.ln)
+        let sz = vfp_ok(c, d)
+        return 0x0F00F400 | (d.q << 30) | (sz << 29) | ((i8 >> 5) << 16) | ((i8 & 31) << 5) | d.n
+    let v = imm(c, ops[1])
+    let sh = 0
+    let msl = false
+    if len(ops) == 3:
+        let m = ops[2].mod
+        if m == nil or m.amt == nil or (m.op != "lsl" and m.op != "msl"):
+            fail("lsl / msl expected", c.ln)
+        sh = eval_str(c, m.amt)
+        msl = m.op == "msl"
+    let op = 1 if (mn == "mvni" or mn == "bic") else 0
+    let logic = mn == "orr" or mn == "bic"
+    let cmode = 0
+    let i8 = 0
+    if d.esz == 8 and not logic:
+        if mn == "mvni" or len(ops) == 3:
+            fail("bad operands", c.ln)
+        range_check(c, v, 0, 255, "immediate")
+        cmode = 14
+        i8 = v
+    elif d.esz == 16:
+        range_check(c, v, 0, 255, "immediate")
+        if msl or (sh != 0 and sh != 8):
+            fail("shift must be 0 or 8", c.ln)
+        cmode = (8 if not logic else 9) | (2 if sh == 8 else 0)
+        i8 = v
+    elif d.esz == 32:
+        range_check(c, v, 0, 255, "immediate")
+        i8 = v
+        if msl:
+            if logic or (sh != 8 and sh != 16):
+                fail("msl must be 8 or 16", c.ln)
+            cmode = 12 | (1 if sh == 16 else 0)
+        else:
+            if sh != 0 and sh != 8 and sh != 16 and sh != 24:
+                fail("shift must be 0, 8, 16 or 24", c.ln)
+            cmode = ((sh >> 3) << 1) | (1 if logic else 0)
+    elif d.esz == 64 and d.q == 1 and mn == "movi":
+        i8 = bytemask(c, v)
+        cmode = 14
+        op = 1
+    else:
+        fail("bad arrangement", c.ln)
+    return 0x0F000400 | (d.q << 30) | (op << 29) | ((i8 >> 5) << 16) | (cmode << 12) | ((i8 & 31) << 5) | d.n
+
+func bytemask(c, v):
+    let r = 0
+    for k in range(8):
+        let b = (v >> (8 * k)) & 255
+        if b == 255:
+            r = r | (1 << k)
+        elif b != 0:
+            fail("64-bit immediate must be made of 0x00 / 0xff bytes", c.ln)
+    return r
+
+func h_vdot(c, mn, ops):
+    need(c, ops, 3)
+    let d = varr(c, ops[0])
+    let n = varr(c, ops[1])
+    if ops[2].v != nil and ops[2].v.lane >= 0:
+        let e = ops[2].v
+        if d.esz != 32 or n.esz != 8 or d.q != n.q or e.esz != 8 or e.cnt != 4:
+            fail("bad operands", c.ln)
+        range_check(c, e.lane, 0, 3, "lane")
+        return 0x0F80E000 | (d.q << 30) | ((1 if mn == "udot" else 0) << 29) | ((e.lane & 1) << 21) | ((e.n >> 4) << 20) | ((e.n & 15) << 16) | ((e.lane >> 1) << 11) | (n.n << 5) | d.n
+    let m = varr(c, ops[2])
+    if d.esz != 32 or n.esz != 8 or m.esz != 8 or d.q != n.q or d.q != m.q:
+        fail("bad operands", c.ln)
+    return 0x0E809400 | (d.q << 30) | ((1 if mn == "udot" else 0) << 29) | (m.n << 16) | (n.n << 5) | d.n
+
+# ld1 .. ld4 / st1 .. st4 / ldNr
+func h_vldst(c, mn, ops):
+    need(c, ops, 2, 3)
+    let rep = mn.ends_with("r") and mn.starts_with("ld")
+    let load = mn.starts_with("ld")
+    let nsel = to_int(mn.slice(2, 3))
+    let ls = ops[0].list
+    if ls == nil or ops[1].mem == nil:
+        fail("register list and memory operand expected", c.ln)
+    let regs = ls.regs
+    let m = ops[1].mem
+    if m.reg != nil or m.imm != nil or m.pre:
+        fail("bad addressing mode", c.ln)
+    let k = 1
+    while k < len(regs):
+        if regs[k].n != (regs[k - 1].n + 1) % 32 or regs[k].arr != regs[0].arr:
+            fail("registers must be consecutive and of one arrangement", c.ln)
+        k += 1
+    let first = regs[0]
+    let post = 0
+    let rm = 0
+    let l = 1 if load else 0
+    if first.arr == "":
+        fail("arrangement expected", c.ln)
+    let a = nil
+    if ls.lane < 0:
+        a = varr(c, {s: first.arr, v: {n: first.n, arr: first.arr, lane: -1, esz: first.esz, cnt: first.cnt}})
+    if ls.lane >= 0:
+        # single structure: {v0.s, v1.s}[1]
+        if len(regs) != nsel:
+            fail("register count mismatch", c.ln)
+        let esz = first.esz
+        let opc = 0
+        let lane = ls.lane
+        let q = 0
+        let s = 0
+        let size = 0
+        if esz == 8 and false:
+            pass
+        lane_ok(c, esz, lane)
+        if esz == 8:
+            opc = 0
+            q = lane >> 3
+            s = (lane >> 2) & 1
+            size = lane & 3
+        elif esz == 16:
+            opc = 2
+            q = lane >> 2
+            s = (lane >> 1) & 1
+            size = (lane & 1) << 1
+        elif esz == 32:
+            opc = 4
+            q = lane >> 1
+            s = lane & 1
+            size = 0
+        else:
+            opc = 4
+            q = lane
+            s = 0
+            size = 1
+        if nsel >= 3:
+            opc = opc | 1
+        let r = 1 if (nsel == 2 or nsel == 4) else 0
+        let bytes = (nsel * esz) >> 3
+        if len(ops) == 3:
+            post = 1
+            if ops[2].r != nil:
+                rm = ops[2].r.n
+                if ops[2].r.zr or ops[2].r.sp:
+                    fail("bad post-index register", c.ln)
+            else:
+                rm = 31
+                if imm(c, ops[2]) != bytes:
+                    fail("post-index immediate must be " .. to_string(bytes), c.ln)
+        return 0x0D000000 | (q << 30) | (l << 22) | (r << 21) | (post << 23) | (rm << 16) | (opc << 13) | (s << 12) | (size << 10) | (m.base.n << 5) | regs[0].n
+    if len(regs) != nsel and not (nsel == 1 and not rep and len(regs) <= 4):
+        fail("register count mismatch", c.ln)
+    let bytes = len(regs) * (16 if a.q == 1 else 8)
+    if rep:
+        if len(regs) != nsel or a.one_d and false:
+            fail("register count mismatch", c.ln)
+        bytes = (nsel * a.esz) >> 3
+        if len(ops) == 3:
+            post = 1
+            if ops[2].r != nil:
+                rm = ops[2].r.n
+            else:
+                rm = 31
+                if imm(c, ops[2]) != bytes:
+                    fail("post-index immediate must be " .. to_string(bytes), c.ln)
+        let r = 1 if (nsel == 2 or nsel == 4) else 0
+        return 0x0D400000 | (a.q << 30) | (r << 21) | (post << 23) | (rm << 16) | ((6 if nsel <= 2 else 7) << 13) | (a.size << 10) | (m.base.n << 5) | regs[0].n
+    if nsel > 1 and a.one_d:
+        fail("invalid arrangement", c.ln)
+    let opcode = 0
+    if nsel == 1:
+        opcode = {1: 7, 2: 10, 3: 6, 4: 2}[len(regs)]
+    else:
+        opcode = {2: 8, 3: 4, 4: 0}[nsel]
+    if len(ops) == 3:
+        post = 1
+        if ops[2].r != nil:
+            rm = ops[2].r.n
+            if ops[2].r.zr or ops[2].r.sp:
+                fail("bad post-index register", c.ln)
+        else:
+            rm = 31
+            if imm(c, ops[2]) != bytes:
+                fail("post-index immediate must be " .. to_string(bytes), c.ln)
+    return 0x0C000000 | (a.q << 30) | (l << 22) | (post << 23) | (rm << 16) | (opcode << 12) | (a.size << 10) | (m.base.n << 5) | regs[0].n
+
 func h_vec(c, mn, ops):
+    if mn == "mov":
+        # mov Vd.T, Vn.T  = orr;  mov Vd.T[i], Vn.T[j] / Rn = ins;  mov Rd, Vn.T[i] = umov;  mov Vd, Vn.T[i] = dup
+        if len(ops) == 2 and ops[0].v != nil and ops[0].v.lane < 0 and ops[1].v != nil and ops[1].v.lane < 0:
+            let dd = varr(c, ops[0])
+            let nn = varr(c, ops[1])
+            vsame(c, dd, nn)
+            return 0x0EA01C00 | (dd.q << 30) | (nn.n << 16) | (nn.n << 5) | dd.n
+        if len(ops) == 2 and ops[0].v != nil and ops[0].v.lane >= 0:
+            return h_vins(c, mn, ops)
+        if len(ops) == 2 and ops[0].r != nil:
+            if ops[1].v == nil or (ops[1].v.esz != 32 and ops[1].v.esz != 64):
+                fail("mov to a general register needs s or d elements", c.ln)
+            return h_vumov(c, "umov", ops)
+        if len(ops) == 2 and ops[0].f != nil:
+            return h_vdup(c, mn, ops)
+        fail("unsupported mov operands", c.ln)
+    if mn == "dup":
+        return h_vdup(c, mn, ops)
+    if mn == "ins":
+        return h_vins(c, mn, ops)
+    if mn == "umov" or mn == "smov":
+        return h_vumov(c, mn, ops)
+    if mn == "movi" or mn == "mvni" or (mn == "fmov" and ops[0].v != nil and ops[0].v.lane < 0):
+        return h_vimm(c, mn, ops)
+    if mn == "fmov":
+        return h_fmov(c, ops)
+    if has(V3L, mn):
+        return h_vlogic(c, mn, ops)
+    if (mn == "addp" or mn == "faddp") and len(ops) == 2:
+        return h_vpair(c, mn, ops)
+    if has(VACROSS, mn):
+        return h_vacross(c, mn, ops)
+    if mn == "not" or mn == "mvn" or mn == "rbit":
+        return h_v2(c, mn, ops)
+    if has(VELEM, mn) and len(ops) == 3 and ops[2].v != nil and ops[2].v.lane >= 0 and (ops[0].v != nil and ops[0].v.arr != ""):
+        return h_velem(c, mn, ops)
+    if (mn == "sdot" or mn == "udot"):
+        return h_vdot(c, mn, ops)
+    if mn == "pmull" or mn == "pmull2":
+        return h_vpmull(c, mn, ops)
+    let b2 = mn.slice(0, len(mn) - 1) if mn.ends_with("2") else mn
+    if has(V3D, b2) and (mn.ends_with("2") or has(V3D, mn)) and len(ops) == 3 and not (has(V3I, mn) or has(V3F, mn)):
+        return h_vdiff(c, mn, ops)
+    if has(V3I, mn) and len(ops) == 3 and ops[2].v != nil:
+        return h_v3(c, mn, ops)
+    if has(V3F, mn) and len(ops) == 3 and ops[2].v != nil:
+        return h_vfp3(c, mn, ops)
+    if has(V2I, mn) or has(V2P, mn) or has(V2F, mn) or has(V2Z, mn) or has(V2FZ, mn):
+        return h_v2(c, mn, ops)
+    if mn == "xtn" or mn == "xtn2" or mn == "sqxtn" or mn == "uqxtn" or mn == "sqxtun" or mn == "sqxtn2" or mn == "uqxtn2" or mn == "sqxtun2" or mn == "fcvtn" or mn == "fcvtn2":
+        return h_vnarrow(c, mn, ops)
+    if mn == "sxtl" or mn == "sxtl2" or mn == "uxtl" or mn == "uxtl2" or mn == "fcvtl" or mn == "fcvtl2":
+        return h_vwiden(c, mn, ops)
+    if mn == "sshll" or mn == "sshll2" or mn == "ushll" or mn == "ushll2" or mn == "shll" or mn == "shll2":
+        return h_vshll(c, mn, ops)
+    if mn == "shrn" or mn == "shrn2" or mn == "rshrn" or mn == "rshrn2":
+        return h_vshrn(c, mn, ops)
+    if has(VSHR, mn):
+        return h_vshift(c, mn, ops)
+    if has(VPERM, mn):
+        return h_vperm(c, mn, ops)
+    if mn == "ext":
+        return h_vext(c, mn, ops)
+    if mn == "tbl" or mn == "tbx":
+        return h_vtbl(c, mn, ops)
+    if mn == "ld1" or mn == "ld2" or mn == "ld3" or mn == "ld4" or mn == "st1" or mn == "st2" or mn == "st3" or mn == "st4" or mn == "ld1r" or mn == "ld2r" or mn == "ld3r" or mn == "ld4r":
+        return h_vldst(c, mn, ops)
     fail("unsupported instruction '" .. mn .. "'", c.ln)
 
 # ---- dispatch ---------------------------------------------------------------------------------------------
@@ -1631,6 +2374,8 @@ func with_zr(ops, x):
     return out
 
 func encode(c, mn, ops):
+    if has_vec_operand(ops) or has(VEC_ONLY, mn):
+        return h_vec(c, mn, ops)
     if mn == "add" or mn == "adds" or mn == "sub" or mn == "subs":
         return h_addsub(c, mn, ops)
     if mn == "cmp" or mn == "cmn":
@@ -1744,8 +2489,6 @@ func encode(c, mn, ops):
     let pa = parse_atomic(mn)
     if pa != nil:
         return h_atomic(c, mn, ops, pa)
-    if has(VEC_OPS, mn) or mn == "mov" or mn == "dup" or mn == "ins" or mn == "movi":
-        return h_vec(c, mn, ops)
     fail("unknown instruction '" .. mn .. "'", c.ln)
 
 # ---- assembler driver ------------------------------------------------------------------------------------
