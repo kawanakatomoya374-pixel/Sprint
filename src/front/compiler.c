@@ -111,7 +111,7 @@ int compile_func(Comp *c, Node *fn, Proto *shell) {
     end_scope(c);
 
     p->nlocals = nfs.max_slot;
-    p->max_stack = nfs.max_depth + 24;
+    p->max_stack = nfs.max_depth + 40;
     p->nupvals = nfs.nup;
     free(p->upvals);
     p->upvals = NULL;
@@ -207,7 +207,7 @@ static void compile_module_body(Comp *c, Node *root) {
     op0(c, OP_RETURN_NIL, 0);
 
     mp->nlocals = fs.max_slot;
-    mp->max_stack = fs.max_depth + 24;
+    mp->max_stack = fs.max_depth + 40;
     {
         char **old = c->prog->slot_names;
         int nold = c->prog->nslots;

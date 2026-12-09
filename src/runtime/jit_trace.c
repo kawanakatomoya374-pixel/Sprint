@@ -1522,7 +1522,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
         if (in->op == SP_TIR_LOOP) {
             for (size_t k = 0U; k < ir->count; k++) {
                 const SpTIRInst *phi = &ir->inst[k];
-                if (phi->op == SP_TIR_PHI && phi->b > 0U && phi->b <= ir->nvalues)
+                if (phi->op == SP_TIR_PHI && phi->aux != 2U && phi->b > 0U && phi->b <= ir->nvalues)   /* a spilled PHI's back-edge value is written back by an explicit STLOC */
                     last[phi->b] = (uint32_t)i;
             }
         } else {
@@ -1672,7 +1672,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             }
             if (dst == TA_MEMREG || dst == TA_SPILL) {   /* loop-invariant (or spilled): only the entry type guard, the value is in its slot */
                 if (in->imm >= snapshot_set->loop_map.slot_count + nmod ||
-                    !ta_local_type_guard(a, (uint32_t)in->imm, in->type == SP_TIR_T_REF ? (uint8_t)in->aux : (uint8_t)T_INT)) goto done;
+                    !ta_local_type_guard(a, (uint32_t)in->imm, in->type == SP_TIR_T_REF ? (uint8_t)in->aux : in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_INT)) goto done;
                 break;
             }
             if (dst == UINT8_MAX || in->imm >= snapshot_set->loop_map.slot_count + nmod ||
@@ -1792,10 +1792,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             break;
         }
         case SP_TIR_LDLOC:   /* a spilled loop-carried value: read from its slot into a temporary register */
-            if (dst >= 16U || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_load_reg(a, (uint32_t)phi_local[in->a], dst)) goto done;
+            if ((dst >= 16U && !ta_isx(dst)) || dst == UINT8_MAX || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_load_reg(a, (uint32_t)phi_local[in->a], dst)) goto done;
             break;
         case SP_TIR_STLOC:
-            if (rb >= 16U || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_store_reg(a, (uint32_t)phi_local[in->a], rb)) goto done;
+            if ((rb >= 16U && !ta_isx(rb)) || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_store_reg(a, (uint32_t)phi_local[in->a], rb)) goto done;
             break;
         case SP_TIR_LOOP:
             if (!ta_emit_pending_stores(ir, regs, pending, ppred, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
@@ -2121,7 +2121,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
     *frame_size_out = frame_size;
     ok = 1;
 done:
-    if (!ok && getenv("SPRINT_TRACE_JIT_DEBUG")) (void)fprintf(stderr, "trace-jit: emitter stopped at instruction %zu\n", fail_at);
+    if (!ok && getenv("SPRINT_TRACE_JIT_DEBUG")) (void)fprintf(stderr, "trace-jit: emitter stopped at instruction %zu (alloc line %d)\n", fail_at, ta_afail);
     free(regs);
     return ok;
 }
@@ -2550,7 +2550,7 @@ static const char *trace_debug_env(void) {
  * PHI to its local slot. On failure the caller destroys the IR. */
 /* slots of the scratch frame area above the module variables and the table-write scratch: the homes of values spilled by sp_tir_spill_values
  * (STLOC / LDLOC whose `a` is not a PHI). The compiler reserves headroom for them (max_stack = depth + 8). */
-#define TRACE_SPILL_MAX 16U
+#define TRACE_SPILL_MAX 24U
 static int trace_assign_spill_slots(const SpTraceIR *ir, int32_t *phi_local, uint32_t slot_count) {
     unsigned k = 0U;
     for (size_t i = 0U; i < ir->count; i++) {
@@ -2656,7 +2656,7 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                 if (pass_ok && round == 0 && spills > 0U) {
                     char vmsg[128];
                     const int sr = sp_tir_spill_phis(ir, phi_local, spills);
-                    if (sr <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { pass_ok = 0; break; }
+                    if (sr <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill_phis sr=%d verify: %s\n", sr, vmsg); pass_ok = 0; break; }
                 } else break;
             }
             if (!pass_ok) {
@@ -2669,7 +2669,8 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                 free(orig.inst); free(orig.value_types);
                 goto filled;
             }
-            if (spills >= 12U) break;
+            if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill round %u: alloc failed (line %d)\n", spills, ta_afail);
+            if (spills >= 24U) break;
             /* out of registers: start again from the optimised IR with one more loop-carried integer in its frame slot */
             free(ir->inst); free(ir->value_types);
             ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
@@ -2680,7 +2681,7 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
             ir->count = orig.count; ir->capacity = orig.count; ir->nvalues = orig.nvalues; ir->type_capacity = orig.type_capacity;
         }
         /* the loop-carried values are not enough: spill long-lived values into scratch slots too (with 0, 2, 4 .. loop-carried values in slots) */
-        for (unsigned ps = 0U; ps <= 8U; ps += 2U) {
+        for (unsigned ps = 0U; ps <= 16U; ps += 2U) {
             for (unsigned vs = 1U; vs <= TRACE_SPILL_MAX; vs++) {
                 char vmsg[128];
                 int32_t *pl = NULL;
@@ -2700,6 +2701,7 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                 if (sp_tir_spill_values(ir, vs) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill ps=%u vs=%u: spill_values/verify failed\n", ps, vs); break; }
                 if (!trace_make_phi_local(ir, slot_count, &pl)) break;
                 if (!trace_assign_spill_slots(ir, pl, slot_count)) { if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill ps=%u vs=%u: no slots\n", ps, vs); free(pl); break; }
+                if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "stage2 ps=%u vs=%u\n", ps, vs);
                 if (ta_alloc_regs(ir, pl, &probe)) {
                     free(probe);
                     free(phi_local);

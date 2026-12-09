@@ -131,7 +131,7 @@ static int compile_finit(Comp *c, ClassCtx *cx) {
     op0(c, OP_RETURN_NIL, 0);
     end_scope(c);
     p->nlocals = nfs.max_slot;
-    p->max_stack = nfs.max_depth + 24;
+    p->max_stack = nfs.max_depth + 40;
     p->nupvals = nfs.nup;
     if (nfs.nup) cerr(c, decl, "ParseError", E_PARSE, "internal: initialiser captured a variable");
     fs_free(&nfs);
@@ -179,7 +179,7 @@ static int compile_ctor(Comp *c, ClassCtx *cx) {
     op0(c, OP_RETURN, -1);
     end_scope(c);
     p->nlocals = nfs.max_slot;
-    p->max_stack = nfs.max_depth + 24;
+    p->max_stack = nfs.max_depth + 40;
     p->nupvals = nfs.nup;
     if (nfs.nup) cerr(c, decl, "ParseError", E_PARSE, "internal: constructor captured a variable");
     fs_free(&nfs);
