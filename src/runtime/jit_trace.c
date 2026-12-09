@@ -3077,7 +3077,7 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
 
 /* ---- ffi views: a[i] / p[i] on Arr / Ptr and s.x on Struct become guarded raw loads and stores (x86-64; the AArch64 emitter does not take them yet) ---- */
 #if SP_JIT_RAW
-typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; SpTIRValue ea[8], ei[8], ev[8]; int64_t etc[8]; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
+typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; SpTIRValue ea[8], ei[8], ev[8], ad[8]; int64_t etc[8]; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
 static int trace_ffi_tc(int64_t tc, SpTIRType *t, int *size) {
     static const int sz[12] = {0, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 8};
     if (tc < 1 || tc > 11) return 0;
@@ -3092,6 +3092,25 @@ static int trace_raw_conflict(const RawStores *rs, SpTIRValue obj, int64_t off, 
         if (off < rs->off[k] + rs->sz[k] && rs->off[k] < off + size) return 1;
     }
     return 0;
+}
+static int trace_ffi_slot(SpTraceIR *ir, SpTIRValue obj, uint32_t off, SpTIRValue *out);
+/* an element read after element writes of other arrays / indexes: not known to be disjoint at record time, so each write's bytes are
+ * guarded not to overlap the read's (a failing guard deoptimises). Refused when a write hits the very same element (it would be forwarded)
+ * or when a struct field was written. */
+static int trace_raw_disjoint(SpTraceIR *ir, const RawStores *rs, const SInstance *const *ihint, SpTIRValue a, SpTIRValue b, SpTIRValue raddr, int rsz, uint32_t exit_pc) {
+    for (unsigned k = 0U; k < rs->n; k++) {
+        SpTIRValue c, t, c1, c2, i1, i2, o, z, ok, sbase, sesz, soff, saddr;
+        FfiViewInfo fi;
+        if (rs->obj[k] != 0U || (rs->ea[k] == a && rs->ei[k] == b) || ihint[rs->ea[k]] == NULL || !ffi_view_info(ihint[rs->ea[k]], &fi)) return 0;
+        /* the written element's address again (short-lived values instead of one held to the end of the iteration) */
+        if (!trace_ffi_slot(ir, rs->ea[k], fi.base_off, &sbase) || !trace_ffi_slot(ir, rs->ea[k], fi.esize_off, &sesz) ||
+            !sp_tir_emit_binary(ir, SP_TIR_IMUL, rs->ei[k], sesz, &soff) || !sp_tir_emit_binary(ir, SP_TIR_IADD, sbase, soff, &saddr)) return 0;
+        if (!sp_tir_emit_const_i64(ir, rsz, &c) || !sp_tir_emit_binary(ir, SP_TIR_IADD, raddr, c, &t) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_LE, t, saddr, &c1) ||
+            !sp_tir_emit_const_i64(ir, rs->sz[k], &c) || !sp_tir_emit_binary(ir, SP_TIR_IADD, saddr, c, &t) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_LE, t, raddr, &c2) ||
+            !sp_tir_emit_unary(ir, SP_TIR_B2I, c1, &i1) || !sp_tir_emit_unary(ir, SP_TIR_B2I, c2, &i2) || !sp_tir_emit_binary(ir, SP_TIR_IOR, i1, i2, &o) ||
+            !sp_tir_emit_const_i64(ir, 0, &z) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_NE, o, z, &ok) || !sp_tir_emit_guard(ir, ok, exit_pc, SP_TIR_GUARD_DEOPT)) return 0;
+    }
+    return 1;
 }
 /* a read of what was just written (same Arr / Ptr value and index value, or same struct object and field; same type): the stored value, wrapped
  * to the type. Newer stores in between must be known not to overlap (other fields of the same struct); anything else fails the lookup. */
@@ -3978,7 +3997,7 @@ walked:
                 if (rc == 0) goto done;
                 if (rc > 0) {
                     if (trace_raw_forward(ir, &rs, 0U, 0, esz, a, b, etc, &r)) { stack[depth++] = r; break; }
-                    if (trace_raw_conflict(&rs, 0U, 0, esz)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
+                    if (trace_raw_conflict(&rs, 0U, 0, esz) && !trace_raw_disjoint(ir, &rs, ihint, a, b, eaddr, esz, i + 1U)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
                     if (!sp_tir_emit_rload(ir, evt, (unsigned)etc, eaddr, &r)) goto done;
                     stack[depth++] = r;
                     break;
@@ -4430,7 +4449,7 @@ walked:
                     if (evt == SP_TIR_T_F64 && ir->value_types[wv] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, wv, &wv)) goto done;
                     if (ir->value_types[wv] != evt) { why = "ffi write: value type"; goto done; }
                     if (!sp_tir_emit_rstore(ir, eaddr, (unsigned)etc, wv)) goto done;
-                    rs.obj[rs.n] = 0U; rs.off[rs.n] = 0; rs.sz[rs.n] = esz; rs.ea[rs.n] = a; rs.ei[rs.n] = b; rs.ev[rs.n] = wv; rs.etc[rs.n] = etc; rs.n++;
+                    rs.obj[rs.n] = 0U; rs.off[rs.n] = 0; rs.sz[rs.n] = esz; rs.ea[rs.n] = a; rs.ei[rs.n] = b; rs.ad[rs.n] = eaddr; rs.ev[rs.n] = wv; rs.etc[rs.n] = etc; rs.n++;
                     array_stored = 1;
                     break;
                 }
