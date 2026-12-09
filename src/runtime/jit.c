@@ -2949,7 +2949,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             else EM(ST_ucall_s, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
             goto called;
         }
-        if (inl_enabled && c->cur_ic == 0 && kp != c->p && f->hint && f->hint->type == T_FUNCTION) {
+        if (inl_enabled && c->cur_ic == 0 && kp != c->p && kp->ndefaults == 0 && f->hint && f->hint->type == T_FUNCTION) {   /* (a default prologue at pc 0 would overwrite the given arguments) */
             const uint8_t *kcode = kp->ocode ? kp->ocode : kp->code;
             if (c->vm->jit_dbg) (void)fprintf(stderr, "jit: inline? %s cand=%d\n", kp->name ? kp->name : "?", inl_candidate(kp, kcode, 1));
             if (!inl_candidate(kp, kcode, 1) && argc >= 1 && argc <= 3) {   /* a branchy integer predicate: a direct call of its leaf function */
