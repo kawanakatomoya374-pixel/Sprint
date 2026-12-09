@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <stdexcept>
 #include <map>
+#include <memory>
+#include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -68,6 +71,33 @@ std::vector<Point> path(int n);
 Point centroid(const std::vector<Point> &pts);
 std::vector<Point *> shift_all(const std::vector<Point *> &pts, double dx);
 std::map<std::string, Point> named_points(const std::vector<std::string> &names);
+
+std::optional<double> safe_div(double a, double b);
+std::optional<std::string> find_name(int id);
+std::optional<Point> maybe_point(bool yes);
+int or_default(std::optional<int> v, int d);
+std::pair<int, std::string> parse_pair(const std::string &s);
+std::pair<double, double> minmax(double a, double b);
+double pair_sum(std::pair<int, double> p);
+
+class Node {
+public:
+    Node(int v);
+    ~Node();
+    int value() const;
+    void set(int v);
+    long use_count() const;
+private:
+    int v_;
+};
+std::shared_ptr<Node> make_node(int v);
+std::shared_ptr<Node> keep_node(std::shared_ptr<Node> n);   // remembers it
+std::shared_ptr<Node> kept_node();
+int node_sum(const std::shared_ptr<Node> &a, const std::shared_ptr<Node> &b);
+std::unique_ptr<Node> make_unique_node(int v);
+int consume_node(std::unique_ptr<Node> n);
+void drop_kept();
+int live_nodes();
 
 double clamp(double v, double lo, double hi);
 std::string greet(const std::string &who);

@@ -562,12 +562,14 @@ func classify_seq(m, t, is_ret, ns):
     let head = b.slice(0, lt).replace(" ", "")
     if head.starts_with("std::"):
         head = head.slice(5, len(head))
-    if head != "vector" and head != "map" and head != "unordered_map":
-        return nil
     if not is_ret and t.ref == 1 and not t.const:
         return nil
     let inner = tokenize(b.slice(lt + 1, rfind_str(b, ">")))
     let parts = split_params(inner)
+    if head == "optional" or head == "pair" or head == "shared_ptr" or head == "unique_ptr":
+        return classify_wrap(m, head, parts, t, ns)
+    if head != "vector" and head != "map" and head != "unordered_map":
+        return nil
     let want = 1 if head == "vector" else 2
     if len(parts) < want or (head == "vector" and len(parts) != 1):
         return nil
@@ -584,6 +586,57 @@ func classify_seq(m, t, is_ret, ns):
     let mt = b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ",")
     return {k: "map", e: es[1], kk: es[0], own: t.ref == 0, cpp: mt, ctype: "int64_t"}
 
+# a scalar element of optional / pair: by value
+func wrap_elem(m, toks, ns):
+    let text = toks.join(" ")
+    let e = seq_elem(m, text, ns)
+    if e == nil:
+        e = seq_elem_obj(m, text, ns)
+        if e != nil and e.byptr:
+            return nil
+    return e
+
+func classify_wrap(m, head, parts, t, ns):
+    let cpp = t.base.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ",")
+    if head == "optional" and len(parts) == 1:
+        let e = wrap_elem(m, parts[0], ns)
+        if e == nil:
+            return nil
+        return {k: "opt", e: e, cpp: cpp, ctype: "int32_t", own: t.ref == 0}
+    if head == "pair" and len(parts) == 2:
+        let a = wrap_elem(m, parts[0], ns)
+        let b = wrap_elem(m, parts[1], ns)
+        if a == nil or b == nil:
+            return nil
+        return {k: "pair", e: a, e2: b, cpp: cpp, ctype: "int32_t", own: t.ref == 0}
+    if (head == "shared_ptr" or head == "unique_ptr") and len(parts) == 1:
+        let ty = parse_type(parts[0])
+        if ty.ptr != 0 or ty.ref != 0:
+            return nil
+        let c = find_class(m, ty.base, ns)
+        if c == nil:
+            return nil
+        return {k: "sptr" if head == "shared_ptr" else "uptr", cls: c, cpp: cpp, ctype: "void *"}
+    return nil
+
+func scalar_cparam(e, n):
+    if e.kind == "num":
+        return [e.ct, n]
+    if e.kind == "bool":
+        return ["int32_t", n]
+    if e.kind == "str":
+        return ["const char *", n]
+    return ["void *", n]
+
+func scalar_cexpr(e, n):
+    if e.kind == "num":
+        return "static_cast<" .. e.cpp .. ">(" .. n .. ")"
+    if e.kind == "bool":
+        return "(" .. n .. " != 0)"
+    if e.kind == "str":
+        return "std::string(" .. n .. " ? " .. n .. " : \"\")"
+    return "*static_cast<" .. e.cls.qname .. " *>(" .. n .. ")"
+
 func buf_ctype(e):
     if e.kind == "num":
         return "const " .. e.ct .. " *"
@@ -598,6 +651,12 @@ func cparams(ci, i):
     let n = "a" .. to_string(i)
     if ci.k == "vec":
         return [[buf_ctype(ci.e), n], ["int64_t", n .. "_n"]]
+    if ci.k == "opt":
+        return [["int32_t", n .. "_has"], scalar_cparam(ci.e, n)]
+    if ci.k == "pair":
+        return [scalar_cparam(ci.e, n .. "_a"), scalar_cparam(ci.e2, n .. "_b")]
+    if ci.k == "sptr":
+        return [["void *", n], ["void *", n .. "_s"]]
     if ci.k == "map":
         return [[buf_ctype(ci.kk), n .. "_k"], [buf_ctype(ci.e), n .. "_v"], ["int64_t", n .. "_n"]]
     return [[ci.ctype, n]]
@@ -664,6 +723,14 @@ func cname(prefix, parts):
 
 func arg_expr(ci, i):
     let a = "a" .. to_string(i)
+    if ci.k == "opt":
+        return "(" .. a .. "_has ? " .. ci.cpp .. "(" .. scalar_cexpr(ci.e, a) .. ") : " .. ci.cpp .. "())"
+    if ci.k == "pair":
+        return ci.cpp .. "(" .. scalar_cexpr(ci.e, a .. "_a") .. ", " .. scalar_cexpr(ci.e2, a .. "_b") .. ")"
+    if ci.k == "sptr":
+        return "cxxgen_sp<" .. ci.cls.qname .. ">(" .. a .. ", " .. a .. "_s)"
+    if ci.k == "uptr":
+        return "std::unique_ptr<" .. ci.cls.qname .. ">(static_cast<" .. ci.cls.qname .. " *>(" .. a .. "))"
     if ci.k == "vec":
         return mkvec_expr(ci.e, a, a .. "_n")
     if ci.k == "map":
@@ -731,6 +798,14 @@ func wrap_func(m, out, prefix, f, cls, owner_cls, ns, kind):
             body = "return (" .. call .. ") ? 1 : 0;"
         elif ret.k == "int" or ret.k == "float" or ret.k == "enum":
             body = "return static_cast<" .. ret.ctype .. ">(" .. call .. ");"
+        elif ret.k == "opt":
+            body = "auto r = " .. call .. "; if (!r) return 0; g_retk.clear(); " .. put_stmt(ret.e, "g_retk", "(*r)", ret.own) .. " return 1;"
+        elif ret.k == "pair":
+            body = "auto r = " .. call .. "; g_retk.clear(); g_retv.clear(); " .. put_stmt(ret.e, "g_retk", "r.first", ret.own) .. " " .. put_stmt(ret.e2, "g_retv", "r.second", ret.own) .. " return 1;"
+        elif ret.k == "sptr":
+            body = "auto r = " .. call .. "; if (!r) return nullptr; return static_cast<void *>(new std::shared_ptr<" .. ret.cls.qname .. ">(r));"
+        elif ret.k == "uptr":
+            body = "return static_cast<void *>(" .. call .. ".release());"
         elif ret.k == "vec":
             body = "auto r = " .. call .. "; g_retk.clear(); for (const auto &x : r) " .. put_stmt(ret.e, "g_retk", "x", ret.own) .. " return static_cast<int64_t>(r.size());"
         elif ret.k == "map":
@@ -846,9 +921,42 @@ func prep_args(L, args, exprs, pad):
                     L.append(pad .. "let " .. pr[0] .. ix .. " = _buf_num(\"" .. seq_buf_ct(e) .. "\", " .. src .. ", " .. ("true" if e.kind == "bool" else "false") .. ")")
                     out.append("ffi.addr(" .. pr[0] .. ix .. ")")
             out.append("len(" .. x .. ")")
+        elif ci.k == "opt":
+            out.append("(0 if " .. x .. " == nil else 1)")
+            out.append(scalar_py(ci.e, x, true))
+        elif ci.k == "pair":
+            out.append(scalar_py(ci.e, x .. "[0]", false))
+            out.append(scalar_py(ci.e2, x .. "[1]", false))
+        elif ci.k == "sptr":
+            out.append("_h(" .. x .. ")")
+            out.append("_share_" .. ci.cls.sname .. "(" .. x .. ")")
+        elif ci.k == "uptr":
+            out.append("_give(" .. x .. ")")
         else:
             out.append(conv_arg(ci, x))
     return out
+
+# a scalar element as a C argument; optional: nil becomes the zero value
+func scalar_py(e, x, opt):
+    let zero = "0"
+    if e.kind == "str":
+        zero = "\"\""
+    let v = x
+    if e.kind == "bool":
+        v = "(1 if " .. x .. " else 0)"
+    elif e.kind == "obj":
+        v = "_h(" .. x .. ")"
+    if opt and e.kind != "obj":
+        return "(" .. zero .. " if " .. x .. " == nil else " .. v .. ")"
+    return v
+
+# the one element stored in g_retk ("k") or g_retv ("v") by an optional / pair result
+func ret_one(side, e, own):
+    let kind = "int64_t" if e.kind == "obj" else (e.ct if e.kind == "num" else e.kind)
+    let rd = "_ret_one(\"" .. side .. "\", \"" .. kind .. "\")"
+    if e.kind == "obj":
+        return "_wrap_" .. e.cls.sname .. "(" .. rd .. ", " .. ("true" if own else "false") .. ")"
+    return rd
 
 func seq_kind(e):
     if e.kind == "obj":
@@ -858,6 +966,14 @@ func seq_kind(e):
 func conv_ret(ci, expr):
     if ci.k == "void":
         return nil
+    if ci.k == "opt":
+        return "(nil if " .. expr .. " == 0 else " .. ret_one("k", ci.e, ci.own) .. ")"
+    if ci.k == "pair":
+        return "[" .. ret_one("k", ci.e, ci.own) .. ", " .. ret_one("v", ci.e2, ci.own) .. "]"
+    if ci.k == "sptr":
+        return "_wrap_sp_" .. ci.cls.sname .. "(" .. expr .. ")"
+    if ci.k == "uptr":
+        return "_wrap_" .. ci.cls.sname .. "(" .. expr .. ", true)"
     if ci.k == "vec":
         let rv = "_ret_vec(\"" .. seq_kind(ci.e) .. "\", " .. expr .. ")"
         if ci.e.kind == "obj":
@@ -876,6 +992,12 @@ func conv_ret(ci, expr):
     return expr
 
 func kind_of(ci):
+    if ci.k == "pair":
+        return "arr"
+    if ci.k == "opt":
+        return "any"
+    if ci.k == "sptr" or ci.k == "uptr":
+        return "obj:" .. ci.cls.sname
     if ci.k == "vec":
         return "arr"
     if ci.k == "map":
@@ -969,6 +1091,10 @@ func generate(m, modname, libpath, outdir, hdrs):
             base = h.slice(pos + 1, len(h))
         cpp.append("#include \"" .. base .. "\"")
     cpp.append("#include <cstring>")
+    cpp.append("#include <memory>")
+    cpp.append("#include <optional>")
+    cpp.append("#include <utility>")
+    cpp.append("template <class T> static std::shared_ptr<T> cxxgen_sp(void *p, void *s) { if (s) return *static_cast<std::shared_ptr<T> *>(s); if (!p) return nullptr; return std::shared_ptr<T>(static_cast<T *>(p), [](T *) {}); }")
     cpp.append("#include <map>")
     cpp.append("#include <unordered_map>")
     cpp.append("#include <vector>")
@@ -1047,6 +1173,12 @@ func generate(m, modname, libpath, outdir, hdrs):
         for w in info.statics:
             emit_wrapper(cpp, w)
         cpp.append("extern \"C\" void " .. cname(modname, [info.cls.qname]) .. "_delete(void *p) { delete static_cast<" .. info.cls.qname .. " *>(p); }")
+        let cq = info.cls.qname
+        let cc = cname(modname, [cq])
+        cpp.append("extern \"C\" void *" .. cc .. "_share(void *p) { return new std::shared_ptr<" .. cq .. ">(static_cast<" .. cq .. " *>(p)); }")
+        cpp.append("extern \"C\" void *" .. cc .. "_share_borrowed(void *p) { return new std::shared_ptr<" .. cq .. ">(static_cast<" .. cq .. " *>(p), [](" .. cq .. " *) {}); }")
+        cpp.append("extern \"C\" void " .. cc .. "_unshare(void *s) { delete static_cast<std::shared_ptr<" .. cq .. "> *>(s); }")
+        cpp.append("extern \"C\" void *" .. cc .. "_sp_get(void *s) { return static_cast<void *>(static_cast<std::shared_ptr<" .. cq .. "> *>(s)->get()); }")
     for w in free:
         emit_wrapper(cpp, w)
     fs.write_file(outdir .. "/" .. modname .. "_wrap.cpp", cpp.join("\n") .. "\n")
@@ -1123,6 +1255,15 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
         let dn = cname(modname, [info.cls.qname]) .. "_delete"
         L.append("ffi.cdef(\"void " .. dn .. "(void *p);\")")
         names.append(dn)
+        let cc0 = cname(modname, [info.cls.qname])
+        L.append("ffi.cdef(\"void * " .. cc0 .. "_share(void *p);\")")
+        L.append("ffi.cdef(\"void * " .. cc0 .. "_share_borrowed(void *p);\")")
+        L.append("ffi.cdef(\"void " .. cc0 .. "_unshare(void *s);\")")
+        L.append("ffi.cdef(\"void * " .. cc0 .. "_sp_get(void *s);\")")
+        names.append(cc0 .. "_share")
+        names.append(cc0 .. "_share_borrowed")
+        names.append(cc0 .. "_unshare")
+        names.append(cc0 .. "_sp_get")
         for w in info.ctors:
             L.append("ffi.cdef(\"" .. cdecl_of(w) .. "\")")
             names.append(w.name)
@@ -1148,15 +1289,25 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("        throw error(\"CxxError\", e)")
     L.append("")
     L.append("# an owned C++ object is deleted when its Sprint object has been collected (the finalizer runs at a later ffi.collect()) or at close()")
-    L.append("func _fin(tok, del, p):")
+    L.append("func _fin(tok, q):")
     L.append("    if tok.live:")
     L.append("        tok.live = false")
-    L.append("        del(p)")
+    L.append("        tok.del(tok.p)")
     L.append("")
-    L.append("func _own(self, del):")
-    L.append("    let tok = {live: true}")
+    L.append("func _own(self, del, p):")
+    L.append("    let tok = {live: true, del: del, p: p}")
     L.append("    self.tok = tok")
-    L.append("    self.guard = ffi.gc(ffi.cast(\"char *\", self.h), (p) => _fin(tok, del, p))")
+    L.append("    self.guard = ffi.gc(ffi.cast(\"char *\", p), (q) => _fin(tok, q))")
+    L.append("")
+    L.append("func _ret_one(side, kind):")
+    L.append("    if side == \"k\":")
+    L.append("        return _read_seq(_f." .. modname .. "_retk(), _f." .. modname .. "_retk_len(), kind, 1)[0]")
+    L.append("    return _read_seq(_f." .. modname .. "_retv(), _f." .. modname .. "_retv_len(), kind, 1)[0]")
+    L.append("")
+    L.append("func _give(x):")
+    L.append("    if x == nil:")
+    L.append("        return 0")
+    L.append("    return x._give()")
     L.append("")
     L.append("func _buf_num(ct, xs, isbool):")
     L.append("    let n = len(xs)")
@@ -1268,6 +1419,19 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     # class wrappers (forward-declared factories first)
     for info in cls_info:
         let cn = info.cls.sname
+        L.append("func _share_" .. cn .. "(x):")
+        L.append("    if x == nil:")
+        L.append("        return 0")
+        L.append("    return x._share()")
+        L.append("")
+        L.append("func _wrap_sp_" .. cn .. "(s):")
+        L.append("    if s == 0 or s == nil:")
+        L.append("        return nil")
+        L.append("    let o = _cls[\"" .. cn .. "\"](_ADOPT, _f." .. cname(modname, [info.cls.qname]) .. "_sp_get(s), false)")
+        L.append("    o.shp = s")
+        L.append("    _own(o, _f." .. cname(modname, [info.cls.qname]) .. "_unshare, s)")
+        L.append("    return o")
+        L.append("")
         L.append("func _wrap_" .. cn .. "(h, own):")
         L.append("    if h == 0 or h == nil:")
         L.append("        return nil")
@@ -1292,13 +1456,14 @@ func emit_class(L, modname, info):
     L.append("    let own = false")
     L.append("    let tok = nil")
     L.append("    let guard = nil")
+    L.append("    let shp = 0")
     L.append("    let kind_name = \"" .. cn .. "\"")
     L.append("    func init(self, ...a):")
     L.append("        if len(a) == 3 and a[0] == _ADOPT:")
     L.append("            self.h = a[1]")
     L.append("            self.own = a[2]")
     L.append("            if self.own:")
-    L.append("                _own(self, _f." .. cname(modname, [info.cls.qname]) .. "_delete)")
+    L.append("                _own(self, _f." .. cname(modname, [info.cls.qname]) .. "_delete, self.h)")
     L.append("            return")
     if len(info.ctors) == 0:
         L.append("        throw error(\"TypeError\", \"" .. cn .. " cannot be constructed from Sprint\")")
@@ -1315,13 +1480,33 @@ func emit_class(L, modname, info):
             L.append("            self.h = _f." .. w.name .. "(" .. cs.join(", ") .. ")")
             L.append("            _check()")
         L.append("        self.own = true")
-        L.append("        _own(self, _f." .. cname(modname, [info.cls.qname]) .. "_delete)")
+        L.append("        _own(self, _f." .. cname(modname, [info.cls.qname]) .. "_delete, self.h)")
     L.append("    func close(self):")
-    L.append("        if self.own and self.h != 0 and self.tok.live:")
+    L.append("        if self.tok != nil and self.tok.live:")
     L.append("            self.tok.live = false")
-    L.append("            _f." .. cname(modname, [info.cls.qname]) .. "_delete(self.h)")
+    L.append("            self.tok.del(self.tok.p)")
+    L.append("        self.h = 0")
+    L.append("        self.shp = 0")
+    L.append("        self.own = false")
+    L.append("    # a shared_ptr<" .. cn .. "> from this object: the Sprint object's own C++ object (or a borrowed one) is put under shared ownership")
+    L.append("    func _share(self):")
+    L.append("        if self.shp == 0 and self.h != 0:")
+    L.append("            if self.own and self.tok != nil and self.tok.live:")
+    L.append("                self.tok.live = false")
+    L.append("                self.shp = _f." .. cname(modname, [info.cls.qname]) .. "_share(self.h)")
+    L.append("                self.own = false")
+    L.append("            else:")
+    L.append("                self.shp = _f." .. cname(modname, [info.cls.qname]) .. "_share_borrowed(self.h)")
+    L.append("            _own(self, _f." .. cname(modname, [info.cls.qname]) .. "_unshare, self.shp)")
+    L.append("        return self.shp")
+    L.append("    # a unique_ptr<" .. cn .. "> parameter takes the C++ object away from this one")
+    L.append("    func _give(self):")
+    L.append("        let h = self.h")
+    L.append("        if self.tok != nil:")
+    L.append("            self.tok.live = false")
     L.append("        self.h = 0")
     L.append("        self.own = false")
+    L.append("        return h")
     L.append("    func addr(self):")
     L.append("        return self.h")
     # methods, grouped by name

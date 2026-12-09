@@ -56,6 +56,30 @@ std::map<std::string, Point> named_points(const std::vector<std::string> &names)
     return m;
 }
 
+std::optional<double> safe_div(double a, double b) { if (b == 0) return std::nullopt; return a / b; }
+std::optional<std::string> find_name(int id) { if (id == 1) return std::string("one"); return std::nullopt; }
+std::optional<Point> maybe_point(bool yes) { if (!yes) return std::nullopt; return Point(5, 6); }
+int or_default(std::optional<int> v, int d) { return v ? *v : d; }
+std::pair<int, std::string> parse_pair(const std::string &s) { return {static_cast<int>(s.size()), s + "!"}; }
+std::pair<double, double> minmax(double a, double b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); }
+double pair_sum(std::pair<int, double> p) { return p.first + p.second; }
+
+static int g_nodes = 0;
+static std::shared_ptr<Node> g_kept;
+Node::Node(int v) : v_(v) { g_nodes++; }
+Node::~Node() { g_nodes--; }
+int Node::value() const { return v_; }
+void Node::set(int v) { v_ = v; }
+long Node::use_count() const { return g_kept && g_kept.get() == this ? g_kept.use_count() : 0; }
+std::shared_ptr<Node> make_node(int v) { return std::make_shared<Node>(v); }
+std::shared_ptr<Node> keep_node(std::shared_ptr<Node> n) { g_kept = n; return n; }
+std::shared_ptr<Node> kept_node() { return g_kept; }
+int node_sum(const std::shared_ptr<Node> &a, const std::shared_ptr<Node> &b) { return a->value() + b->value(); }
+std::unique_ptr<Node> make_unique_node(int v) { return std::make_unique<Node>(v); }
+int consume_node(std::unique_ptr<Node> n) { return n->value() * 10; }
+void drop_kept() { g_kept.reset(); }
+int live_nodes() { return g_nodes; }
+
 double clamp(double v, double lo, double hi) { return std::min(std::max(v, lo), hi); }
 std::string greet(const std::string &who) { return "hello, " + who; }
 int sum_to(int n) { int s = 0; for (int i = 1; i <= n; i++) s += i; return s; }

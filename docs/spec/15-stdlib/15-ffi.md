@@ -66,5 +66,7 @@ c++ -std=c++17 -shared -fPIC -Itests/ffi/cxxgen -o build/libgeo.so build/geo_wra
 
 - **クラス**: クラス1つがSprintのclass1つになる。コンストラクタ（`Point(3.0, 4.0)`）、const/virtualメソッド、オーバーロード（引数の個数と型で選ぶ）、既定引数、`close()`。単一継承は派生クラスが基底のメソッドを持つ（仮想関数は派生側が呼ばれる）。staticメソッドは`Class_name`、名前空間の自由関数と列挙（`Kind.Rect`、非scopedは`Blue`も）はモジュールの関数・定数になる。
 - **型**: 整数・`float`/`double`・`bool`・列挙・`const char *`・`std::string`（値・参照）・数値ポインタ・`void *`・クラス（ポインタ・参照・値）・`std::vector<E>`（Sprintのarray）・`std::map<K, V>` / `std::unordered_map<K, V>`（Sprintのtable）。`E` / `V`は数値・`bool`・`std::string`・クラス（値または`T *`）、`K`は数値・`bool`・`std::string`。クラスの値を返すvector / mapはSprint側が各要素を所有し（コピーを`new`する）、`T *`や参照で返したものは所有しない（コンテナが生きている間だけ有効）。引数は`const`参照か値、戻り値は値か参照で、コピーして渡す（Cの側の変更は戻らない）。mapのtableは順序を持たず、キーは数値か文字列。値で返したクラスはSprint側が所有し、`close()`か回収（`ffi.collect()`時）で`delete`される。ポインタ・参照で返したものは所有しない。
+- **`std::optional<T>` / `std::pair<A, B>`**: optionalは値か`nil`、pairは2要素のarrayとして渡し・受け取る（`T` / `A` / `B`は数値・`bool`・`std::string`・クラスの値）。
+- **`std::shared_ptr<T>` / `std::unique_ptr<T>`**（`T`は生成対象のクラス）: shared_ptrを返すと、Sprintのオブジェクトは共有所有の1票を持ち、`close()`か回収で手放す（戻り値を使わないときも票が残るので、不要なら`close()`する）。引数に渡すと、Sprintが所有するオブジェクトはその場で共有所有に移り、以後はC++側が保持していても安全に使える。借りているだけのオブジェクト（ポインタや参照で受け取ったもの）は、所有権を持たない`shared_ptr`になる。`unique_ptr`を返すと受け取ったSprint側が所有し、引数に渡すとSprintのオブジェクトは空になる（以後使えない）。
 - **例外**: C++の例外はラッパーで捕まえ、Sprintでは`CxxError`（`e.message`が`what()`）として送出される。
-- **未対応**（警告を出して飛ばす）: テンプレート、演算子、それ以外の標準ライブラリ型（`std::set`・`std::optional`・`std::shared_ptr`など）、多重継承・仮想継承、private/protectedのメンバー。基底クラスの引数に派生クラスを渡せるのは、基底部分が先頭にある単一継承の場合のみ。
+- **未対応**（警告を出して飛ばす）: テンプレート、演算子、それ以外の標準ライブラリ型（`std::set`・`std::tuple`・`std::variant`・`std::function`など）、`shared_ptr`を要素にしたコンテナ、多重継承・仮想継承、private/protectedのメンバー。基底クラスの引数に派生クラスを渡せるのは、基底部分が先頭にある単一継承の場合のみ。
