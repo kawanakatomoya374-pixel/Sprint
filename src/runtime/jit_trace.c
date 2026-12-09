@@ -1511,7 +1511,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
                     last[phi->b] = (uint32_t)i;
             }
         } else {
-            if (in->a > 0U && in->a <= ir->nvalues && in->op != SP_TIR_PHI)
+            if (in->a > 0U && in->a <= ir->nvalues && in->op != SP_TIR_PHI && in->op != SP_TIR_LDLOC)
                 last[in->a] = (uint32_t)i;
             if (in->b > 0U && in->b <= ir->nvalues) last[in->b] = (uint32_t)i;
             if ((in->op == SP_TIR_FSTORE || in->op == SP_TIR_ASTORE) && in->aux > 0U && in->aux <= ir->nvalues) last[in->aux] = (uint32_t)i;
@@ -2527,6 +2527,38 @@ static const char *trace_debug_env(void) {
 
 /* The part every builder shares once the loop body is in the IR: verify, optimise, verify again, apply the f64 gate and map every
  * PHI to its local slot. On failure the caller destroys the IR. */
+/* slots of the scratch frame area above the module variables and the table-write scratch: the homes of values spilled by sp_tir_spill_values
+ * (STLOC / LDLOC whose `a` is not a PHI). The compiler reserves headroom for them (max_stack = depth + 8). */
+#define TRACE_SPILL_MAX 8U
+static int trace_assign_spill_slots(const SpTraceIR *ir, int32_t *phi_local, uint32_t slot_count) {
+    unsigned k = 0U;
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if ((in->op != SP_TIR_STLOC && in->op != SP_TIR_LDLOC) || in->a > ir->nvalues || phi_local[in->a] != -1) continue;
+        if (k >= TRACE_SPILL_MAX) return 0;
+        phi_local[in->a] = (int32_t)(slot_count + 11U + k++);
+    }
+    return 1;
+}
+
+/* the slot of every PHI (-2: a field of a sunk object); 0 if some PHI has no entry parameter in the frame */
+static int trace_make_phi_local(const SpTraceIR *ir, uint32_t slot_count, int32_t **out) {
+    int32_t *pl = (int32_t *)malloc(((size_t)ir->nvalues + 1U) * sizeof *pl);
+    if (!pl) return 0;
+    for (uint32_t i = 0U; i <= ir->nvalues; i++) pl[i] = -1;
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        const SpTIRInst *pin = NULL;
+        if (in->op != SP_TIR_PHI) continue;
+        for (size_t k = 0U; k < ir->count; k++) if (ir->inst[k].dst == in->a && ir->inst[k].op == SP_TIR_PARAM) { pin = &ir->inst[k]; break; }
+        if (pin && pin->a != 0U) { pl[in->dst] = -2; continue; }
+        if (!pin || pin->imm >= (uint64_t)slot_count) { free(pl); return 0; }
+        pl[in->dst] = (int32_t)pin->imm;
+    }
+    *out = pl;
+    return 1;
+}
+
 static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_local_out) {
     char verify_message[128];
     int32_t *phi_local = NULL;
@@ -2625,6 +2657,31 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
             memcpy(ir->inst, orig.inst, orig.count * sizeof *ir->inst);
             memcpy(ir->value_types, orig.value_types, orig.type_capacity * sizeof *ir->value_types);
             ir->count = orig.count; ir->capacity = orig.count; ir->nvalues = orig.nvalues; ir->type_capacity = orig.type_capacity;
+        }
+        /* the loop-carried integers are not enough: spill long-lived values into scratch slots */
+        for (unsigned vs = 1U; vs <= TRACE_SPILL_MAX; vs++) {
+            char vmsg[128];
+            int32_t *pl = NULL;
+            uint8_t *probe = NULL;
+            free(ir->inst); free(ir->value_types);
+            ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
+            ir->value_types = (SpTIRType *)malloc(orig.type_capacity * sizeof *ir->value_types);
+            if (!ir->inst || !ir->value_types) { free(orig.inst); free(orig.value_types); goto fail; }
+            memcpy(ir->inst, orig.inst, orig.count * sizeof *ir->inst);
+            memcpy(ir->value_types, orig.value_types, orig.type_capacity * sizeof *ir->value_types);
+            ir->count = orig.count; ir->capacity = orig.count; ir->nvalues = orig.nvalues; ir->type_capacity = orig.type_capacity;
+            if (sp_tir_spill_values(ir, vs) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) break;
+            if (!trace_make_phi_local(ir, slot_count, &pl)) break;
+            if (!trace_assign_spill_slots(ir, pl, slot_count)) { free(pl); break; }
+            if (ta_alloc_regs(ir, pl, &probe)) {
+                free(probe);
+                free(phi_local);
+                phi_local = pl;
+                if (trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u value(s) spilled to scratch slots\n", vs);
+                free(orig.inst); free(orig.value_types);
+                goto filled;
+            }
+            free(pl);
         }
         /* no luck: put the optimised IR back and let the emitter report the failure as before */
         free(ir->inst); free(ir->value_types);

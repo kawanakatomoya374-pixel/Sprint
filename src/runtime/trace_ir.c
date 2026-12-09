@@ -864,6 +864,162 @@ done:
 }
 
 
+/* Register pressure, general case: keep `want` long-lived integer values (arithmetic results, ffi field / element reads) in scratch frame
+ * slots. After the definition the value is written to its slot (STLOC a = b = the value: the slot of a non-PHI is assigned by the caller,
+ * see trace_assign_spill_slots); before each use it is read back into a fresh short-lived value (LDLOC). The iteration's raw (ffi) stores
+ * are deferred to its end anyway, so they are moved to just before the loop jump, where their spilled operands are read back: a value
+ * that only feeds a store no longer holds a register for the whole iteration. Only done when every store is a raw one (the order of
+ * ffi stores among themselves is kept) and nothing allocates. Candidates are the longest-lived values after the loop test, the
+ * back-edge values (read by the PHI moves) are never spilled. Returns the number spilled, 0 if none qualified, -1 on error. */
+int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
+    const size_t n = ir->count, nv = (size_t)ir->nvalues + 1U;
+    uint8_t *bad = (uint8_t *)calloc(nv, 1U), *spill = (uint8_t *)calloc(nv, 1U), *stuse = (uint8_t *)calloc(nv, 1U), *sink = (uint8_t *)calloc(nv, 1U);
+    unsigned *nuse = (unsigned *)calloc(nv, sizeof *nuse);
+    uint8_t *phib = (uint8_t *)calloc(nv, 1U);
+    size_t *lastuse = (size_t *)calloc(nv, sizeof *lastuse);
+    SpTIRValue *tmp = (SpTIRValue *)calloc(nv, sizeof *tmp);
+    SpTIRInst *out = NULL;
+    SpTIRInst held[16], sunk[8];
+    size_t nsunk = 0U;
+    size_t no = 0U, nheld = 0U, body = n, loop_idx = n, extra;
+    unsigned nsp = 0U, nsink = 0U;
+    int allow_move = 1, rc = -1;
+    if (!bad || !spill || !stuse || !lastuse || !tmp || !sink || !nuse || !phib) goto done;
+    if (n == 0U || ir->inst[n - 1U].op != SP_TIR_LOOP) { rc = 0; goto done; }
+    loop_idx = n - 1U;
+    for (size_t i = 0U; i + 1U < n && body == n; i++) {
+        const SpTIROp o = ir->inst[i].op;
+        if (o >= SP_TIR_ICMP_EQ && o <= SP_TIR_FCMP_GE && !(ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE && (ir->inst[i + 1U].imm & (SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED)) != 0U)) body = i;
+    }
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_ASTORE || in->op == SP_TIR_NEWINST || (in->op == SP_TIR_FSTORE && !(in->imm & TIR_RAW)) ||
+            in->op == SP_TIR_LEAFCALL || in->op == SP_TIR_RETURN || (in->op == SP_TIR_GUARD_TRUE && (in->imm & SP_TIR_GUARD_PRED))) allow_move = 0;
+    }
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        const int rawst = in->op == SP_TIR_FSTORE && (in->imm & TIR_RAW);
+        const int isst = in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE;
+        SpTIRValue ops[3] = {in->a, in->b, isst ? in->aux : 0U};
+        if (in->op == SP_TIR_PHI) { if (in->b <= ir->nvalues) { bad[in->b] = 1U; phib[in->b] = 1U; } if (in->a <= ir->nvalues) bad[in->a] = 1U; continue; }
+        if (in->op == SP_TIR_STLOC || in->op == SP_TIR_LDLOC) { if (in->a <= ir->nvalues) bad[in->a] = 1U; if (in->b <= ir->nvalues) bad[in->b] = 1U; continue; }
+        for (int k = 0; k < 3; k++) {
+            SpTIRValue v = ops[k];
+            if (v == 0U || v > ir->nvalues) continue;
+            nuse[v]++;
+            if (isst) { if (rawst && allow_move) stuse[v] = 1U; else bad[v] = 1U; }
+            else lastuse[v] = i;
+        }
+    }
+    for (size_t i = body; i < n; i++) {   /* `i + 1` read only by the PHI moves: computed at the end of the iteration, not held in a register throughout */
+        const SpTIRInst *in = &ir->inst[i];
+        if ((in->op == SP_TIR_IADD || in->op == SP_TIR_ISUB) && in->type == SP_TIR_T_I64 && in->dst != 0U && in->dst <= ir->nvalues && nuse[in->dst] == 0U && phib[in->dst] &&
+            i + 2U < n) { sink[in->dst] = 1U; nsink++; }
+    }
+    for (unsigned round = 0U; round < want; round++) {
+        size_t best = SIZE_MAX, bspan = 0U;
+        for (size_t i = body; i < n; i++) {
+            const SpTIRInst *in = &ir->inst[i];
+            const int ok_op = in->op == SP_TIR_IADD || in->op == SP_TIR_ISUB || in->op == SP_TIR_IMUL || in->op == SP_TIR_IAND || in->op == SP_TIR_IOR ||
+                              in->op == SP_TIR_IXOR || in->op == SP_TIR_ISHL || in->op == SP_TIR_ISHR || in->op == SP_TIR_INEG ||
+                              (in->op == SP_TIR_FLOAD && in->type == SP_TIR_T_I64);
+            size_t end, span;
+            if (!ok_op || in->type != SP_TIR_T_I64 || in->dst == 0U || in->dst > ir->nvalues || bad[in->dst] || spill[in->dst]) continue;
+            end = stuse[in->dst] ? loop_idx : lastuse[in->dst];
+            if (end <= i + 2U) continue;
+            span = end - i;
+            if (span > bspan) { bspan = span; best = i; }
+        }
+        if (best == SIZE_MAX || bspan < 6U) break;
+        spill[ir->inst[best].dst] = 1U;
+        nsp++;
+    }
+    if (nsp == 0U && nsink == 0U) { rc = 0; goto done; }
+    extra = n * 3U + 16U;
+    out = (SpTIRInst *)malloc((n + extra) * sizeof *out);
+    if (!out) goto done;
+    {
+        size_t need = (size_t)ir->nvalues + extra + 2U;
+        if (need > ir->type_capacity) {
+            SpTIRType *g = (SpTIRType *)realloc(ir->value_types, need * sizeof *g);
+            if (!g) goto done;
+            ir->value_types = g;
+            ir->type_capacity = need;
+        }
+    }
+#define NEWLD2(src) do { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = SP_TIR_T_I64; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
+                         ir->value_types[ld_.dst] = SP_TIR_T_I64; out[no++] = ld_; tmp[(src)] = ld_.dst; } while (0)
+    for (size_t i = 0U; i < n; i++) {
+        SpTIRInst in = ir->inst[i];
+        if (in.op == SP_TIR_PHI || in.op == SP_TIR_PARAM) { out[no++] = in; continue; }
+        if (in.dst != 0U && in.dst < nv && sink[in.dst]) {
+            if (nsunk >= 8U) goto done;
+            sunk[nsunk++] = in;
+            continue;
+        }
+        if (in.op == SP_TIR_FSTORE && (in.imm & TIR_RAW) && allow_move) {
+            if (nheld >= 16U) goto done;
+            held[nheld++] = in;
+            continue;
+        }
+        if (in.op == SP_TIR_LOOP) {
+            for (size_t k = 0U; k < nheld; k++) {
+                SpTIRInst st = held[k];
+                memset(tmp, 0, nv * sizeof *tmp);
+                if (st.a != 0U && st.a < nv && spill[st.a]) { NEWLD2(st.a); st.a = tmp[st.a]; }
+                if (st.aux != 0U && st.aux < nv && spill[st.aux]) { if (!tmp[st.aux]) NEWLD2(st.aux); st.aux = tmp[st.aux]; }
+                out[no++] = st;
+            }
+            for (size_t k = 0U; k < nsunk; k++) {
+                SpTIRInst sk = sunk[k];
+                memset(tmp, 0, nv * sizeof *tmp);
+                if (sk.a != 0U && sk.a < nv && spill[sk.a]) { NEWLD2(sk.a); sk.a = tmp[sk.a]; }
+                if (sk.b != 0U && sk.b < nv && spill[sk.b]) { if (!tmp[sk.b]) NEWLD2(sk.b); sk.b = tmp[sk.b]; }
+                out[no++] = sk;
+            }
+            out[no++] = in;
+            continue;
+        }
+        memset(tmp, 0, nv * sizeof *tmp);
+        if (in.a != 0U && in.a < nv && spill[in.a]) { NEWLD2(in.a); in.a = tmp[in.a]; }
+        if (in.b != 0U && in.b < nv && spill[in.b]) { if (!tmp[in.b]) NEWLD2(in.b); in.b = tmp[in.b]; }
+        out[no++] = in;
+        if (in.dst != 0U && in.dst < nv && spill[in.dst]) {
+            SpTIRInst st;
+            st.op = SP_TIR_STLOC; st.type = SP_TIR_T_I64; st.dst = SP_TIR_NO_VALUE; st.a = in.dst; st.b = in.dst; st.aux = 0U; st.imm = 0U;
+            out[no++] = st;
+        }
+    }
+#undef NEWLD2
+    {
+        SpTIRValue *remap = (SpTIRValue *)calloc((size_t)ir->nvalues + 1U, sizeof *remap);
+        SpTIRType *types = (SpTIRType *)calloc(ir->type_capacity, sizeof *types);
+        SpTIRValue next = 0U;
+        if (!remap || !types) { free(remap); free(types); goto done; }
+        for (size_t k = 0U; k < no; k++) if (out[k].dst != SP_TIR_NO_VALUE) remap[out[k].dst] = ++next;
+        for (size_t k = 0U; k < no; k++) {
+            SpTIRInst *q = &out[k];
+            if (q->dst != SP_TIR_NO_VALUE) { types[remap[q->dst]] = ir->value_types[q->dst]; q->dst = remap[q->dst]; }
+            if (q->a != SP_TIR_NO_VALUE) q->a = remap[q->a];
+            if (q->b != SP_TIR_NO_VALUE) q->b = remap[q->b];
+            if (q->op == SP_TIR_ASTORE || q->op == SP_TIR_FSTORE) q->aux = remap[q->aux];
+        }
+        memcpy(ir->value_types, types, ir->type_capacity * sizeof *types);
+        ir->nvalues = next;
+        free(remap); free(types);
+    }
+    free(ir->inst);
+    ir->inst = out; out = NULL;
+    ir->count = no;
+    ir->capacity = n + extra;
+    rc = (int)(nsp + nsink);
+done:
+    free(sink); free(nuse); free(phib);
+    free(bad); free(spill); free(stuse); free(lastuse); free(tmp); free(out);
+    return rc;
+}
+
+
 /* ---- bit-width narrowing: 32-bit rotates and redundant masks ---------------------------------------------------------------------
  * Hash and checksum loops keep 32-bit words in 64-bit integers: `((x >> n) | (x << (32 - n))) & 0xFFFFFFFF`, `(a + b) & M`. A value known to
  * fit in k bits (an upper bound on its bit length, 64 = unknown) makes `x & (2^k - 1)` redundant and turns the rotate idiom into one
@@ -1824,6 +1980,7 @@ static int tir_cse_commutes(SpTIROp op) {
     return op == SP_TIR_IADD || op == SP_TIR_IMUL || op == SP_TIR_FADD || op == SP_TIR_FMUL ||
            op == SP_TIR_IAND || op == SP_TIR_IOR || op == SP_TIR_IXOR;
 }
+#define TIR_FLD_WINDOW 10U
 static void tir_cse(SpTraceIR *ir, uint8_t *dup, SpTIRValue *rep) {
     /* Code before the loop label (the entry guards and what they read) runs once, and its registers are not kept across iterations: only
      * the loop body, from the first comparison that is not an entry guard, takes part. */
@@ -1845,9 +2002,29 @@ static void tir_cse(SpTraceIR *ir, uint8_t *dup, SpTIRValue *rep) {
         if (in->a != SP_TIR_NO_VALUE && rep[in->a] != SP_TIR_NO_VALUE) in->a = rep[in->a];
         if (in->b != SP_TIR_NO_VALUE && rep[in->b] != SP_TIR_NO_VALUE && in->op != SP_TIR_PHI) in->b = rep[in->b];
         if (i < body || in->op == SP_TIR_CONST_I64 || in->op == SP_TIR_CONST_F64 || in->dst == SP_TIR_NO_VALUE) continue;
-        if (!tir_cse_op(in->op) && !(in->op == SP_TIR_ALOAD && in->aux == 0U)) continue;
-        for (size_t j = body; j < i; j++) {
+        if (in->op >= SP_TIR_ICMP_EQ && in->op <= SP_TIR_FCMP_GE && i + 1U < ir->count && ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE &&
+            ir->inst[i + 1U].a == in->dst && (ir->inst[i + 1U].imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY)) == 0U) {
+            /* a check that repeats an earlier one over the same values (the tag / bounds test of a second access to the same view): the
+             * earlier guard already left the trace if it failed, so the pair is dropped (the straight-line trace runs the first one first) */
+            for (size_t j = body; j + 1U < i; j++) {
+                const SpTIRInst *o = &ir->inst[j];
+                if (dup[j] != 0U || o->op != in->op || o->dst == SP_TIR_NO_VALUE) continue;
+                const SpTIRInst *g = &ir->inst[j + 1U];
+                if (g->op != SP_TIR_GUARD_TRUE || g->a != o->dst || (g->imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY)) != 0U || dup[j + 1U] != 0U) continue;
+                if (TIR_SAME(o->a, in->a) && TIR_SAME(o->b, in->b)) {
+                    dup[i] = 1U;
+                    dup[i + 1U] = 1U;
+                    rep[in->dst] = o->dst;
+                    break;
+                }
+            }
+            continue;
+        }
+        const int fld = in->op == SP_TIR_FLOAD && !(in->imm & TIR_RAW);   /* an object field read (e.g. an ffi view's base / stride / length) */
+        if (!tir_cse_op(in->op) && !(in->op == SP_TIR_ALOAD && in->aux == 0U) && !fld) continue;
+        for (size_t j = fld && i > body + TIR_FLD_WINDOW ? i - TIR_FLD_WINDOW : body; j < i; j++) {   /* a reload is cheaper than a register held across other work */
             const SpTIRInst *o = &ir->inst[j];
+            if (fld && ((o->op == SP_TIR_FSTORE && !(o->imm & TIR_RAW)) || o->op == SP_TIR_LEAFCALL)) break;   /* raw (ffi) stores write foreign memory, not object fields */
             if (in->op == SP_TIR_ALOAD && (o->op == SP_TIR_ASTORE || o->op == SP_TIR_FSTORE || o->op == SP_TIR_LEAFCALL)) break;   /* a store may change what a later load sees */
             if (dup[j] != 0U || o->op != in->op || o->type != in->type || o->imm != in->imm || o->aux != in->aux || o->dst == SP_TIR_NO_VALUE) continue;
             if ((TIR_SAME(o->a, in->a) && TIR_SAME(o->b, in->b)) || (tir_cse_commutes(in->op) && TIR_SAME(o->a, in->b) && TIR_SAME(o->b, in->a))) {

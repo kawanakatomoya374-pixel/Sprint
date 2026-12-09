@@ -102,6 +102,7 @@ int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue v
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
 int sp_tir_hoist_loads(SpTraceIR *ir);
 int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
+int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
 int sp_tir_elide_bounds(SpTraceIR *ir);
