@@ -245,6 +245,7 @@ Node *primary(Parser *P) {
     const Token *t = cur(P);
     switch (t->kind) {
     case TK_KW_MATCH: return match_expr(P);
+    case TK_KW_TRY: return try_expr(P);
     case TK_KW_NIL: advance(P); return mk(P, N_NIL, t);
     case TK_KW_TRUE: advance(P); return mk(P, N_TRUE, t);
     case TK_KW_FALSE: advance(P); return mk(P, N_FALSE, t);
@@ -710,8 +711,32 @@ static Node *cmp_chain(Parser *P, int i, int nops, const Token **ot, const int *
     return mk_seq1(P, ot[i], let, a);
 }
 
+/* `x is C` / `x is not C` (contextual `is`): `$is(x, C)`, the unshadowable is_instance() */
+static Node *is_expr(Parser *P, Node *l) {
+    const Token *t = advance(P);
+    int neg = accept(P, TK_KW_NOT) != 0;
+    Node *r = bit_or(P);
+    Node *c = mk(P, N_CALL, t);
+    Token ft = *t;
+    ft.s = "$is";
+    ft.len = 3;
+    c->a = make_name(P, &ft);
+    c->list = arena_alloc(P->A, sizeof *c->list * 2);
+    c->list[0] = l;
+    c->list[1] = r;
+    c->n = 2;
+    if (!neg) return c;
+    Node *u = mk(P, N_UNARY, t);
+    u->op = TK_KW_NOT;
+    u->a = c;
+    return u;
+}
+
 static Node *comparison(Parser *P) {
     Node *l = bit_or(P);
+    if (cur(P)->kind == TK_IDENT && cur(P)->len == 2 && cur(P)->s[0] == 'i' && cur(P)->s[1] == 's' &&
+        (peek_at(P, 1)->kind == TK_IDENT || peek_at(P, 1)->kind == TK_KW_NOT))
+        return is_expr(P, l);
     if (!at_cmp(P)) return l;
     const Token *ot[MAX_CMP_CHAIN];
     int ok[MAX_CMP_CHAIN];

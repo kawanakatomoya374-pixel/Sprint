@@ -245,6 +245,33 @@ static void compile_pattern(Comp *c, Node *p, int vs, FailList *fail) {
         op0(c, OP_EQ, -1);
         fail_push(fail, jump_fwd(c, OP_JUMP_IF_FALSE, -1));
         break;
+    case P_RANGE:
+        expr(c, p->c);
+        op_u16(c, OP_LOAD_LOCAL, (unsigned)vs, 1);
+        expr(c, p->a);
+        expr(c, p->b);
+        op_u8(c, OP_CALL, 3, -3);
+        fail_push(fail, jump_fwd(c, OP_JUMP_IF_FALSE, -1));
+        break;
+    case P_OR: {
+        FailList ok = {0, 0, 0};
+        front_push(c->F, faillist_free, &ok);
+        for (int i = 0; i < p->n; i++) {
+            FailList next = {0, 0, 0};
+            front_push(c->F, faillist_free, &next);
+            compile_pattern(c, p->list[i], vs, i == p->n - 1 ? fail : &next);
+            if (i < p->n - 1) {
+                fail_push(&ok, jump_fwd(c, OP_JUMP, 0));
+                for (int k = 0; k < next.n; k++) patch_here(c, next.at[k]);
+            }
+            front_pop(c->F);
+            free(next.at);
+        }
+        for (int k = 0; k < ok.n; k++) patch_here(c, ok.at[k]);
+        front_pop(c->F);
+        free(ok.at);
+        break;
+    }
     case P_ARRAY:
         op_u16(c, OP_LOAD_LOCAL, (unsigned)vs, 1);
         op_u16(c, OP_TEST_ARRAY, (unsigned)p->n, 0);

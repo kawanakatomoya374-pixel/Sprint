@@ -353,6 +353,30 @@ static int n_error_trace(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
+/* `$inrange(v, lo, hi)`: the test of a `lo..hi` match pattern; false (not an error) for values of another kind. */
+static int n_inrange(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)vm; (void)argc;
+    SpValue v = argv[0], lo = argv[1], hi = argv[2];
+    int ok = 0;
+    if (IS_INT(v) && IS_INT(lo) && IS_INT(hi)) {
+        ok = v.as.i >= lo.as.i && v.as.i <= hi.as.i;
+    } else if (IS_NUM(v) && IS_NUM(lo) && IS_NUM(hi)) {
+        double x = IS_INT(v) ? (double)v.as.i : v.as.f;
+        double a = IS_INT(lo) ? (double)lo.as.i : lo.as.f;
+        double b = IS_INT(hi) ? (double)hi.as.i : hi.as.f;
+        ok = x >= a && x <= b;
+    } else if (IS_STR(v) && IS_STR(lo) && IS_STR(hi)) {
+        SString *x = AS_STR(v), *a = AS_STR(lo), *b = AS_STR(hi);
+        size_t n1 = x->len < a->len ? x->len : a->len, n2 = x->len < b->len ? x->len : b->len;
+        int c1 = memcmp(x->dp, a->dp, n1), c2 = memcmp(x->dp, b->dp, n2);
+        int ge = c1 != 0 ? c1 > 0 : x->len >= a->len;
+        int le = c2 != 0 ? c2 < 0 : x->len <= b->len;
+        ok = ge && le;
+    }
+    *ret = v_bool(ok);
+    return 0;
+}
+
 int n_has(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (argv[0].type != T_TABLE) return vm_set_error(vm, E_TYPE, "has() requires a table, not %s", type_name(argv[0]));
@@ -561,7 +585,7 @@ static const NativeDesc prelude_fns[] = {
     {"is_instance", 2, 2, n_is_instance},
     {"$tomit", 1, -1, n_tomit},
     {"$ncall", 4, 4, n_ncall},
-    {"$len", 1, 1, n_len}, {"$has", 2, 2, n_has}, /* destructuring defaults; unshadowable */
+    {"$len", 1, 1, n_len}, {"$inrange", 3, 3, n_inrange}, {"$is", 2, 2, n_is_instance}, {"$has", 2, 2, n_has}, /* destructuring defaults; unshadowable */
     {"$in", 2, 2, n_in}, /* target of `x in c`; not an identifier, so only the parser can name it */
     {NULL, 0, 0, NULL}};
 

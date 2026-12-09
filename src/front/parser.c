@@ -6,6 +6,7 @@ static Node *block(Parser *P);
 
 static Node *dname(Parser *P, const Token *t, const char *s, size_t n);
 static Node *parse_match_x(Parser *P, const char *res, size_t reslen);
+static Node *parse_pattern(Parser *P);
 
 /* ---------------------------------------------------------------- */
 /* names                                                             */
@@ -136,7 +137,7 @@ static int is_assign_op(int k) {
 /* ---------------------------------------------------------------- */
 /* match                                                             */
 /* ---------------------------------------------------------------- */
-static Node *parse_pattern(Parser *P) {
+static Node *parse_pattern1(Parser *P) {
     const Token *t = cur(P);
     enter(P);
     Node *n;
@@ -219,6 +220,47 @@ static Node *parse_pattern(Parser *P) {
     return n;
 }
 
+/* pattern: literal, `lo..hi` (inclusive range) or `a | b | ...` (alternatives of literals/ranges). */
+static Node *parse_pattern(Parser *P) {
+    const Token *t = cur(P);
+    Node *p = parse_pattern1(P);
+    if (p->kind == P_LIT && at(P, TK_DOTDOT)) {
+        advance(P);
+        Node *hi = parse_pattern1(P);
+        if (hi->kind != P_LIT) perr_at(P, t, "the end of a range pattern must be a number or string literal");
+        Node *r = mk(P, P_RANGE, t);
+        r->a = p->a;
+        r->b = hi->a;
+        r->c = dname(P, t, "$inrange", 8);
+        p = r;
+    }
+    if (at(P, TK_PIPE)) {
+        if (p->kind != P_LIT && p->kind != P_RANGE) perr_at(P, t, "'|' alternatives must be literals or ranges");
+        NodeVec v = {0};
+        nv_push(P, &v, p);
+        while (accept(P, TK_PIPE)) {
+            const Token *at_ = cur(P);
+            Node *q = parse_pattern1(P);
+            if (q->kind == P_LIT && at(P, TK_DOTDOT)) {
+                advance(P);
+                Node *hi = parse_pattern1(P);
+                if (hi->kind != P_LIT) perr_at(P, at_, "the end of a range pattern must be a literal");
+                Node *r = mk(P, P_RANGE, at_);
+                r->a = q->a;
+                r->b = hi->a;
+                r->c = dname(P, at_, "$inrange", 8);
+                q = r;
+            }
+            if (q->kind != P_LIT && q->kind != P_RANGE) perr_at(P, at_, "'|' alternatives must be literals or ranges");
+            nv_push(P, &v, q);
+        }
+        Node *o = mk(P, P_OR, t);
+        o->list = v.v;
+        o->n = v.n;
+        p = o;
+    }
+    return p;
+}
 
 static Node *parse_match(Parser *P) { return parse_match_x(P, NULL, 0); }
 
@@ -512,18 +554,86 @@ static Node *parse_loop(Parser *P, const Token *label) {
     return n;
 }
 
+static int at_finally(Parser *P) {
+    const Token *t = cur(P);
+    return t->kind == TK_IDENT && t->len == 7 && memcmp(t->s, "finally", 7) == 0 && peek_at(P, 1)->kind == TK_COLON;
+}
+
+/* try: ... [catch [e]: ...] [finally: ...]. `finally` is a deferred closure call wrapped around the try
+ * statement, so it also runs on return/break/continue and while an error propagates. */
 static Node *parse_try(Parser *P) {
     const Token *t = advance(P);
     Node *n = mk(P, S_TRY, t);
     n->a = block(P);
-    if (!at(P, TK_KW_CATCH)) perr_at(P, cur(P), "expected 'catch' after try block");
-    advance(P);
-    if (at(P, TK_IDENT)) {
-        const Token *e = advance(P);
-        n->decl = mkdecl(P, e->s, e->len, 0);
+    int has_catch = at(P, TK_KW_CATCH);
+    if (has_catch) {
+        advance(P);
+        if (at(P, TK_IDENT)) {
+            const Token *e = advance(P);
+            n->decl = mkdecl(P, e->s, e->len, 0);
+        }
+        n->b = block(P);
     }
-    n->b = block(P);
+    if (at_finally(P)) {
+        const Token *ft = advance(P);
+        Node *f = mk(P, N_FUNC, ft);
+        f->a = block(P);
+        Node *call = mk(P, N_CALL, ft);
+        call->a = f;
+        Node *d = mk(P, S_DEFER, ft);
+        d->a = call;
+        Node *inner = n;
+        if (!has_catch) {
+            inner = mk(P, S_BLOCK, t);
+            inner->list = n->a->list;
+            inner->n = n->a->n;
+        }
+        Node *blk = mk(P, S_BLOCK, t);
+        blk->list = arena_alloc(P->A, sizeof *blk->list * 2);
+        blk->list[0] = d;
+        blk->list[1] = inner;
+        blk->n = 2;
+        return blk;
+    }
+    if (!has_catch) perr_at(P, cur(P), "expected 'catch' or 'finally' after try block");
     return n;
+}
+
+/* expression `try E else D` (the `else D` is optional, default nil): E's value, or D if E raises. */
+Node *try_expr(Parser *P) {
+    const Token *t = advance(P); /* try */
+    char nm[24];
+    int nl = snprintf(nm, sizeof nm, "$t%d", (*P->ndestr)++);
+    Token rt = *t;
+    rt.s = nm;
+    rt.len = (size_t)nl;
+    Node *e = expression(P);
+    Node *d = NULL;
+    if (accept(P, TK_KW_ELSE)) d = expression(P);
+    Node *tr = mk(P, S_TRY, t);
+    for (int i = 0; i < 2; i++) {
+        Node *val = i == 0 ? e : (d ? d : mk(P, N_NIL, t));
+        Node *st = mk(P, S_ASSIGN, t);
+        st->op = TK_ASSIGN;
+        st->a = make_name(P, &rt);
+        st->b = val;
+        Node *blk = mk(P, S_BLOCK, t);
+        blk->list = arena_alloc(P->A, sizeof *blk->list);
+        blk->list[0] = st;
+        blk->n = 1;
+        if (i == 0) tr->a = blk;
+        else tr->b = blk;
+    }
+    Node *let = dlet(P, t, 0, nm, (size_t)nl, mk(P, N_NIL, t));
+    Node *seq = mk(P, N_SEQ, t);
+    Node *blk = mk(P, S_BLOCK, t);
+    blk->list = arena_alloc(P->A, sizeof *blk->list * 2);
+    blk->list[0] = let;
+    blk->list[1] = tr;
+    blk->n = 2;
+    seq->a = blk;
+    seq->b = make_name(P, &rt);
+    return seq;
 }
 
 /* dotted module path -> arena string; returns the last identifier token */
@@ -1036,7 +1146,7 @@ static Node *statement(Parser *P) {
         leave(P);
         return n;
     }
-    switch (t->kind) {
+    switch (t->kind == TK_KW_TRY && peek_at(P, 1)->kind != TK_COLON ? -1 : (int)t->kind) {
     case TK_KW_IF: n = parse_if(P); break;
     case TK_KW_WHILE:
     case TK_KW_FOR: n = parse_loop(P, NULL); break;

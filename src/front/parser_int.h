@@ -94,6 +94,7 @@ const Token *expect_name(Parser *P, const char *what);
 Node *parse_func_rest(Parser *P, const Token *ftok, const Token *name, int lambda);
 Node *make_name(Parser *P, const Token *t);
 Node *match_expr(Parser *P);
+Node *try_expr(Parser *P);
 Node *dlet(Parser *P, const Token *t, int is_const, const char *name, size_t len, Node *init);
 Node *loop_pattern(Parser *P, const Token *kw, Decl **decl);
 Node *block_with_prefix(Parser *P, Node *pre, Node *body);

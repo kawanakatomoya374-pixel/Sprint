@@ -1,0 +1,16 @@
+8 -1 nil
+got 6
+cleanup 3
+6
+caught <Neg: neg>
+cleanup -3
+0
+g done
+1
+fin1
+outer <Inner: inner>
+i 1
+f 1
+f 2
+i 3
+f 3

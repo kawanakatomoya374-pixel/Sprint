@@ -104,6 +104,10 @@ let r = [1, 2, 3]
 - 判定は`nil`だけで行う（`false`や`0`は欠損とみなさない）。展開は`{ let $o = a; $o != nil ? $o.name... : nil }`（条件式）で、`a`は1回だけ評価される。新しいopcode・割り当てはない。
 - `a?.b = v`のような代入の対象にはできない（`ParseError`）。`defer a?.f()`も書けない（`defer`は呼出し式を要する）。
 
+### 7.11a 型判定 `is` / `is not`
+
+`x is C`は`is_instance(x, C)`、`x is not C`はその否定（比較演算子と同じ優先順位）。`is`は文脈キーワードで、`is`という名前の変数も使える。`C`がclassでなければTypeError。
+
 ### 7.12 所属 `in` / `not in`（2.3）
 
 - `x in c`: `c`が配列なら要素に`==`で等しい値があるか、文字列なら`x`（string）が部分文字列か（`""`は常に含まれる）、tableならkey（正規化は§7.7）があるか。それ以外の`c`は`TypeError`。`x not in c`は`not (x in c)`。
