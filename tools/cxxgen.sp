@@ -447,6 +447,10 @@ func parse_func(toks, cname):
     let p0 = 0
     while p0 < len(toks) and toks[p0] != "(":
         p0 += 1
+    let callop = false
+    if p0 > 0 and p0 + 2 < len(toks) and toks[p0 - 1] == "operator" and toks[p0 + 1] == ")" and toks[p0 + 2] == "(":
+        callop = true
+        p0 += 2
     if p0 == 0 or p0 >= len(toks):
         return nil
     let before = toks.slice(0, p0)
@@ -458,6 +462,8 @@ func parse_func(toks, cname):
             oi = k
     if oi >= 0:
         opsym = before.slice(oi + 1, len(before)).join("")
+        if callop:
+            opsym = "()"
         before = before.slice(0, oi + 1)
         name = "operator"
     if before.contains("template") or before.contains("friend") or before.contains("using") or before.contains("typedef"):
@@ -496,8 +502,10 @@ func parse_func(toks, cname):
         for ps in split_params(inner):
             f.params.append(parse_param(ps))
     if opsym != nil:
-        const OPS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod", "==": "eq", "!=": "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge", "[]": "at"}
-        if not has(OPS, opsym) or f.ctor or len(f.params) > 1:
+        const OPS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod", "==": "eq", "!=": "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge", "[]": "at", "()": "call", "&": "and", "|": "or", "^": "xor", "<<": "shl", ">>": "shr", "=": "assign", "+=": "iadd", "-=": "isub", "*=": "imul", "/=": "idiv"}
+        if not has(OPS, opsym) or f.ctor:
+            return nil
+        if opsym != "()" and len(f.params) > 1:
             return nil
         let on = OPS[opsym]
         if len(f.params) == 0:

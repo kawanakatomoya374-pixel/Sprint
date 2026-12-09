@@ -127,6 +127,9 @@ struct Acc {
     explicit Acc(double v = 0) : x(v) {}
     Acc operator+(const Acc &o) const { return Acc(x + o.x); }
     bool operator==(const Acc &o) const { return x == o.x; }
+    Acc &operator+=(const Acc &o) { x += o.x; return *this; }
+    double operator()(double k) const { return x * k; }
+    Acc operator<<(int s) const { return Acc(x * (1 << s)); }
     int mix(int a = kBase * 2, int f = kFlagA | kFlagB) const { return a + f; }
 };
 double apply_fn(std::function<double(double)> f, double x);
