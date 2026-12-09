@@ -991,7 +991,7 @@ export class Fs:
                 continue
             done += take                                       # a hole reads as zeros
         return out
-    # `n` bytes of the file from the block-aligned offset `off`, straight into memory at `va` (a device that has read_run_into / put_va; see drivers/uvblk.sp): the bytes
+    # `n` bytes of the file from the block-aligned offset `off`, straight into memory at `va` (a device that has read_run_into / put_va; see os/drivers/uvblk.sp): the bytes
     # that were read; -1 when this file or device cannot do it that way (the caller reads the usual way)
     func read_data_into(self, i, off, n, va):
         if i.inline != nil or (off % self.bs) != 0 or self.norun:

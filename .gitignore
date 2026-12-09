@@ -11,3 +11,6 @@
 .DS_Store
 .vscode/
 .idea/
+# separate repositories, checked out here (see Makefile)
+/os/
+/examples/doom/

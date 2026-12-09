@@ -4,7 +4,7 @@
 #   make debug      strict build with ASan + UBSan, no optimisation
 #   make analyze    GCC static analyzer (-fanalyzer), also -Werror
 #   make test       run regression tests against the release binary
-#   make check-deps stand-alone parts (drivers/) import nothing but uio, typed, str
+#   make check-deps stand-alone parts (os/drivers/, when the Sprint-OS checkout is in os/) import nothing but uio, typed, str
 #   make test-san   run regression tests against the sanitizer binary
 #   make clean
 #
@@ -205,7 +205,7 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 	c++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
 
 check-deps:
-	python3 tools/check_deps.py drivers uio typed str math
+	@if [ -d os/drivers ]; then python3 tools/check_deps.py os/drivers uio typed str math; fi
 
 test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
@@ -293,7 +293,8 @@ clean:
 	rm -rf $(BUILD)
 
 -include $(REL_OBJ:.o=.d) $(DBG_OBJ:.o=.d)
-include os/os.mk
+# Sprint OS lives in its own repository: check it out as os/ (git clone <SprintOS> os) to get the os-* targets; Sprint-Doom goes to examples/doom
+-include os/os.mk
 
 # Deliberately not enabled:
 #  -Wunsuffixed-float-constants, -Wdeclaration-after-statement, -Wtraditional-conversion   style checks, not defects
