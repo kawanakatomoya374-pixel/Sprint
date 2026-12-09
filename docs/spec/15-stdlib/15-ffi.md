@@ -8,7 +8,7 @@
 - 対応ABIはSystem V x86-64とAAPCS64（AArch64、可変長引数はレジスタ渡しのLinux規約）。それ以外のplatformでは、ffiの呼出しは`RuntimeError`になる。
 - Sprint側のerrorとpanicの規則（§12）は変わらない。Cのコードがpanicや例外を越えて戻ることはない。
 
-**呼出し規約（MUST）**: 整数・pointer系の引数は先頭6個、浮動小数点は先頭8個がレジスタで渡り、それを超える分はスタックで渡る（スタック渡しの合計は最大16ワード、超過は`ValueError`）。構造体の値渡し・値返しは**System V x86-64でのみ**対応する: 16バイト以下の構造体はeightbyteごとに整数/SSEへ分類（`ffi`が構造体のlayoutから自動で行う）してレジスタで渡し・返し、16バイトを超える構造体の**返却**は隠しpointer（呼出し側が確保）で行う。16バイトを超える構造体の**引数**はMEMORYクラスとしてスタックへコピーして渡す（レジスタが足りないときも構造体全体をスタックへ）。`long double`、コールバックの構造体引数・返り値は対応しない（`ValueError`）。値渡しの引数には`ffi.new`で作った`Struct`を渡す（数値などはTypeError）。AArch64では構造体の値渡しは`RuntimeError`。可変長引数（`...`）は、固定引数の後の値を既定の拡張で渡す（int→64bit整数、float→double、string→`char*`）。
+**呼出し規約（MUST）**: 整数・pointer系の引数は先頭6個、浮動小数点は先頭8個がレジスタで渡り、それを超える分はスタックで渡る（スタック渡しの合計は最大16ワード、超過は`ValueError`）。構造体の値渡し・値返しはSystem V x86-64とAAPCS64に対応する（AAPCS64は後述）。System V x86-64では: 16バイト以下の構造体はeightbyteごとに整数/SSEへ分類（`ffi`が構造体のlayoutから自動で行う）してレジスタで渡し・返し、16バイトを超える構造体の**返却**は隠しpointer（呼出し側が確保）で行う。16バイトを超える構造体の**引数**はMEMORYクラスとしてスタックへコピーして渡す（レジスタが足りないときも構造体全体をスタックへ）。`long double`、コールバックの構造体引数・返り値は対応しない（`ValueError`）。値渡しの引数には`ffi.new`で作った`Struct`を渡す（数値などはTypeError）。**AAPCS64**（AArch64）: 引数はx0〜x7とv0〜v7（8個ずつ）で渡り、超過分は8バイトのスタックスロット（最大64ワード）。16バイト以下の構造体は連続するxレジスタ（足りなければ構造体全体をスタック）、float/doubleだけの1〜4メンバの構造体（HFA、入れ子・配列も展開）はメンバごとにvレジスタ、16バイトを超える非HFAは呼出し側がコピーを作ってそのpointerを渡す。返り値は16バイト以下がx0:x1、HFAがv0〜v3、それより大きいものはx8の隠しpointer。AArch64では`long double`は未対応（`RuntimeError`）。可変長引数（`...`）は、固定引数の後の値を既定の拡張で渡す（int→64bit整数、float→double、string→`char*`）。
 
 **型コード**（`_ffi`の署名`"ret:arg,arg,..."`で使う。`ffi`はC宣言から導く）: `v`（返り値のみ）`i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 p s`。`p`はaddress（intで表す。nil=0、stringはそのバイト列、bufferは先頭）、`s`は`char *`（引数ではstring、返り値ではstringへの複製か、NULLならnil）。整数引数は範囲を切り詰める（`u64`の大きい値は負のintになる）。floatをintへ渡すとTypeError。
 
@@ -18,7 +18,7 @@
 |---|---|
 | `ffi.open(name = nil)` | 共有ライブラリを開く（`dlopen`）。`nil`は実行中のprogram（libc・libmなど）。失敗は`IOError`。返す`Lib`は`addr(name)`（symbolのaddress）`fn(name, decl = nil)`（`decl`は`"double sqrt(double)"`のような宣言。省略時は`cdef`の宣言）`bind(names)`（名前→関数のtable）を持つ |
 | `ffi.fn_at(address, decl)` | 関数pointerを関数にする（宣言は`"int(int, int)"`の形も可） |
-| `ffi.callback(decl, fn)` | Sprintの関数`fn`をC関数pointerにする（`Callback`: `addr()` `release()`）。System V x86-64ではレジスタを超える引数（スタック渡し、最大16ワード）も受け取れ、構造体を値で受け取る/返すこともできる（引数は`Struct`のコピー、返り値は`Struct`かフィールドのtable。16バイトを超える構造体は隠しポインタ経由。構造体を取るコールバックの引数は4個まで）。同時に有効なのは最大4096個（実行時に生成する小さな入口スタブを使う。解放したスロットは再利用される）。`fn`でerrorが起きると、そのコールバックを起こした呼出しからerrorが伝わる。**宣言した関数pointer引数に関数を直接渡すと、その呼出しの間だけ自動でcallbackにする** |
+| `ffi.callback(decl, fn)` | Sprintの関数`fn`をC関数pointerにする（`Callback`: `addr()` `release()`）。System V x86-64とAAPCS64ではレジスタを超える引数（スタック渡し。x86-64は最大16ワード）も受け取れ、構造体を値で受け取る/返すこともできる（引数は`Struct`のコピー、返り値は`Struct`かフィールドのtable。16バイトを超える構造体は隠しポインタ経由。構造体を取るコールバックの引数は4個まで）。同時に有効なのは最大4096個（実行時に生成する小さな入口スタブを使う。解放したスロットは再利用される）。`fn`でerrorが起きると、そのコールバックを起こした呼出しからerrorが伝わる。**宣言した関数pointer引数に関数を直接渡すと、その呼出しの間だけ自動でcallbackにする** |
 | `ffi.new(type, init = nil)` | `"struct P"`/`"P"`（`Struct`）、`"int[8]"`（`Arr`）、`"double"`（要素1の`Arr`）を割り当てる。0で初期化され、GCされる |
 | `ffi.array(code, n, init = nil)` / `ffi.cstr(s)` / `ffi.view(address, code, n)` | 型付き配列 / NUL終端の`char`配列 / 既存メモリの窓（範囲検査はnだけ） |
 | `Arr` | `get(i)` `set(i, v)`（範囲外は`IndexError`）`count()` `to_array()` `fill_from(xs)` `str()` `addr()` |

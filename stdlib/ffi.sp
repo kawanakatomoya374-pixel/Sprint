@@ -141,12 +141,52 @@ func collect_classes(st, base, cls):
                 if cls[k] == "" or c == "I":
                     cls[k] = c
 
+# AAPCS64 homogeneous floating-point aggregate: one to four members, all float or all double (nested structs and arrays
+# flattened). Returns "<n><f|d>" or "".
+func hfa_leaves(st, acc):
+    if st.union:
+        return false
+    for name in st.order:
+        let f = st.fields[name]
+        let count = f.n if f.n > 0 else 1
+        if f.st != nil:
+            for i in range(count):
+                if not hfa_leaves(f.st, acc):
+                    return false
+        elif f.code == "f32" or f.code == "f64":
+            for i in range(count):
+                acc.append(f.code)
+        else:
+            return false
+    return true
+
+func hfa(st):
+    let acc = []
+    if not hfa_leaves(st, acc) or len(acc) < 1 or len(acc) > 4:
+        return ""
+    for c in acc:
+        if c != acc[0]:
+            return ""
+    return to_string(len(acc)) .. ("d" if acc[0] == "f64" else "f")
+
+const A64 = _ffi.abi() == "aarch64"
+
 func wire(d, what):
     if d.ptr > 0:
         if d.ptr == 1 and d.code == "i8" and d.plain_char and d.st == nil:
             return "s"
         return "p"
     if d.st != nil:
+        if A64:
+            let h = hfa(d.st)
+            if h != "":
+                return "S" .. to_string(d.st.size) .. "H" .. h
+            if d.st.size > 16:
+                return "S" .. to_string(d.st.size) .. "M"
+            let cls = ""
+            for k in range((d.st.size + 7) // 8):
+                cls = cls .. "I"
+            return "S" .. to_string(d.st.size) .. cls
         if d.st.size > 16:
             return "S" .. to_string(d.st.size) .. "M"
         return "S" .. to_string(d.st.size) .. classify(d.st)
@@ -337,7 +377,7 @@ func make_proto(ret, ps, name):
     let r = ""
     if ret.st != nil and ret.ptr == 0:
         ret_val = ret.st
-        if ret.st.size > 16:
+        if ret.st.size > 16 and not A64:
             sret = true
             r = "p"
         else:

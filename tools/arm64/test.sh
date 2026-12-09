@@ -17,5 +17,15 @@ for f in tests/ffi/ffi_union_bits tests/ffi/ffi_global tests/ffi/ffi_callback_li
     out=$(timeout 300 tools/arm64/sprint-a64 run --allow-ffi "$f.sp" 2>/dev/null)
     if [ "$out" = "$(cat "$f.out")" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f"; fi
 done
+# ffi tests against the cross-built libctest (needs build/libctest_a64.so: zig cc -target aarch64-linux-gnu -shared -fPIC tests/ffi/ctest.c);
+# the x86-64 machine-code and long double tests do not apply
+if [ -f build/libctest_a64.so ]; then
+    mkdir -p build/ffi-a64
+    for f in tests/ffi/ffi_basic tests/ffi/ffi_byvalue tests/ffi/ffi_callback tests/ffi/ffi_callback_many tests/ffi/ffi_cbstruct tests/ffi/ffi_gc tests/ffi/ffi_jit tests/ffi/ffi_prep tests/ffi/ffi_regs tests/ffi/ffi_sqrt_tofloat tests/ffi/ffi_struct; do
+        sed 's#build/libctest.so#build/libctest_a64.so#g' "$f.sp" > build/ffi-a64/$(basename "$f").sp
+        out=$(timeout 300 tools/arm64/sprint-a64 run --allow-ffi build/ffi-a64/$(basename "$f").sp 2>/dev/null)
+        if [ "$out" = "$(cat "$f.out")" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f"; fi
+    done
+fi
 echo "arm64: passed $pass, failed $fail"
 [ "$fail" = 0 ]
