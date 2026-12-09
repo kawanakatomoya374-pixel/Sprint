@@ -1285,6 +1285,22 @@ func class_methods(m, cls, seen):
         out.append(f)
     return out
 
+let HASDER = {}   # qname -> true for classes that some other class derives from
+let ANCS = {}     # qname -> the ancestor classes (transitive)
+
+func ancestors(m, cls, out):
+    for b in cls.bases:
+        let bc = find_class(m, b, cls.ns)
+        if bc != nil:
+            let dup = false
+            for o in out:
+                if o.qname == bc.qname:
+                    dup = true
+            if not dup:
+                out.append(bc)
+                ancestors(m, bc, out)
+    return out
+
 # a function with default arguments becomes one function per argument count (the C++ default applies in the call that omits them)
 func clone_fn(f, params):
     let g = {}
@@ -1344,6 +1360,8 @@ func conv_arg(ci, expr):
     if ci.k == "bool":
         return "(1 if " .. expr .. " else 0)"
     if ci.k == "obj":
+        if ci.cls != nil and has(HASDER, ci.cls.qname):
+            return "_hb(" .. expr .. ", \"" .. ci.cls.sname .. "\")"
         return "_h(" .. expr .. ")"
     return expr
 
@@ -1672,6 +1690,10 @@ func generate(m, modname, libpath, outdir, hdrs):
     let cdefs = []
     let cls_info = []
     for cls in m.classes:
+        ANCS[cls.qname] = ancestors(m, cls, [])
+        for a in ANCS[cls.qname]:
+            HASDER[a.qname] = true
+    for cls in m.classes:
         let info = {cls: cls, ctors: [], methods: [], statics: []}
         if not cls.abstract:
             let nth = 0
@@ -1729,6 +1751,8 @@ func generate(m, modname, libpath, outdir, hdrs):
         cpp.append("extern \"C\" void " .. cname(modname, [info.cls.qname]) .. "_delete(void *p) { delete static_cast<" .. info.cls.qname .. " *>(p); }")
         let cq = info.cls.qname
         let cc = cname(modname, [cq])
+        for an in ANCS[cq]:
+            cpp.append("extern \"C\" void *" .. cc .. "_as_" .. an.sname .. "(void *p) { return static_cast<void *>(static_cast<" .. an.qname .. " *>(static_cast<" .. cq .. " *>(p))); }")
         cpp.append("extern \"C\" void *" .. cc .. "_share(void *p) { return new std::shared_ptr<" .. cq .. ">(static_cast<" .. cq .. " *>(p)); }")
         cpp.append("extern \"C\" void *" .. cc .. "_share_borrowed(void *p) { return new std::shared_ptr<" .. cq .. ">(static_cast<" .. cq .. " *>(p), [](" .. cq .. " *) {}); }")
         cpp.append("extern \"C\" void " .. cc .. "_unshare(void *s) { delete static_cast<std::shared_ptr<" .. cq .. "> *>(s); }")
@@ -1819,6 +1843,9 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
         L.append("ffi.cdef(\"void * " .. cc0 .. "_share_borrowed(void *p);\")")
         L.append("ffi.cdef(\"void " .. cc0 .. "_unshare(void *s);\")")
         L.append("ffi.cdef(\"void * " .. cc0 .. "_sp_get(void *s);\")")
+        for an in ANCS[info.cls.qname]:
+            L.append("ffi.cdef(\"void * " .. cc0 .. "_as_" .. an.sname .. "(void *p);\")")
+            names.append(cc0 .. "_as_" .. an.sname)
         names.append(cc0 .. "_share")
         names.append(cc0 .. "_share_borrowed")
         names.append(cc0 .. "_unshare")
@@ -1934,6 +1961,13 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("        t[k] = _cls[cn](_ADOPT, h, own) if h != 0 else nil")
     L.append("    return t")
     L.append("")
+    L.append("func _hb(x, t):")
+    L.append("    if x == nil:")
+    L.append("        return 0")
+    L.append("    if x.kind_name == t:")
+    L.append("        return x.h")
+    L.append("    return x._up(t)")
+    L.append("")
     L.append("func _h(x):")
     L.append("    if x == nil:")
     L.append("        return 0")
@@ -2037,6 +2071,11 @@ func emit_class(L, modname, info):
     L.append("    let guard = nil")
     L.append("    let shp = 0")
     L.append("    let kind_name = \"" .. cn .. "\"")
+    L.append("    func _up(self, t):")
+    for an in ANCS[info.cls.qname]:
+        L.append("        if t == \"" .. an.sname .. "\":")
+        L.append("            return _f." .. cname(modname, [info.cls.qname]) .. "_as_" .. an.sname .. "(self.h)")
+    L.append("        return self.h")
     L.append("    func init(self, ...a):")
     L.append("        if len(a) == 3 and a[0] == _ADOPT:")
     L.append("            self.h = a[1]")

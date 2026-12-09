@@ -129,4 +129,7 @@ std::string describe(const Num &v) {
     return "str " + std::get<std::string>(v);
 }
 Num pick(int which) { if (which == 0) return 7; if (which == 1) return 2.5; return std::string("x"); }
+int swim_score(const Swimmer &s) { return s.fins() * 10; }
+int fly_score(Flyer *f) { return f->wings() * 100; }
+Swimmer *as_swimmer(Duck *d) { return d; }
 }  // namespace geo

@@ -151,4 +151,11 @@ using Num = std::variant<int, double, std::string>;
 std::string describe(const Num &v);
 Num pick(int which);
 
+class Flyer { public: virtual ~Flyer() {} virtual int wings() const { return 2; } int fly_height = 3; };
+class Swimmer { public: virtual ~Swimmer() {} virtual int fins() const { return 4; } int depth(int d = 1) const { return d * 5; } };
+class Duck : public Flyer, public Swimmer { public: int fins() const override { return 6; } int legs() const { return 2; } };
+int swim_score(const Swimmer &s);
+int fly_score(Flyer *f);
+Swimmer *as_swimmer(Duck *d);
+
 }  // namespace geo
