@@ -42,6 +42,20 @@ Circle::Circle(double r) : Shape("circle", 0), r_(r) {}
 double Circle::radius() const { return r_; }
 double Circle::area() const { return 3.0 * r_ * r_; }
 
+std::vector<Point> path(int n) { std::vector<Point> v; for (int i = 0; i < n; i++) v.push_back(Point(i, i * i)); return v; }
+Point centroid(const std::vector<Point> &pts) {
+    double sx = 0, sy = 0;
+    for (const auto &p : pts) { sx += p.x(); sy += p.y(); }
+    return pts.empty() ? Point() : Point(sx / pts.size(), sy / pts.size());
+}
+std::vector<Point *> shift_all(const std::vector<Point *> &pts, double dx) { for (auto *p : pts) p->move(dx, 0); return pts; }
+std::map<std::string, Point> named_points(const std::vector<std::string> &names) {
+    std::map<std::string, Point> m;
+    double i = 0;
+    for (auto &n : names) m.emplace(n, Point(i++, 0));
+    return m;
+}
+
 double clamp(double v, double lo, double hi) { return std::min(std::max(v, lo), hi); }
 std::string greet(const std::string &who) { return "hello, " + who; }
 int sum_to(int n) { int s = 0; for (int i = 1; i <= n; i++) s += i; return s; }

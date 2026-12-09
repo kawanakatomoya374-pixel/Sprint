@@ -64,6 +64,11 @@ private:
     double r_;
 };
 
+std::vector<Point> path(int n);
+Point centroid(const std::vector<Point> &pts);
+std::vector<Point *> shift_all(const std::vector<Point *> &pts, double dx);
+std::map<std::string, Point> named_points(const std::vector<std::string> &names);
+
 double clamp(double v, double lo, double hi);
 std::string greet(const std::string &who);
 int sum_to(int n);

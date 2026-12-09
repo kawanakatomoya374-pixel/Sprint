@@ -531,7 +531,7 @@ func find_enum(m, name, ns):
     return nil
 
 # std::vector<E> / std::map<K, V>: an element is a number, a bool or a std::string. {k: "vec" | "map", e: elem, kk: key elem, cpp}
-func seq_elem(m, toks_text):
+func seq_elem(m, toks_text, ns):
     let toks = tokenize(toks_text)
     let t = parse_type(toks)
     if t.ptr != 0 or t.ref != 0:
@@ -544,7 +544,17 @@ func seq_elem(m, toks_text):
         return {kind: "num", cpp: t.base, ct: PRIM[t.base][0]}
     return nil
 
-func classify_seq(m, t, is_ret):
+# a class element: by value or by pointer
+func seq_elem_obj(m, toks_text, ns):
+    let t = parse_type(tokenize(toks_text))
+    if t.ptr > 1 or t.ref != 0:
+        return nil
+    let c = find_class(m, t.base, ns)
+    if c == nil:
+        return nil
+    return {kind: "obj", cls: c, byptr: t.ptr == 1, cpp: c.qname .. (" *" if t.ptr == 1 else ""), ct: "void *"}
+
+func classify_seq(m, t, is_ret, ns):
     let b = t.base
     let lt = b.find("<", 0)
     if lt < 0 or t.ptr != 0:
@@ -563,20 +573,24 @@ func classify_seq(m, t, is_ret):
         return nil
     let es = []
     for k in range(want):
-        let e = seq_elem(m, parts[k].join(" "))
+        let e = seq_elem(m, parts[k].join(" "), ns)
+        if e == nil and not (head != "vector" and k == 0):
+            e = seq_elem_obj(m, parts[k].join(" "), ns)
         if e == nil:
             return nil
         es.append(e)
     if head == "vector":
-        return {k: "vec", e: es[0], cpp: b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ","), ctype: "int64_t"}
+        return {k: "vec", e: es[0], own: t.ref == 0, cpp: b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ","), ctype: "int64_t"}
     let mt = b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ",")
-    return {k: "map", e: es[1], kk: es[0], cpp: mt, ctype: "int64_t"}
+    return {k: "map", e: es[1], kk: es[0], own: t.ref == 0, cpp: mt, ctype: "int64_t"}
 
 func buf_ctype(e):
     if e.kind == "num":
         return "const " .. e.ct .. " *"
     if e.kind == "bool":
         return "const int32_t *"
+    if e.kind == "obj":
+        return "void **"
     return "const char *"
 
 # the C parameters one argument becomes: [[ctype, name], ...]
@@ -589,11 +603,19 @@ func cparams(ci, i):
     return [[ci.ctype, n]]
 
 func mkvec_expr(e, buf, n):
+    if e.kind == "obj":
+        return ("cxxgen_mkvec_op<" if e.byptr else "cxxgen_mkvec_o<") .. e.cls.qname .. ">(" .. buf .. ", " .. n .. ")"
     if e.kind == "str":
         return "cxxgen_mkvec_s(" .. buf .. ", " .. n .. ")"
     return "cxxgen_mkvec<" .. e.cpp .. ">(" .. buf .. ", " .. n .. ")"
 
-func put_stmt(e, buf, x):
+func put_stmt(e, buf, x, own):
+    if e.kind == "obj":
+        if e.byptr:
+            return "cxxgen_put_p(" .. buf .. ", static_cast<void *>(" .. x .. "));"
+        if own:
+            return "cxxgen_put_p(" .. buf .. ", static_cast<void *>(new " .. e.cls.qname .. "(" .. x .. ")));"
+        return "cxxgen_put_p(" .. buf .. ", static_cast<void *>(const_cast<" .. e.cls.qname .. " *>(&" .. x .. ")));"
     if e.kind == "str":
         return "cxxgen_put_s(" .. buf .. ", " .. x .. ");"
     return "cxxgen_put<" .. ("int32_t" if e.kind == "bool" else e.ct) .. ">(" .. buf .. ", " .. x .. ");"
@@ -606,7 +628,7 @@ func classify(m, t, ns, is_ret):
         return {k: "void", ctype: "void"}
     if (b == "std::string" or b == "string") and t.ptr == 0:
         return {k: "str", ctype: "const char *", byval: t.ref == 0}
-    let sq = classify_seq(m, t, is_ret)
+    let sq = classify_seq(m, t, is_ret, ns)
     if sq != nil:
         return sq
     if b == "char" and t.ptr == 1 and t.const:
@@ -710,9 +732,9 @@ func wrap_func(m, out, prefix, f, cls, owner_cls, ns, kind):
         elif ret.k == "int" or ret.k == "float" or ret.k == "enum":
             body = "return static_cast<" .. ret.ctype .. ">(" .. call .. ");"
         elif ret.k == "vec":
-            body = "auto r = " .. call .. "; g_retk.clear(); for (const auto &x : r) " .. put_stmt(ret.e, "g_retk", "x") .. " return static_cast<int64_t>(r.size());"
+            body = "auto r = " .. call .. "; g_retk.clear(); for (const auto &x : r) " .. put_stmt(ret.e, "g_retk", "x", ret.own) .. " return static_cast<int64_t>(r.size());"
         elif ret.k == "map":
-            body = "auto r = " .. call .. "; g_retk.clear(); g_retv.clear(); for (const auto &kv : r) { " .. put_stmt(ret.kk, "g_retk", "kv.first") .. " " .. put_stmt(ret.e, "g_retv", "kv.second") .. " } return static_cast<int64_t>(r.size());"
+            body = "auto r = " .. call .. "; g_retk.clear(); g_retv.clear(); for (const auto &kv : r) { " .. put_stmt(ret.kk, "g_retk", "kv.first", ret.own) .. " " .. put_stmt(ret.e, "g_retv", "kv.second", ret.own) .. " } return static_cast<int64_t>(r.size());"
         elif ret.k == "str":
             body = "g_ret = " .. call .. "; return g_ret.c_str();"
         elif ret.k == "cstr":
@@ -779,6 +801,20 @@ func conv_arg(ci, expr):
     return expr
 
 # emits the statements that build the C arguments of the arguments exprs[i] and returns the C argument expressions
+func seq_src(L, e, x, tmp, pad):
+    # the list whose values go into the buffer: class elements become handles
+    if e.kind != "obj":
+        return x
+    L.append(pad .. "let " .. tmp .. " = []")
+    L.append(pad .. "for _o in " .. x .. ":")
+    L.append(pad .. "    " .. tmp .. ".append(_h(_o))")
+    return tmp
+
+func seq_buf_ct(e):
+    if e.kind == "obj":
+        return "int64_t"
+    return "int32_t" if e.kind == "bool" else e.ct
+
 func prep_args(L, args, exprs, pad):
     let out = []
     for i in range(len(args)):
@@ -790,7 +826,8 @@ func prep_args(L, args, exprs, pad):
                 L.append(pad .. "let _b" .. ix .. " = _buf_str(" .. x .. ")")
                 out.append("_b" .. ix)
             else:
-                L.append(pad .. "let _b" .. ix .. " = _buf_num(\"" .. ("int32_t" if ci.e.kind == "bool" else ci.e.ct) .. "\", " .. x .. ", " .. ("true" if ci.e.kind == "bool" else "false") .. ")")
+                let src = seq_src(L, ci.e, x, "_s" .. ix, pad)
+                L.append(pad .. "let _b" .. ix .. " = _buf_num(\"" .. seq_buf_ct(ci.e) .. "\", " .. src .. ", " .. ("true" if ci.e.kind == "bool" else "false") .. ")")
                 out.append("ffi.addr(_b" .. ix .. ")")
             out.append("len(" .. x .. ")")
         elif ci.k == "map":
@@ -805,7 +842,8 @@ func prep_args(L, args, exprs, pad):
                     L.append(pad .. "let " .. pr[0] .. ix .. " = _buf_str(" .. pr[2] .. ix .. ")")
                     out.append(pr[0] .. ix)
                 else:
-                    L.append(pad .. "let " .. pr[0] .. ix .. " = _buf_num(\"" .. ("int32_t" if e.kind == "bool" else e.ct) .. "\", " .. pr[2] .. ix .. ", " .. ("true" if e.kind == "bool" else "false") .. ")")
+                    let src = seq_src(L, e, pr[2] .. ix, "_s" .. pr[0] .. ix, pad)
+                    L.append(pad .. "let " .. pr[0] .. ix .. " = _buf_num(\"" .. seq_buf_ct(e) .. "\", " .. src .. ", " .. ("true" if e.kind == "bool" else "false") .. ")")
                     out.append("ffi.addr(" .. pr[0] .. ix .. ")")
             out.append("len(" .. x .. ")")
         else:
@@ -813,15 +851,23 @@ func prep_args(L, args, exprs, pad):
     return out
 
 func seq_kind(e):
+    if e.kind == "obj":
+        return "int64_t"
     return e.ct if e.kind == "num" else e.kind
 
 func conv_ret(ci, expr):
     if ci.k == "void":
         return nil
     if ci.k == "vec":
-        return "_ret_vec(\"" .. seq_kind(ci.e) .. "\", " .. expr .. ")"
+        let rv = "_ret_vec(\"" .. seq_kind(ci.e) .. "\", " .. expr .. ")"
+        if ci.e.kind == "obj":
+            return "_wrapl(" .. rv .. ", \"" .. ci.e.cls.sname .. "\", " .. ("true" if ci.own and not ci.e.byptr else "false") .. ")"
+        return rv
     if ci.k == "map":
-        return "_ret_map(\"" .. seq_kind(ci.kk) .. "\", \"" .. seq_kind(ci.e) .. "\", " .. expr .. ")"
+        let rm = "_ret_map(\"" .. seq_kind(ci.kk) .. "\", \"" .. seq_kind(ci.e) .. "\", " .. expr .. ")"
+        if ci.e.kind == "obj":
+            return "_wrapt(" .. rm .. ", \"" .. ci.e.cls.sname .. "\", " .. ("true" if ci.own and not ci.e.byptr else "false") .. ")"
+        return rm
     if ci.k == "bool":
         return "(" .. expr .. ") != 0"
     if ci.k == "obj":
@@ -930,6 +976,9 @@ func generate(m, modname, libpath, outdir, hdrs):
     cpp.append("static thread_local std::string g_retk;   // std::vector / std::map results: elements as packed C values (strings NUL-terminated)")
     cpp.append("static thread_local std::string g_retv;")
     cpp.append("template <class T, class P> static std::vector<T> cxxgen_mkvec(const P *p, int64_t n) { std::vector<T> v; v.reserve(static_cast<size_t>(n)); for (int64_t i = 0; i < n; i++) v.push_back(static_cast<T>(p[i])); return v; }")
+    cpp.append("template <class T> static std::vector<T> cxxgen_mkvec_o(void *const *p, int64_t n) { std::vector<T> v; for (int64_t i = 0; i < n; i++) v.push_back(*static_cast<T *>(p[i])); return v; }")
+    cpp.append("template <class T> static std::vector<T *> cxxgen_mkvec_op(void *const *p, int64_t n) { std::vector<T *> v; for (int64_t i = 0; i < n; i++) v.push_back(static_cast<T *>(p[i])); return v; }")
+    cpp.append("static void cxxgen_put_p(std::string &b, void *p) { b.append(reinterpret_cast<const char *>(&p), sizeof p); }")
     cpp.append("static std::vector<std::string> cxxgen_mkvec_s(const char *p, int64_t n) { std::vector<std::string> v; for (int64_t i = 0; i < n; i++) { v.emplace_back(p); p += std::strlen(p) + 1; } return v; }")
     cpp.append("template <class M, class K, class V> static M cxxgen_mkmap(const K &k, const V &v) { M m; for (size_t i = 0; i < k.size(); i++) m.emplace(k[i], v[i]); return m; }")
     cpp.append("template <class C, class X> static void cxxgen_put(std::string &b, const X &x) { C c = static_cast<C>(x); b.append(reinterpret_cast<const char *>(&c), sizeof c); }")
@@ -1145,6 +1194,18 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("    let t = {}")
     L.append("    for i in range(n):")
     L.append("        t[ks[i]] = vs[i]")
+    L.append("    return t")
+    L.append("")
+    L.append("func _wrapl(hs, cn, own):")
+    L.append("    let out = []")
+    L.append("    for h in hs:")
+    L.append("        out.append(_cls[cn](_ADOPT, h, own) if h != 0 else nil)")
+    L.append("    return out")
+    L.append("")
+    L.append("func _wrapt(t, cn, own):")
+    L.append("    for k in t:")
+    L.append("        let h = t[k]")
+    L.append("        t[k] = _cls[cn](_ADOPT, h, own) if h != 0 else nil")
     L.append("    return t")
     L.append("")
     L.append("func _h(x):")
