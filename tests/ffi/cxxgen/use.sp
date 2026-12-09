@@ -38,3 +38,13 @@ for i in range(3000):
     let t = geo.Point(1.0, 2.0).plus(geo.Point(3.0, 4.0))
 ffi.collect()
 print(geo.Point_live() < 1000)
+# std::vector / std::map
+print(geo.linspace(0.0, 1.0, 5), geo.total([1.5, 2.5, 3.0]), geo.total([]))
+let ws = geo.split_words("the quick  brown fox")
+print(ws, geo.join_words(ws, "-"), geo.evens([1, 2, 3, 4, 5, 6]))
+let wc = geo.word_count(["a", "b", "a", "c", "a"])
+print(wc.a, wc.b, wc.c, len(wc))
+print(geo.sum_map({1: 2.0, 3: 4.0}))
+let nm = geo.index_names(["x", "y", "z"])
+print(nm[0], nm[1], nm[2])
+print(geo.flip([true, false, true]), geo.split_words(""))

@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -68,6 +69,15 @@ std::string greet(const std::string &who);
 int sum_to(int n);
 bool is_even(int64_t v);
 const char *version();
-int fill_squares(int *out, int n);   // writes n squares into out
+int fill_squares(int *out, int n);
+std::vector<double> linspace(double a, double b, int n);
+double total(const std::vector<double> &v);
+std::vector<std::string> split_words(const std::string &s);
+std::string join_words(const std::vector<std::string> &w, const std::string &sep);
+std::vector<int> evens(const std::vector<int> &v);
+std::map<std::string, int> word_count(const std::vector<std::string> &w);
+int sum_map(const std::map<int, double> &m);
+std::map<int, std::string> index_names(const std::vector<std::string> &names);
+std::vector<bool> flip(const std::vector<bool> &b);   // writes n squares into out
 
 }  // namespace geo

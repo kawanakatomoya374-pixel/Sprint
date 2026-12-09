@@ -48,4 +48,27 @@ int sum_to(int n) { int s = 0; for (int i = 1; i <= n; i++) s += i; return s; }
 bool is_even(int64_t v) { return v % 2 == 0; }
 const char *version() { return "geo 1.0"; }
 int fill_squares(int *out, int n) { for (int i = 0; i < n; i++) out[i] = i * i; return n; }
+std::vector<double> linspace(double a, double b, int n) {
+    std::vector<double> v;
+    for (int i = 0; i < n; i++) v.push_back(n == 1 ? a : a + (b - a) * i / (n - 1));
+    return v;
+}
+double total(const std::vector<double> &v) { double s = 0; for (double x : v) s += x; return s; }
+std::vector<std::string> split_words(const std::string &s) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : s) { if (c == ' ') { if (!cur.empty()) out.push_back(cur); cur.clear(); } else cur += c; }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+std::string join_words(const std::vector<std::string> &w, const std::string &sep) {
+    std::string r;
+    for (size_t i = 0; i < w.size(); i++) { if (i) r += sep; r += w[i]; }
+    return r;
+}
+std::vector<int> evens(const std::vector<int> &v) { std::vector<int> o; for (int x : v) if (x % 2 == 0) o.push_back(x); return o; }
+std::map<std::string, int> word_count(const std::vector<std::string> &w) { std::map<std::string, int> m; for (auto &x : w) m[x]++; return m; }
+int sum_map(const std::map<int, double> &m) { double s = 0; for (auto &kv : m) s += kv.first * kv.second; return static_cast<int>(s); }
+std::map<int, std::string> index_names(const std::vector<std::string> &names) { std::map<int, std::string> m; for (size_t i = 0; i < names.size(); i++) m[static_cast<int>(i)] = names[i]; return m; }
+std::vector<bool> flip(const std::vector<bool> &b) { std::vector<bool> o; for (bool x : b) o.push_back(!x); return o; }
 }  // namespace geo
