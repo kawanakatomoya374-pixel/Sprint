@@ -291,6 +291,41 @@ static int n_range(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 
+/* enumerate(xs, start = 0): (index, element) pairs of an array, the keys of a table, or the values of another iterator, counting from start.
+ * held = the source, a = the position in it (a table's cursor), b = the next number. */
+static int enumerate_next(VM *vm, SIterator *it, SpValue out[2]) {
+    SpValue src = it->held;
+    SpValue v = v_nil();
+    if (src.type == T_ARRAY) {
+        if (it->a >= AS_ARRAY(src)->len) return 1;
+        v = array_get(AS_ARRAY(src), it->a++);
+    } else if (src.type == T_TABLE) {
+        SpValue k, val;
+        int64_t c = table_next(AS_TABLE(src), it->a, &k, &val);
+        if (c < 0) return 1;
+        it->a = c;
+        v = k;
+    } else {
+        SpValue o2[2];
+        SIterator *in = AS_ITER(src);
+        if (in->cls->next(vm, in, o2)) return 1;
+        v = o2[0];
+    }
+    out[0] = v_int(it->b++);
+    out[1] = v;
+    return 0;
+}
+static const IterClass enumerate_class = {"enumerate", 2, enumerate_next};
+
+static int n_enumerate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    int64_t start = 0;
+    if (argv[0].type != T_ARRAY && argv[0].type != T_TABLE && !(argv[0].type == T_ITERATOR && AS_ITER(argv[0])->cls->arity == 1))
+        return vm_set_error(vm, E_TYPE, "enumerate() needs an array, a table or a range, not %s", type_name(argv[0]));
+    if (argc == 2 && need_int(vm, argv[1], "enumerate start", &start)) return 1;
+    *ret = v_obj(T_ITERATOR, vm_new_iterator(vm, &enumerate_class, argv[0], 0, start, 0));
+    return 0;
+}
+
 static int n_error(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (need_str(vm, argv[0], "error kind") || need_str(vm, argv[1], "error message")) return 1;
     SString *k = AS_STR(argv[0]);
@@ -519,7 +554,7 @@ static const NativeDesc prelude_fns[] = {
     {"print", 0, -1, n_print},       {"len", 1, 1, n_len},
     {"type", 1, 1, n_type},          {"to_string", 1, 1, n_to_string},
     {"to_int", 1, 1, n_to_int},      {"to_float", 1, 1, n_to_float},
-    {"range", 1, 3, n_range},        {"error", 2, 4, n_error},
+    {"range", 1, 3, n_range},        {"enumerate", 1, 2, n_enumerate},        {"error", 2, 4, n_error},
     {"error_trace", 1, 1, n_error_trace}, {"has", 2, 2, n_has},
     {"delete", 2, 2, n_delete},      {"deep_equal", 2, 2, n_deep_equal},
     {"classof", 1, 1, n_classof},    {"class_name", 1, 1, n_class_name},
