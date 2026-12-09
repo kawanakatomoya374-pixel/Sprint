@@ -586,17 +586,22 @@ export class Arr:
         if type(i) != "int" or i < 0 or i >= self.n:
             throw error("IndexError", "ffi array index " .. to_string(i) .. " out of range 0.." .. to_string(self.n - 1))
         return self.base + i * self.esize
-    func get(self, i = 0):
+    func slow_get(self, i):
         return _ffi.peek(self.at(i), self.code)
-    func set(self, i, v):
+    func slow_set(self, i, v):
         if self.code == "p":
             v = addr(v)
         _ffi.poke(self.at(i), self.code, v)
-    # a[i] / a[i] = v / len(a)
+    # get / set go through a[i] so the native (and JIT-inlined) element access is used
+    func get(self, i = 0):
+        return self[i]
+    func set(self, i, v):
+        self[i] = v
+    # a[i] / a[i] = v / len(a): the fallback of the native fast path
     func __index(self, i):
-        return self.get(i)
+        return self.slow_get(i)
     func __setindex(self, i, v):
-        self.set(i, v)
+        self.slow_set(i, v)
     func __len(self):
         return self.n
     func to_array(self):

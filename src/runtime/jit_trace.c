@@ -3055,7 +3055,7 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
 
 /* ---- ffi views: a[i] / p[i] on Arr / Ptr and s.x on Struct become guarded raw loads and stores (x86-64; the AArch64 emitter does not take them yet) ---- */
 #if SP_JIT_X86
-typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
+typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; SpTIRValue ea[8], ei[8], ev[8]; int64_t etc[8]; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
 static int trace_ffi_tc(int64_t tc, SpTIRType *t, int *size) {
     static const int sz[12] = {0, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 8};
     if (tc < 1 || tc > 11) return 0;
@@ -3070,6 +3070,30 @@ static int trace_raw_conflict(const RawStores *rs, SpTIRValue obj, int64_t off, 
         if (off < rs->off[k] + rs->sz[k] && rs->off[k] < off + size) return 1;
     }
     return 0;
+}
+/* a read of the element just written (same Arr / Ptr value, same index value, same type): the stored value, wrapped to the element type */
+static int trace_raw_forward(SpTraceIR *ir, const RawStores *rs, SpTIRValue a, SpTIRValue b, int64_t tc, SpTIRValue *out) {
+    SpTIRValue v, k, t;
+    unsigned sh = 0U;
+    uint64_t mask = 0U;
+    if (rs->n == 0U) return 0;
+    const unsigned l = rs->n - 1U;
+    if (rs->obj[l] != 0U || rs->ea[l] != a || rs->ei[l] != b || rs->etc[l] != tc) return 0;
+    v = rs->ev[l];
+    switch (tc) {
+    case 7: case 8: case 10: case 11: *out = v; return 1;
+    case 1: sh = 56U; break;
+    case 3: sh = 48U; break;
+    case 5: sh = 32U; break;
+    case 2: mask = 0xffU; break;
+    case 4: mask = 0xffffU; break;
+    case 6: mask = 0xffffffffU; break;
+    default: return 0;
+    }
+    if (sh != 0U) {
+        return sp_tir_emit_const_i64(ir, (int64_t)sh, &k) && sp_tir_emit_binary(ir, SP_TIR_ISHL, v, k, &t) && sp_tir_emit_binary(ir, SP_TIR_ISHR, t, k, out);
+    }
+    return sp_tir_emit_const_i64(ir, (int64_t)mask, &k) && sp_tir_emit_binary(ir, SP_TIR_IAND, v, k, out);
 }
 /* instance slot read as an I64 (a view's base, length, element size or type code) */
 static int trace_ffi_slot(SpTraceIR *ir, SpTIRValue obj, uint32_t off, SpTIRValue *out) {
@@ -3919,6 +3943,7 @@ walked:
                 const int rc = trace_ffi_elem(ir, &gs, ihint[a], a, b, i + 1U, &eaddr, &etc, &esz, &evt);
                 if (rc == 0) goto done;
                 if (rc > 0) {
+                    if (trace_raw_forward(ir, &rs, a, b, etc, &r)) { stack[depth++] = r; break; }
                     if (trace_raw_conflict(&rs, 0U, 0, esz)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
                     if (!sp_tir_emit_rload(ir, evt, (unsigned)etc, eaddr, &r)) goto done;
                     stack[depth++] = r;
@@ -4370,7 +4395,7 @@ walked:
                     if (evt == SP_TIR_T_F64 && ir->value_types[wv] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, wv, &wv)) goto done;
                     if (ir->value_types[wv] != evt) { why = "ffi write: value type"; goto done; }
                     if (!sp_tir_emit_rstore(ir, eaddr, (unsigned)etc, wv)) goto done;
-                    rs.obj[rs.n] = 0U; rs.off[rs.n] = 0; rs.sz[rs.n] = esz; rs.n++;
+                    rs.obj[rs.n] = 0U; rs.off[rs.n] = 0; rs.sz[rs.n] = esz; rs.ea[rs.n] = a; rs.ei[rs.n] = b; rs.ev[rs.n] = wv; rs.etc[rs.n] = etc; rs.n++;
                     array_stored = 1;
                     break;
                 }
