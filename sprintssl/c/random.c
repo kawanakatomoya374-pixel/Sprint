@@ -78,6 +78,13 @@ void ssl_random_seed(const uint8_t *p, size_t n) {          /* additional input:
     }
 }
 void ssl_random_allow_weak(void) { weak_ok = 1; }
+/* entropy gathered by the embedder (SprintOS: interrupt timing jitter): mixed in and counted; with 256 bits in all the generator counts as strongly seeded */
+static int credited_bits;
+void ssl_random_credit(const uint8_t *p, size_t n, int bits) {
+    ssl_random_seed(p, n);
+    if (bits > 0) credited_bits += bits > 1024 ? 1024 : bits;
+    if (credited_bits >= 256) strong_seen = 1;
+}
 
 int ssl_random(uint8_t *out, size_t n) {
     drbg_boot();
