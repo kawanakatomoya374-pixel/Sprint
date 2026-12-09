@@ -819,13 +819,14 @@ int vm_call(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {
     SpValue *nb = fv + 1;
     if (nb + p->nlocals + p->max_stack + 8 > vm->stack_end) vm_fatal(vm, RS_MEMORY, "operand stack limit exceeded");
     int filled = argc < p->nparams ? argc : p->nparams;
-    for (int i = filled; i < p->nlocals; i++) nb[i] = v_nil();
-    if (p->has_rest) {
+    SArray *ra = NULL;
+    if (p->has_rest) {   /* the extra arguments are collected before the slots they sit in are cleared */
         int extra = argc > p->nparams ? argc - p->nparams : 0;
-        SArray *ra = vm_new_array(vm, extra);
+        ra = vm_new_array(vm, extra);
         for (int i = 0; i < extra; i++) (void)array_push(vm, ra, nb[p->nparams + i]);
-        nb[p->nparams] = v_obj(T_ARRAY, ra);
     }
+    for (int i = filled; i < p->nlocals; i++) nb[i] = v_nil();
+    if (ra != NULL) nb[p->nparams] = v_obj(T_ARRAY, ra);
     Frame *nf = &vm->frames[vm->nframes++];
     nf->fn = f;
     nf->base = nb;

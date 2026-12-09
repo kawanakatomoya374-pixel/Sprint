@@ -418,6 +418,103 @@ static int n_is_instance(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 
+/* named arguments: $ncall(target, method name | nil, [positional], {name: value}). The callee's parameter names are the string constant
+ * "\x01 name \x02 name \x02 ..." the compiler adds to every function; the arguments are put in parameter order and the call is made. A skipped
+ * optional parameter takes its default when that is a literal. */
+static const char *pnames_of(const Proto *p, size_t *len) {
+    for (int i = p->nconsts - 1; i >= 0; i--)
+        if (p->consts[i].type == T_STRING && AS_STR(p->consts[i])->len >= 2 && AS_STR(p->consts[i])->dp[0] == 1) {
+            *len = AS_STR(p->consts[i])->len;
+            return AS_STR(p->consts[i])->dp;
+        }
+    return NULL;
+}
+
+static int n_ncall(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    SpValue target = argv[0], fn = target, selfv = v_nil();
+    int off = 0;   /* parameters before the caller's first one: `self` of a method or a constructor */
+    if (argv[2].type != T_ARRAY || argv[3].type != T_TABLE) return vm_set_error(vm, E_TYPE, "bad named call");
+    SArray *pos = AS_ARRAY(argv[2]);
+    STable *named = AS_TABLE(argv[3]);
+    if (argv[1].type == T_STRING) {
+        SString *mn = AS_STR(argv[1]);
+        SpValue m;
+        if (target.type == T_INSTANCE) {
+            if (table_get_sstr(AS_INSTANCE(target)->cls->methods, mn, &m)) { fn = m; selfv = target; off = 1; }
+            else return vm_set_error(vm, E_TYPE, "'%s' has no method '%s' (named arguments need a method or a function)", type_name(target), mn->dp);
+        } else if (target.type == T_MODULE && table_get_sstr(AS_MODULE(target)->exports, mn, &m)) fn = m;
+        else if (target.type == T_TABLE && table_get_sstr(AS_TABLE(target), mn, &m)) fn = m;
+        else return vm_set_error(vm, E_TYPE, "cannot call '%s' of %s with named arguments", mn->dp, type_name(target));
+    }
+    SpValue callee = fn;
+    if (fn.type == T_CLASS) {
+        SpValue init;
+        SString *iname = vm_new_string(vm, "init", 4);
+        if (!table_get_sstr(AS_CLASS(fn)->methods, iname, &init) || init.type != T_FUNCTION) return vm_set_error(vm, E_TYPE, "class '%s' has no init: named arguments need parameters", AS_CLASS(fn)->name->dp);
+        fn = init;
+        off = 1;
+    }
+    if (fn.type != T_FUNCTION || AS_FUNC(fn)->proto == NULL) return vm_set_error(vm, E_TYPE, "named arguments need a Sprint function, not %s", type_name(fn));
+    Proto *p = AS_FUNC(fn)->proto;
+    size_t nl = 0;
+    const char *names = pnames_of(p, &nl);
+    if (names == NULL && p->nparams > 0) return vm_set_error(vm, E_TYPE, "this function has no parameter names");
+    int np = p->nparams - off;
+    if (np < 0) np = 0;
+    if (pos->len > np && !p->has_rest) return vm_set_error(vm, E_TYPE, "too many positional arguments");
+    SpValue *av = malloc(sizeof *av * (size_t)(np + (int)pos->len + 1));
+    unsigned char *have = calloc((size_t)np + 1U, 1U);
+    if (!av || !have) { free(av); free(have); return vm_set_error(vm, E_RUNTIME, "out of memory"); }
+    int rc = 0, top = (int)pos->len < np ? (int)pos->len : np;
+    for (int i = 0; i < (int)pos->len; i++) { av[i] = array_get(pos, i); if (i < np) have[i] = 1; }
+    top = (int)pos->len;
+    SpValue k, v;
+    int64_t cur = 0;
+    while ((cur = table_next(named, cur, &k, &v)) >= 0) {
+        int idx = -1;
+        const char *q = names + 1;   /* after the \x01 */
+        for (int i = 0; i < p->nparams && (size_t)(q - names) < nl; i++) {
+            const char *e = memchr(q, 2, nl - (size_t)(q - names));
+            if (e == NULL) break;
+            if (i >= off && (size_t)(e - q) == AS_STR(k)->len && memcmp(q, AS_STR(k)->dp, AS_STR(k)->len) == 0) { idx = i - off; break; }
+            q = e + 1;
+        }
+        if (idx < 0) { rc = vm_set_error(vm, E_TYPE, "unexpected named argument '%s'", AS_STR(k)->dp); goto done; }
+        if (have[idx]) { rc = vm_set_error(vm, E_TYPE, "argument '%s' given twice", AS_STR(k)->dp); goto done; }
+        av[idx] = v;
+        have[idx] = 1;
+        if (idx + 1 > top) top = idx + 1;
+    }
+    for (int i = 0; i < top && i < np; i++) {
+        if (have[i]) continue;
+        const int gi = i + off;
+        if (gi < p->nrequired) {
+            const char *q = names + 1;
+            for (int j = 0; j < gi; j++) q = (const char *)memchr(q, 2, nl - (size_t)(q - names)) + 1;
+            const char *e = (const char *)memchr(q, 2, nl - (size_t)(q - names));
+            rc = vm_set_error(vm, E_TYPE, "missing argument '%.*s'", (int)(e - q), q);
+            goto done;
+        }
+        if (!proto_const_defaults(p)) { rc = vm_set_error(vm, E_TYPE, "cannot skip parameter %d: its default is not a literal", gi + 1 - off); goto done; }
+        av[i] = p->defk[gi - p->nrequired];
+    }
+    if (off == 1 && selfv.type != T_NIL) {   /* a method call: the receiver goes first */
+        SpValue *full = malloc(sizeof *full * (size_t)(top + 1));
+        if (!full) { rc = vm_set_error(vm, E_RUNTIME, "out of memory"); goto done; }
+        full[0] = selfv;
+        for (int i = 0; i < top; i++) full[i + 1] = av[i];
+        rc = vm_call(vm, fn, top + 1, full, ret);
+        free(full);
+    } else {
+        rc = vm_call(vm, callee, top, av, ret);
+    }
+done:
+    free(av);
+    free(have);
+    return rc;
+}
+
 static const NativeDesc prelude_fns[] = {
     {"print", 0, -1, n_print},       {"len", 1, 1, n_len},
     {"type", 1, 1, n_type},          {"to_string", 1, 1, n_to_string},
@@ -428,6 +525,7 @@ static const NativeDesc prelude_fns[] = {
     {"classof", 1, 1, n_classof},    {"class_name", 1, 1, n_class_name},
     {"is_instance", 2, 2, n_is_instance},
     {"$tomit", 1, -1, n_tomit},
+    {"$ncall", 4, 4, n_ncall},
     {"$len", 1, 1, n_len}, {"$has", 2, 2, n_has}, /* destructuring defaults; unshadowable */
     {"$in", 2, 2, n_in}, /* target of `x in c`; not an identifier, so only the parser can name it */
     {NULL, 0, 0, NULL}};

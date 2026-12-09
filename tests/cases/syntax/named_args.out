@@ -1,0 +1,8 @@
+[1, 2, 3] [1, 2, 10] [5, 1, 3] [1, 9, 8] [7, 0, 3]
+3 11 9
+9
+missing argument 'b'
+unexpected named argument 'z'
+argument 'a' given twice
+cannot skip parameter 2: its default is not a literal
+[2, 2, 4]

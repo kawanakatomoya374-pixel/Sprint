@@ -12,8 +12,24 @@ static void parse_call_args(Parser *P, Node *c) {
     advance(P); /* ( */
     enter(P);
     NodeVec v = {0};
+    NodeVec named = {0};   /* name = value arguments: key, value pairs (an N_TABLE) */
     while (!at(P, TK_RPAREN)) {
+        if (at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_ASSIGN) {
+            const Token *nt = advance(P);
+            advance(P);
+            Node *key = mk(P, N_STRING, nt);
+            key->str = arena_strndup(P->A, nt->s, nt->len);
+            key->slen = nt->len;
+            for (int q = 0; q < named.n; q += 2)
+                if (named.v[q]->slen == key->slen && memcmp(named.v[q]->str, key->str, key->slen) == 0) perr_at(P, nt, "named argument '%s' given twice", key->str);
+            nv_push(P, &named, key);
+            nv_push(P, &named, expression(P));
+            if (!accept(P, TK_COMMA)) break;
+            continue;
+        }
+        if (named.n > 0 && !at(P, TK_ELLIPSIS)) perr_at(P, cur(P), "positional argument after a named argument");
         if (at(P, TK_ELLIPSIS)) {
+            if (named.n > 0) perr_at(P, cur(P), "a spread argument cannot follow named arguments");
             advance(P);
             nv_push(P, &v, expression(P));
             c->flag = 1;
@@ -28,6 +44,43 @@ static void parse_call_args(Parser *P, Node *c) {
     leave(P);
     c->list = v.v;
     c->n = v.n;
+    if (named.n > 0) {
+        if (c->flag) perr_at(P, cur(P), "named arguments cannot be combined with a spread argument");
+        Node *tab = mk(P, N_TABLE, cur(P));
+        tab->list = named.v;
+        tab->n = named.n;
+        c->c = tab;   /* picked up by call_with_named */
+    }
+}
+
+/* f(a, k = v) and o.m(a, k = v): `$ncall(target, method name or nil, [a], {k: v})`; the native matches the names against the callee's parameters */
+static Node *call_with_named(Parser *P, Node *c) {
+    const Token *t = cur(P);
+    Token ft = *t;
+    Node *target = c->a, *meth;
+    if (target->kind == N_MEMBER) {
+        meth = mk(P, N_STRING, t);
+        meth->str = arena_strndup(P->A, target->str, target->slen);
+        meth->slen = target->slen;
+        target = target->a;
+    } else {
+        meth = mk(P, N_NIL, t);
+    }
+    Node *pos = mk(P, N_ARRAY, t);
+    pos->list = c->list;
+    pos->n = c->n;
+    ft.kind = TK_IDENT;
+    ft.s = "$ncall";
+    ft.len = 6;
+    Node *call = mk(P, N_CALL, t);
+    call->a = make_name(P, &ft);
+    call->list = arena_alloc(P->A, sizeof *call->list * 4);
+    call->list[0] = target;
+    call->list[1] = meth;
+    call->list[2] = pos;
+    call->list[3] = c->c;
+    call->n = 4;
+    return call;
 }
 
 /* f"text {expr} text": desugared to a `..` chain (one CONCAT, SPEC 7.4). */
@@ -358,6 +411,7 @@ Node *primary(Parser *P) {
         }
         parse_call_args(P, n);
         if (n->flag) perr_at(P, t, "'super' does not accept a spread argument");
+        if (n->c != NULL) perr_at(P, t, "'super' does not accept named arguments");
         return n;
     }
     default:
@@ -424,7 +478,7 @@ static Node *postfix_tail(Parser *P, Node *e) {
             Node *c = mk(P, N_CALL, t);
             c->a = e;
             parse_call_args(P, c);
-            e = c;
+            e = c->c != NULL ? call_with_named(P, c) : c;
         } else if (t->kind == TK_LBRACK) {
             advance(P);
             enter(P);
