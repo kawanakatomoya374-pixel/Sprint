@@ -86,3 +86,8 @@
 - `t.name`は`t["name"]`と同じ。tableはメソッドを持たない。table操作は§15.1のprelude関数と`table` module（§15.6）で行う。
 - table literal `{...}`は**A**（容量=entry数で1回割り当て）。
 - `table.reserve(t, n)`（A?）を呼んだ後、その呼出し時点の`len(t)`を`L`として、新規keyの挿入回数が`n - L`以下である間は割り当てない。
+
+## 8.x 連結・繰り返し・リテラルの展開
+
+- `xs + ys`（array）は両方を並べた新しいarrayを返す（元は変わらない）。`s + t`（table）は両方のentryを持つ新しいtableを返し、同じキーは右辺が勝つ。`"ab" * 3`・`3 * "ab"`は文字列の繰り返し（回数が0以下なら空文字列、結果は1GiBまで）。負の添字は従来どおり`IndexError`。
+- リテラルの中の`...x`は展開で、arrayでは`[a, ...xs, b]`が`[a] + xs + [b]`、tableでは`{...t, k: v}`が`{} + t + {k: v}`と同じ（`...`の右は評価順に1回だけ評価され、arrayの展開にはarray、tableの展開にはtableが必要で、違えば`TypeError`）。呼出しの最後の引数の`f(...xs)`は従来どおり。

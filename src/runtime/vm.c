@@ -155,6 +155,42 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         default: break;
         }
     }
+    if (op == OP_ADD && a.type == T_TABLE && b.type == T_TABLE) {   /* s + t: a new table, t's entries win */
+        STable *x = AS_TABLE(a), *y = AS_TABLE(b);
+        STable *r = vm_new_table(vm, x->count + y->count);
+        SpValue k, v;
+        int64_t cur = 0;
+        if (r == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");
+        *out = v_obj(T_TABLE, r);
+        while ((cur = table_next(x, cur, &k, &v)) >= 0)
+            if (table_set(vm, r, k, v)) return 1;
+        cur = 0;
+        while ((cur = table_next(y, cur, &k, &v)) >= 0)
+            if (table_set(vm, r, k, v)) return 1;
+        return 0;
+    }
+    if (op == OP_ADD && a.type == T_ARRAY && b.type == T_ARRAY) {   /* xs + ys: a new array */
+        SArray *x = AS_ARRAY(a), *y = AS_ARRAY(b);
+        SArray *r = vm_new_array(vm, x->len + y->len);
+        if (r == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");
+        *out = v_obj(T_ARRAY, r);
+        for (int64_t k = 0; k < x->len; k++) (void)array_push(vm, r, array_get(x, k));
+        for (int64_t k = 0; k < y->len; k++) (void)array_push(vm, r, array_get(y, k));
+        return 0;
+    }
+    if (op == OP_MUL && ((a.type == T_STRING && b.type == T_INT) || (a.type == T_INT && b.type == T_STRING))) {   /* "ab" * 3: repetition */
+        SString *str = AS_STR(a.type == T_STRING ? a : b);
+        int64_t cnt = a.type == T_INT ? a.as.i : b.as.i;
+        if (cnt < 0) cnt = 0;
+        if ((uint64_t)cnt * (uint64_t)str->len > (uint64_t)1 << 30) return vm_set_error(vm, E_VALUE, "string repeat result too large");
+        size_t n = (size_t)cnt * str->len;
+        char *buf = (char *)malloc(n + 1U);
+        if (buf == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");
+        for (int64_t k = 0; k < cnt; k++) memcpy(buf + (size_t)k * str->len, str->dp, str->len);
+        *out = v_obj(T_STRING, vm_new_string(vm, buf, n));
+        free(buf);
+        return 0;
+    }
     if (a.type == T_INSTANCE || b.type == T_INSTANCE) {
         int rc = inst_binop(vm, op, a, b, out);
         if (rc >= 0) return rc;

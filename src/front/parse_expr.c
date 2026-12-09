@@ -239,7 +239,19 @@ Node *primary(Parser *P) {
         enter(P);
         Node *n = mk(P, N_ARRAY, t);
         NodeVec v = {0};
+        Node *acc = NULL;   /* [a, ...xs, b] is [a] + xs + [b] */
         while (!at(P, TK_RBRACK)) {
+            if (at(P, TK_ELLIPSIS)) {
+                advance(P);
+                Node *seg = mk(P, N_ARRAY, t);
+                seg->list = v.v;
+                seg->n = v.n;
+                if (acc == NULL || v.n > 0) acc = acc ? bin(P, t, TK_PLUS, acc, seg) : seg;
+                v.v = NULL; v.n = 0; v.cap = 0;
+                acc = bin(P, t, TK_PLUS, acc, expression(P));
+                if (!accept(P, TK_COMMA)) break;
+                continue;
+            }
             nv_push(P, &v, expression(P));
             if (v.n == 1 && (at(P, TK_KW_FOR))) {
                 Node *cmp = parse_comprehension(P, t, v.v[0], NULL);
@@ -253,6 +265,7 @@ Node *primary(Parser *P) {
         leave(P);
         n->list = v.v;
         n->n = v.n;
+        if (acc != NULL) return v.n > 0 ? bin(P, t, TK_PLUS, acc, n) : acc;
         return n;
     }
     case TK_LBRACE: {
@@ -260,7 +273,22 @@ Node *primary(Parser *P) {
         enter(P);
         Node *n = mk(P, N_TABLE, t);
         NodeVec v = {0};
+        Node *tacc = NULL;   /* {...a, k: v} is {} + a + {k: v} */
         while (!at(P, TK_RBRACE)) {
+            if (at(P, TK_ELLIPSIS)) {
+                advance(P);
+                Node *src = expression(P);
+                if (tacc == NULL) tacc = mk(P, N_TABLE, t);   /* {} + ... */
+                if (v.n > 0) {
+                    Node *seg = mk(P, N_TABLE, t);
+                    seg->list = v.v; seg->n = v.n;
+                    v.v = NULL; v.n = 0; v.cap = 0;
+                    tacc = bin(P, t, TK_PLUS, tacc, seg);
+                }
+                tacc = bin(P, t, TK_PLUS, tacc, src);
+                if (!accept(P, TK_COMMA)) break;
+                continue;
+            }
             const Token *kt = cur(P);
             Node *key;
             if (is_name_tok(kt->kind)) {
@@ -308,6 +336,10 @@ Node *primary(Parser *P) {
         leave(P);
         n->list = v.v;
         n->n = v.n;
+        if (tacc != NULL) {
+            if (v.n == 0) return tacc;
+            return bin(P, t, TK_PLUS, tacc, n);
+        }
         return n;
     }
     case TK_KW_SUPER: {
