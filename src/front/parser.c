@@ -31,6 +31,8 @@ const Token *expect_name(Parser *P, const char *what) {
 /* functions                                                         */
 /* ---------------------------------------------------------------- */
 Node *parse_func_rest(Parser *P, const Token *ftok, const Token *name, int lambda) {
+    const int nopipe = P->lam_nopipe;
+    P->lam_nopipe = 0;
     Node *f = mk(P, N_FUNC, ftok);
     if (name) {
         f->str = arena_strndup(P->A, name->s, name->len);
@@ -80,7 +82,7 @@ Node *parse_func_rest(Parser *P, const Token *ftok, const Token *name, int lambd
     if (lambda == 2) {
         expect(P, TK_FATARROW, "'=>' before lambda body");
         f->flag = 1;
-        f->a = expression(P);
+        f->a = nopipe ? expr_nopipe(P) : expression(P);
     } else if (lambda) {
         expect(P, TK_COLON, "':' before lambda body");
         f->flag = 1;

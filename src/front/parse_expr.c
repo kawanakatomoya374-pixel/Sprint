@@ -784,11 +784,54 @@ static Node *coalesce(Parser *P) {
 }
 
 /* x |> f  /  x |> f(a, b): sugar for f(x) / f(x, a, b) (SPEC 7.10). */
+static int arrow_ahead(Parser *P);
+
+/* the body of a lambda that is a pipe's right side: an expression below the pipe level, so `x |> (v) => v * 2 |> print` pipes on after the lambda */
+Node *expr_nopipe(Parser *P) {
+    if ((at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_FATARROW) || (at(P, TK_LPAREN) && arrow_ahead(P))) return expression(P);
+    enter(P);
+    Node *x = coalesce(P);
+    if (at(P, TK_KW_IF)) {
+        const Token *t = advance(P);
+        Node *c = or_expr(P);
+        expect(P, TK_KW_ELSE, "'else' in conditional expression");
+        Node *n = mk(P, N_COND, t);
+        n->a = c;
+        n->b = x;
+        n->c = expr_nopipe(P);
+        x = n;
+    }
+    leave(P);
+    return x;
+}
+
+/* `x |> v => body` / `x |> (a, b) => body`: the lambda is called with x (as its first argument) */
+static Node *pipe_lambda(Parser *P) {
+    const Token *f = cur(P);
+    if (at(P, TK_IDENT)) {
+        const Token *pt = advance(P);
+        advance(P);   /* => */
+        Node *e = mk(P, N_FUNC, pt);
+        Node *pn = mk(P, N_NAME, pt);
+        pn->str = arena_strndup(P->A, pt->s, pt->len);
+        pn->slen = pt->len;
+        pn->decl = mkdecl(P, pt->s, pt->len, 0);
+        e->list = arena_alloc(P->A, sizeof *e->list);
+        e->list[0] = pn;
+        e->n = 1;
+        e->flag = 1;
+        e->a = expr_nopipe(P);
+        return e;
+    }
+    P->lam_nopipe = 1;
+    return parse_func_rest(P, f, NULL, 2);
+}
+
 Node *pipe_expr(Parser *P) {
     Node *l = coalesce(P);
     while (at(P, TK_PIPEGT)) {
         const Token *t = advance(P);
-        Node *r = postfix(P);
+        Node *r = ((at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_FATARROW) || (at(P, TK_LPAREN) && arrow_ahead(P))) ? pipe_lambda(P) : postfix(P);
         if (r->kind == N_CALL && r->flag == 0) {
             Node **nl = arena_alloc(P->A, sizeof *nl * (size_t)(r->n + 1));
             nl[0] = l;

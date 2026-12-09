@@ -13,7 +13,9 @@ typedef struct Parser {
     int depth;
     int pending_nl; /* a match expression just ended its indented block: it stands in for the statement's newline */
     int *ndestr; /* counter for hidden destructuring temporaries (shared with sub-parsers) */
+    int lam_nopipe; /* the next arrow function is a pipe's right side: its body stops before a `|>` */
 } Parser;
+Node *expr_nopipe(Parser *P);
 
 #define MAX_NEST 256
 
