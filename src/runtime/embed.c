@@ -646,6 +646,7 @@ SpStatus sp_throw(SpVM *vm, const char *kind, const char *fmt, ...) {
     (void)vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
     int code = err_kind_code(kind, strlen(kind));
+    if (code < 0) code = strcmp(kind, "MemoryError") == 0 ? E_MEMORY : E_RUNTIME;   /* a kind a script cannot construct (a negative code) is still a valid thing for the host to raise */
     if (code) return rt_fail(vm, code, "%s", msg);
     SError *e = vm_new_error(vm, E_USER, kind, strlen(kind), msg, strlen(msg));
     vm->pend_obj = v_obj(T_ERROR, e);
