@@ -48,6 +48,19 @@ static void pop_loop(Comp *c) {
     free(l->breaks);
 }
 
+/* the loop ended normally (no break): run its else block, then let the breaks land after it. `break` / `continue` inside the else block
+ * belong to the enclosing loop. */
+static void loop_else_pop(Comp *c, Node *n) {
+    FS *fs = c->fs;
+    if (n->c == NULL) { pop_loop(c); return; }
+    Loop saved = fs->loops[--fs->nloops];
+    begin_scope(c);
+    block_stmts(c, n->c);
+    end_scope(c);
+    for (int i = 0; i < saved.nbreaks; i++) patch_here(c, saved.breaks[i]);
+    free(saved.breaks);
+}
+
 static Loop *find_loop(Comp *c, const Node *n) {
     FS *fs = c->fs;
     if (fs->nloops == 0) cerr(c, n, "ParseError", E_PARSE, "'%s' outside of a loop", n->kind == S_BREAK ? "break" : "continue");
@@ -122,7 +135,7 @@ static void compile_while(Comp *c, Node *n) {
     setpos(c, n);
     jump_back(c, OP_JUMP, start, 0);
     patch_here(c, jf);
-    pop_loop(c);
+    loop_else_pop(c, n);
 }
 
 static void store_loop_vars(Comp *c, Node *n) {
@@ -195,7 +208,7 @@ static void compile_for(Comp *c, Node *n) {
     setpos(c, n);
     jump_back(c, OP_JUMP, start, 0);
     patch_here(c, jend);
-    pop_loop(c);
+    loop_else_pop(c, n);
     end_scope(c);
 }
 

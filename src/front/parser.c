@@ -499,6 +499,10 @@ static Node *parse_loop(Parser *P, const Token *label) {
         }
         if (pat) n->b = block_with_prefix(P, pat, n->b);
     }
+    if (at(P, TK_KW_ELSE)) {   /* for / while ... else: the else block runs when the loop ends without `break` */
+        advance(P);
+        n->c = block(P);
+    }
     if (label) {
         n->str = arena_strndup(P->A, label->s, label->len);
         n->slen = label->len;
