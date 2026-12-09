@@ -42,6 +42,8 @@ int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out) { (void)vm; (
 int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v) { (void)vm; (void)in; (void)k; (void)v; return 0; }
 int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out) { (void)vm; (void)in; (void)name; (void)out; return 0; }
 int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) { (void)vm; (void)in; (void)name; (void)v; return 0; }
+int ffi_view_info(const SInstance *in, FfiViewInfo *out) { (void)in; (void)out; return 0; }
+int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc) { (void)fi; (void)name; (void)off; (void)tc; return 0; }
 static int f_noop(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (void)argc; (void)argv; *ret = v_nil(); return 0; }
 const NativeDesc lib_ffi_fns[] = {
     {"register_views", 4, 4, f_noop}, {"tcode", 1, 1, f_noop},
@@ -1031,6 +1033,36 @@ int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) {
     int64_t a, t;
     if (!view_ok(vm) || !struct_field(in, name, &a, &t)) return 0;
     return view_set(t, (unsigned char *)(uintptr_t)a, v);
+}
+#define SLOT_OFF(i) ((uint32_t)(offsetof(SInstance, slots) + (size_t)(i) * sizeof(SpValue)))
+int ffi_view_info(const SInstance *in, FfiViewInfo *out) {
+    memset(out, 0, sizeof *out);
+    if (in->cls == g_vc_arr && in->slots[vs_arr_base].type == T_INT && in->slots[vs_arr_tc].type == T_INT && in->slots[vs_arr_esize].type == T_INT && in->slots[vs_arr_n].type == T_INT) {
+        out->kind = 1;
+        out->base_off = SLOT_OFF(vs_arr_base); out->n_off = SLOT_OFF(vs_arr_n); out->esize_off = SLOT_OFF(vs_arr_esize); out->tc_off = SLOT_OFF(vs_arr_tc);
+        out->tc = in->slots[vs_arr_tc].as.i; out->esize = in->slots[vs_arr_esize].as.i;
+        return view_numeric(out->tc);
+    }
+    if (in->cls == g_vc_ptr && in->slots[vs_ptr_base].type == T_INT && in->slots[vs_ptr_tc].type == T_INT && in->slots[vs_ptr_esize].type == T_INT) {
+        out->kind = 2;
+        out->base_off = SLOT_OFF(vs_ptr_base); out->esize_off = SLOT_OFF(vs_ptr_esize); out->tc_off = SLOT_OFF(vs_ptr_tc);
+        out->tc = in->slots[vs_ptr_tc].as.i; out->esize = in->slots[vs_ptr_esize].as.i;
+        return view_numeric(out->tc);
+    }
+    if (in->cls == g_vc_st && in->slots[vs_st_base].type == T_INT && in->slots[vs_st_fast].type == T_TABLE) {
+        out->kind = 3;
+        out->base_off = SLOT_OFF(vs_st_base); out->fast_off = SLOT_OFF(vs_st_fast);
+        out->fast = AS_TABLE(in->slots[vs_st_fast]);
+        return 1;
+    }
+    return 0;
+}
+int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc) {
+    SpValue f;
+    if (fi->kind != 3 || !table_get_sstr((const STable *)fi->fast, name, &f) || f.type != T_INT) return 0;
+    *off = f.as.i & 0xffffffff;
+    *tc = f.as.i >> 32;
+    return view_numeric(*tc);
 }
 
 /* ---- calls ----------------------------------------------------------------------- */

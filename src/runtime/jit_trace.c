@@ -982,6 +982,66 @@ static void ta_skip_here(TraceAsm *a, size_t at) {
     memcpy(&a->bytes[at], &d, sizeof d);
 }
 #endif
+#if SP_JIT_X86
+/* ---- raw memory accesses of ffi views (TIR_RAW loads / stores): [base] with the width and extension of the ffi type code tc ---- */
+static int ta_raw_bytes(TraceAsm *a, const uint8_t *b, size_t n) {
+    if (a->len + n > sizeof a->bytes) return 0;
+    memcpy(a->bytes + a->len, b, n);
+    a->len += n;
+    return 1;
+}
+static size_t ta_modrm_base(uint8_t *o, uint8_t r, uint8_t base) {   /* ModRM (+ SIB / disp8 for r12 / r13 style bases) for [base] */
+    size_t n = 0U;
+    if ((base & 7U) == 5U) { o[n++] = (uint8_t)(0x40U | ((r & 7U) << 3) | 5U); o[n++] = 0U; }
+    else if ((base & 7U) == 4U) { o[n++] = (uint8_t)(((r & 7U) << 3) | 4U); o[n++] = 0x24U; }
+    else o[n++] = (uint8_t)(((r & 7U) << 3) | (base & 7U));
+    return n;
+}
+static int ta_raw_load(TraceAsm *a, uint8_t dst, uint8_t base, unsigned tc) {
+    uint8_t b[12];
+    size_t n = 0U;
+    const uint8_t r = ta_isx(dst) ? (uint8_t)(dst - TA_XBASE) : dst;
+    const uint8_t rx = (uint8_t)((r >= 8U ? 4U : 0U) | (base >= 8U ? 1U : 0U));
+    if (base >= 16U || dst >= 32U) return 0;
+    if (ta_isx(dst) != (tc == 9U || tc == 10U)) return 0;
+    switch (tc) {
+    case 10U: b[n++] = 0xf2U; b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x0fU; b[n++] = 0x10U; break;    /* movsd */
+    case 9U: b[n++] = 0xf3U; b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x0fU; b[n++] = 0x5aU; break;     /* cvtss2sd */
+    case 1U: b[n++] = (uint8_t)(0x48U | rx); b[n++] = 0x0fU; b[n++] = 0xbeU; break;                    /* movsx r64, byte */
+    case 2U: b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x0fU; b[n++] = 0xb6U; break;                    /* movzx r32, byte */
+    case 3U: b[n++] = (uint8_t)(0x48U | rx); b[n++] = 0x0fU; b[n++] = 0xbfU; break;                    /* movsx r64, word */
+    case 4U: b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x0fU; b[n++] = 0xb7U; break;                    /* movzx r32, word */
+    case 5U: b[n++] = (uint8_t)(0x48U | rx); b[n++] = 0x63U; break;                                    /* movsxd */
+    case 6U: b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x8bU; break;                                    /* mov r32 (zero-extends) */
+    case 7U: case 8U: case 11U: b[n++] = (uint8_t)(0x48U | rx); b[n++] = 0x8bU; break;                /* mov r64 */
+    default: return 0;
+    }
+    n += ta_modrm_base(b + n, r, base);
+    return ta_raw_bytes(a, b, n);
+}
+static int ta_raw_store(TraceAsm *a, uint8_t base, uint8_t val, unsigned tc) {
+    uint8_t b[16];
+    size_t n = 0U;
+    const uint8_t r = ta_isx(val) ? (uint8_t)(val - TA_XBASE) : val;
+    const uint8_t rx = (uint8_t)((r >= 8U ? 4U : 0U) | (base >= 8U ? 1U : 0U));
+    if (base >= 16U || val >= 32U || ta_isx(val) != (tc == 9U || tc == 10U)) return 0;
+    switch (tc) {
+    case 10U: b[n++] = 0xf2U; b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x0fU; b[n++] = 0x11U; break;    /* movsd [m], xmm */
+    case 9U:   /* cvtsd2ss xmm0, xval; movss [m], xmm0 */
+        b[n++] = 0xf2U; b[n++] = (uint8_t)(0x40U | (r >= 8U ? 1U : 0U)); b[n++] = 0x0fU; b[n++] = 0x5aU; b[n++] = (uint8_t)(0xc0U | (r & 7U));
+        b[n++] = 0xf3U; b[n++] = (uint8_t)(0x40U | (base >= 8U ? 1U : 0U)); b[n++] = 0x0fU; b[n++] = 0x11U;
+        n += ta_modrm_base(b + n, 0U, base);
+        return ta_raw_bytes(a, b, n);
+    case 1U: case 2U: b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x88U; break;                           /* mov [m], r8 (a REX prefix makes sil / dil addressable) */
+    case 3U: case 4U: b[n++] = 0x66U; b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x89U; break;           /* mov [m], r16 */
+    case 5U: case 6U: b[n++] = (uint8_t)(0x40U | rx); b[n++] = 0x89U; break;                           /* mov [m], r32 */
+    case 7U: case 8U: case 11U: b[n++] = (uint8_t)(0x48U | rx); b[n++] = 0x89U; break;                /* mov [m], r64 */
+    default: return 0;
+    }
+    n += ta_modrm_base(b + n, r, base);
+    return ta_raw_bytes(a, b, n);
+}
+#endif
 static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, const size_t *pending, const uint8_t *ppred, size_t npending, uint32_t scratch, TraceAsm *a) {
     for (size_t k = 0U; k < npending; k++) {
         const SpTIRInst *st = &ir->inst[pending[k]];
@@ -1003,6 +1063,14 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
         size_t pat = 0U;
         uint8_t tag;
         if (pr && (st->op == SP_TIR_FSTORE || (st->imm & 0x1000U) || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U)) return 0;
+        if (st->op == SP_TIR_FSTORE && (st->imm & TIR_RAW)) {   /* an ffi view's element / field */
+#if SP_JIT_X86
+            if (regs[st->a] >= 16U || !ta_raw_store(a, regs[st->a], regs[st->aux], (unsigned)(st->imm & 0xffU))) return 0;
+            continue;
+#else
+            return 0;
+#endif
+        }
         if (st->op == SP_TIR_FSTORE) {
             if (regs[st->a] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_store_tag(ir, st, &tag) ||
                 !ta_field_store(a, regs[st->aux], regs[st->a], (uint32_t)st->imm, tag)) return 0;
@@ -1833,6 +1901,14 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (!ta_ab_load(a, dst)) goto done;
             break;
         case SP_TIR_FLOAD:
+            if (in->imm & TIR_RAW) {   /* an ffi view's element / field: a plain load, no check */
+#if SP_JIT_X86
+                if (ra >= 16U || (dst >= 16U && !ta_isx(dst)) || !ta_raw_load(a, dst, ra, (unsigned)(in->imm & 0xffU))) goto done;
+                break;
+#else
+                goto done;
+#endif
+            }
             if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || in->imm > 255U) goto done;
             if (!ta_field_tagcmp(a, ra, in->aux, (uint8_t)in->imm) || !ta_jcc(a, 0x85U, TA_DEOPT) ||
                 !ta_field_load(a, dst, ra, in->aux)) goto done;
@@ -2058,7 +2134,9 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_FCMP_EQ: case SP_TIR_FCMP_NE: case SP_TIR_FCMP_LT:
         case SP_TIR_FCMP_LE: case SP_TIR_FCMP_GT: case SP_TIR_FCMP_GE:
             return (uint8_t)T_BOOL;
-        case SP_TIR_ALOAD: case SP_TIR_FLOAD: return (uint8_t)in->imm;
+        case SP_TIR_ALOAD: case SP_TIR_FLOAD:
+            if (in->op == SP_TIR_FLOAD && (in->imm & TIR_RAW)) return in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_INT;
+            return (uint8_t)in->imm;
         case SP_TIR_UCELL: return (uint8_t)T_CELL;
         case SP_TIR_SLOAD: return (uint8_t)T_INT;
         case SP_TIR_LEAFCALL: return in->type == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : (uint8_t)T_INT;
@@ -2974,6 +3052,64 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
     return sp_tir_emit_fload(ir, fty, tag, obj, off, out);
 }
 
+
+/* ---- ffi views: a[i] / p[i] on Arr / Ptr and s.x on Struct become guarded raw loads and stores (x86-64; the AArch64 emitter does not take them yet) ---- */
+#if SP_JIT_X86
+typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
+static int trace_ffi_tc(int64_t tc, SpTIRType *t, int *size) {
+    static const int sz[12] = {0, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 8};
+    if (tc < 1 || tc > 11) return 0;
+    *t = (tc == 9 || tc == 10) ? SP_TIR_T_F64 : SP_TIR_T_I64;
+    *size = sz[tc];
+    return 1;
+}
+/* a raw read after a raw write of the same iteration: only a different field of the same struct object is known not to overlap */
+static int trace_raw_conflict(const RawStores *rs, SpTIRValue obj, int64_t off, int size) {
+    for (unsigned k = 0U; k < rs->n; k++) {
+        if (rs->obj[k] == 0U || obj == 0U || rs->obj[k] != obj) return 1;
+        if (off < rs->off[k] + rs->sz[k] && rs->off[k] < off + size) return 1;
+    }
+    return 0;
+}
+/* instance slot read as an I64 (a view's base, length, element size or type code) */
+static int trace_ffi_slot(SpTraceIR *ir, SpTIRValue obj, uint32_t off, SpTIRValue *out) {
+    return sp_tir_emit_fload(ir, SP_TIR_T_I64, (uint8_t)T_INT, obj, off, out);
+}
+/* `slot == k` is a property of this trace: a guard that deoptimises */
+static int trace_ffi_slot_is(SpTraceIR *ir, SpTIRValue obj, uint32_t off, int64_t k, uint32_t exit_pc) {
+    SpTIRValue sv, kv, eq;
+    return trace_ffi_slot(ir, obj, off, &sv) && sp_tir_emit_const_i64(ir, k, &kv) && sp_tir_emit_binary(ir, SP_TIR_ICMP_EQ, sv, kv, &eq) &&
+           sp_tir_emit_guard(ir, eq, exit_pc, SP_TIR_GUARD_DEOPT);
+}
+/* Address of element idx of the Arr / Ptr h: the class, the element type and (Arr) the bounds are guarded. Returns 1 and sets *addr / *tc,
+ * 0 for an error, -1 when this is not a view the trace can take. */
+static int trace_ffi_elem(SpTraceIR *ir, GuardSet *gs, const SInstance *h, SpTIRValue obj, SpTIRValue idx, uint32_t exit_pc, SpTIRValue *addr, int64_t *tc, int *size, SpTIRType *vt) {
+    FfiViewInfo fi;
+    SpTIRValue base, esz, zero, cmp, off;
+    if (!ffi_view_info(h, &fi) || fi.kind == 3 || !trace_ffi_tc(fi.tc, vt, size)) return -1;
+    *tc = fi.tc;
+    if (!trace_guard_once(ir, gs, 0, obj, (uint64_t)(uintptr_t)h->cls) || !trace_ffi_slot_is(ir, obj, fi.tc_off, fi.tc, exit_pc) ||
+        !trace_ffi_slot(ir, obj, fi.base_off, &base) || !trace_ffi_slot(ir, obj, fi.esize_off, &esz) || !sp_tir_emit_const_i64(ir, 0, &zero)) return 0;
+    if (fi.kind == 1) {
+        SpTIRValue n;
+        if (!trace_ffi_slot(ir, obj, fi.n_off, &n) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_GE, idx, zero, &cmp) || !sp_tir_emit_guard(ir, cmp, exit_pc, SP_TIR_GUARD_DEOPT) ||
+            !sp_tir_emit_binary(ir, SP_TIR_ICMP_LT, idx, n, &cmp) || !sp_tir_emit_guard(ir, cmp, exit_pc, SP_TIR_GUARD_DEOPT)) return 0;
+    } else if (!sp_tir_emit_binary(ir, SP_TIR_ICMP_NE, base, zero, &cmp) || !sp_tir_emit_guard(ir, cmp, exit_pc, SP_TIR_GUARD_DEOPT)) return 0;
+    if (!sp_tir_emit_binary(ir, SP_TIR_IMUL, idx, esz, &off) || !sp_tir_emit_binary(ir, SP_TIR_IADD, base, off, addr)) return 0;
+    return 1;
+}
+/* Address of field `name` of the Struct h: the class and the layout (its table of numeric fields) are guarded. */
+static int trace_ffi_field(SpTraceIR *ir, GuardSet *gs, const SInstance *h, SpTIRValue obj, const SString *name, SpTIRValue *addr, int64_t *tc, int64_t *foff, int *size, SpTIRType *vt) {
+    FfiViewInfo fi;
+    SpTIRValue base, fast, kv;
+    if (!ffi_view_info(h, &fi) || fi.kind != 3 || !ffi_view_field(&fi, name, foff, tc) || !trace_ffi_tc(*tc, vt, size)) return -1;
+    if (!trace_guard_once(ir, gs, 0, obj, (uint64_t)(uintptr_t)h->cls) || !sp_tir_emit_fload(ir, SP_TIR_T_REF, (uint8_t)T_TABLE, obj, fi.fast_off, &fast) ||
+        !trace_guard_once(ir, gs, 1, fast, (uint64_t)(uintptr_t)fi.fast) || !trace_ffi_slot(ir, obj, fi.base_off, &base)) return 0;
+    if (*foff == 0) { *addr = base; return 1; }
+    return sp_tir_emit_const_i64(ir, *foff, &kv) && sp_tir_emit_binary(ir, SP_TIR_IADD, base, kv, addr);
+}
+#endif
+
 /* Which way did the recorded run go at the branch at `pc` of function `wp` (target = where a jump goes, fall = the next instruction)?
  * 1 = jumped, 0 = fell through, -1 = cannot tell.  The loop's own function: the smallest recorded pc after the branch; a callee: the
  * first step of that function after the cursor that lands on one of the two (the cursor then moves there). */
@@ -3162,6 +3298,9 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     unsigned nleafp = 0U;
     FieldState fs;
     GuardSet gs;
+#if SP_JIT_X86
+    RawStores rs;
+#endif
     VObj vobj[8];
     unsigned nvobj = 0U;
     SpTIRValue nil_v[8], tg_v[8];     /* nil placeholders; results of table reads (tg_k: 1 = expected present, 2 = expected absent) */
@@ -3415,6 +3554,9 @@ walked:
     memset(&fs, 0, sizeof fs);
     memset(vobj, 0, sizeof vobj);
     memset(&gs, 0, sizeof gs);
+#if SP_JIT_X86
+    memset(&rs, 0, sizeof rs);
+#endif
     memset(fl, 0, sizeof fl);
     memset(fctor, 0, sizeof fctor);
     if (p->nlocals > 0 && (dead = (uint8_t *)calloc((size_t)p->nlocals, 1U)) != NULL && !trace_dead_slots(p, header, dead)) { free(dead); dead = NULL; }
@@ -3767,6 +3909,23 @@ walked:
                 stack[depth++] = r;
                 break;
             }
+#if SP_JIT_X86
+            if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_INSTANCE && ir->value_types[b] == SP_TIR_T_I64 &&
+                a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && ihint[a] != NULL) {   /* a[i] / p[i] on an ffi Arr / Ptr */
+                SpTIRValue eaddr;
+                int64_t etc;
+                int esz;
+                SpTIRType evt;
+                const int rc = trace_ffi_elem(ir, &gs, ihint[a], a, b, i + 1U, &eaddr, &etc, &esz, &evt);
+                if (rc == 0) goto done;
+                if (rc > 0) {
+                    if (trace_raw_conflict(&rs, 0U, 0, esz)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
+                    if (!sp_tir_emit_rload(ir, evt, (unsigned)etc, eaddr, &r)) goto done;
+                    stack[depth++] = r;
+                    break;
+                }
+            }
+#endif
             h = (a <= ir->nvalues + 0U && a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ? vhint[a] : NULL;
             if (ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_ARRAY ||
                 ir->value_types[b] != SP_TIR_T_I64 || h == NULL || h->len <= 0) { why = "array read: unknown array or index type"; goto done; }
@@ -3883,6 +4042,31 @@ walked:
             if (kc == NULL || ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_INSTANCE) {
                 why = "member access: receiver is not a known instance"; goto done;
             }
+#if SP_JIT_X86
+            if (h != NULL) {   /* s.x on an ffi Struct: a raw load / store at the field's offset */
+                SpTIRValue faddr, wv = v;
+                int64_t ftc, foffs;
+                int fsz;
+                SpTIRType fvt;
+                const int rc = trace_ffi_field(ir, &gs, h, a, AS_STR(po->proto->consts[po->arg]), &faddr, &ftc, &foffs, &fsz, &fvt);
+                if (rc == 0) goto done;
+                if (rc > 0) {
+                    if (is_set) {
+                        if (po->pred == 2U || rs.n >= 8U) { why = "ffi write under a predicate / too many"; goto done; }
+                        if (fvt == SP_TIR_T_F64 && ir->value_types[wv] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, wv, &wv)) goto done;
+                        if (ir->value_types[wv] != fvt) { why = "ffi write: value type"; goto done; }
+                        if (!sp_tir_emit_rstore(ir, faddr, (unsigned)ftc, wv)) goto done;
+                        rs.obj[rs.n] = a; rs.off[rs.n] = foffs; rs.sz[rs.n] = fsz; rs.n++;
+                        array_stored = 1;
+                    } else {
+                        if (trace_raw_conflict(&rs, a, foffs, fsz)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
+                        if (!sp_tir_emit_rload(ir, fvt, (unsigned)ftc, faddr, &r)) goto done;
+                        stack[depth++] = r;
+                    }
+                    break;
+                }
+            }
+#endif
             if (!table_get_sstr(kc->fields, AS_STR(po->proto->consts[po->arg]), &sv) || sv.as.i < 0 || sv.as.i >= kc->nfields) {
                 why = "member access: not a field"; goto done;
             }
@@ -4172,6 +4356,26 @@ walked:
             SpTIRValue v;
             if (depth < 3U) goto done;
             v = stack[--depth]; b = stack[--depth]; a = stack[--depth];
+#if SP_JIT_X86
+            if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_INSTANCE && ir->value_types[b] == SP_TIR_T_I64 &&
+                a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && ihint[a] != NULL) {   /* a[i] = v / p[i] = v on an ffi Arr / Ptr */
+                SpTIRValue eaddr, wv = v;
+                int64_t etc;
+                int esz;
+                SpTIRType evt;
+                const int rc = trace_ffi_elem(ir, &gs, ihint[a], a, b, i + 1U, &eaddr, &etc, &esz, &evt);
+                if (rc == 0) goto done;
+                if (rc > 0) {
+                    if (po->pred == 2U || rs.n >= 8U) { why = "ffi write under a predicate / too many"; goto done; }
+                    if (evt == SP_TIR_T_F64 && ir->value_types[wv] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, wv, &wv)) goto done;
+                    if (ir->value_types[wv] != evt) { why = "ffi write: value type"; goto done; }
+                    if (!sp_tir_emit_rstore(ir, eaddr, (unsigned)etc, wv)) goto done;
+                    rs.obj[rs.n] = 0U; rs.off[rs.n] = 0; rs.sz[rs.n] = esz; rs.n++;
+                    array_stored = 1;
+                    break;
+                }
+            }
+#endif
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE) {
                 if (ir->value_types[b] != SP_TIR_T_I64 || ir->value_types[v] != SP_TIR_T_I64) { why = "table write: key or value type"; goto done; }
                 for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == v && tg_k[k] == 2U) { why = "table write of an absent value"; goto done; }

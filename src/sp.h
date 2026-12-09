@@ -949,6 +949,16 @@ int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out);
 int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v);
 int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out);
 int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v);
+/* what the trace compiler needs to inline an access: kind 1 = Arr, 2 = Ptr, 3 = Struct; the byte offsets of the slots it reads (as the field loads
+ * of an instance take them), the recorded element type code / size, and for a Struct the table of its plain numeric fields */
+typedef struct FfiViewInfo {
+    int kind;
+    uint32_t base_off, n_off, esize_off, tc_off, fast_off;
+    int64_t tc, esize;
+    const void *fast;
+} FfiViewInfo;
+int ffi_view_info(const SInstance *in, FfiViewInfo *out);
+int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc);
 int ffi_jit_safe(const NativeDesc *d); /* prepared numeric-only ffi function: compiled code may call it (lib_ffi.c) */
 /* A prepared ffi function that compiled code can call directly (stencils ff_*): at most 6 integer and 8 floating-point
  * arguments, every one of them i64/u64/f64. cls[i] is 'i' or 'd'; ret is one of the FFJ_* kinds. */

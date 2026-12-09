@@ -380,6 +380,13 @@ int sp_tir_emit_fstore(SpTraceIR *ir, SpTIRValue object, uint32_t slot, SpTIRVal
     if (!tir_value_type(ir, object, &t) || t != SP_TIR_T_REF || !tir_value_type(ir, value, &tv) || value == SP_TIR_NO_VALUE) return 0;
     return tir_append(ir, SP_TIR_FSTORE, tv, object, SP_TIR_NO_VALUE, value, (uint64_t)slot, 0, NULL);
 }
+int sp_tir_emit_rload(SpTraceIR *ir, SpTIRType type, unsigned tc, SpTIRValue addr, SpTIRValue *out) {
+    return tir_append(ir, SP_TIR_FLOAD, type, addr, SP_TIR_NO_VALUE, 0U, (uint64_t)(TIR_RAW | tc), 1, out);
+}
+int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue value) {
+    const SpTIRType tv = ir->value_types[value];
+    return tir_append(ir, SP_TIR_FSTORE, tv, addr, SP_TIR_NO_VALUE, value, (uint64_t)(TIR_RAW | tc), 0, NULL);
+}
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out) {
     return tir_append(ir, SP_TIR_NEWINST, SP_TIR_T_REF, SP_TIR_NO_VALUE, SP_TIR_NO_VALUE, 0U, cls, 1, out);
 }
@@ -1516,13 +1523,13 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             }
             break;
         case SP_TIR_FLOAD:
-            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF || in->imm > 255U) {
+            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || (in->imm & TIR_RAW ? types[in->a] != SP_TIR_T_I64 : (types[in->a] != SP_TIR_T_REF || in->imm > 255U))) {
                 tir_error(message, message_size, "invalid field load operands");
                 goto done;
             }
             break;
         case SP_TIR_FSTORE:
-            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
+            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != (in->imm & TIR_RAW ? SP_TIR_T_I64 : SP_TIR_T_REF) ||
                 !tir_value_defined_before(defs, in->aux, i, (size_t)ir->nvalues) || types[in->aux] != in->type) {
                 tir_error(message, message_size, "invalid field store operands");
                 goto done;
@@ -2134,9 +2141,11 @@ int sp_tir_dump(const SpTraceIR *ir, FILE *out) {
             if (fprintf(out, " v%" PRIu32 ".up[%" PRIu32 "]", in->a, in->aux) < 0) return 0;
             break;
         case SP_TIR_FLOAD:
+            if (in->imm & TIR_RAW) { if (fprintf(out, " raw[v%" PRIu32 "] type=%" PRIu64, in->a, in->imm & 0xffU) < 0) return 0; break; }
             if (fprintf(out, " v%" PRIu32 ".%" PRIu32 " tag=%" PRIu64, in->a, in->aux, in->imm) < 0) return 0;
             break;
         case SP_TIR_FSTORE:
+            if (in->imm & TIR_RAW) { if (fprintf(out, " raw[v%" PRIu32 "] type=%" PRIu64 " = v%" PRIu32, in->a, in->imm & 0xffU, in->aux) < 0) return 0; break; }
             if (fprintf(out, " v%" PRIu32 ".%" PRIu64 " = v%" PRIu32, in->a, in->imm, in->aux) < 0) return 0;
             break;
         case SP_TIR_CGUARD:
