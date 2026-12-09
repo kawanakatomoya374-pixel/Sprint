@@ -745,14 +745,14 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
             SpTIRValue v = ops[k];
             if (v == 0U || v > ir->nvalues) continue;
             uses[v]++;
-            if (!plain && !(in->op == SP_TIR_ALOAD && k == 1) && !(in->op == SP_TIR_ASTORE && k >= 1) && !(in->op == SP_TIR_STLOC && k == 1)) bad[v] = 1U;
+            if (!plain && !(k == 0 && ((in->op == SP_TIR_FLOAD && !(in->imm & TIR_RAW)) || in->op == SP_TIR_CGUARD || in->op == SP_TIR_ALOAD)) && !(in->op == SP_TIR_ALOAD && k == 1) && !(in->op == SP_TIR_ASTORE && k >= 1) && !(in->op == SP_TIR_STLOC && k == 1)) bad[v] = 1U;
         }
     }
     for (unsigned round = 0U; round < want; round++) {
         size_t best = SIZE_MAX;
         for (size_t i = 0U; i < n; i++) {
             const SpTIRInst *in = &ir->inst[i];
-            if (in->op != SP_TIR_PHI || in->type != SP_TIR_T_I64 || in->aux != 0U || in->b == in->dst || spill[in->dst] || bad[in->dst] ||
+            if (in->op != SP_TIR_PHI || (in->type != SP_TIR_T_I64 && !(in->type == SP_TIR_T_REF && in->b == in->dst)) || in->aux != 0U || (in->b == in->dst && in->type == SP_TIR_T_I64) || spill[in->dst] || bad[in->dst] ||
                 in->dst > ir->nvalues || phi_local[in->dst] < 0 || in->a > ir->nvalues || uses[in->a] > 0U) continue;
             if (best == SIZE_MAX || uses[in->dst] <= uses[ir->inst[best].dst]) best = i;
         }
@@ -778,8 +778,8 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
             ir->type_capacity = need;
         }
     }
-#define NEWLD(src) do { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = SP_TIR_T_I64; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
-                        ir->value_types[ld_.dst] = SP_TIR_T_I64; out[no++] = ld_; tmp[(src)] = ld_.dst; } while (0)
+#define NEWLD(src) do { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[(src)]; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
+                        ir->value_types[ld_.dst] = ld_.type; out[no++] = ld_; tmp[(src)] = ld_.dst; } while (0)
     for (size_t i = 0U; i < n; i++) {
         SpTIRInst in = ir->inst[i];
         if (in.op == SP_TIR_PHI || in.op == SP_TIR_PARAM) {
@@ -793,6 +793,7 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
             memset(tmp, 0, nv * sizeof *tmp);
             for (size_t k = 0U; k < no; k++) {   /* a plain PHI whose backedge is a spilled PHI reads its slot before anything is written back */
                 if (out[k].op != SP_TIR_PHI) continue;
+                if (spill[out[k].dst] && out[k].b == out[k].dst) continue;   /* loop-invariant: its slot never changes */
                 if (spill[out[k].dst]) { if (np >= 64U) goto done; pidx[np] = k; done_[np++] = 0U; continue; }
                 if (out[k].b < nv && spill[out[k].b]) { if (!tmp[out[k].b]) NEWLD(out[k].b); out[k].b = tmp[out[k].b]; }
             }
@@ -820,8 +821,8 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
                 {
                     SpTIRInst st;
                     SpTIRValue src = out[pidx[pick]].b;
-                    if (src < nv && spill[src]) { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = SP_TIR_T_I64; ld_.dst = ++ir->nvalues; ld_.a = src; ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U;
-                                                  ir->value_types[ld_.dst] = SP_TIR_T_I64; out[no++] = ld_; src = ld_.dst; }
+                    if (src < nv && spill[src]) { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[src]; ld_.dst = ++ir->nvalues; ld_.a = src; ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U;
+                                                  ir->value_types[ld_.dst] = ld_.type; out[no++] = ld_; src = ld_.dst; }
                     st.op = SP_TIR_STLOC; st.type = SP_TIR_T_I64; st.dst = SP_TIR_NO_VALUE; st.a = out[pidx[pick]].dst; st.b = src; st.aux = 0U; st.imm = 0U;
                     out[no++] = st; done_[pick] = 1U; left--;
                 }
@@ -901,7 +902,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
         const int rawst = in->op == SP_TIR_FSTORE && (in->imm & TIR_RAW);
         const int isst = in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE;
         SpTIRValue ops[3] = {in->a, in->b, isst ? in->aux : 0U};
-        if (in->op == SP_TIR_PHI) { if (in->b <= ir->nvalues) { bad[in->b] = 1U; phib[in->b] = 1U; } if (in->a <= ir->nvalues) bad[in->a] = 1U; continue; }
+        if (in->op == SP_TIR_PHI) { if (in->b <= ir->nvalues) { bad[in->b] = 1U; phib[in->b] = (uint8_t)(in->aux == 2U ? 2U : 1U); } if (in->a <= ir->nvalues) bad[in->a] = 1U; continue; }
         if (in->op == SP_TIR_STLOC || in->op == SP_TIR_LDLOC) { if (in->a <= ir->nvalues) bad[in->a] = 1U; if (in->b <= ir->nvalues) bad[in->b] = 1U; continue; }
         for (int k = 0; k < 3; k++) {
             SpTIRValue v = ops[k];
@@ -913,7 +914,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
     }
     for (size_t i = body; i < n; i++) {   /* `i + 1` read only by the PHI moves: computed at the end of the iteration, not held in a register throughout */
         const SpTIRInst *in = &ir->inst[i];
-        if ((in->op == SP_TIR_IADD || in->op == SP_TIR_ISUB) && in->type == SP_TIR_T_I64 && in->dst != 0U && in->dst <= ir->nvalues && nuse[in->dst] == 0U && phib[in->dst] &&
+        if ((in->op == SP_TIR_IADD || in->op == SP_TIR_ISUB) && in->type == SP_TIR_T_I64 && in->dst != 0U && in->dst <= ir->nvalues && nuse[in->dst] == 0U && phib[in->dst] == 1U &&
             i + 2U < n) { sink[in->dst] = 1U; nsink++; }
     }
     for (unsigned round = 0U; round < want; round++) {
@@ -1708,7 +1709,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             }
             break;
         case SP_TIR_LDLOC:
-            if (in->type != SP_TIR_T_I64 || in->a == SP_TIR_NO_VALUE || in->a > ir->nvalues || types[in->a] != SP_TIR_T_I64) {
+            if ((in->type != SP_TIR_T_I64 && in->type != SP_TIR_T_REF) || in->a == SP_TIR_NO_VALUE || in->a > ir->nvalues || types[in->a] != in->type) {
                 tir_error(message, message_size, "malformed ldloc");
                 goto done;
             }

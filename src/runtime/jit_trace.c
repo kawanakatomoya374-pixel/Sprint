@@ -2648,7 +2648,7 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                 free(orig.inst); free(orig.value_types);
                 goto filled;
             }
-            if (spills >= 8U) break;
+            if (spills >= 12U) break;
             /* out of registers: start again from the optimised IR with one more loop-carried integer in its frame slot */
             free(ir->inst); free(ir->value_types);
             ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
@@ -2658,30 +2658,37 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
             memcpy(ir->value_types, orig.value_types, orig.type_capacity * sizeof *ir->value_types);
             ir->count = orig.count; ir->capacity = orig.count; ir->nvalues = orig.nvalues; ir->type_capacity = orig.type_capacity;
         }
-        /* the loop-carried integers are not enough: spill long-lived values into scratch slots */
-        for (unsigned vs = 1U; vs <= TRACE_SPILL_MAX; vs++) {
-            char vmsg[128];
-            int32_t *pl = NULL;
-            uint8_t *probe = NULL;
-            free(ir->inst); free(ir->value_types);
-            ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
-            ir->value_types = (SpTIRType *)malloc(orig.type_capacity * sizeof *ir->value_types);
-            if (!ir->inst || !ir->value_types) { free(orig.inst); free(orig.value_types); goto fail; }
-            memcpy(ir->inst, orig.inst, orig.count * sizeof *ir->inst);
-            memcpy(ir->value_types, orig.value_types, orig.type_capacity * sizeof *ir->value_types);
-            ir->count = orig.count; ir->capacity = orig.count; ir->nvalues = orig.nvalues; ir->type_capacity = orig.type_capacity;
-            if (sp_tir_spill_values(ir, vs) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) break;
-            if (!trace_make_phi_local(ir, slot_count, &pl)) break;
-            if (!trace_assign_spill_slots(ir, pl, slot_count)) { free(pl); break; }
-            if (ta_alloc_regs(ir, pl, &probe)) {
-                free(probe);
-                free(phi_local);
-                phi_local = pl;
-                if (trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u value(s) spilled to scratch slots\n", vs);
-                free(orig.inst); free(orig.value_types);
-                goto filled;
+        /* the loop-carried values are not enough: spill long-lived values into scratch slots too (with 0, 2, 4 .. loop-carried values in slots) */
+        for (unsigned ps = 0U; ps <= 8U; ps += 2U) {
+            for (unsigned vs = 1U; vs <= TRACE_SPILL_MAX; vs++) {
+                char vmsg[128];
+                int32_t *pl = NULL;
+                uint8_t *probe = NULL;
+                free(ir->inst); free(ir->value_types);
+                ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
+                ir->value_types = (SpTIRType *)malloc(orig.type_capacity * sizeof *ir->value_types);
+                if (!ir->inst || !ir->value_types) { free(orig.inst); free(orig.value_types); goto fail; }
+                memcpy(ir->inst, orig.inst, orig.count * sizeof *ir->inst);
+                memcpy(ir->value_types, orig.value_types, orig.type_capacity * sizeof *ir->value_types);
+                ir->count = orig.count; ir->capacity = orig.count; ir->nvalues = orig.nvalues; ir->type_capacity = orig.type_capacity;
+                if (ps > 0U) {
+                    if (!trace_make_phi_local(ir, slot_count, &pl)) break;
+                    if (sp_tir_spill_phis(ir, pl, ps) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { free(pl); break; }
+                    free(pl); pl = NULL;
+                }
+                if (sp_tir_spill_values(ir, vs) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) break;
+                if (!trace_make_phi_local(ir, slot_count, &pl)) break;
+                if (!trace_assign_spill_slots(ir, pl, slot_count)) { free(pl); break; }
+                if (ta_alloc_regs(ir, pl, &probe)) {
+                    free(probe);
+                    free(phi_local);
+                    phi_local = pl;
+                    if (trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u loop-carried and %u other value(s) kept in scratch slots\n", ps, vs);
+                    free(orig.inst); free(orig.value_types);
+                    goto filled;
+                }
+                free(pl);
             }
-            free(pl);
         }
         /* no luck: put the optimised IR back and let the emitter report the failure as before */
         free(ir->inst); free(ir->value_types);
@@ -3134,7 +3141,7 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
 
 /* ---- ffi views: a[i] / p[i] on Arr / Ptr and s.x on Struct become guarded raw loads and stores (x86-64; the AArch64 emitter does not take them yet) ---- */
 #if SP_JIT_RAW
-typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; SpTIRValue ea[8], ei[8], ev[8], ad[8]; int64_t etc[8]; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
+typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; SpTIRValue ea[8], ei[8], ev[8], ad[8]; int64_t etc[8]; SpTIRValue pa[16], pb[16]; unsigned np; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
 static int trace_ffi_tc(int64_t tc, SpTIRType *t, int *size) {
     static const int sz[12] = {0, 1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 8};
     if (tc < 1 || tc > 11) return 0;
@@ -3154,11 +3161,67 @@ static int trace_ffi_slot(SpTraceIR *ir, SpTIRValue obj, uint32_t off, SpTIRValu
 /* an element read after element writes of other arrays / indexes: not known to be disjoint at record time, so each write's bytes are
  * guarded not to overlap the read's (a failing guard deoptimises). Refused when a write hits the very same element (it would be forwarded)
  * or when a struct field was written. */
-static int trace_raw_disjoint(SpTraceIR *ir, const RawStores *rs, const SInstance *const *ihint, SpTIRValue a, SpTIRValue b, SpTIRValue raddr, int rsz, uint32_t exit_pc) {
+/* one guard that the buffers of two ffi views do not overlap (once per pair and iteration): 1 = guarded (or already was), 0 = not a pair of
+ * views this can handle, -1 = error */
+static int trace_pair_guard(SpTraceIR *ir, RawStores *rs, const SInstance *const *ihint, SpTIRValue va, SpTIRValue vb, uint32_t exit_pc) {
+    FfiViewInfo fi, fb;
+    SpTIRValue bA, sA, nA, bB, sB, nB, lA, lB, eA, eB, c1, c2, i1, i2, o, z, ok;
+    unsigned q;
+    if (va == vb || ihint[va] == NULL || ihint[vb] == NULL) return 0;
+    for (q = 0U; q < rs->np; q++)
+        if ((rs->pa[q] == va && rs->pb[q] == vb) || (rs->pa[q] == vb && rs->pb[q] == va)) return 1;
+    if (!ffi_view_info(ihint[va], &fi) || !ffi_view_info(ihint[vb], &fb) || rs->np >= 16U) return 0;
+    if (!trace_ffi_slot(ir, va, fi.n_off, &nA) || !trace_ffi_slot(ir, va, fi.esize_off, &sA) || !sp_tir_emit_binary(ir, SP_TIR_IMUL, nA, sA, &lA) ||
+        !trace_ffi_slot(ir, va, fi.base_off, &bA) || !sp_tir_emit_binary(ir, SP_TIR_IADD, bA, lA, &eA) ||
+        !trace_ffi_slot(ir, vb, fb.base_off, &bB) ||
+        !trace_ffi_slot(ir, vb, fb.n_off, &nB) || !trace_ffi_slot(ir, vb, fb.esize_off, &sB) || !sp_tir_emit_binary(ir, SP_TIR_IMUL, nB, sB, &lB) ||
+        !sp_tir_emit_binary(ir, SP_TIR_IADD, bB, lB, &eB) ||
+        !sp_tir_emit_binary(ir, SP_TIR_ICMP_LE, eA, bB, &c1) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_LE, eB, bA, &c2) ||
+        !sp_tir_emit_unary(ir, SP_TIR_B2I, c1, &i1) || !sp_tir_emit_unary(ir, SP_TIR_B2I, c2, &i2) || !sp_tir_emit_binary(ir, SP_TIR_IOR, i1, i2, &o) ||
+        !sp_tir_emit_const_i64(ir, 0, &z) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_NE, o, z, &ok) || !sp_tir_emit_guard(ir, ok, exit_pc, SP_TIR_GUARD_DEOPT)) return -1;
+    rs->pa[rs->np] = va;
+    rs->pb[rs->np] = vb;
+    rs->np++;
+    return 1;
+}
+/* x == y + d for a constant d, looking through `+ const` / `- const`; 0 if the two are not known to differ by a constant */
+static int trace_index_delta(const SpTraceIR *ir, SpTIRValue x, SpTIRValue y, int64_t *d) {
+    int64_t dx = 0, dy = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        SpTIRValue *v = pass == 0 ? &x : &y;
+        int64_t *dd = pass == 0 ? &dx : &dy;
+        for (size_t i = 0U; i < ir->count; i++) {
+            const SpTIRInst *in = &ir->inst[i];
+            const SpTIRInst *ca = NULL, *cb = NULL;
+            if (in->dst != *v || (in->op != SP_TIR_IADD && in->op != SP_TIR_ISUB)) continue;
+            for (size_t k = 0U; k < ir->count; k++) {
+                if (ir->inst[k].op != SP_TIR_CONST_I64) continue;
+                if (ir->inst[k].dst == in->a) ca = &ir->inst[k];
+                if (ir->inst[k].dst == in->b) cb = &ir->inst[k];
+            }
+            if (cb != NULL) { *dd = in->op == SP_TIR_IADD ? (int64_t)cb->imm : -(int64_t)cb->imm; *v = in->a; }
+            else if (ca != NULL && in->op == SP_TIR_IADD) { *dd = (int64_t)ca->imm; *v = in->b; }
+            break;
+        }
+    }
+    if (x != y) return 0;
+    *d = dx - dy;
+    return 1;
+}
+static int trace_raw_disjoint(SpTraceIR *ir, RawStores *rs, const SInstance *const *ihint, SpTIRValue a, SpTIRValue b, SpTIRValue raddr, int rsz, uint32_t exit_pc) {
     for (unsigned k = 0U; k < rs->n; k++) {
         SpTIRValue c, t, c1, c2, i1, i2, o, z, ok, sbase, sesz, soff, saddr;
         FfiViewInfo fi;
         if (rs->obj[k] != 0U || (rs->ea[k] == a && rs->ei[k] == b) || ihint[rs->ea[k]] == NULL || !ffi_view_info(ihint[rs->ea[k]], &fi)) return 0;
+        {   /* the same view, an index that differs by a constant (a[i] written, a[i + 1] read): the elements cannot overlap, no guard */
+            int64_t dl = 0;
+            if (rs->ea[k] == a && rs->sz[k] == rsz && fi.esize == rsz && trace_index_delta(ir, b, rs->ei[k], &dl) && dl != 0) continue;
+        }
+        if (rs->ea[k] != a && ihint[a] != NULL) {   /* two views: one guard that their whole buffers do not overlap, per pair and iteration (instead of one per element) */
+            const int pg = trace_pair_guard(ir, rs, ihint, rs->ea[k], a, exit_pc);
+            if (pg < 0) return 0;
+            if (pg > 0) continue;
+        }
         /* the written element's address again (short-lived values instead of one held to the end of the iteration) */
         if (!trace_ffi_slot(ir, rs->ea[k], fi.base_off, &sbase) || !trace_ffi_slot(ir, rs->ea[k], fi.esize_off, &sesz) ||
             !sp_tir_emit_binary(ir, SP_TIR_IMUL, rs->ei[k], sesz, &soff) || !sp_tir_emit_binary(ir, SP_TIR_IADD, sbase, soff, &saddr)) return 0;
@@ -3171,7 +3234,7 @@ static int trace_raw_disjoint(SpTraceIR *ir, const RawStores *rs, const SInstanc
 }
 /* a read of what was just written (same Arr / Ptr value and index value, or same struct object and field; same type): the stored value, wrapped
  * to the type. Newer stores in between must be known not to overlap (other fields of the same struct); anything else fails the lookup. */
-static int trace_raw_forward(SpTraceIR *ir, const RawStores *rs, SpTIRValue obj, int64_t off, int size, SpTIRValue a, SpTIRValue b, int64_t tc, SpTIRValue *out) {
+static int trace_raw_forward(SpTraceIR *ir, const RawStores *rs, SpTIRValue obj, int64_t off, int size, SpTIRValue a, SpTIRValue b, int64_t tc, int lax, SpTIRValue *out) {
     SpTIRValue v, k, t;
     unsigned sh = 0U;
     uint64_t mask = 0U;
@@ -3181,6 +3244,7 @@ static int trace_raw_forward(SpTraceIR *ir, const RawStores *rs, SpTIRValue obj,
         if (obj != 0U && rs->obj[l] == obj && rs->off[l] == off && rs->etc[l] == tc) break;
         if (obj == 0U && rs->obj[l] == 0U && rs->ea[l] == a && rs->ei[l] == b && rs->etc[l] == tc) break;
         if (obj != 0U && rs->obj[l] == obj && !(off < rs->off[l] + rs->sz[l] && rs->off[l] < off + size)) continue;
+        if (lax) continue;   /* the caller has guarded every store in between not to overlap */
         return 0;
     }
     if (rs->n == 0U || l >= rs->n || (rs->etc[l] != tc)) return 0;
@@ -3199,6 +3263,28 @@ static int trace_raw_forward(SpTraceIR *ir, const RawStores *rs, SpTIRValue obj,
     if (sh != 0U)
         return sp_tir_emit_const_i64(ir, (int64_t)sh, &k) && sp_tir_emit_binary(ir, SP_TIR_ISHL, v, k, &t) && sp_tir_emit_binary(ir, SP_TIR_ISHR, t, k, out);
     return sp_tir_emit_const_i64(ir, (int64_t)mask, &k) && sp_tir_emit_binary(ir, SP_TIR_IAND, v, k, out);
+}
+/* a read of an element written earlier in the iteration with stores of other elements / views in between: every one of them is first shown not to
+ * overlap (the same view and an index a constant apart: statically; another view: one guard on the two buffers), then the stored value is used */
+static int trace_raw_forward_across(SpTraceIR *ir, RawStores *rs, const SInstance *const *ihint, SpTIRValue a, SpTIRValue b, int esz, int64_t tc, uint32_t exit_pc, SpTIRValue *out) {
+    unsigned l = rs->n, m;
+    FfiViewInfo fi;
+    while (l > 0U) {
+        l--;
+        if (rs->obj[l] == 0U && rs->ea[l] == a && rs->ei[l] == b && rs->etc[l] == tc) break;
+        if (l == 0U) return 0;
+    }
+    if (rs->n == 0U || rs->obj[l] != 0U || rs->ea[l] != a || rs->ei[l] != b || rs->etc[l] != tc) return 0;
+    for (m = l + 1U; m < rs->n; m++) {
+        int64_t dl = 0;
+        if (rs->obj[m] != 0U) return 0;
+        if (rs->ea[m] == a) {
+            if (ihint[a] == NULL || !ffi_view_info(ihint[a], &fi) || rs->sz[m] != esz || fi.esize != esz || !trace_index_delta(ir, b, rs->ei[m], &dl) || dl == 0) return 0;
+            continue;
+        }
+        if (trace_pair_guard(ir, rs, ihint, rs->ea[m], a, exit_pc) <= 0) return 0;
+    }
+    return trace_raw_forward(ir, rs, 0U, 0, esz, a, b, tc, 1, out);
 }
 /* instance slot read as an I64 (a view's base, length, element size or type code) */
 static int trace_ffi_slot(SpTraceIR *ir, SpTIRValue obj, uint32_t off, SpTIRValue *out) {
@@ -4053,7 +4139,8 @@ walked:
                 const int rc = trace_ffi_elem(ir, &gs, ihint[a], a, b, i + 1U, &eaddr, &etc, &esz, &evt);
                 if (rc == 0) goto done;
                 if (rc > 0) {
-                    if (trace_raw_forward(ir, &rs, 0U, 0, esz, a, b, etc, &r)) { stack[depth++] = r; break; }
+                    if (trace_raw_forward(ir, &rs, 0U, 0, esz, a, b, etc, 0, &r)) { stack[depth++] = r; break; }
+                    if (trace_raw_forward_across(ir, &rs, ihint, a, b, esz, etc, i + 1U, &r)) { stack[depth++] = r; break; }
                     if (trace_raw_conflict(&rs, 0U, 0, esz) && !trace_raw_disjoint(ir, &rs, ihint, a, b, eaddr, esz, i + 1U)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
                     if (!sp_tir_emit_rload(ir, evt, (unsigned)etc, eaddr, &r)) goto done;
                     stack[depth++] = r;
@@ -4194,7 +4281,7 @@ walked:
                         rs.obj[rs.n] = a; rs.off[rs.n] = foffs; rs.sz[rs.n] = fsz; rs.ev[rs.n] = wv; rs.etc[rs.n] = ftc; rs.n++;
                         array_stored = 1;
                     } else {
-                        if (trace_raw_forward(ir, &rs, a, foffs, fsz, 0U, 0U, ftc, &r)) { stack[depth++] = r; break; }
+                        if (trace_raw_forward(ir, &rs, a, foffs, fsz, 0U, 0U, ftc, 0, &r)) { stack[depth++] = r; break; }
                         if (trace_raw_conflict(&rs, a, foffs, fsz)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
                         if (!sp_tir_emit_rload(ir, fvt, (unsigned)ftc, faddr, &r)) goto done;
                         stack[depth++] = r;
@@ -4921,6 +5008,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
         }
     }
     emitted = ta_emit_trace_ir(&ir, phi_local, nmod, &tr->snapshot_set, slot, &tr->runtime, as, &frame_size);
+    if (emitted && getenv("SPRINT_TRACE_JIT_DUMP")) { (void)fprintf(stderr, "trace-jit: emitted IR (%zu instructions):\n", ir.count); (void)sp_tir_dump(&ir, stderr); }
     if (!emitted) {
             fail_reason = "native trace emission rejected IR";
             if (trace_debug_env()) {
