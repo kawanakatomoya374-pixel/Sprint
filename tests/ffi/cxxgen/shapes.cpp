@@ -119,4 +119,6 @@ int each_word(const std::vector<std::string> &w, const std::function<bool(const 
 void on_ping(std::function<void(int)> cb) { g_ping = cb; }
 void ping(int v) { if (g_ping) g_ping(v); }
 std::string_view sv_name() { return "geo"; }
+std::set<int> uniq(const std::vector<int> &v) { return std::set<int>(v.begin(), v.end()); }
+int set_sum(const std::set<std::string> &s) { int n = 0; for (auto &x : s) n += static_cast<int>(x.size()); return n; }
 }  // namespace geo

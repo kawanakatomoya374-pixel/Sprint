@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -137,5 +138,8 @@ int each_word(const std::vector<std::string> &w, const std::function<bool(const 
 void on_ping(std::function<void(int)> cb);
 void ping(int v);
 std::string_view sv_name();
+
+std::set<int> uniq(const std::vector<int> &v);
+int set_sum(const std::set<std::string> &s);
 
 }  // namespace geo

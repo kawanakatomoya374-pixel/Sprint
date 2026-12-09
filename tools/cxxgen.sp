@@ -842,10 +842,11 @@ func classify_seq(m, t, is_ret, ns):
         return classify_wrap(m, head, parts, t, ns)
     if head == "function":
         return classify_fn(m, inner, t, ns)
-    if head != "vector" and head != "map" and head != "unordered_map":
+    let isset = head == "set" or head == "unordered_set"
+    if head != "vector" and head != "map" and head != "unordered_map" and not isset:
         return nil
-    let want = 1 if head == "vector" else 2
-    if len(parts) < want or (head == "vector" and len(parts) != 1):
+    let want = 1 if (head == "vector" or isset) else 2
+    if len(parts) < want or ((head == "vector" or isset) and len(parts) != 1 and not isset):
         return nil
     let es = []
     for k in range(want):
@@ -855,8 +856,8 @@ func classify_seq(m, t, is_ret, ns):
         if e == nil:
             return nil
         es.append(e)
-    if head == "vector":
-        return {k: "vec", e: es[0], own: t.ref == 0, cpp: b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ","), ctype: "int64_t"}
+    if head == "vector" or isset:
+        return {k: "vec", set: isset, e: es[0], own: t.ref == 0, cpp: b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ","), ctype: "int64_t"}
     let mt = b.replace(" :: ", "::").replace(" < ", "<").replace(" >", ">").replace(" ,", ",")
     return {k: "map", e: es[1], kk: es[0], own: t.ref == 0, cpp: mt, ctype: "int64_t"}
 
@@ -1090,6 +1091,8 @@ func arg_expr(ci, i):
     if ci.k == "uptr":
         return "std::unique_ptr<" .. ci.cls.qname .. ">(static_cast<" .. ci.cls.qname .. " *>(" .. a .. "))"
     if ci.k == "vec":
+        if ci.set:
+            return "cxxgen_toset<" .. ci.cpp .. ">(" .. mkvec_expr(ci.e, a, a .. "_n") .. ")"
         return mkvec_expr(ci.e, a, a .. "_n")
     if ci.k == "map":
         return "cxxgen_mkmap<" .. ci.cpp .. ">(" .. mkvec_expr(ci.kk, a .. "_k", a .. "_n") .. ", " .. mkvec_expr(ci.e, a .. "_v", a .. "_n") .. ")"
@@ -1555,6 +1558,9 @@ func generate(m, modname, libpath, outdir, hdrs):
     cpp.append("#include <map>")
     cpp.append("#include <unordered_map>")
     cpp.append("#include <vector>")
+    cpp.append("#include <set>")
+    cpp.append("#include <unordered_set>")
+    cpp.append("template <class S, class V> static S cxxgen_toset(const V &v) { return S(v.begin(), v.end()); }")
     cpp.append("static thread_local std::string g_err;")
     cpp.append("static thread_local std::string g_retk;   // std::vector / std::map results: elements as packed C values (strings NUL-terminated)")
     cpp.append("static thread_local std::string g_retv;")
