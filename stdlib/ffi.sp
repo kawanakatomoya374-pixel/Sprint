@@ -10,6 +10,7 @@
 # declaration or address crashes the process. Calls support up to 6 integer/pointer and 8
 # floating-point arguments, no structs by value, callbacks from a pool of 16 per return kind.
 import _ffi
+import sys
 
 export const NULL = 0
 let fins = {}      # ffi.gc finalizers by id
@@ -553,6 +554,7 @@ export func addr(x):
     throw error("TypeError", "cannot take the address of a " .. type(x))
 
 export class Arr:
+    let kind = "arr"
     let base = 0
     let code = "i32"
     let esize = 4
@@ -579,6 +581,13 @@ export class Arr:
         if self.code == "p":
             v = addr(v)
         _ffi.poke(self.at(i), self.code, v)
+    # a[i] / a[i] = v / len(a)
+    func __index(self, i):
+        return self.get(i)
+    func __setindex(self, i, v):
+        self.set(i, v)
+    func __len(self):
+        return self.n
     func to_array(self):
         return [_ffi.peek(self.base + i * self.esize, self.code) for i in range(self.n)]
     func fill_from(self, xs):
@@ -615,7 +624,11 @@ func bit_set(a, f, v):
     u = (u & ~(m << f.shift)) | ((v & m) << f.shift)
     _ffi.poke(a, unit_code(f), u)
 
+func meta_of(layout):
+    return layout["meta"] if has(layout, "meta") else nil
+
 export class Struct:
+    let kind = "struct"
     let layout = nil
     let base = 0
     let keep = nil
@@ -635,9 +648,58 @@ export class Struct:
         return self.layout.fields[name]
     # s.x / s.x = v: attribute notation for fields (Struct's own members -- addr, size, get, set, ... -- win; use get/set for a field of that name)
     func __get(self, name):
+        if not has(self.layout.fields, name):
+            let mt = meta_of(self.layout)
+            if mt != nil and has(mt, "__index"):
+                let ix = mt["__index"]
+                if type(ix) == "table":
+                    if has(ix, name):
+                        let fn = ix[name]
+                        let me = self
+                        return (...a) => fn(me, ...a)
+                elif type(ix) == "function":
+                    return ix(self, name)
         return self.get(name)
     func __set(self, name, v):
+        if not has(self.layout.fields, name):
+            let mt = meta_of(self.layout)
+            if mt != nil and has(mt, "__newindex"):
+                mt["__newindex"](self, name, v)
+                return nil
         self.set(name, v)
+    func meta_op(self, op, o, rev):
+        let mt = meta_of(self.layout)
+        if mt != nil and has(mt, op):
+            return mt[op](o, self) if rev else mt[op](self, o)
+        throw error("TypeError", "struct " .. to_string(self.layout.name) .. " does not support " .. op)
+    func __add(self, o):
+        return self.meta_op("__add", o, false)
+    func __sub(self, o):
+        return self.meta_op("__sub", o, false)
+    func __mul(self, o):
+        return self.meta_op("__mul", o, false)
+    func __div(self, o):
+        return self.meta_op("__div", o, false)
+    func __mod(self, o):
+        return self.meta_op("__mod", o, false)
+    func __radd(self, o):
+        return self.meta_op("__add", o, true)
+    func __rsub(self, o):
+        return self.meta_op("__sub", o, true)
+    func __rmul(self, o):
+        return self.meta_op("__mul", o, true)
+    func __rdiv(self, o):
+        return self.meta_op("__div", o, true)
+    func __len(self):
+        let mt = meta_of(self.layout)
+        if mt != nil and has(mt, "__len"):
+            return mt["__len"](self)
+        return self.layout.size
+    func tostring(self):
+        let mt = meta_of(self.layout)
+        if mt != nil and has(mt, "__tostring"):
+            return mt["__tostring"](self)
+        return "struct " .. to_string(self.layout.name)
     # value of a field (arrays take an index; nested structs return a view; pointers return an int)
     func get(self, name, i = nil):
         let f = self.field(name)
@@ -697,6 +759,95 @@ export class Struct:
 func alloc_view(nbytes):
     return _ffi.alloc(nbytes)
 
+# an array of structs: a[i] is a Struct view of element i
+export class StructArr:
+    let kind = "structarr"
+    let layout = nil
+    let base = 0
+    let n = 0
+    let keep = nil
+    let guard = nil
+    func init(self, layout, base, n, keep = nil):
+        self.layout = layout
+        self.base = base
+        self.n = n
+        self.keep = keep
+    func addr(self):
+        return self.base
+    func count(self):
+        return self.n
+    func get(self, i):
+        if type(i) != "int" or i < 0 or i >= self.n:
+            throw error("IndexError", "ffi array index " .. to_string(i) .. " out of range 0.." .. to_string(self.n - 1))
+        return Struct(self.layout, self.base + i * self.layout.size, self.keep)
+    func __index(self, i):
+        return self.get(i)
+    func __len(self):
+        return self.n
+
+# a pointer with an element type (scalar code, struct layout, or void): p[i], p + n, p - n, p - q, p.addr()
+export class Ptr:
+    let kind = "ptr"
+    let base = 0
+    let code = "i8"
+    let esize = 1
+    let layout = nil
+    let keep = nil
+    func init(self, base, code, esize, layout = nil, keep = nil):
+        self.base = base
+        self.code = code
+        self.esize = esize
+        self.layout = layout
+        self.keep = keep
+    func addr(self):
+        return self.base
+    func is_null(self):
+        return self.base == 0
+    func at(self, i):
+        if self.base == 0:
+            throw error("ValueError", "null pointer dereference")
+        return self.base + i * self.esize
+    func get(self, i = 0):
+        let a = self.at(i)
+        if self.layout != nil:
+            return Struct(self.layout, a, self.keep)
+        if self.code == "s":
+            let q = _ffi.peek(a, "i64")
+            return nil if q == 0 else _ffi.string_at(q)
+        return _ffi.peek(a, "i64" if self.code == "p" else self.code)
+    func set(self, i, v):
+        if self.layout != nil:
+            throw error("TypeError", "cannot assign a struct through a pointer; set its members")
+        if self.code == "p" or self.code == "s":
+            v = addr(v)
+            _ffi.poke(self.at(i), "i64", v)
+        else:
+            _ffi.poke(self.at(i), self.code, v)
+    func __index(self, i):
+        return self.get(i)
+    func __setindex(self, i, v):
+        self.set(i, v)
+    func __add(self, n):
+        return Ptr(self.base + n * self.esize, self.code, self.esize, self.layout, self.keep)
+    func __radd(self, n):
+        return Ptr(self.base + n * self.esize, self.code, self.esize, self.layout, self.keep)
+    func __sub(self, o):
+        if type(o) == "int":
+            return Ptr(self.base - o * self.esize, self.code, self.esize, self.layout, self.keep)
+        return (self.base - addr(o)) // self.esize
+    # a pointer to a struct also reads its fields: p.x
+    func __get(self, name):
+        if self.layout == nil:
+            throw error("NameError", "pointer has no member '" .. to_string(name) .. "'")
+        return self.get(0).get(name)
+    func __set(self, name, v):
+        if self.layout == nil:
+            throw error("NameError", "pointer has no member '" .. to_string(name) .. "'")
+        self.get(0).set(name, v)
+    # a C string at the pointer, or n bytes
+    func str(self, n = nil):
+        return string(self.base, n)
+
 # a NUL-terminated copy of a string, as a char array
 export func cstr(s):
     let b = alloc_view(len(s) + 1)
@@ -725,19 +876,38 @@ func type_of(text):
     let dc = parse_declarator(p, base)
     return dc
 
-# ffi.new("struct Point"), ffi.new("Point", {x: 1, y: 2}), ffi.new("int[8]", [1, 2]), ffi.new("double")
-export func new(text, init = nil):
+# ffi.new("struct Point"), ffi.new("Point", {x: 1, y: 2}), ffi.new("int[8]", [1, 2]), ffi.new("double"),
+# ffi.new("int[?]", n, [init]) (variable length), ffi.new("struct P[3]", [{x: 1}, ...]); `text` may also be a ffi.typeof(...) type
+export func new(text, init = nil, init2 = nil):
     if len(fins) > 0:
         collect()
+    if type(text) == "instance":
+        text = text.text
+    if text.find("[?]") >= 0:
+        if type(init) != "int" or init < 0:
+            throw error("TypeError", "a variable-length array type needs its element count: ffi.new(\"int[?]\", n)")
+        text = text.replace("[?]", "[" .. to_string(init) .. "]")
+        init = init2
     let dc = type_of(text)
     let d = dc.d
     if d.ptr > 0 or dc.params != nil:
         let b = alloc_view(8)
-        return Arr(b.ptr(), "p", 1, b)
+        let a = Arr(b.ptr(), "p", 1, b)
+        if init != nil:
+            a.set(0, init)
+        return a
     if dc.arr > 0:
         if d.st != nil:
             let b = alloc_view(d.st.size * dc.arr)
-            return Arr(b.ptr(), "p", dc.arr, b)
+            let sa = StructArr(d.st, b.ptr(), dc.arr, b)
+            if init != nil:
+                if len(init) > dc.arr:
+                    throw error("IndexError", "too many initial values for the ffi array")
+                for i in range(len(init)):
+                    let e = sa.get(i)
+                    for k, v in init[i]:
+                        e.set(k, v)
+            return sa
         return array(d.code, dc.arr, init)
     if d.st != nil:
         let b = alloc_view(d.st.size)
@@ -760,7 +930,7 @@ func view_of(text, address):
         return Arr(address, "p", 1, nil)
     if dc.arr > 0:
         if d.st != nil:
-            throw error("TypeError", "views of arrays of structs are not supported; cast each element")
+            return StructArr(d.st, address, dc.arr, nil)
         return Arr(address, d.code, dc.arr, nil)
     if d.st != nil:
         return Struct(d.st, address, nil)
@@ -769,21 +939,113 @@ func view_of(text, address):
 export func at(text, address):
     return view_of(text, addr(address))
 
-# a view of a struct at an address: ffi.cast("struct Point", p)
-export func cast(text, address):
+# the address behind a pointer-like value (and what keeps it alive): int, nil, view, Ptr, buffer or string
+func ptr_src(v):
+    if type(v) == "string":
+        let b = cstr(v)
+        return [b.addr(), b]
+    return [addr(v), nil]
+
+func int_wrap(code, v):
+    let b = alloc_view(8)
+    _ffi.poke(b.ptr(), code, v)
+    return _ffi.peek(b.ptr(), code)
+
+# ffi.cast("struct Point", p): a Struct window at p; ffi.cast("int *", p) / ("void *", x) / ("char *", s): a Ptr (p[i], p + n, p.str());
+# ffi.cast("uint8_t", 300) / ("double", 3) / ("int", 2.9): the number converted as C would
+export func cast(text, v):
+    if type(text) == "instance":
+        text = text.text
     let dc = type_of(text)
-    if dc.d.st == nil:
-        throw error("TypeError", "ffi.cast needs a struct type")
-    return Struct(dc.d.st, addr(address), nil)
+    let d = dc.d
+    if dc.arr > 0 or dc.params != nil and d.ptr == 0:
+        throw error("TypeError", "ffi.cast cannot cast to an array or function type")
+    if d.ptr > 0:
+        let src = ptr_src(v)
+        if d.ptr == 1 and d.st != nil:
+            return Struct(d.st, src[0], src[1])
+        if d.ptr == 1 and d.code != "v" and d.code != "s" and d.code != "p":
+            return Ptr(src[0], d.code, SIZE[d.code], nil, src[1])
+        return Ptr(src[0], "p" if d.ptr > 1 else "i8", 8 if d.ptr > 1 else 1, nil, src[1])
+    if d.st != nil:
+        return Struct(d.st, addr(v), nil)
+    if d.code == "f32" or d.code == "f64":
+        return to_float(v)
+    if d.code == "v":
+        return nil
+    if type(v) == "float":
+        v = to_int(v)
+    return int_wrap(d.code, addr(v) if type(v) == "instance" else v)
+
+# a C type as a value: ffi.typeof("struct P").new({x: 1}), .size, .align, .cast(p); also accepted by new / cast / sizeof / istype
+export class CType:
+    let text = ""
+    let size = 0
+    let align = 1
+    func init(self, text):
+        self.text = text
+        self.size = sizeof(text)
+        self.align = alignof(text)
+    func new(self, init = nil, init2 = nil):
+        return new(self.text, init, init2)
+    func cast(self, v):
+        return cast(self.text, v)
+
+export func typeof(text):
+    if type(text) == "instance":
+        return text
+    return CType(text)
+
+func kind_of(o):
+    try:
+        return o.kind
+    catch e:
+        return ""
+
+# does `obj` have the C type? (Struct of that layout, array / pointer of the element type, a number for a scalar type)
+export func istype(text, obj):
+    if type(text) == "instance":
+        text = text.text
+    let dc = type_of(text)
+    let d = dc.d
+    let o = type(obj)
+    if d.ptr == 0 and dc.arr == 0 and dc.params == nil:
+        if d.st != nil:
+            return kind_of(obj) == "struct" and obj.layout == d.st
+        if d.code == "f32" or d.code == "f64":
+            return o == "float"
+        return o == "int"
+    let k = kind_of(obj)
+    if dc.arr > 0:
+        if d.st != nil:
+            return k == "structarr" and obj.layout == d.st and obj.n == dc.arr
+        return k == "arr" and obj.code == d.code and obj.n == dc.arr
+    if k == "ptr":
+        if d.ptr == 1 and d.st != nil:
+            return obj.layout == d.st
+        if d.ptr == 1 and d.code != "v":
+            return obj.code == d.code and obj.layout == nil
+        return true
+    return k == "struct" and d.ptr == 1 and d.st != nil and obj.layout == d.st
 
 export func sizeof(text):
+    if type(text) == "instance":
+        text = text.text
     let dc = type_of(text)
     let d = dc.d
     if dc.arr > 0:
         return scalar_size(d) * dc.arr
     return scalar_size(d)
 
+export func alignof(text):
+    if type(text) == "instance":
+        text = text.text
+    let dc = type_of(text)
+    return scalar_align(dc.d)
+
 export func offsetof(text, field):
+    if type(text) == "instance":
+        text = text.text
     let dc = type_of(text)
     if dc.d.st == nil or not has(dc.d.st.fields, field):
         throw error("NameError", "no such struct field")
@@ -822,7 +1084,17 @@ export func collect():
     return n
 
 # memcpy / memset on raw addresses (Arr, Struct, buffers or integers), and errno
-export func copy(dst, src, n):
+# ffi.copy(dst, src, n): memmove; ffi.copy(dst, "text") copies the string and a NUL, ffi.copy(dst, "text", n) its first n bytes
+export func copy(dst, src, n = nil):
+    if type(src) == "string":
+        let m = len(src) if n == nil or n > len(src) else n
+        let d = addr(dst)
+        _ffi.copy_in(d, src if m == len(src) else src.slice(0, m))
+        if n == nil:
+            _ffi.poke(d + m, "u8", 0)
+        return nil
+    if n == nil:
+        throw error("TypeError", "ffi.copy needs a length when the source is not a string")
     _ffi.copy(addr(dst), addr(src), n)
 
 export func fill(dst, byte, n):
@@ -836,6 +1108,29 @@ export func set_errno(v):
 
 export func abi():
     return _ffi.abi()
+
+# the host: ffi.os ("linux", "windows", "macos" ...) and ffi.arch ("x64" / "arm64", LuaJIT's names)
+export const os = sys.platform
+export const arch = "arm64" if _ffi.abi() == "aarch64" else ("x64" if _ffi.abi() == "x86_64" else _ffi.abi())
+
+# ffi.metatype("struct Point", {__index: {len: p => ...}, __add: (a, b) => ..., __tostring: p => ..., __len: p => ..., __newindex: (p, k, v) => ...})
+# gives every Struct of that type methods (p.len()), operators and hooks. `__index` is a table of methods or a function(p, key).
+export func metatype(text, mt):
+    if type(text) == "instance":
+        text = text.text
+    let dc = type_of(text)
+    if dc.d.st == nil or dc.d.ptr > 0 or dc.arr > 0:
+        throw error("TypeError", "ffi.metatype needs a struct or union type")
+    dc.d.st["meta"] = mt
+    return typeof(text)
+
+# convert to a number (ints and floats pass through; a pointer or view gives its address)
+export func tonumber(x):
+    if type(x) == "int" or type(x) == "float":
+        return x
+    if type(x) == "nil":
+        return nil
+    return addr(x)
 
 # ---- calling -------------------------------------------------------------------------
 export class Callback:
@@ -1007,3 +1302,52 @@ export class Lib:
 # Open a shared library (nil = the running program, which already links libc and libm).
 export func open(name = nil):
     return Lib(_ffi.open(name))
+
+# the namespace of a library's functions, variables and constants: ffi.C.sqrt(2.0) (the running program) / ffi.load("z").crc32(...)
+# Functions need a prototype from ffi.cdef; enum constants are found too.
+export class Namespace:
+    let lib = nil
+    let cache = nil
+    let opened = false
+    func init(self, lib):
+        self.lib = lib
+        self.cache = {}
+        self.opened = lib != nil
+    func handle(self):
+        if not self.opened:
+            self.lib = open(nil)
+            self.opened = true
+        return self.lib
+    func __get(self, name):
+        if has(self.cache, name):
+            return self.cache[name]
+        if has(consts, name):
+            return consts[name]
+        let f = self.handle().fn(name)
+        self.cache[name] = f
+        return f
+    # a global variable of the library as a view
+    func var(self, name, text):
+        return self.handle().var(name, text)
+    func addr(self, name):
+        return self.handle().addr(name)
+
+export const C = Namespace(nil)
+
+# ffi.load("m") / ffi.load("libz.so.1") / ffi.load("/path/lib.so"): open a library by short or full name -> Namespace
+export func load(name):
+    let cands = [name]
+    if name.find("/") < 0 and name.find(".so") < 0 and name.find(".dll") < 0 and name.find(".dylib") < 0:
+        if os == "windows":
+            cands = [name .. ".dll", "lib" .. name .. ".dll"]
+        elif os == "macos":
+            cands = ["lib" .. name .. ".dylib", name]
+        else:
+            cands = ["lib" .. name .. ".so", "lib" .. name .. ".so.6", "lib" .. name .. ".so.1", "lib" .. name .. ".so.2", name]
+    let last = nil
+    for c in cands:
+        try:
+            return Namespace(open(c))
+        catch e:
+            last = e
+    throw last

@@ -60,6 +60,38 @@ static int ipow(int64_t b, int64_t e, int64_t *out) {
     return 0;
 }
 
+/* operator hooks of instances: a class may define __index(self, k), __setindex(self, k, v) and the arithmetic operators __add, __sub,
+ * __mul, __div, __floordiv, __mod, __pow (with the reflected __radd ... when only the right operand is an instance). They are only
+ * consulted where the operation would otherwise fail, so the fast paths are untouched. Returns -1 when nothing handled it. */
+static int inst_call(VM *vm, SpValue o, const char *name, int nargs, const SpValue *args, SpValue *out) {
+    if (o.type != T_INSTANCE) return -1;
+    SpValue fn;
+    SString *hs = vm_new_string(vm, name, strlen(name));
+    if (!table_get_sstr(AS_INSTANCE(o)->cls->methods, hs, &fn)) return -1;
+    SpValue av[3] = { o, args[0], nargs > 1 ? args[1] : v_nil() };
+    SpValue r = v_nil();
+    int rc = vm_call(vm, fn, nargs + 1, av, &r);
+    if (!rc && out) *out = r;
+    return rc;
+}
+
+static int inst_binop(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
+    const char *n, *rn;
+    switch (op) {
+    case OP_ADD: n = "__add"; rn = "__radd"; break;
+    case OP_SUB: n = "__sub"; rn = "__rsub"; break;
+    case OP_MUL: n = "__mul"; rn = "__rmul"; break;
+    case OP_DIV: n = "__div"; rn = "__rdiv"; break;
+    case OP_FLOOR_DIV: n = "__floordiv"; rn = "__rfloordiv"; break;
+    case OP_MOD: n = "__mod"; rn = "__rmod"; break;
+    case OP_POW: n = "__pow"; rn = "__rpow"; break;
+    default: return -1;
+    }
+    int rc = inst_call(vm, a, n, 1, &b, out);
+    if (rc >= 0) return rc;
+    return inst_call(vm, b, rn, 1, &a, out);
+}
+
 static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     if (a.type == T_INT && b.type == T_INT) {
         int64_t x = a.as.i, y = b.as.i, r;
@@ -122,6 +154,10 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         case OP_POW: *out = v_float(pow(x, y)); return 0;
         default: break;
         }
+    }
+    if (a.type == T_INSTANCE || b.type == T_INSTANCE) {
+        int rc = inst_binop(vm, op, a, b, out);
+        if (rc >= 0) return rc;
     }
     return vm_set_error(vm, E_TYPE, "unsupported operand types for %s: %s and %s", op_sym(op),
                         type_name(a), type_name(b));
@@ -188,6 +224,11 @@ static int get_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
     case T_NATIVE:
         if (typed_is(o)) return typed_get(vm, o, k, out);
         return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
+    case T_INSTANCE: {
+        int rc = inst_call(vm, o, "__index", 1, &k, out);
+        if (rc >= 0) return rc;
+        return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
+    }
     default: return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
     }
 }
@@ -207,6 +248,12 @@ static int set_index(VM *vm, SpValue o, SpValue k, SpValue v) {
     case T_NATIVE:
         if (typed_is(o)) return typed_set(vm, o, k, v);
         return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
+    case T_INSTANCE: {
+        SpValue kv[2] = { k, v };
+        int rc = inst_call(vm, o, "__setindex", 2, kv, NULL);
+        if (rc >= 0) return rc;
+        return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
+    }
     default: return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
     }
 }

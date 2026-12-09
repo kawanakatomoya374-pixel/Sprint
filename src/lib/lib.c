@@ -130,6 +130,19 @@ static int n_len(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     case T_NATIVE:
         if (typed_is(argv[0])) { *ret = v_int(typed_len(argv[0])); return 0; }
         return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
+    case T_INSTANCE: {
+        /* a class may define __len(self) */
+        SpValue fn;
+        SString *hs = vm_new_string(vm, "__len", 5);
+        if (table_get_sstr(AS_INSTANCE(argv[0])->cls->methods, hs, &fn)) {
+            SpValue r = v_nil();
+            if (vm_call(vm, fn, 1, argv, &r)) return 1;
+            if (r.type != T_INT) return vm_set_error(vm, E_TYPE, "__len must return an int");
+            *ret = r;
+            return 0;
+        }
+        return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
+    }
     default: return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
     }
 }

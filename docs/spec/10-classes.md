@@ -71,3 +71,16 @@ class Point3 extends Point:
 - `classof(v)`: instanceならclass、それ以外は`nil`。
 - `class_name(c)`: classの名前（string定数、—）。
 - `is_instance(v, C)`: `v`が`C`またはその子孫のインスタンスならtrue。
+
+## 演算子フック
+
+インスタンスの添字・算術・`len`は、クラスのメソッドで定義できる（通常の経路では失敗する場合にだけ参照されるので、既存の速度には影響しない）。
+
+| メソッド | 呼ばれる式 |
+|---|---|
+| `__index(self, k)` / `__setindex(self, k, v)` | `x[k]` / `x[k] = v` |
+| `__add` `__sub` `__mul` `__div` `__floordiv` `__mod` `__pow` `(self, o)` | `x + o` など（左辺がインスタンス） |
+| `__radd` `__rsub` `__rmul` `__rdiv` `__rfloordiv` `__rmod` `__rpow` `(self, o)` | `o + x` など（右辺だけがインスタンス。`self`が右辺、`o`が左辺） |
+| `__len(self)` | `len(x)`（整数を返す） |
+
+属性フック`__get(self, name)` / `__set(self, name, v)`は、メソッド呼出し`x.name(args)`でも使われる（返った関数は`self`なしで呼ばれる）。

@@ -6,7 +6,7 @@
 |---|---|---|
 | `asm.assemble(src, opts = {})` | A | `opts`は`{bits: 16, org: 0, defines: {NAME: 値}}`。`{bytes, symbols, size, bits, org}`を返す。`symbols`はラベル名→アドレスのtable。エラーは`AsmError`（行番号付き） |
 | `asm.boot_sector(src, opts = {})` | A | `bits: 16, org: 0x7c00`で組み、510バイトまで0で埋めて`0x55 0xAA`を付ける（`assemble`と同じ戻り値） |
-| `asm.function(src, decl)` | — | 64ビットで組んで`ffi.asm`で関数にする（x86-64ホストのみ、`--allow-ffi --allow-asm`が要る）。`asm.function("lea rax, [rdi+rsi]\nret", "int64_t(int64_t, int64_t)")` |
+| `asm.function(src, decl)` | — | ホストの命令セットで組んで`ffi.asm`で関数にする（x86-64は64ビット、AArch64ホストでは`asm_a64`。`--allow-ffi --allow-asm`が要る）。`asm.function("lea rax, [rdi+rsi]\nret", "int64_t(int64_t, int64_t)")` |
 
 ファイルへは`fs.write_bytes`（§15.7）。
 
@@ -39,4 +39,6 @@
 
 **構造体**: `struc 名前` … `endstruc`（メンバーは`.x: resd 1`、`alignb N`。`名前.x`と`名前_size`が定数になる）、`istruc 名前` / `at 名前.x, データ` / `iend`。
 
-**未対応**: AVX-512のIFMA・VBMI2の一部、32ビットELFオブジェクト・COFFオブジェクト、AArch64のアセンブラ。
+**AArch64**: `asm.assemble(src, {arch: "arm64"})`（モジュール`asm_a64`を直接importしてもよい）はAArch64の整数・ロード/ストア（排他・LSEアトミック・ペア・プリフェッチ）・分岐・条件・ビットフィールド・乗除算・浮動小数点（FP16含む）・システム命令を、GNU/LLVM構文（ローカルラベル`1b`/`1f`、`:lo12:`、`.`、`.equ`・`.word`・`.quad`・`.ascii`・`.align`など）で組む。`{bytes, symbols, size, base}`を返す。エンコードは`llvm-mc`と約4000行で突き合わせ済み（`make asm-a64-check`）。**未対応**: Advanced SIMD（NEON）、SVE。
+
+**未対応**: AVX-512のIFMA・VBMI2の一部、32ビットELFオブジェクト・COFFオブジェクト、AArch64のNEON・SVE。

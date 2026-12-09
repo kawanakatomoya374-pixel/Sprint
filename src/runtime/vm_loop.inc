@@ -326,6 +326,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) + (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
+            vm->sp = sp;
             if (arith(vm, OP_ADD, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -343,6 +344,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) - (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
+            vm->sp = sp;
             if (arith(vm, OP_SUB, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -360,6 +362,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) * (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
+            vm->sp = sp;
             if (arith(vm, OP_MUL, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -386,6 +389,7 @@ extern void opstat_note(unsigned op);
                 sp[-1] = r;
                 NEXT();
             }
+            vm->sp = sp;
             if (arith(vm, op, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -525,6 +529,7 @@ extern void opstat_note(unsigned op);
                 sp[-1] = r;
                 NEXT();
             }
+            vm->sp = sp;
             if (get_index(vm, sp[-2], sp[-1], &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -560,6 +565,7 @@ extern void opstat_note(unsigned op);
                 NEXT();
             }
             GCP();
+            vm->sp = sp;
             if (set_index(vm, sp[-3], sp[-2], sp[-1])) RAISE();
             sp -= 3;
             NEXT();
@@ -575,6 +581,7 @@ extern void opstat_note(unsigned op);
                 if (ce) { se->site = ipc; se->cls = gi->cls; se->kind = ce->kind; se->slot = ce->slot; se->fn = ce->fn; sp[-1] = ce->kind == 1 ? gi->slots[ce->slot] : ce->fn; NEXT(); }
             }
             SYNC();   /* a __get hook runs Sprint code above the operand stack */
+            vm->sp = sp;
             if (get_member(vm, sp[-1], name, &r)) RAISE();
             sp[-1] = r;
             NEXT();
@@ -590,6 +597,7 @@ extern void opstat_note(unsigned op);
             }
             GCP();
             SYNC();   /* a __set hook runs Sprint code above the operand stack */
+            vm->sp = sp;
             if (set_member(vm, sp[-2], name, sp[-1])) RAISE();
             sp -= 2;
             NEXT();
@@ -825,6 +833,7 @@ extern void opstat_note(unsigned op);
                 }
                 SpValue fv;
                 if (recv.type == T_TABLE || recv.type == T_MODULE) {
+                    vm->sp = sp;
                     if (recv.type == T_MODULE ? !mc_get(vm, AS_MODULE(recv)->exports, mname, &fv) && get_member(vm, recv, mname, &fv) : get_member(vm, recv, mname, &fv)) RAISE();
                     *ov = fv;
                     if (recv.type == T_MODULE && (op == OP_Q_INVOKE_CO_RESUME || op == OP_Q_INVOKE_CO_STATUS) && fv.type == T_FUNCTION &&
@@ -845,10 +854,13 @@ extern void opstat_note(unsigned op);
                         sp++;
                         nargs++;
                     } else {
-                        (void)vm_set_error(vm, E_NAME, "'%s' instance has no field or method '%s'", in->cls->name->dp, mname->dp);
-                        RAISE();
+                        /* no field or method: the class's __get hook (or its error) decides; a function it returns is called without self */
+                        vm->sp = sp;
+                        if (get_member(vm, recv, mname, &fv)) RAISE();
+                        *ov = fv;
                     }
                 } else if (recv.type == T_CLASS) {
+                    vm->sp = sp;
                     if (get_member(vm, recv, mname, &fv)) RAISE();
                     *ov = fv;
                 } else {
@@ -1101,6 +1113,7 @@ extern void opstat_note(unsigned op);
                     (void)vm_set_error(vm, E_TYPE, "'%s' object has no method '%s'", type_name(*ov), mname->dp);
                     RAISE();
                 }
+                vm->sp = sp;
                 if (get_member(vm, *ov, mname, &fv)) RAISE();
                 if (ov->type == T_INSTANCE && fv.type == T_FUNCTION &&
                     table_get_sstr(AS_INSTANCE(*ov)->cls->methods, mname, &(SpValue){0})) {

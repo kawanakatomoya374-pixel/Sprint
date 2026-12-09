@@ -29,7 +29,14 @@
 | `ffi.at(type, address)` / `lib.var(name, type)` | アドレス（またはライブラリのグローバル変数）をCの型のビューにする。スカラ・ポインタは1要素の`Arr`（`get(0)`/`set(0, v)`）、`"int[8]"`は`Arr`、構造体/unionは`Struct`。`cdef`は`union`と`T x : n`のビットフィールドも受け付ける（レイアウトはSysV、`get`/`set`がマスクと符号拡張を行う） |
 | `ffi.gc(view, fn)` / `ffi.collect()` | `fn(address)`を、`view`（`ffi.new`や`ffi.cast`などが返す`Arr`・`Struct`）が回収された後に呼ぶ。`view`を返す。GCは終了処理を待ち行列に積むだけで、実行は次の`ffi.collect()`（`ffi.new`・`ffi.array`・`ffi.gc`が自分で呼ぶ）。プログラム終了時に残った終了処理は実行されない |
 | `ffi.copy(dst, src, n)` / `ffi.fill(dst, byte, n)` / `ffi.errno()` / `ffi.set_errno(v)` | `memmove` / `memset`（address、`Arr`、`Struct`、bufferを渡せる）と、Cライブラリの`errno`の読み書き |
-| `ffi.sizeof(type)` `ffi.offsetof(type, field)` `ffi.abi()` `ffi.NULL` `ffi.consts` | |
+| `ffi.sizeof(type)` `ffi.alignof(type)` `ffi.offsetof(type, field)` `ffi.abi()` `ffi.NULL` `ffi.consts` `ffi.os` `ffi.arch` | `ffi.os`は`"linux"`など、`ffi.arch`は`"x64"` / `"arm64"` |
+| `ffi.C` / `ffi.load(name)` | 実行中のprogram / 共有ライブラリの`Namespace`。`ffi.C.sqrt(2.0)`のように`cdef`したprototypeの関数を直接呼べる（enum定数・`var(name, type)`も）。`ffi.load("m")`は`libm.so`（`.so.6`など）を探す |
+| `ffi.typeof(type)` / `ffi.istype(type, obj)` | C型を値にする（`CType`: `new(init)` `cast(v)` `size` `align`。`new`・`cast`・`sizeof`にも渡せる）/ `obj`がその型か（構造体のlayout・配列の要素型と長さ・ポインタの要素型・スカラの数値種別） |
+| `ffi.new("T[?]", n, init)` / `ffi.new("struct P[n]", [{...}])` | 可変長配列 / 構造体の配列（`StructArr`: `a[i]`が`Struct`の窓） |
+| `ffi.cast(type, v)` | `"struct P"`は`Struct`の窓、`"int *"`・`"void *"`・`"char *"`は`Ptr`（`p[i]` `p[i] = v` `p + n` `p - n` `p - q` `p.str()` `p.is_null()` `p.addr()`）、`"uint8_t"`・`"double"`などはCの規則で変換した数値 |
+| `ffi.metatype(type, mt)` | 構造体に`mt`の`__index`（メソッドのtableか`function(self, key)`）・`__newindex`・`__add` `__sub` `__mul` `__div` `__mod`（左右どちらが構造体でも）・`__len`・`__tostring`（`s.tostring()`）を与える |
+| `ffi.tonumber(x)` / `ffi.copy(dst, "text"[, n])` | 数値はそのまま、ポインタ・viewはアドレス / 文字列のコピー（`n`省略時はNULも書く） |
+| `a[i]` / `len(a)` | `Arr` `StructArr` `Ptr`で使える（クラスの`__index` `__setindex` `__len`、§10） |
 
 `long double`（x86-64のみ）はx87の80ビット拡張型（16バイト、コード`"f80"`）。引数はスタック渡し（16バイト境界）、返り値は`st(0)`で、関数・コールバック・構造体メンバ・配列に使える。Sprintの浮動小数はdoubleなので、値は出入りでdoubleに丸められる。`long double`を含む構造体の値渡しは未対応（エラー）。
 
