@@ -1626,15 +1626,6 @@ export class Fs:
         i.ctime = self.now()
         self.iput(ino, i)
         self.end()
-    func utime(self, path, atime, mtime):
-        self.begin()
-        let ino = self.resolve(path, true)
-        let i = self.iget(ino)
-        i.atime = atime
-        i.mtime = mtime
-        i.ctime = self.now()
-        self.iput(ino, i)
-        self.end()
 
     # ---- extended attributes: one block per inode, entries {name length u8, value length u16, name, value} ----------------------------------------
     func xattrs(self, i):
