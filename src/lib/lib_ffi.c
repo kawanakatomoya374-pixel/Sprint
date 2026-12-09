@@ -82,8 +82,13 @@ static int is_fp(CType t) { return t == C_F32 || t == C_F64; }
  * Sprint floats are doubles, so values are rounded to double on the way in and out. */
 #if defined(__x86_64__)
 #define FFI_F80 1
+#define FFI_LDSZ 10   /* the significant bytes of the x87 extended value */
+#elif defined(__aarch64__)
+#define FFI_F80 1     /* AAPCS64 long double is IEEE binary128: 16 bytes, one q register */
+#define FFI_LDSZ 16
 #else
 #define FFI_F80 0
+#define FFI_LDSZ 16
 #endif
 
 static size_t type_size(CType t) {
@@ -227,7 +232,7 @@ static SpValue load_scalar(CType t, const void *p) {
     case C_F32: { float x; memcpy(&x, p, 4); return v_float((double)x); }
     case C_F64: { double x; memcpy(&x, p, 8); return v_float(x); }
 #if FFI_F80
-    case C_F80: { long double x; memcpy(&x, p, 10); return v_float((double)x); }
+    case C_F80: { long double x = 0; memcpy(&x, p, FFI_LDSZ); return v_float((double)x); }
 #endif
     default: { int64_t x; memcpy(&x, p, 8); return v_int(x); }
     }
@@ -241,7 +246,7 @@ static int store_scalar(VM *vm, CType t, void *p, SpValue v) {
         else if (v.type == T_INT) x = (long double)v.as.i;
         else return vm_set_error(vm, E_TYPE, "expected a number, not %s", type_name(v));
         memset(p, 0, 16);
-        memcpy(p, &x, 10);
+        memcpy(p, &x, FFI_LDSZ);
         return 0;
 #else
         return vm_set_error(vm, E_RUNTIME, "long double needs x86-64");
@@ -477,7 +482,7 @@ static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int
 #if FFI_F80
             if (ns & 1) ns++;
             long double x = 0;
-            if (stk) memcpy(&x, &stk[ns], 10);
+            if (stk) memcpy(&x, &stk[ns], FFI_LDSZ);
             ns += 2;
             out[n++] = v_float((double)x);
 #endif
@@ -635,9 +640,11 @@ typedef struct A64Frame {
     uint64_t rd[4];         /* 152 */
     const uint64_t *stk;    /* 184 */
     uint64_t nstk;          /* 192 */
-} A64Frame;                 /* 200 bytes */
+    uint64_t dh[8];         /* 200: the upper halves of v0..v7 (a long double fills a whole q register) */
+    uint64_t rdh[4];        /* 264 */
+} A64Frame;                 /* 296 bytes */
 _Static_assert(offsetof(A64Frame, d) == 72 && offsetof(A64Frame, rx) == 136 && offsetof(A64Frame, rd) == 152 &&
-               offsetof(A64Frame, stk) == 184 && offsetof(A64Frame, nstk) == 192, "A64Frame layout is known to the assembly below");
+               offsetof(A64Frame, stk) == 184 && offsetof(A64Frame, nstk) == 192 && offsetof(A64Frame, dh) == 200 && offsetof(A64Frame, rdh) == 264, "A64Frame layout is known to the assembly below");
 void sp_ffi_call_a64(void *fn, A64Frame *f);
 void sp_cb_tramp_a64(void);
 void sp_cb_dispatch_a64(A64Frame *fr, const uint64_t *stk);
@@ -668,6 +675,15 @@ __asm__(
     "    ldp d2, d3, [x19, #88]\n"
     "    ldp d4, d5, [x19, #104]\n"
     "    ldp d6, d7, [x19, #120]\n"
+    "    add x9, x19, #200\n"
+    "    ld1 {v0.d}[1], [x9], #8\n"
+    "    ld1 {v1.d}[1], [x9], #8\n"
+    "    ld1 {v2.d}[1], [x9], #8\n"
+    "    ld1 {v3.d}[1], [x9], #8\n"
+    "    ld1 {v4.d}[1], [x9], #8\n"
+    "    ld1 {v5.d}[1], [x9], #8\n"
+    "    ld1 {v6.d}[1], [x9], #8\n"
+    "    ld1 {v7.d}[1], [x9], #8\n"
     "    ldp x0, x1, [x19, #0]\n"
     "    ldp x2, x3, [x19, #16]\n"
     "    ldp x4, x5, [x19, #32]\n"
@@ -677,6 +693,11 @@ __asm__(
     "    stp x0, x1, [x19, #136]\n"
     "    stp d0, d1, [x19, #152]\n"
     "    stp d2, d3, [x19, #168]\n"
+    "    add x9, x19, #264\n"
+    "    st1 {v0.d}[1], [x9], #8\n"
+    "    st1 {v1.d}[1], [x9], #8\n"
+    "    st1 {v2.d}[1], [x9], #8\n"
+    "    st1 {v3.d}[1], [x9], #8\n"
     "    mov sp, x29\n"
     "    ldp x19, x20, [sp, #16]\n"
     "    ldp x29, x30, [sp], #32\n"
@@ -689,7 +710,7 @@ __asm__(
     "sp_cb_tramp_a64:\n"
     "    stp x29, x30, [sp, #-16]!\n"
     "    mov x29, sp\n"
-    "    sub sp, sp, #208\n"
+    "    sub sp, sp, #304\n"
     "    stp x0, x1, [sp, #0]\n"
     "    stp x2, x3, [sp, #16]\n"
     "    stp x4, x5, [sp, #32]\n"
@@ -702,12 +723,28 @@ __asm__(
     "    stp xzr, xzr, [sp, #136]\n"
     "    stp xzr, xzr, [sp, #152]\n"
     "    stp xzr, xzr, [sp, #168]\n"
+    "    add x9, sp, #200\n"
+    "    st1 {v0.d}[1], [x9], #8\n"
+    "    st1 {v1.d}[1], [x9], #8\n"
+    "    st1 {v2.d}[1], [x9], #8\n"
+    "    st1 {v3.d}[1], [x9], #8\n"
+    "    st1 {v4.d}[1], [x9], #8\n"
+    "    st1 {v5.d}[1], [x9], #8\n"
+    "    st1 {v6.d}[1], [x9], #8\n"
+    "    st1 {v7.d}[1], [x9], #8\n"
+    "    stp xzr, xzr, [sp, #264]\n"
+    "    stp xzr, xzr, [sp, #280]\n"
     "    mov x0, sp\n"
     "    add x1, x29, #16\n"
     "    bl sp_cb_dispatch_a64\n"
     "    ldp x0, x1, [sp, #136]\n"
     "    ldp d0, d1, [sp, #152]\n"
     "    ldp d2, d3, [sp, #168]\n"
+    "    add x9, sp, #264\n"
+    "    ld1 {v0.d}[1], [x9], #8\n"
+    "    ld1 {v1.d}[1], [x9], #8\n"
+    "    ld1 {v2.d}[1], [x9], #8\n"
+    "    ld1 {v3.d}[1], [x9], #8\n"
     "    mov sp, x29\n"
     "    ldp x29, x30, [sp], #16\n"
     "    ret\n"
@@ -742,7 +779,15 @@ void sp_cb_dispatch_a64(A64Frame *fr, const uint64_t *stk) {
             args[n++] = v_obj(T_STRING, vm_new_string(s->vm, (const char *)buf, (size_t)si->size));
             continue;
         }
-        if (t == C_F80) continue;
+        if (t == C_F80) {
+            long double x = 0;
+            uint64_t w[2] = {0, 0};
+            if (nv < 8) { w[0] = fr->d[nv]; w[1] = fr->dh[nv]; nv++; }
+            else { if (ns & 1) ns++; w[0] = stk[ns]; w[1] = stk[ns + 1]; ns += 2; }
+            memcpy(&x, w, 16);
+            args[n++] = v_float((double)x);
+            continue;
+        }
         if (is_fp(t)) {
             uint64_t bits = nv < 8 ? fr->d[nv] : stk[ns++];
             nv++;
@@ -778,6 +823,17 @@ void sp_cb_dispatch_a64(A64Frame *fr, const uint64_t *stk) {
         return;
     }
     if (s->sig.ret == C_VOID) return;
+    if (s->sig.ret == C_F80) {
+        long double x = 0;
+        uint64_t w[2];
+        if (r.type == T_FLOAT) x = (long double)r.as.f;
+        else if (r.type == T_INT) x = (long double)r.as.i;
+        else { (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return a number, not %s", type_name(r)); g_cb_failed = 1; return; }
+        memcpy(w, &x, 16);
+        fr->rd[0] = w[0];
+        fr->rdh[0] = w[1];
+        return;
+    }
     if (is_fp(s->sig.ret)) {
         double d = 0;
         if (r.type == T_FLOAT) d = r.as.f;
@@ -865,10 +921,8 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 #if defined(__aarch64__)
     /* the AAPCS64 trampoline handles every signature: registers, stack arguments, structs and homogeneous float aggregates */
     if (sig.variadic) return vm_set_error(vm, E_VALUE, "callbacks cannot be variadic");
-    if (sig.ret == C_F80) return vm_set_error(vm, E_VALUE, "long double needs x86-64");
     if (sig.ret == C_STRUCT && sig.rinfo.size > A64_MAX_CBSTRUCT) return vm_set_error(vm, E_VALUE, "callback struct too large");
     for (int i = 0; i < sig.nargs; i++) {
-        if (sig.args[i] == C_F80) return vm_set_error(vm, E_VALUE, "long double needs x86-64");
         if (sig.args[i] == C_STRUCT && sig.ainfo[i].size > A64_MAX_CBSTRUCT) return vm_set_error(vm, E_VALUE, "callback struct too large");
     }
     (void)ni; (void)nd; (void)nx; (void)sret; (void)kind;
@@ -1254,7 +1308,6 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
     void *tmp[MAX_ARGS + 1];
     int nt = 0, ng = 0, nv = 0, ns = 0, rc = 0;
 #define A64_ERR(...) do { rc = vm_set_error(vm, __VA_ARGS__); goto done; } while (0)
-    if (psig->ret == C_F80) A64_ERR(E_RUNTIME, "long double needs x86-64");
     for (int i = 0; i < (int)nargs; i++) {
         SpValue v = items[i];
         CType t;
@@ -1298,7 +1351,22 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
             ns += words;
             continue;
         }
-        if (t == C_F80) A64_ERR(E_RUNTIME, "long double needs x86-64");
+        if (t == C_F80) {
+            long double x;
+            uint64_t w[2];
+            if (v.type == T_FLOAT) x = (long double)v.as.f;
+            else if (v.type == T_INT) x = (long double)v.as.i;
+            else A64_ERR(E_TYPE, "expected a number, not %s", type_name(v));
+            memcpy(w, &x, 16);
+            if (nv < 8) { fr.d[nv] = w[0]; fr.dh[nv] = w[1]; nv++; }
+            else {
+                if (ns & 1) ns++;
+                if (ns + 2 > A64_MAX_STACK) A64_ERR(E_VALUE, "ffi arguments do not fit (more than %d stack words)", A64_MAX_STACK);
+                sw[ns++] = w[0];
+                sw[ns++] = w[1];
+            }
+            continue;
+        }
         if (is_fp(t)) {
             uint64_t bits = 0;
             if (store_scalar(vm, t, &bits, v)) { rc = 1; goto done; }
@@ -1360,6 +1428,7 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
         case C_VOID: *ret = v_nil(); break;
         case C_F32: { uint32_t lo = (uint32_t)fr.rd[0]; float f; memcpy(&f, &lo, 4); *ret = v_float((double)f); break; }
         case C_F64: *ret = v_float(rd); break;
+        case C_F80: { long double x = 0; uint64_t w[2] = {fr.rd[0], fr.rdh[0]}; memcpy(&x, w, 16); *ret = v_float((double)x); break; }
         case C_I8: *ret = v_int((int8_t)ri); break;
         case C_U8: *ret = v_int((uint8_t)ri); break;
         case C_I16: *ret = v_int((int16_t)ri); break;

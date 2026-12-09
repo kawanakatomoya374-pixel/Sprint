@@ -22,10 +22,10 @@ if [ "$out" = "$(cat tests/arm64/ffi_asm.out)" ]; then pass=$((pass+1)); else fa
 out=$(timeout 300 tools/arm64/sprint-a64 run --allow-ffi --allow-asm tests/arm64/neon_asm.sp 2>/dev/null)
 if [ "$out" = "$(cat tests/arm64/neon_asm.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tests/arm64/neon_asm"; fi
 # ffi tests against the cross-built libctest (needs build/libctest_a64.so: zig cc -target aarch64-linux-gnu -shared -fPIC tests/ffi/ctest.c);
-# the x86-64 machine-code and long double tests do not apply
+# the x86-64 machine-code tests do not apply
 if [ -f build/libctest_a64.so ]; then
     mkdir -p build/ffi-a64
-    for f in tests/ffi/ffi_basic tests/ffi/ffi_byvalue tests/ffi/ffi_callback tests/ffi/ffi_callback_many tests/ffi/ffi_cbstruct tests/ffi/ffi_gc tests/ffi/ffi_jit tests/ffi/ffi_luajit tests/ffi/ffi_views tests/ffi/ffi_prep tests/ffi/ffi_regs tests/ffi/ffi_sqrt_tofloat tests/ffi/ffi_struct; do
+    for f in tests/ffi/ffi_basic tests/ffi/ffi_byvalue tests/ffi/ffi_callback tests/ffi/ffi_callback_many tests/ffi/ffi_cbstruct tests/ffi/ffi_ldouble tests/ffi/ffi_gc tests/ffi/ffi_jit tests/ffi/ffi_luajit tests/ffi/ffi_views tests/ffi/ffi_prep tests/ffi/ffi_regs tests/ffi/ffi_sqrt_tofloat tests/ffi/ffi_struct; do
         sed 's#build/libctest.so#build/libctest_a64.so#g' "$f.sp" > build/ffi-a64/$(basename "$f").sp
         out=$(timeout 300 tools/arm64/sprint-a64 run --allow-ffi build/ffi-a64/$(basename "$f").sp 2>/dev/null)
         if [ "$out" = "$(cat "$f.out")" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $f"; fi
