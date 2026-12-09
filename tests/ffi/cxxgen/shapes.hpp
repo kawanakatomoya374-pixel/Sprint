@@ -158,4 +158,19 @@ int swim_score(const Swimmer &s);
 int fly_score(Flyer *f);
 Swimmer *as_swimmer(Duck *d);
 
+template <typename T, int N = 4>
+class Stack {
+public:
+    Stack() {}
+    void push(T v) { items_.push_back(v); }
+    T pop() { T v = items_.back(); items_.pop_back(); return v; }
+    int size() const { return static_cast<int>(items_.size()); }
+    T top_or(T dflt) const { return items_.empty() ? dflt : items_.back(); }
+    Stack<T, N> copy() const { return *this; }
+private:
+    std::vector<T> items_;
+};
+template <typename T> T twice(T v) { return v + v; }
+Stack<int> make_stack(int n);
+
 }  // namespace geo

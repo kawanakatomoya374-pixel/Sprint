@@ -53,3 +53,6 @@ geo
 int 3 double 15 str q 7 2.5 x
 2 6 2 10 3
 200 60
+2 4 4 1 42 2.5
+a none
+4 9

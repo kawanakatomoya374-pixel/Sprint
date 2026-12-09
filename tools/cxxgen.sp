@@ -105,6 +105,7 @@ func tokenize(src):
 # ---- token cleanup: attributes, export macros -------------------------------------------------------------
 let ALIASES = {}   # using X = ...; / typedef ... X;  (name -> tokens)
 let CONSTS = {}    # integer constants known so far (enum values, constexpr variables)
+let INSTS = []     # --inst specs
 let STRIP = []     # extra macro names to drop (--strip)
 
 func is_strip_macro(tk):
@@ -299,7 +300,13 @@ class Model:
     let funcs = []
     let enums = []
     let consts = []
+    let tmpls = []      # class / function templates: {name, params, toks, ns, is_class}
+    let usings = []     # C++ aliases for the class instantiations
+    let instmap = {}    # "Name<args>" (no spaces) -> the alias class name
     func init(self):
+        self.tmpls = []
+        self.usings = []
+        self.instmap = {}
         self.classes = []
         self.funcs = []
         self.enums = []
@@ -749,10 +756,7 @@ func parse_scope_item(p):
     elif tk == "enum":
         parse_enum(p)
     elif tk == "template":
-        while p.more() and p.peek() != ">":
-            p.i += 1
-        p.i += 1
-        read_decl(p)
+        parse_template(p)
     elif tk == "using" or tk == "typedef":
         record_alias(read_decl(p))
     else:
@@ -769,8 +773,172 @@ func parse_scope_item(p):
             f.ns = p.ns.join("::")
             p.m.funcs.append(f)
 
+# `template <params> declaration` at namespace scope: kept as tokens until --inst asks for an instantiation
+func parse_template(p):
+    p.i += 1
+    if p.peek() != "<":
+        read_decl(p)
+        return
+    let depth = 0
+    let hdr = []
+    while p.more():
+        let tk = p.peek()
+        p.i += 1
+        if tk == "<":
+            depth += 1
+            if depth == 1:
+                continue
+        elif tk == ">":
+            depth -= 1
+            if depth == 0:
+                break
+        hdr.append(tk)
+    let params = []
+    let pdefs = []
+    let variadic = false
+    for ps in split_params(hdr):
+        let k = 0
+        while k < len(ps) and ps[k] != "=":
+            k += 1
+        let head = ps.slice(0, k)
+        if head.contains("..."):
+            variadic = true
+        if len(head) > 0:
+            params.append(head[len(head) - 1])
+            pdefs.append(ps.slice(k + 1, len(ps)).join(" ") if k < len(ps) else nil)
+    if p.peek() == "template":
+        read_decl(p)
+        return
+    let i0 = p.i
+    let isc = p.peek() == "class" or p.peek() == "struct"
+    let d = read_decl(p)
+    if variadic:
+        warn("variadic template is not supported: skipped")
+        return
+    let name = nil
+    let toks = d
+    if isc:
+        toks = p.t.slice(i0, p.i)
+        name = toks[1]
+    else:
+        let q = 0
+        while q < len(d) and d[q] != "(":
+            q += 1
+        if q > 0:
+            name = d[q - 1]
+    if name != nil:
+        p.m.tmpls.append({name: name, params: params, defs: pdefs, toks: toks, ns: p.ns.join("::"), is_class: isc})
+
+func subst_tokens(toks, params, args):
+    let out = []
+    for tk in toks:
+        let hit = -1
+        for q in range(len(params)):
+            if params[q] == tk:
+                hit = q
+        if hit >= 0 and hit < len(args):
+            for a in args[hit]:
+                out.append(a)
+        else:
+            out.append(tk)
+    return out
+
+func mangle(s):
+    let r = ""
+    for ci in range(len(s)):
+        let ch = s.slice(ci, ci + 1)
+        let cc = s[ci]
+        if is_id_start(cc) or is_digit(cc):
+            r = r .. ch
+        elif ch == "*":
+            r = r .. "p"
+        elif ch == "&":
+            r = r .. "r"
+        elif len(r) > 0 and not r.ends_with("_"):
+            r = r .. "_"
+    while r.ends_with("_"):
+        r = r.slice(0, len(r) - 1)
+    return r
+
+# --inst "Name<args>[=Alias]": instantiate a class or function template
+func instantiate(m, spec):
+    let alias = nil
+    let eq = spec.find("=", 0)
+    if eq >= 0:
+        alias = spec.slice(eq + 1, len(spec)).replace(" ", "")
+        spec = spec.slice(0, eq)
+    let tk = tokenize(spec)
+    let lt = 0
+    while lt < len(tk) and tk[lt] != "<":
+        lt += 1
+    if lt >= len(tk):
+        warn("--inst " .. spec .. ": expected Name<args>")
+        return
+    let nm = tk.slice(0, lt).join("")
+    let last = nm
+    let pos = rfind_str(nm, "::")
+    if pos >= 0:
+        last = nm.slice(pos + 2, len(nm))
+    let gt = len(tk) - 1
+    while gt > lt and tk[gt] != ">":
+        gt -= 1
+    let args = split_params(tk.slice(lt + 1, gt))
+    let tm = nil
+    let ntm = 0
+    for t in m.tmpls:
+        if t.name == last and (pos < 0 or qual([t.ns], t.name) == nm) and (tm == nil or t.is_class == tm.is_class or true):
+            if tm == nil or len(t.params) == len(args):
+                tm = t
+    if tm == nil:
+        warn("--inst " .. spec .. ": no template named " .. last)
+        return
+    let argtext = args.map(a => a.join(" ")).join(", ")
+    # fill defaulted parameters
+    let lst = args.map(a => a.join(" "))
+    while len(lst) < len(tm.params) and tm.defs[len(lst)] != nil:
+        lst.append(tm.defs[len(lst)])
+        args.append(tokenize(tm.defs[len(lst) - 1]))
+    argtext = lst.join(", ")
+    let full = qual([tm.ns], tm.name) .. "<" .. argtext .. ">"
+    let toks = subst_tokens(tm.toks, tm.params, args)
+    if tm.is_class:
+        if alias == nil:
+            alias = tm.name .. "_" .. mangle(argtext)
+        let out = []
+        for q in range(len(toks)):
+            if toks[q] == tm.name and not (q + 1 < len(toks) and toks[q + 1] == "<"):
+                out.append(alias)
+            else:
+                out.append(toks[q])
+        let n0 = len(m.classes)
+        let p = P(out, m)
+        parse_scope_item(p)
+        if len(m.classes) == n0:
+            warn("--inst " .. spec .. ": the class template could not be parsed")
+            return
+        m.usings.append("using " .. alias .. " = " .. full .. ";")
+        m.instmap[full.replace(" ", "")] = alias
+        m.instmap[(tm.name .. "<" .. argtext .. ">").replace(" ", "")] = alias
+        let ns2 = lst.slice(0, len(lst))
+        while len(ns2) > 0 and tm.defs[len(ns2) - 1] != nil and ns2[len(ns2) - 1] == tm.defs[len(ns2) - 1]:
+            ns2.pop()
+            m.instmap[(tm.name .. "<" .. ns2.join(", ") .. ">").replace(" ", "")] = alias
+            m.instmap[(qual([tm.ns], tm.name) .. "<" .. ns2.join(", ") .. ">").replace(" ", "")] = alias
+    else:
+        let f = parse_func(toks, nil)
+        if f == nil:
+            warn("--inst " .. spec .. ": the function template could not be parsed")
+            return
+        f.ns = tm.ns
+        f.cxx = tm.name .. "<" .. argtext .. ">"
+        f.name = alias if alias != nil else tm.name .. "_" .. mangle(argtext)
+        m.funcs.append(f)
+
 # ---- type resolution ---------------------------------------------------------------------------------------
 func find_class(m, name, ns):
+    let nn = name.replace(" ", "")
+    if has(m.instmap, nn):
+        name = m.instmap[nn]
     # an exact qualified name, the name inside the namespace of the use, or a unique last component
     let exact = nil
     let hits = []
@@ -1190,7 +1358,7 @@ func wrap_func(m, out, prefix, f, cls, owner_cls, ns, kind):
     elif kind == "static":
         callee = cls.qname .. "::" .. f.name
     elif kind == "free":
-        callee = (f.ns .. "::" if f.ns != "" else "") .. f.name
+        callee = (f.ns .. "::" if f.ns != "" else "") .. (f.cxx if f.cxx != nil else f.name)
     let call = callee .. "(" .. call_args.join(", ") .. ")"
     if f.field == "get":
         call = callee
@@ -1607,6 +1775,9 @@ func main():
         elif a[i] == "--out" and i + 1 < len(a):
             outdir = a[i + 1]
             i += 2
+        elif a[i] == "--inst" and i + 1 < len(a):
+            INSTS.append(a[i + 1])
+            i += 2
         elif a[i] == "--strip" and i + 1 < len(a):
             STRIP.append(a[i + 1])
             i += 2
@@ -1620,6 +1791,8 @@ func main():
     for h in hdrs:
         let p = P(clean_tokens(tokenize(fs.read_file(h))), m)
         parse_top(p)
+    for spec in INSTS:
+        instantiate(m, spec)
     generate(m, modname, libpath, outdir, hdrs)
 
 func assign_names(m):
@@ -1649,6 +1822,8 @@ func generate(m, modname, libpath, outdir, hdrs):
         if pos >= 0:
             base = h.slice(pos + 1, len(h))
         cpp.append("#include \"" .. base .. "\"")
+    for u in m.usings:
+        cpp.append(u)
     cpp.append("#include <cstring>")
     cpp.append("#include <memory>")
     cpp.append("#include <string_view>")
