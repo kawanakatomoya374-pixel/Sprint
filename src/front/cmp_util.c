@@ -453,6 +453,11 @@ static SP_NORETURN void undefined_name(Comp *c, const Node *n) {
     cerr(c, n, "NameError", E_NAME, "undefined name '%s'", n->str);
 }
 
+/* does `n` (a name) already refer to a variable of this function, an enclosing one or the module? */
+int name_is_visible(Comp *c, const Node *n) {
+    return find_local(c->fs, n->str, n->slen) >= 0 || resolve_up(c, n, c->fs, n->str, n->slen) >= 0 || find_mvar(c, n->str, n->slen) >= 0;
+}
+
 Res resolve_name(Comp *c, const Node *n) {
     FS *fs = c->fs;
     Res r;

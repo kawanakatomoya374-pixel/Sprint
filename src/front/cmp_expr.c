@@ -178,6 +178,19 @@ void expr(Comp *c, Node *n) {
         expr(c, n->b);
         end_scope(c);
         break;
+    case N_WALRUS: {   /* name := e : e is the value; it is also stored in `name` (an existing variable, else a new one in this scope) */
+        expr(c, n->b);
+        op0(c, OP_DUP, 1);
+        setpos(c, n);
+        if (name_is_visible(c, n->a)) {
+            Res r = resolve_name(c, n->a);
+            if (r.is_const || r.kind == R_LINK) cerr(c, n, "ConstError", E_CONST, "cannot assign to constant '%s'", n->a->str);
+            emit_store(c, r);
+        } else {
+            bind_new_var(c, n, n->decl);
+        }
+        break;
+    }
     case N_COALESCE: {
         /* a ?? b : a unless a is nil (b is evaluated only then) */
         expr(c, n->a);

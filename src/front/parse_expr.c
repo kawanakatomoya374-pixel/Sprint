@@ -907,6 +907,14 @@ Node *expression(Parser *P) {
         /* (a, b = 1) => expr */
         const Token *f = cur(P);
         e = parse_func_rest(P, f, NULL, 2);
+    } else if (at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_WALRUS) {
+        /* name := expr  assigns an existing variable, or declares a new one here; the value is the result */
+        const Token *nt = advance(P);
+        advance(P);
+        e = mk(P, N_WALRUS, nt);
+        e->a = make_name(P, nt);
+        e->decl = mkdecl(P, nt->s, nt->len, 0);
+        e->b = expression(P);
     } else {
         e = conditional(P);
     }

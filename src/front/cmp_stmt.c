@@ -8,7 +8,7 @@ static void stmt(Comp *c, Node *n);
 int at_module_top(const Comp *c) { return c->fs->is_module && c->fs->scope_depth == 0; }
 
 /* declare a variable whose initial value is on top of the stack, and store it */
-static void bind_new_var(Comp *c, Node *where, Decl *d) {
+void bind_new_var(Comp *c, Node *where, Decl *d) {
     if (at_module_top(c)) {
         int idx = declare_mvar(c, where, d->name, d->len, d->is_const, NULL);
         op_u16(c, OP_STORE_MODULE, (unsigned)idx, -1);
