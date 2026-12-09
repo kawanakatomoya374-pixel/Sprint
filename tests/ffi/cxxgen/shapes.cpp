@@ -121,4 +121,12 @@ void ping(int v) { if (g_ping) g_ping(v); }
 std::string_view sv_name() { return "geo"; }
 std::set<int> uniq(const std::vector<int> &v) { return std::set<int>(v.begin(), v.end()); }
 int set_sum(const std::set<std::string> &s) { int n = 0; for (auto &x : s) n += static_cast<int>(x.size()); return n; }
+std::tuple<int, double, std::string> make_tup(int a) { return {a, a / 2.0, std::string("t") + std::to_string(a)}; }
+double tup_sum(const std::tuple<int, double, bool> &t) { return std::get<0>(t) + std::get<1>(t) + (std::get<2>(t) ? 100 : 0); }
+std::string describe(const Num &v) {
+    if (auto p = std::get_if<int>(&v)) return "int " + std::to_string(*p);
+    if (auto d = std::get_if<double>(&v)) return "double " + std::to_string(static_cast<int>(*d * 10));
+    return "str " + std::get<std::string>(v);
+}
+Num pick(int which) { if (which == 0) return 7; if (which == 1) return 2.5; return std::string("x"); }
 }  // namespace geo

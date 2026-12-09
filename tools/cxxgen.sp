@@ -838,7 +838,7 @@ func classify_seq(m, t, is_ret, ns):
         return nil
     let inner = tokenize(b.slice(lt + 1, rfind_str(b, ">")))
     let parts = split_params(inner)
-    if head == "optional" or head == "pair" or head == "shared_ptr" or head == "unique_ptr":
+    if head == "optional" or head == "pair" or head == "tuple" or head == "variant" or head == "shared_ptr" or head == "unique_ptr":
         return classify_wrap(m, head, parts, t, ns)
     if head == "function":
         return classify_fn(m, inner, t, ns)
@@ -884,6 +884,22 @@ func classify_wrap(m, head, parts, t, ns):
         if a == nil or b == nil:
             return nil
         return {k: "pair", e: a, e2: b, cpp: cpp, ctype: "int32_t", own: t.ref == 0}
+    if head == "variant" and len(parts) >= 2 and len(parts) <= 4:
+        let es = []
+        for pt in parts:
+            let e = wrap_elem(m, pt, ns)
+            if e == nil or e.kind == "obj":
+                return nil
+            es.append(e)
+        return {k: "var", es: es, cpp: cpp, ctype: "int32_t", own: true}
+    if head == "tuple" and len(parts) >= 2 and len(parts) <= 4:
+        let es = []
+        for pt in parts:
+            let e = wrap_elem(m, pt, ns)
+            if e == nil:
+                return nil
+            es.append(e)
+        return {k: "tup", es: es, cpp: cpp, ctype: "int32_t", own: t.ref == 0}
     if (head == "shared_ptr" or head == "unique_ptr") and len(parts) == 1:
         let ty = parse_type(parts[0])
         if ty.ptr != 0 or ty.ref != 0:
@@ -985,6 +1001,8 @@ func buf_ctype(e):
     return "const char *"
 
 # the C parameters one argument becomes: [[ctype, name], ...]
+const SIDES = ["k", "v", "c", "d"]
+
 func cparams(ci, i):
     let n = "a" .. to_string(i)
     if ci.k == "vec":
@@ -993,6 +1011,16 @@ func cparams(ci, i):
         return [["int32_t", n .. "_has"], scalar_cparam(ci.e, n)]
     if ci.k == "pair":
         return [scalar_cparam(ci.e, n .. "_a"), scalar_cparam(ci.e2, n .. "_b")]
+    if ci.k == "var":
+        let r = [["int32_t", n .. "_i"]]
+        for q in range(len(ci.es)):
+            r.append(scalar_cparam(ci.es[q], n .. "_" .. SIDES[q]))
+        return r
+    if ci.k == "tup":
+        let r = []
+        for q in range(len(ci.es)):
+            r.append(scalar_cparam(ci.es[q], n .. "_" .. SIDES[q]))
+        return r
     if ci.k == "sptr":
         return [["void *", n], ["void *", n .. "_s"]]
     if ci.k == "map":
@@ -1086,6 +1114,22 @@ func arg_expr(ci, i):
         return "(" .. a .. "_has ? " .. ci.cpp .. "(" .. scalar_cexpr(ci.e, a) .. ") : " .. ci.cpp .. "())"
     if ci.k == "pair":
         return ci.cpp .. "(" .. scalar_cexpr(ci.e, a .. "_a") .. ", " .. scalar_cexpr(ci.e2, a .. "_b") .. ")"
+    if ci.k == "var":
+        let r = ""
+        for q in range(len(ci.es)):
+            let one = ci.cpp .. "(" .. scalar_cexpr(ci.es[q], a .. "_" .. SIDES[q]) .. ")"
+            if q == len(ci.es) - 1:
+                r = r .. one
+            else:
+                r = r .. "(" .. a .. "_i == " .. to_string(q) .. " ? " .. one .. " : "
+        for q in range(len(ci.es) - 1):
+            r = r .. ")"
+        return r
+    if ci.k == "tup":
+        let xs = []
+        for q in range(len(ci.es)):
+            xs.append(scalar_cexpr(ci.es[q], a .. "_" .. SIDES[q]))
+        return ci.cpp .. "(" .. xs.join(", ") .. ")"
     if ci.k == "sptr":
         return "cxxgen_sp<" .. ci.cls.qname .. ">(" .. a .. ", " .. a .. "_s)"
     if ci.k == "uptr":
@@ -1169,6 +1213,16 @@ func wrap_func(m, out, prefix, f, cls, owner_cls, ns, kind):
             body = "auto r = " .. call .. "; if (!r) return 0; g_retk.clear(); " .. put_stmt(ret.e, "g_retk", "(*r)", ret.own) .. " return 1;"
         elif ret.k == "pair":
             body = "auto r = " .. call .. "; g_retk.clear(); g_retv.clear(); " .. put_stmt(ret.e, "g_retk", "r.first", ret.own) .. " " .. put_stmt(ret.e2, "g_retv", "r.second", ret.own) .. " return 1;"
+        elif ret.k == "var":
+            let b = "auto r = " .. call .. "; g_retv.clear(); switch (r.index()) { "
+            for q in range(len(ret.es)):
+                b = b .. "case " .. to_string(q) .. ": " .. put_stmt(ret.es[q], "g_retv", "std::get<" .. to_string(q) .. ">(r)", true) .. " break; "
+            body = b .. "default: break; } return static_cast<int32_t>(r.index());"
+        elif ret.k == "tup":
+            let b = "auto r = " .. call .. "; "
+            for q in range(len(ret.es)):
+                b = b .. "g_ret" .. SIDES[q] .. ".clear(); " .. put_stmt(ret.es[q], "g_ret" .. SIDES[q], "std::get<" .. to_string(q) .. ">(r)", ret.own) .. " "
+            body = b .. "return 1;"
         elif ret.k == "sptr":
             body = "auto r = " .. call .. "; if (!r) return nullptr; return static_cast<void *>(new std::shared_ptr<" .. ret.cls.qname .. ">(r));"
         elif ret.k == "uptr":
@@ -1381,6 +1435,18 @@ func prep_args(L, args, exprs, pad):
         elif ci.k == "pair":
             out.append(scalar_py(ci.e, x .. "[0]", false))
             out.append(scalar_py(ci.e2, x .. "[1]", false))
+        elif ci.k == "var":
+            let ks = []
+            for e in ci.es:
+                ks.append("\"" .. ("f" if (e.kind == "num" and (e.ct == "double" or e.ct == "float")) else ("i" if e.kind == "num" else ("b" if e.kind == "bool" else "s"))) .. "\"")
+            L.append(pad .. "let _vi" .. ix .. " = _vidx(" .. x .. ", [" .. ks.join(", ") .. "])")
+            out.append("_vi" .. ix)
+            for q in range(len(ci.es)):
+                let zero = "\"\"" if ci.es[q].kind == "str" else ("false" if ci.es[q].kind == "bool" else "0")
+                out.append(scalar_py(ci.es[q], "(" .. x .. " if _vi" .. ix .. " == " .. to_string(q) .. " else " .. zero .. ")", false))
+        elif ci.k == "tup":
+            for q in range(len(ci.es)):
+                out.append(scalar_py(ci.es[q], x .. "[" .. to_string(q) .. "]", false))
         elif ci.k == "sptr":
             out.append("_h(" .. x .. ")")
             out.append("_share_" .. ci.cls.sname .. "(" .. x .. ")")
@@ -1424,6 +1490,22 @@ func conv_ret(ci, expr):
         return "(nil if " .. expr .. " == 0 else " .. ret_one("k", ci.e, ci.own) .. ")"
     if ci.k == "pair":
         return "[" .. ret_one("k", ci.e, ci.own) .. ", " .. ret_one("v", ci.e2, ci.own) .. "]"
+    if ci.k == "var":
+        let r = ""
+        for q in range(len(ci.es)):
+            let one = ret_one("v", ci.es[q], true)
+            if q == len(ci.es) - 1:
+                r = r .. one
+            else:
+                r = r .. "(" .. one .. " if " .. expr .. " == " .. to_string(q) .. " else "
+        for q in range(len(ci.es) - 1):
+            r = r .. ")"
+        return r
+    if ci.k == "tup":
+        let xs = []
+        for q in range(len(ci.es)):
+            xs.append(ret_one(SIDES[q], ci.es[q], ci.own))
+        return "[" .. xs.join(", ") .. "]"
     if ci.k == "sptr":
         return "_wrap_sp_" .. ci.cls.sname .. "(" .. expr .. ")"
     if ci.k == "uptr":
@@ -1448,9 +1530,9 @@ func conv_ret(ci, expr):
 func kind_of(ci):
     if ci.k == "fn":
         return "fn"
-    if ci.k == "pair":
+    if ci.k == "pair" or ci.k == "tup":
         return "arr"
-    if ci.k == "opt":
+    if ci.k == "opt" or ci.k == "var":
         return "any"
     if ci.k == "sptr" or ci.k == "uptr":
         return "obj:" .. ci.cls.sname
@@ -1564,6 +1646,13 @@ func generate(m, modname, libpath, outdir, hdrs):
     cpp.append("static thread_local std::string g_err;")
     cpp.append("static thread_local std::string g_retk;   // std::vector / std::map results: elements as packed C values (strings NUL-terminated)")
     cpp.append("static thread_local std::string g_retv;")
+    cpp.append("static thread_local std::string g_retc;")
+    cpp.append("static thread_local std::string g_retd;")
+    cpp.append("#include <tuple>")
+    cpp.append("#include <variant>")
+    for sd in ["c", "d"]:
+        cpp.append("extern \"C\" const void *" .. modname .. "_ret" .. sd .. "(void) { return g_ret" .. sd .. ".data(); }")
+        cpp.append("extern \"C\" int64_t " .. modname .. "_ret" .. sd .. "_len(void) { return static_cast<int64_t>(g_ret" .. sd .. ".size()); }")
     cpp.append("template <class T, class P> static std::vector<T> cxxgen_mkvec(const P *p, int64_t n) { std::vector<T> v; v.reserve(static_cast<size_t>(n)); for (int64_t i = 0; i < n; i++) v.push_back(static_cast<T>(p[i])); return v; }")
     cpp.append("template <class T> static std::vector<T> cxxgen_mkvec_o(void *const *p, int64_t n) { std::vector<T> v; for (int64_t i = 0; i < n; i++) v.push_back(*static_cast<T *>(p[i])); return v; }")
     cpp.append("template <class T> static std::vector<T *> cxxgen_mkvec_op(void *const *p, int64_t n) { std::vector<T *> v; for (int64_t i = 0; i < n; i++) v.push_back(static_cast<T *>(p[i])); return v; }")
@@ -1711,7 +1800,10 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("# generated by cxxgen.sp from the C++ API; do not edit")
     L.append("import ffi")
     L.append("")
-    let names = [modname .. "_error", modname .. "_clear", modname .. "_retk", modname .. "_retk_len", modname .. "_retv", modname .. "_retv_len"]
+    let names = [modname .. "_error", modname .. "_clear", modname .. "_retk", modname .. "_retk_len", modname .. "_retv", modname .. "_retv_len", modname .. "_retc", modname .. "_retc_len", modname .. "_retd", modname .. "_retd_len"]
+    for sd in ["c", "d"]:
+        L.append("ffi.cdef(\"const void *" .. modname .. "_ret" .. sd .. "(void);\")")
+        L.append("ffi.cdef(\"int64_t " .. modname .. "_ret" .. sd .. "_len(void);\")")
     L.append("ffi.cdef(\"const void *" .. modname .. "_retk(void);\")")
     L.append("ffi.cdef(\"int64_t " .. modname .. "_retk_len(void);\")")
     L.append("ffi.cdef(\"const void *" .. modname .. "_retv(void);\")")
@@ -1769,7 +1861,23 @@ func emit_sprint(m, modname, libpath, outdir, cls_info, free):
     L.append("func _ret_one(side, kind):")
     L.append("    if side == \"k\":")
     L.append("        return _read_seq(_f." .. modname .. "_retk(), _f." .. modname .. "_retk_len(), kind, 1)[0]")
+    L.append("    if side == \"c\":")
+    L.append("        return _read_seq(_f." .. modname .. "_retc(), _f." .. modname .. "_retc_len(), kind, 1)[0]")
+    L.append("    if side == \"d\":")
+    L.append("        return _read_seq(_f." .. modname .. "_retd(), _f." .. modname .. "_retd_len(), kind, 1)[0]")
     L.append("    return _read_seq(_f." .. modname .. "_retv(), _f." .. modname .. "_retv_len(), kind, 1)[0]")
+    L.append("")
+    L.append("func _vidx(x, kinds):")
+    L.append("    let t = type(x)")
+    L.append("    let want = \"i\" if t == \"int\" else (\"f\" if t == \"float\" else (\"b\" if t == \"bool\" else \"s\"))")
+    L.append("    for i in range(len(kinds)):")
+    L.append("        if kinds[i] == want:")
+    L.append("            return i")
+    L.append("    if want == \"i\":")
+    L.append("        for i in range(len(kinds)):")
+    L.append("            if kinds[i] == \"f\":")
+    L.append("                return i")
+    L.append("    throw error(\"TypeError\", \"no variant alternative accepts \" .. t)")
     L.append("")
     L.append("func _give(x):")
     L.append("    if x == nil:")

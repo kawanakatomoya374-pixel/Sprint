@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <map>
 #include <set>
+#include <tuple>
+#include <variant>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -141,5 +143,12 @@ std::string_view sv_name();
 
 std::set<int> uniq(const std::vector<int> &v);
 int set_sum(const std::set<std::string> &s);
+
+std::tuple<int, double, std::string> make_tup(int a);
+double tup_sum(const std::tuple<int, double, bool> &t);
+
+using Num = std::variant<int, double, std::string>;
+std::string describe(const Num &v);
+Num pick(int which);
 
 }  // namespace geo
