@@ -1,0 +1,17 @@
+3.0 4.0 5.0
+4.0 5.0
+14.0 25.0
+true
+0.0 0.0
+blob 12.5 true blob#100 area=12
+renamed 25.0
+circle 2.0 12.0 6.0
+false true
+3 4.5 6
+0.0 0.0
+7.0 8.0
+200 true true 5
+10.0 hello, sprint 5050 true false geo 1.0
+caught CxxError negative value: -3
+after
+true

@@ -115,6 +115,16 @@ for f in tests/ffi/*.sp; do
     q=$(ASAN_OPTIONS=detect_leaks=0 "$SPRINT" run --allow-ffi --allow-asm --no-quicken "$f" 2>/dev/null)
     if [ "$q" = "$out" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL quicken-diff $f"; fi
 done
+# tools/cxxgen.sp: bind a C++ API (classes, overloads, std::string, exceptions) and run Sprint against the generated module
+if command -v c++ >/dev/null 2>&1; then
+    cg=build/cxxgen; mkdir -p "$cg"
+    if "$SPRINT" run --allow-read=. --allow-write=. tools/cxxgen.sp --module geo --lib $cg/libgeo.so --out $cg tests/ffi/cxxgen/shapes.hpp >/dev/null 2>&1 &&
+       c++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -fPIC -Itests/ffi/cxxgen -o $cg/libgeo.so $cg/geo_wrap.cpp tests/ffi/cxxgen/shapes.cpp 2>/dev/null; then
+        cp tests/ffi/cxxgen/use.sp $cg/use.sp
+        out=$(ASAN_OPTIONS=detect_leaks=0 "$SPRINT" run --allow-ffi --allow-read=. $cg/use.sp 2>/dev/null)
+        if [ "$out" = "$(cat tests/ffi/cxxgen/use.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tests/ffi/cxxgen"; fi
+    else fail=$((fail+1)); echo "FAIL tests/ffi/cxxgen (generate / build)"; fi
+fi
 # without --allow-ffi (or with --deterministic) every ffi call is refused
 out=$("$SPRINT" run --deterministic --allow-ffi tests/cases/stdlib/ffi_denied.sp 2>/dev/null)
 if [ "$out" = "$(cat tests/cases/stdlib/ffi_denied.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL ffi deterministic denial"; fi

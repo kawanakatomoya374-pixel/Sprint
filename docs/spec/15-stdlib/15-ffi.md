@@ -52,3 +52,19 @@ let a = ffi.array("i32", 4, [3, 1, 4, 2])
 libc.qsort(a, 4, 4, (p, q) => ffi.view(p, "i32", 1).get(0) - ffi.view(q, "i32", 1).get(0))
 print(a.to_array())            # [1, 2, 3, 4]    sprint run --allow-ffi demo.sp
 ```
+
+## C++のバインディング生成（`tools/cxxgen.sp`）
+
+C++そのものはFFIで扱えない（名前修飾・例外・テンプレート・vtable）ため、ヘッダから`extern "C"`のラッパーとSprintモジュールを生成する。
+
+```
+sprint run --allow-read=. --allow-write=. tools/cxxgen.sp --module geo --lib build/libgeo.so --out build shapes.hpp
+c++ -std=c++17 -shared -fPIC -Itests/ffi/cxxgen -o build/libgeo.so build/geo_wrap.cpp shapes.cpp   # ラッパー＋自分のソース
+```
+
+`--out`に`NAME_wrap.cpp`（C++側）と`NAME.sp`（`import NAME`で使う）ができる。
+
+- **クラス**: クラス1つがSprintのclass1つになる。コンストラクタ（`Point(3.0, 4.0)`）、const/virtualメソッド、オーバーロード（引数の個数と型で選ぶ）、既定引数、`close()`。単一継承は派生クラスが基底のメソッドを持つ（仮想関数は派生側が呼ばれる）。staticメソッドは`Class_name`、名前空間の自由関数と列挙（`Kind.Rect`、非scopedは`Blue`も）はモジュールの関数・定数になる。
+- **型**: 整数・`float`/`double`・`bool`・列挙・`const char *`・`std::string`（値・参照）・数値ポインタ・`void *`・クラス（ポインタ・参照・値）。値で返したクラスはSprint側が所有し、`close()`か回収（`ffi.collect()`時）で`delete`される。ポインタ・参照で返したものは所有しない。
+- **例外**: C++の例外はラッパーで捕まえ、Sprintでは`CxxError`（`e.message`が`what()`）として送出される。
+- **未対応**（警告を出して飛ばす）: テンプレート、演算子、`std::vector`/`std::map`などの標準ライブラリ型、多重継承・仮想継承、private/protectedのメンバー。基底クラスの引数に派生クラスを渡せるのは、基底部分が先頭にある単一継承の場合のみ。

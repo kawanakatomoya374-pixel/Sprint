@@ -812,6 +812,7 @@ export class Ptr:
     let layout = nil
     let tc = -1
     let keep = nil
+    let guard = nil
     func init(self, base, code, esize, layout = nil, keep = nil):
         self.base = base
         self.code = code
