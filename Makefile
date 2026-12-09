@@ -455,6 +455,11 @@ asm-check: $(BUILD)/sprint
 	python3 tools/asm/check.py
 .PHONY: asm-check
 
+# the Sprint AArch64 assembler against llvm-mc (needs llvm-mc)
+asm-a64-check: $(BUILD)/sprint
+	python3 tools/asm/check_a64.py
+.PHONY: asm-a64-check
+
 # boots the bootloader that examples/boot/boot.sp assembles (all in Sprint) under QEMU, up to 64-bit long mode
 boot-test: $(BUILD)/sprint
 	@SPRINT=$(BUILD)/sprint sh tests/boot/run.sh
