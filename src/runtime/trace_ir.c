@@ -964,19 +964,19 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
             continue;
         }
         if (in.op == SP_TIR_LOOP) {
-            for (size_t k = 0U; k < nheld; k++) {
-                SpTIRInst st = held[k];
-                memset(tmp, 0, nv * sizeof *tmp);
-                if (st.a != 0U && st.a < nv && spill[st.a]) { NEWLD2(st.a); st.a = tmp[st.a]; }
-                if (st.aux != 0U && st.aux < nv && spill[st.aux]) { if (!tmp[st.aux]) NEWLD2(st.aux); st.aux = tmp[st.aux]; }
-                out[no++] = st;
-            }
             for (size_t k = 0U; k < nsunk; k++) {
                 SpTIRInst sk = sunk[k];
                 memset(tmp, 0, nv * sizeof *tmp);
                 if (sk.a != 0U && sk.a < nv && spill[sk.a]) { NEWLD2(sk.a); sk.a = tmp[sk.a]; }
                 if (sk.b != 0U && sk.b < nv && spill[sk.b]) { if (!tmp[sk.b]) NEWLD2(sk.b); sk.b = tmp[sk.b]; }
                 out[no++] = sk;
+            }
+            for (size_t k = 0U; k < nheld; k++) {
+                SpTIRInst st = held[k];
+                memset(tmp, 0, nv * sizeof *tmp);
+                if (st.a != 0U && st.a < nv && spill[st.a]) { NEWLD2(st.a); st.a = tmp[st.a]; }
+                if (st.aux != 0U && st.aux < nv && spill[st.aux]) { if (!tmp[st.aux]) NEWLD2(st.aux); st.aux = tmp[st.aux]; }
+                out[no++] = st;
             }
             out[no++] = in;
             continue;

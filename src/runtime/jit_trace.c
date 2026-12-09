@@ -1406,6 +1406,21 @@ static SpTIRValue ta_coalesce_phi(const SpTraceIR *ir, size_t i) {
     return phi->dst;
 }
 
+/* a raw (ffi) store after which nothing in the iteration can fail (only reads of spill slots, slot writes and more raw stores follow): it is
+ * performed where it stands instead of at the loop jump, so its operands need not stay in registers until then */
+static int ta_raw_store_tail(const SpTraceIR *ir, size_t i) {
+    size_t t = ir->count;
+    if (ir->inst[i].op != SP_TIR_FSTORE || !(ir->inst[i].imm & TIR_RAW) || ir->inst[ir->count - 1U].op != SP_TIR_LOOP) return 0;
+    while (t > 0U) {   /* the tail: only slot reads / writes and raw stores up to the loop jump */
+        const SpTIRInst *o = &ir->inst[t - 1U];
+        if (o->op == SP_TIR_LDLOC || o->op == SP_TIR_STLOC || o->op == SP_TIR_LOOP || (o->op == SP_TIR_FSTORE && (o->imm & TIR_RAW))) t--;
+        else break;
+    }
+    if (i < t) return 0;
+    for (size_t j = 0U; j < t; j++)   /* a store before the tail is performed at the loop jump and must not be overtaken */
+        if (ir->inst[j].op == SP_TIR_ASTORE || ir->inst[j].op == SP_TIR_FSTORE) return 0;
+    return 1;
+}
 static const uint8_t TA_XMM_POOL[14] = {18U, 19U, 20U, 21U, 22U, 23U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U};   /* xmm2 .. xmm15 */
 static _Thread_local int ta_afail;
 static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t **regs_out) {
@@ -1523,7 +1538,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *in = &ir->inst[i];
         if (in->op == SP_TIR_GUARD_TRUE && (in->imm & SP_TIR_GUARD_PRED) && in->a > 0U && in->a <= ir->nvalues) last[in->a] = (uint32_t)ir->count - 1U;
-        if ((in->op != SP_TIR_ASTORE && in->op != SP_TIR_FSTORE) || ta_store_to_fresh(ir, in)) continue;
+        if ((in->op != SP_TIR_ASTORE && in->op != SP_TIR_FSTORE) || ta_store_to_fresh(ir, in) || ta_raw_store_tail(ir, i)) continue;
         if (in->a <= ir->nvalues) last[in->a] = (uint32_t)ir->count - 1U;
         if (in->b <= ir->nvalues) last[in->b] = (uint32_t)ir->count - 1U;
         if (in->aux > 0U && in->aux <= ir->nvalues) last[in->aux] = (uint32_t)ir->count - 1U;
@@ -1566,7 +1581,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
         } else {
             chosen = jit_ra_alloc(isf[in->dst] ? &xbank : &bank, (int32_t)in->dst);
         }
-        if (chosen < 0) { ta_afail = __LINE__; if (getenv("SPRINT_TRACE_JIT_DEBUG")) { fprintf(stderr, "trace-jit: alloc fails at inst %zu (v%u) live:", i, (unsigned)in->dst); for (uint32_t v = 1U; v <= ir->nvalues; v++) if (regs[v] != UINT8_MAX && regs[v] != TA_MEMREG && regs[v] != TA_SPILL && (pinned[v] || last[v] >= (uint32_t)i)) fprintf(stderr, " v%u%s", (unsigned)v, pinned[v] ? "*" : ""); fputc(10, stderr); } goto done; }
+        if (chosen < 0) { ta_afail = __LINE__; if (getenv("SPRINT_TRACE_JIT_DEBUG")) { fprintf(stderr, "trace-jit: alloc fails at inst %zu (v%u) live:", i, (unsigned)in->dst); for (uint32_t v = 1U; v <= ir->nvalues; v++) if (regs[v] != UINT8_MAX && regs[v] != TA_MEMREG && regs[v] != TA_SPILL && (pinned[v] || last[v] >= (uint32_t)i)) fprintf(stderr, " v%u%s", (unsigned)v, pinned[v] ? "*" : ""); fputc(10, stderr); if (getenv("SPRINT_TRACE_JIT_DUMP_FAIL")) (void)sp_tir_dump(ir, stderr); } goto done; }
         {
             JitRegBank *bk = isf[in->dst] ? &xbank : &bank;
             if (jit_ra_owner(bk, chosen) != (int32_t)in->dst &&
@@ -1992,6 +2007,12 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     !ta_field_store(a, regs[in->aux], ra, (uint32_t)in->imm, tag)) goto done;
                 break;
             }
+#if SP_JIT_RAW
+            if (next_pred == UINT8_MAX && ta_raw_store_tail(ir, i)) {
+                if (ra >= 16U || regs[in->aux] == UINT8_MAX || !ta_raw_store(a, ra, regs[in->aux], (unsigned)(in->imm & 0xffU))) goto done;
+                break;
+            }
+#endif
             if (npending >= sizeof pending / sizeof pending[0]) goto done;
             ppred[npending] = next_pred;
             next_pred = UINT8_MAX;
