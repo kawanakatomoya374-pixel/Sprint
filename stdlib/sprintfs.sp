@@ -1603,6 +1603,20 @@ export class Fs:
         i.ctime = self.now()
         self.iput(ino, i)
         self.end()
+    # set the access and modification times (seconds; nil keeps one as it is)
+    func utime(self, path, atime, mtime):
+        self.begin()
+        let ino = self.resolve(path, true)
+        let i = self.iget(ino)
+        if atime != nil:
+            i.atime = atime
+            i.atime_ns = 0
+        if mtime != nil:
+            i.mtime = mtime
+            i.mtime_ns = 0
+        i.ctime = self.now()
+        self.iput(ino, i)
+        self.end()
     func chown(self, path, uid, gid):
         self.begin()
         let ino = self.resolve(path, true)
