@@ -92,3 +92,9 @@ HyperOS の省電力設定(バッテリー → 制限なし)と、充電中で�
 benchmarks (quick: 25 of them, full: all) and the language tests, rebuilds with `-fprofile-instr-use`, and prints best-of-3 times of the plain -O2
 build against the profile build, with and without the JIT, plus an output check. The result is `build-pgo/use/sprint-a64-native`. On x86 the same
 technique gave about 7% (see docs/design/bench-luajit-gap.md); the phone numbers are not measured yet.
+
+## PGO measured on the device (POCO X7 Pro, `device-pgo.sh quick`, best of 3, ms)
+
+With the JIT most benchmarks move by less than 2%; the gains are bintrees 519 -> 462, sort 157 -> 145 and tbl 245 -> 226 (the C runtime: GC, tables).
+Compiled code is not affected by PGO. Without the JIT, tak, bintrees, oop_alloc and richards gain about 11-13% but nbody and mandel lose 3-5%.
+Decision: PGO is not part of the default build; `tools/arm64/device-pgo.sh` stays for anyone who wants it.
