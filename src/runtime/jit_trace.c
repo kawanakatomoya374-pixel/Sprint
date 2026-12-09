@@ -3495,6 +3495,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
             case OP_CALL: case OP_INVOKE: {
                 unsigned k = cur;
                 Proto *cp;
+                uint32_t entry_pc = 0U;
                 const unsigned clen = op == OP_INVOKE ? 4U : 2U;
                 if (lvl >= 3U || pc + clen > wp->code_len) { why = "call nesting"; goto done; }
                 po->arg = (uint16_t)wc[pc + clen - 1U];
@@ -3504,7 +3505,11 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 }
                 while (k < count && !(steps[k].proto == wp && steps[k].pc == pc)) k++;
                 while (k < count && steps[k].proto == wp && steps[k].pc == pc) k++;
-                if (k >= count || steps[k].pc != 0U) {
+                {   /* a callee with defaults entered with every argument given starts after its default prologue */
+                    const Proto *ep = k < count ? (const Proto *)(uintptr_t)steps[k].proto : NULL;
+                    if (ep != NULL && ep != wp && ep->ndefaults > 0 && ep->default_pcs != NULL && !ep->has_rest && steps[k].pc == ep->default_pcs[ep->ndefaults]) entry_pc = steps[k].pc;
+                }
+                if (k >= count || (steps[k].pc != 0U && steps[k].pc != entry_pc)) {
                     if (lvl == 0U && (po->arg == 1U || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
                         po->native = 1U;   /* math.sin(x) and the like: the builder turns it into an IR call */
                         cur = k;
@@ -3514,8 +3519,8 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                     why = "call did not enter a function"; goto done;
                 }
                 cp = (Proto *)(uintptr_t)steps[k].proto;
-                if (cp == NULL || cp->nlocals > 64 || (cp->nparams != (int)(po->arg + (op == OP_INVOKE ? 1U : 0U)) && (op == OP_INVOKE || cp->nparams != (int)po->arg + 1)) || cp->has_rest || cp->ndefaults != 0 ||
-                    cp->nrequired != cp->nparams || cp->nlocals < cp->nparams) { why = "callee shape"; goto done; }
+                if (cp == NULL || cp->nlocals > 64 || (cp->nparams != (int)(po->arg + (op == OP_INVOKE ? 1U : 0U)) && (op == OP_INVOKE || cp->nparams != (int)po->arg + 1)) || cp->has_rest || (cp->ndefaults != 0 && entry_pc == 0U) ||
+                    (cp->nrequired != cp->nparams && entry_pc == 0U) || cp->nlocals < cp->nparams) { why = "callee shape"; goto done; }
                 po->callee = cp;
                 if (op == OP_CALL && sink_leaf_ok(cp, (unsigned)po->arg)) {   /* a branchy integer predicate: one native call, its steps are skipped */
                     po->leaf = 1U;
@@ -3527,7 +3532,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 }
                 saved_pc[lvl] = pc + clen; saved_p[lvl] = wp;
                 lvl++;
-                wp = cp; wc = cp->ocode ? cp->ocode : cp->code; pc = 0U; cur = k;
+                wp = cp; wc = cp->ocode ? cp->ocode : cp->code; pc = entry_pc; cur = k;
                 continue;
             }
             case OP_RETURN: case OP_RETURN_NIL:
