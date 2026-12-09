@@ -929,6 +929,11 @@ extern void opstat_note(unsigned op);
         case OP_FOR_PREP: {
             unsigned s = U16();
             SpValue it = *--sp;
+            if (it.type == T_STRING) {   /* for c in "text": the code points, as codepoints() */
+                base[s] = it;   /* keeps the string reachable across the allocation */
+                SYNC();
+                it = v_obj(T_ITERATOR, vm_new_iterator(vm, str_codepoints_class(), it, 0, 0, 0));
+            }
             if (it.type != T_ARRAY && !typed_is(it) && it.type != T_TABLE && it.type != T_COROUTINE && it.type != T_ITERATOR) {
                 (void)vm_set_error(vm, E_TYPE, "'%s' object is not iterable", type_name(it));
                 RAISE();

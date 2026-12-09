@@ -19,6 +19,7 @@
 | `ffi.open(name = nil)` | 共有ライブラリを開く（`dlopen`）。`nil`は実行中のprogram（libc・libmなど）。失敗は`IOError`。返す`Lib`は`addr(name)`（symbolのaddress）`fn(name, decl = nil)`（`decl`は`"double sqrt(double)"`のような宣言。省略時は`cdef`の宣言）`bind(names)`（名前→関数のtable）を持つ |
 | `ffi.fn_at(address, decl)` | 関数pointerを関数にする（宣言は`"int(int, int)"`の形も可） |
 | `ffi.callback(decl, fn)` | Sprintの関数`fn`をC関数pointerにする（`Callback`: `addr()` `release()`）。System V x86-64とAAPCS64ではレジスタを超える引数（スタック渡し。x86-64は最大16ワード）も受け取れ、構造体を値で受け取る/返すこともできる（引数は`Struct`のコピー、返り値は`Struct`かフィールドのtable。16バイトを超える構造体は隠しポインタ経由。構造体を取るコールバックの引数は4個まで）。同時に有効なのは最大4096個（実行時に生成する小さな入口スタブを使う。解放したスロットは再利用される）。`fn`でerrorが起きると、そのコールバックを起こした呼出しからerrorが伝わる。**宣言した関数pointer引数に関数を直接渡すと、その呼出しの間だけ自動でcallbackにする** |
+| `new T` / `new T[n]` / `new T[n] [..]` / `new T {..}` / `new T[] [a, b]` / `new "unsigned char"[16]`（2.4） | `ffi.new`の短縮形（`import ffi`が必要）。`new T[n]`は`n`が整数リテラルなら`ffi.new("T[n]")`、それ以外は`ffi.new("T[?]", n)`。`new T[] [a, b, c]`は配列リテラルの要素数で長さを決める。型名は`struct`/`unsigned`などの語を続けて書くか、文字列で書く。直後の`{..}`/`[..]`は初期値。`new`は文脈キーワード（`new`という名前の変数も使える） |
 | `ffi.new(type, init = nil)` | `"struct P"`/`"P"`（`Struct`）、`"int[8]"`（`Arr`）、`"double"`（要素1の`Arr`）を割り当てる。0で初期化され、GCされる |
 | `ffi.array(code, n, init = nil)` / `ffi.cstr(s)` / `ffi.view(address, code, n)` | 型付き配列 / NUL終端の`char`配列 / 既存メモリの窓（範囲検査はnだけ） |
 | `Arr` | `get(i)` `set(i, v)`（範囲外は`IndexError`）`count()` `to_array()` `fill_from(xs)` `str()` `addr()` |

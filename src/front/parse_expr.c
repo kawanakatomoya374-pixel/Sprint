@@ -241,6 +241,85 @@ static Node *parse_comprehension(Parser *P, const Token *open, Node *elem, Node 
 }
 
 
+static int ffi_word(const Token *t) {
+    static const char *const w[] = {"struct", "union", "enum", "unsigned", "signed", "long", "short", "const"};
+    for (size_t i = 0; i < sizeof w / sizeof *w; i++)
+        if (t->len == strlen(w[i]) && memcmp(t->s, w[i], t->len) == 0) return 1;
+    return 0;
+}
+
+static Node *str_node(Parser *P, const Token *t, const char *s, size_t n) {
+    Node *x = mk(P, N_STRING, t);
+    x->str = arena_strndup(P->A, s, n);
+    x->slen = n;
+    return x;
+}
+
+/* `new T`, `new T[n]`, `new T[n] [..]`, `new T {..}`, `new T[] [a, b]`, `new "unsigned char"[16]`:
+ * sugar for ffi.new("T", init) / ffi.new("T[n]", init) / ffi.new("T[?]", n, init). Needs `import ffi`. */
+static Node *ffi_new_expr(Parser *P) {
+    const Token *t = advance(P);   /* new */
+    char ty[128];
+    size_t tl = 0;
+    if (at(P, TK_STRING)) {
+        const Token *st = advance(P);
+        if (st->slen >= sizeof ty) perr_at(P, st, "type name too long");
+        memcpy(ty, st->sval, st->slen);
+        tl = st->slen;
+    } else {
+        for (;;) {
+            const Token *w = expect(P, TK_IDENT, "C type name");
+            if (tl + w->len + 2 >= sizeof ty) perr_at(P, w, "type name too long");
+            if (tl) ty[tl++] = ' ';
+            memcpy(ty + tl, w->s, w->len);
+            tl += w->len;
+            if (!(ffi_word(w) && at(P, TK_IDENT))) break;
+        }
+    }
+    Node *cnt = NULL, *init = NULL;
+    int bracket = 0;
+    if (at(P, TK_LBRACK)) {
+        advance(P);
+        enter(P);
+        bracket = 1;
+        if (!at(P, TK_RBRACK)) cnt = expression(P);
+        expect(P, TK_RBRACK, "']'");
+        leave(P);
+    }
+    if (at(P, TK_LBRACE) || at(P, TK_LBRACK)) init = primary(P);
+    Node *args[3];
+    int na = 0;
+    char buf[160];
+    if (bracket && cnt == NULL) {
+        if (init == NULL || init->kind != N_ARRAY) perr_at(P, t, "'new T[]' needs an array literal to take the length from");
+        int n = snprintf(buf, sizeof buf, "%.*s[%d]", (int)tl, ty, init->n);
+        args[na++] = str_node(P, t, buf, (size_t)n);
+    } else if (bracket && cnt->kind == N_INT && cnt->ival >= 0) {
+        int n = snprintf(buf, sizeof buf, "%.*s[%lld]", (int)tl, ty, (long long)cnt->ival);
+        args[na++] = str_node(P, t, buf, (size_t)n);
+    } else if (bracket) {
+        int n = snprintf(buf, sizeof buf, "%.*s[?]", (int)tl, ty);
+        args[na++] = str_node(P, t, buf, (size_t)n);
+        args[na++] = cnt;
+    } else {
+        args[na++] = str_node(P, t, ty, tl);
+    }
+    if (init) args[na++] = init;
+    Token ft = *t;
+    ft.s = "ffi";
+    ft.len = 3;
+    Node *m = mk(P, N_MEMBER, t);
+    m->a = make_name(P, &ft);
+    m->str = arena_strndup(P->A, "new", 3);
+    m->slen = 3;
+    Node *c = mk(P, N_CALL, t);
+    c->a = m;
+    c->list = arena_alloc(P->A, sizeof *c->list * 3);
+    for (int i = 0; i < na; i++) c->list[i] = args[i];
+    c->n = na;
+    return c;
+}
+
 Node *primary(Parser *P) {
     const Token *t = cur(P);
     switch (t->kind) {
@@ -274,6 +353,8 @@ Node *primary(Parser *P) {
         return parse_fstring(P, t);
     }
     case TK_IDENT: {
+        if (t->len == 3 && memcmp(t->s, "new", 3) == 0 && (peek_at(P, 1)->kind == TK_IDENT || peek_at(P, 1)->kind == TK_STRING))
+            return ffi_new_expr(P);
         advance(P);
         Node *n = mk(P, N_NAME, t);
         n->str = arena_strndup(P->A, t->s, t->len);
@@ -447,7 +528,9 @@ static Node *optional_chain(Parser *P, Node *e) {
     int nl = snprintf(nm, sizeof nm, "$o%d", (*P->ndestr)++);
     Node *let = dlet(P, t, 0, nm, (size_t)nl, e);
     Node *inner;
-    if (t->kind == TK_QDOT) {
+    if (t->kind == TK_QDOT && at(P, TK_LPAREN)) {   /* f?.(x): call only if f is not nil */
+        inner = hidden_ref(P, t, nm, nl);
+    } else if (t->kind == TK_QDOT) {
         const Token *nt = expect_name(P, "member name");
         inner = mk(P, N_MEMBER, t);
         inner->a = hidden_ref(P, t, nm, nl);

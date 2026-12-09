@@ -24,6 +24,7 @@ int n_has(VM *vm, int argc, SpValue *argv, SpValue *ret);
 int arr_join(VM *vm, SArray *a, SString *sep, SpValue *ret);
 int sm_contains(VM *vm, int argc, SpValue *argv, SpValue *ret);
 int n_in(VM *vm, int argc, SpValue *argv, SpValue *ret);
+int range_has(SpValue it, SpValue x, int *out);
 /* native function tables of the builtin modules (registered in lib.c) */
 extern const NativeDesc str_fns[], table_fns[], io_fns[], sys_fns[], time_fns[], gc_fns[], co_fns[];
 extern const NativeDesc string_methods[];

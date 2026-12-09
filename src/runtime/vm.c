@@ -3,6 +3,8 @@
 #include "value_int.h"
 #include "vm/internal.h"
 
+const IterClass *str_codepoints_class(void);   /* lib/lib_str.c */
+
 static const ICEnt *ic_fill(VM *vm, ICEnt *e, const SClass *k, const SString *name);
 
 /* ---------------------------------------------------------------- */

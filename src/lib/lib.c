@@ -277,6 +277,17 @@ static int range_next(VM *vm, SIterator *it, SpValue out[2]) {
 }
 static const IterClass range_class = {"range", 1, range_next};
 
+/* `x in range(...)`: does the range still yield x? Returns 0 (not a range / not an int), else 1 with *out set. */
+int range_has(SpValue it, SpValue x, int *out) {
+    if (it.type != T_ITERATOR || AS_ITER(it)->cls != &range_class) return 0;
+    if (!IS_INT(x)) { *out = 0; return 1; }
+    const SIterator *r = AS_ITER(it);
+    int64_t cur = r->a, stop = r->b, step = r->c, v = x.as.i;
+    if (step > 0 ? (v < cur || v >= stop) : (v > cur || v <= stop)) { *out = 0; return 1; }
+    *out = ((step > 0 ? (uint64_t)v - (uint64_t)cur : (uint64_t)cur - (uint64_t)v) % (step > 0 ? (uint64_t)step : (uint64_t)0 - (uint64_t)step)) == 0;
+    return 1;
+}
+
 static int n_range(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t v[3] = {0, 0, 1};
     if (argc == 1) {
