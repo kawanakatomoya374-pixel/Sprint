@@ -174,3 +174,7 @@ and `let {x, y = 2, z: {w = 4}} = t` are valid, also as `for` loop patterns.
 
 The table pattern accepts a final `...name`, which binds a new table holding every entry whose key was not named by an earlier
 entry of the same pattern (`let {a, ...rest} = t`). It is a copy; `t` is unchanged.
+
+## 4.x `enum`宣言
+
+`enum Name:`の下に、1行1メンバーで`Member`または`Member = 整数リテラル`（負も可）を並べる。`Name`は`{Member: 値}`を持つ定数のtableになる（省略した値は直前の値+1、先頭は0）: `Color.Red`。`enum`は文脈キーワードで、`enum Name:`の形のときだけ宣言になり、`let enum = 3`のような識別子としても使える。`export enum`も書ける。

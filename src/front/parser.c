@@ -992,10 +992,48 @@ static Node *simple_statement(Parser *P) {
     return n;
 }
 
+/* enum Name:  (contextual keyword)  members one per line, `Name` or `Name = int`; the value is a const table {Member: value} */
+static Node *parse_enum_decl(Parser *P) {
+    advance(P);   /* enum */
+    const Token *nt = advance(P);
+    expect(P, TK_COLON, "':'");
+    expect(P, TK_NEWLINE, "newline after ':'");
+    expect(P, TK_INDENT, "an indented list of enum members");
+    Node *tab = mk(P, N_TABLE, nt);
+    NodeVec v = {0};
+    int64_t next = 0;
+    while (!at(P, TK_DEDENT) && !at(P, TK_EOF)) {
+        const Token *mt = expect(P, TK_IDENT, "enum member name");
+        if (accept(P, TK_ASSIGN)) {
+            int neg = accept(P, TK_MINUS) != 0;
+            const Token *it = expect(P, TK_INT, "an integer literal");
+            if (it->big) perr_at(P, it, "integer literal out of range");
+            next = neg ? -it->ival : it->ival;
+        }
+        Node *key = mk(P, N_STRING, mt);
+        key->str = arena_strndup(P->A, mt->s, mt->len);
+        key->slen = mt->len;
+        Node *val = mk(P, N_INT, mt);
+        val->ival = next++;
+        nv_push(P, &v, key);
+        nv_push(P, &v, val);
+        if (!accept(P, TK_NEWLINE) && !at(P, TK_DEDENT)) perr_at(P, cur(P), "expected a newline after the enum member");
+    }
+    if (!accept(P, TK_DEDENT)) perr_at(P, cur(P), "unexpected end of file in enum");
+    tab->list = v.v;
+    tab->n = v.n;
+    return dlet(P, nt, 1, nt->s, nt->len, tab);
+}
+
 static Node *statement(Parser *P) {
     const Token *t = cur(P);
     enter(P);
     Node *n;
+    if (t->kind == TK_IDENT && t->len == 4 && memcmp(t->s, "enum", 4) == 0 && peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_COLON) {
+        n = parse_enum_decl(P);
+        leave(P);
+        return n;
+    }
     switch (t->kind) {
     case TK_KW_IF: n = parse_if(P); break;
     case TK_KW_WHILE:
