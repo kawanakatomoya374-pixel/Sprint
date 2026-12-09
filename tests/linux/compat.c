@@ -40,6 +40,7 @@ static void res(const char *name, int ok) {
 #define T(name, expr) do { errno = 0; res(name, (expr)); } while (0)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     char buf[256];
     unsigned char rnd[16];
     T("getrandom", getrandom(rnd, sizeof rnd, 0) == (ssize_t)sizeof rnd);
