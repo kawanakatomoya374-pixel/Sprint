@@ -239,6 +239,7 @@ static void fmt_tokens(Fmt *f, const TokenList *tl) {
         int unary = 0;
         if ((t->kind == TK_MINUS || t->kind == TK_PLUS) && !prev_operand) unary = 1;
         if (t->kind == TK_TILDE) unary = 1;
+        if (t->kind == TK_CARET && !prev_operand) unary = 1;   /* a[^1]: from the end */
         if (!has_nl && prev) {
             int sp = gap_between(prev_kind, prev_unary, t->kind, unary, nbrk > 0 && (nbrk <= 64 && brk[nbrk - 1] == '{'));
             if (sp < 0) sp = gl > 0 ? 1 : 0;

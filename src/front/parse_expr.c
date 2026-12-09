@@ -471,6 +471,44 @@ static Node *optional_chain(Parser *P, Node *e) {
 
 Node *postfix(Parser *P) { return postfix_tail(P, primary(P)); }
 
+/* a target that can be evaluated twice without a visible difference: a name, a member chain, or an index of those with a name / literal key */
+static int simple_target(const Node *e);
+static int simple_key(const Node *e) {   /* an index: a literal, a name, `$len(simple) - key` or arithmetic of these */
+    switch (e->kind) {
+    case N_INT: case N_NAME: case N_STRING: return 1;
+    case N_BINARY: return simple_key(e->a) && simple_key(e->b);
+    case N_CALL: return e->n == 1 && e->a->kind == N_NAME && e->a->slen == 4 && memcmp(e->a->str, "$len", 4) == 0 && simple_target(e->list[0]);
+    default: return 0;
+    }
+}
+static int simple_target(const Node *e) {
+    switch (e->kind) {
+    case N_NAME: return 1;
+    case N_MEMBER: return simple_target(e->a);
+    case N_INDEX: return simple_target(e->a) && simple_key(e->b);
+    default: return 0;
+    }
+}
+
+/* an index or slice bound; `^k` counts from the end: e[^1] is e[len(e) - 1] (e is evaluated twice, so it must be a simple target) */
+static Node *index_expr(Parser *P, Node *e) {
+    const Token *t = cur(P);
+    if (t->kind != TK_CARET) return expression(P);
+    advance(P);
+    if (!simple_target(e)) perr_at(P, t, "'^' index needs a variable, member or index expression before the '['; assign the value to a variable first");
+    Node *k = unary(P);
+    Token ft = *t;
+    ft.kind = TK_IDENT;
+    ft.s = "$len";
+    ft.len = 4;
+    Node *call = mk(P, N_CALL, t);
+    call->a = make_name(P, &ft);
+    call->list = arena_alloc(P->A, sizeof *call->list);
+    call->list[0] = e;
+    call->n = 1;
+    return bin(P, t, TK_MINUS, call, k);
+}
+
 static Node *postfix_tail(Parser *P, Node *e) {
     for (;;) {
         const Token *t = cur(P);
@@ -484,10 +522,10 @@ static Node *postfix_tail(Parser *P, Node *e) {
             enter(P);
             Node *lo = NULL, *hi = NULL;
             int is_slice = 0;
-            if (!at(P, TK_COLON)) lo = expression(P);
+            if (!at(P, TK_COLON)) lo = index_expr(P, e);
             if (accept(P, TK_COLON)) {
                 is_slice = 1;
-                if (!at(P, TK_RBRACK)) hi = expression(P);
+                if (!at(P, TK_RBRACK)) hi = index_expr(P, e);
             }
             expect(P, TK_RBRACK, "']'");
             leave(P);
