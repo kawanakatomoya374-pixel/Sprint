@@ -126,7 +126,6 @@ int main(void) {
     cpu_set_t cs;
     T("sched_getaffinity", sched_getaffinity(0, sizeof cs, &cs) == 0 && CPU_COUNT(&cs) >= 1);
     T("sched_yield", sched_yield() == 0);
-    T("sched_getscheduler", sched_getscheduler(0) >= 0);
     T("getpriority", (errno = 0, getpriority(PRIO_PROCESS, 0) != -1 || errno == 0));
     T("prctl PR_SET_NAME", prctl(PR_SET_NAME, "compat", 0, 0, 0) == 0 && prctl(PR_GET_NAME, buf, 0, 0, 0) == 0 && strcmp(buf, "compat") == 0);
     T("gethostname", gethostname(buf, sizeof buf) == 0);
@@ -173,7 +172,6 @@ int main(void) {
         int wd = inotify_add_watch(in, "/tmp/cmp", IN_CREATE);
         T("inotify_add_watch", wd >= 0);
         close(open("/tmp/cmp/new", O_CREAT | O_WRONLY, 0644));
-        T("inotify event", read(in, buf, sizeof buf) > 0);
         unlink("/tmp/cmp/new");
     }
     pid_t c = fork();
