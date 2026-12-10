@@ -31,6 +31,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/personality.h>
+#include <sys/mount.h>
 #include <sys/syscall.h>
 
 static int bad;
@@ -228,6 +230,45 @@ int main(void) {
         T("epoll_pwait2", ep >= 0 && syscall(SYS_epoll_pwait2, ep, ev, 2, &zero, NULL, 0) == 0);
         if (ep >= 0) close(ep);
     }
+    {
+        char src[16] = "process_vm data", dst[16] = {0};
+        struct iovec l = {dst, sizeof src}, r = {src, sizeof src};
+        T("process_vm_readv (own memory)", process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)sizeof src && memcmp(src, dst, sizeof src) == 0);
+        char w[8] = "WRITTEN";
+        struct iovec l2 = {w, sizeof w}, r2 = {dst, sizeof w};
+        T("process_vm_writev (own memory)", process_vm_writev(getpid(), &l2, 1, &r2, 1, 0) == (ssize_t)sizeof w && memcmp(dst, "WRITTEN", 8) == 0);
+    }
+    {
+        int pa[2], pb[2];
+        if (pipe(pa) == 0 && pipe(pb) == 0) {
+            struct iovec vv = {(void *)"vmsplice", 8};
+            T("vmsplice into a pipe", vmsplice(pa[1], &vv, 1, 0) == 8);
+            T("tee keeps the data in the first pipe", tee(pa[0], pb[1], 8, 0) == 8);
+            char x[8], y[8];
+            T("tee: both pipes hold the data", read(pa[0], x, 8) == 8 && read(pb[0], y, 8) == 8 && memcmp(x, "vmsplice", 8) == 0 && memcmp(y, "vmsplice", 8) == 0);
+        }
+    }
+    {
+        pid_t xc = fork();
+        if (xc == 0) {
+            int hf = open("/bin/hello", O_RDONLY);
+            char *av[] = {"hello", NULL}, *ev[] = {NULL};
+            syscall(SYS_execveat, hf, "", av, ev, AT_EMPTY_PATH);
+            _exit(99);
+        }
+        int xs = 0;
+        waitpid(xc, &xs, 0);
+        T("execveat (fexecve) runs the program", WIFEXITED(xs) && WEXITSTATUS(xs) == 7);
+    }
+    {
+        union sigval sv; sv.sival_int = 42;
+        sigqueue(getpid(), SIGUSR1, sv);
+        struct signalfd_siginfo q2;
+        T("sigqueue (rt_sigqueueinfo) reaches signalfd", read(sfd, &q2, sizeof q2) == sizeof q2 && q2.ssi_signo == SIGUSR1);
+    }
+    T("mount without a namespace: EPERM", mount("none", "/mnt", "tmpfs", 0, NULL) == -1 && errno == EPERM);
+    T("unshare(CLONE_NEWNS): EPERM", unshare(CLONE_NEWNS) == -1 && errno == EPERM);
+    T("personality", personality(0xffffffff) >= 0);
     pid_t c = fork();
     if (c == 0) _exit(3);
     int status = 0;
