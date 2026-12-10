@@ -23,7 +23,7 @@ env = dict(os.environ, LD_LIBRARY_PATH=ff)
 shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
 for exe in ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
     closure(os.path.join(ff, exe), env)
-for exe in ["/usr/bin/Xvfb", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
+for exe in ["/usr/bin/Xvfb", "/usr/bin/xkbcomp", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
     put(exe, exe); closure(exe, os.environ)
 put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
 # GTK/pango/gdk-pixbuf runtime data and fonts
