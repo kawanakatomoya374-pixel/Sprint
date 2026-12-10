@@ -7,4 +7,4 @@ sslcore.add_entropy(sslcore.from_str("jitter sample one"), 100)
 sslcore.add_entropy(sslcore.from_str("jitter sample two"), 200)
 let b = sslcore.random(16)
 assert not sslcore.eq(a, b), "two outputs must differ"
-print("entropy_credit ok")
+print(true)
