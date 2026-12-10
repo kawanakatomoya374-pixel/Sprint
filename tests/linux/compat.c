@@ -32,6 +32,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/ipc.h>
+#include <sys/xattr.h>
+#include <sys/ptrace.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/personality.h>
@@ -401,6 +403,41 @@ int main(void) {
             }
             close(ur);
         }
+    }
+    {
+        int xf = open("/tmp/cmp/xa", O_CREAT | O_RDWR, 0644);
+        char xb[16] = {0}, xl[64] = {0};
+        T("setxattr", setxattr("/tmp/cmp/xa", "user.k", "val", 3, 0) == 0);
+        T("getxattr", getxattr("/tmp/cmp/xa", "user.k", xb, sizeof xb) == 3 && memcmp(xb, "val", 3) == 0);
+        T("getxattr size query", getxattr("/tmp/cmp/xa", "user.k", NULL, 0) == 3);
+        T("XATTR_CREATE on an existing name: EEXIST", setxattr("/tmp/cmp/xa", "user.k", "x", 1, XATTR_CREATE) == -1 && errno == EEXIST);
+        T("fsetxattr + flistxattr", fsetxattr(xf, "user.j", "1", 1, 0) == 0 && flistxattr(xf, xl, sizeof xl) == 14);
+        T("getxattr of a missing name: ENODATA", getxattr("/tmp/cmp/xa", "user.none", xb, sizeof xb) == -1 && errno == ENODATA);
+        T("getxattr with a small buffer: ERANGE", getxattr("/tmp/cmp/xa", "user.k", xb, 1) == -1 && errno == ERANGE);
+        T("removexattr", removexattr("/tmp/cmp/xa", "user.k") == 0 && getxattr("/tmp/cmp/xa", "user.k", xb, 16) == -1);
+        close(xf);
+        unlink("/tmp/cmp/xa");
+    }
+    {
+        T("ptrace is refused: EPERM", syscall(SYS_ptrace, 0, 0, 0, 0) == -1 && errno == EPERM);
+        T("bpf is not supported: ENOSYS", syscall(SYS_bpf, 0, 0, 0) == -1 && errno == ENOSYS);
+        T("restart_syscall: EINTR", syscall(SYS_restart_syscall) == -1 && errno == EINTR);
+    }
+    {
+        long attr[8] = {0, 4, 16, 0, 0, 0, 0, 0};
+        int mq = syscall(SYS_mq_open, "/cmpn", O_CREAT | O_RDWR, 0600, attr);
+        struct { long v; int signo; int notify; char pad[48]; } ev = {0, SIGUSR2, 0};
+        sigset_t m, old;
+        sigemptyset(&m); sigaddset(&m, SIGUSR2);
+        sigprocmask(SIG_BLOCK, &m, &old);
+        T("mq_notify registers", syscall(SYS_mq_notify, mq, &ev) == 0);
+        T("mq_notify twice: EBUSY", syscall(SYS_mq_notify, mq, &ev) == -1 && errno == EBUSY);
+        syscall(SYS_mq_timedsend, mq, "n", 2, 1, NULL);
+        siginfo_t si; struct timespec z = {1, 0};
+        T("mq_notify raises the signal on the first message", sigtimedwait(&m, &si, &z) == SIGUSR2);
+        sigprocmask(SIG_SETMASK, &old, NULL);
+        syscall(SYS_mq_unlink, "/cmpn");
+        close(mq);
     }
     pid_t c = fork();
     if (c == 0) _exit(3);
