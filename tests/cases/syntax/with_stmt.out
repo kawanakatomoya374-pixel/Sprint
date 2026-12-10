@@ -1,0 +1,20 @@
+open a
+open b
+body a b
+close b
+mid
+close a
+after
+open c
+close c
+5
+open loop1
+close loop1
+open loop2
+two
+close loop2
+open d
+close d
+caught <ValueError: boom>
+3
+1000000 165 65535

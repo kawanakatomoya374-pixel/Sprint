@@ -81,6 +81,15 @@ func copy(src, dst, log):
     fs.write_file(dst, data)
 ```
 
+#### 12.4.0 `with`（2.5）
+
+`with f = e:` と本体は、新しいブロックの中で `let f = e`・`defer f.close()`・本体の順に並べた形の糖衣である。`close()`は§12.4の`defer`として、`with`のブロックを抜けるとき（正常終了・`return`・`break`・`continue`・error伝播）に1回だけ実行される。隠れた制御フローは増えず（H6）、割り当ても`defer`と同じである。`with`は文脈キーワードで、`with`の後ろが`IDENT =`の形のときだけ文になる（`let with = 1`は引き続き書ける）。
+
+```sprint
+with f = open_resource(path):
+    use(f)
+```
+
 #### 12.4.1 登録
 
 - `defer CALL`は、`CALL`のcallee（メソッド呼出しならreceiverとメソッド検索結果）と全引数を**登録時に**左から右へ評価し、呼出しは行わない。

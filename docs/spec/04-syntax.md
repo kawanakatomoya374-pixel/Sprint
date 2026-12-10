@@ -48,7 +48,7 @@ assert_stmt     = "assert" , expression , [ "," , expression ] ;
 panic_stmt      = "panic" , expression ;
 
 (* ---- 複合文 ---- *)
-compound_stmt   = if_stmt | while_stmt | for_stmt | try_stmt | match_stmt
+compound_stmt   = if_stmt | while_stmt | for_stmt | try_stmt | match_stmt | with_stmt
                 | func_decl | class_decl
                 | "export" , ( func_decl | class_decl ) ;
 if_stmt         = "if" , ( expression | "let" , IDENT , "=" , expression ) , block ,
@@ -56,6 +56,7 @@ if_stmt         = "if" , ( expression | "let" , IDENT , "=" , expression ) , blo
 while_stmt      = [ IDENT , ":" ] , "while" , ( expression | "let" , IDENT , "=" , expression ) , block ;
 for_stmt        = [ IDENT , ":" ] , "for" , ( IDENT , [ "," , IDENT ] | dpattern ) ,
                   "in" , ( expression | pipe , "if" , or_expr ) , block ;
+with_stmt       = "with" , IDENT , "=" , expression , block ;                    (* 2.5。`with`は文脈キーワード *)
 try_stmt        = "try" , block , "catch" , [ IDENT ] , block ;
 match_stmt      = "match" , expression , ":" , NEWLINE , INDENT ,
                   case_clause , { case_clause } , DEDENT ;

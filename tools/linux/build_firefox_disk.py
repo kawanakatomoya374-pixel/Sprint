@@ -41,6 +41,7 @@ mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffprof /root/.config
 rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
 /usr/bin/Xvfb :1 -screen 0 1024x600x24 -fbdir /dev/shm -nolisten tcp -fp built-ins -extension MIT-SHM >/tmp/Xvfb.log 2>&1 &
 sleep 20
+echo "=== Xvfb.log"; cat /tmp/Xvfb.log; ls -la /dev/shm
 cat > /tmp/ffprof/user.js <<'EOF'
 """ + prefs + """
 user_pref("browser.shell.checkDefaultBrowser", false);

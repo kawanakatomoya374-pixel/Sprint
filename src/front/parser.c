@@ -1150,12 +1150,44 @@ static Node *parse_enum_decl(Parser *P) {
     return dlet(P, nt, 1, nt->s, nt->len, tab);
 }
 
+/* `with f = e:` body  ==  let f = e; defer f.close(); body, in a block of its own (SPEC 11.x).
+   The close() call is registered as a `defer`, so it runs when the block ends (H6) and nothing else is hidden. */
+static Node *parse_with(Parser *P) {
+    const Token *t = advance(P); /* with */
+    const Token *bind = expect(P, TK_IDENT, "variable name");
+    expect(P, TK_ASSIGN, "'=' after the name in 'with'");
+    Node *rhs = expression(P);
+    Node *body = block(P);
+    Node *m = mk(P, N_MEMBER, t);
+    m->a = dname(P, t, bind->s, bind->len);
+    m->str = arena_strndup(P->A, "close", 5);
+    m->slen = 5;
+    Node *c = mk(P, N_CALL, t);
+    c->a = m;
+    c->list = arena_alloc(P->A, sizeof *c->list);
+    c->n = 0;
+    Node *d = mk(P, S_DEFER, t);
+    d->a = c;
+    Node *blk = mk(P, S_BLOCK, t);
+    blk->list = arena_alloc(P->A, sizeof *blk->list * (size_t)(body->n + 2));
+    blk->list[0] = dlet(P, bind, 0, bind->s, bind->len, rhs);
+    blk->list[1] = d; /* a direct child of the block, so the compiler opens the defer scope */
+    for (int i = 0; i < body->n; i++) blk->list[i + 2] = body->list[i];
+    blk->n = body->n + 2;
+    return blk;
+}
+
 static Node *statement(Parser *P) {
     const Token *t = cur(P);
     enter(P);
     Node *n;
     if (t->kind == TK_IDENT && t->len == 4 && memcmp(t->s, "enum", 4) == 0 && peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_COLON) {
         n = parse_enum_decl(P);
+        leave(P);
+        return n;
+    }
+    if (t->kind == TK_IDENT && t->len == 4 && memcmp(t->s, "with", 4) == 0 && peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_ASSIGN) {
+        n = parse_with(P);
         leave(P);
         return n;
     }
