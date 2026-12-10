@@ -102,6 +102,16 @@ export class App:
         self.root.app = self
         self.canvas = gfx.canvas(width, height, THEME.bg)
 
+    # the app's drawing surface has another size (the host display was resized): a new canvas, and everything is laid out and drawn again
+    func resize(self, width, height):
+        self.width = width
+        self.height = height
+        self.root.w = width
+        self.root.h = height
+        self.canvas = gfx.canvas(width, height, THEME.bg)
+        self.needs_layout = true
+        self.redraw()
+
     # the whole canvas must be redrawn
     func redraw(self):
         self.needs_draw = true

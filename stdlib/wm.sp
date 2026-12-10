@@ -497,6 +497,28 @@ export class Desktop extends gui.App:
         self.root.add(self.wall)
         self.root.add(self.bar)
         self.root.add(self.dock)
+    # the screen has another size: the wallpaper, bar and dock follow, a maximised window fills the new work area, the others stay reachable
+    override func resize(self, width, height):
+        super.resize(width, height)
+        self.wall.w = width
+        self.wall.h = height
+        self.bar.w = width
+        self.dock.w = width
+        self.dock.y = height - DOCK_H
+        let a = self.work_area()
+        for f in self.wins:
+            if f.state == "max":
+                f.x = a[0]
+                f.y = a[1]
+                f.w = a[2]
+                f.h = a[3]
+                f.pw = f.w
+                f.ph = f.h
+            else:
+                f.x = clampi(f.x, 40 - f.w, imax(40 - f.w, a[2] - 40))
+                f.y = clampi(f.y, a[1], imax(a[1], a[1] + a[3] - TB))
+        self.relayout()
+        self.redraw()
     func set_clock(self, s):
         self.bar.clock = s
         self.redraw()
