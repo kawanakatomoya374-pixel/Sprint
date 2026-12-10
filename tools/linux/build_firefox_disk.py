@@ -25,6 +25,7 @@ for exe in ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbo
     closure(os.path.join(ff, exe), env)
 for exe in ["/usr/bin/Xvfb", "/usr/bin/xkbcomp", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
     put(exe, exe); closure(exe, os.environ)
+put("/usr/bin/dash", "/bin/sh")    # Xvfb starts xkbcomp through popen(), i.e. /bin/sh
 put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
 # GTK/pango/gdk-pixbuf runtime data and fonts
 for d in ["/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation", "/usr/share/X11/xkb", "/usr/share/glib-2.0/schemas"]:
