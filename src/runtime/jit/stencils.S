@@ -1048,9 +1048,11 @@ ST gnz                          # int slot H0 must be non-zero
     je JIT_X
 
 # ---- moves -----------------------------------------------------------------------------------------------
-ST mov                          # slot H0 <- slot H1 (one 16-byte copy; xmm1 is scratch between stencils, rax / rcx stay as they were)
-    movups H1(%r12),%xmm1
-    movups %xmm1,H0(%r12)
+ST mov                          # slot H0 <- slot H1
+    mov H1(%r12),%rax
+    mov H1+8(%r12),%rcx
+    mov %rax,H0(%r12)
+    mov %rcx,H0+8(%r12)
 
 ST movk                         # slot H0 <- constant H1
     mov H1(%r13),%rax
