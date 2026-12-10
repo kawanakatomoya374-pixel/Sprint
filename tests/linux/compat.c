@@ -420,7 +420,7 @@ int main(void) {
     }
     {
         T("ptrace is refused: EPERM", syscall(SYS_ptrace, 0, 0, 0, 0) == -1 && errno == EPERM);
-        T("bpf is not supported: ENOSYS", syscall(SYS_bpf, 0, 0, 0) == -1 && errno == ENOSYS);
+        T("bpf is refused: EPERM", syscall(SYS_bpf, 0, 0, 0) == -1 && errno == EPERM);
         T("restart_syscall: EINTR", syscall(SYS_restart_syscall) == -1 && errno == EINTR);
     }
     {
@@ -438,6 +438,34 @@ int main(void) {
         sigprocmask(SIG_SETMASK, &old, NULL);
         syscall(SYS_mq_unlink, "/cmpn");
         close(mq);
+    }
+    {
+        struct { unsigned short len; void *f; } fp = {1, NULL};
+        unsigned long insn = 0x0006000000007fffUL;   /* BPF_RET | BPF_K: SECCOMP_RET_ALLOW */
+        fp.f = &insn;
+        int act = 0x7fff0000;
+        unsigned short sz[3] = {0};
+        T("seccomp GET_ACTION_AVAIL (allow)", syscall(SYS_seccomp, 2, 0, &act) == 0);
+        T("seccomp GET_NOTIF_SIZES", syscall(SYS_seccomp, 3, 0, sz) == 0 && sz[2] == 64);
+        T("PR_SET_NO_NEW_PRIVS", prctl(38, 1, 0, 0, 0) == 0 && prctl(39, 0, 0, 0, 0) == 1);
+        T("seccomp SET_MODE_FILTER is accepted", syscall(SYS_seccomp, 1, 0, &fp) == 0);
+        T("PR_GET_SECCOMP reports filter mode", prctl(21, 0, 0, 0, 0) == 2);
+        T("seccomp with a bad operation: EINVAL", syscall(SYS_seccomp, 99, 0, NULL) == -1 && errno == EINVAL);
+        int d1 = open("/tmp/cmp/aio", O_CREAT | O_RDWR, 0644), d2 = dup(d1), d3 = open("/tmp/cmp/aio", O_RDWR);
+        pid_t me = getpid();
+        T("kcmp KCMP_FILE: a dup is the same file", syscall(SYS_kcmp, me, me, 0, d1, d2) == 0);
+        T("kcmp KCMP_FILE: another open is not", syscall(SYS_kcmp, me, me, 0, d1, d3) != 0);
+        int pf = syscall(SYS_pidfd_open, me, 0);
+        int gf = syscall(SYS_pidfd_getfd, pf, d1, 0);
+        T("pidfd_getfd duplicates a descriptor", gf >= 0 && syscall(SYS_kcmp, me, me, 0, d1, gf) == 0);
+        close(gf); close(pf); close(d1); close(d2); close(d3);
+        unlink("/tmp/cmp/aio");
+        int ms = syscall(447, 0);
+        T("memfd_secret gives a file", ms >= 0 && write(ms, "s", 1) == 1);
+        if (ms >= 0) close(ms);
+        unsigned fv = 7;
+        struct { unsigned long val; unsigned long uaddr; unsigned flags; unsigned pad; } w = {5, (unsigned long)&fv, 2, 0};
+        T("futex_waitv with a different value: EAGAIN", syscall(449, &w, 1, 0, NULL, CLOCK_MONOTONIC) == -1 && errno == EAGAIN);
     }
     pid_t c = fork();
     if (c == 0) _exit(3);
