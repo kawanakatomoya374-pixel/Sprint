@@ -53,7 +53,7 @@ echo "ff: starting"
 exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof ${FF_URL:-about:blank}
 """
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
-open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"debug": true, "autostart": "Linux display"}\n')
+open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"}\n')
 size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]
 print("staged %s MB in %s" % (size, stage)); sys.stdout.flush()
 if os.path.exists(out): os.remove(out)
