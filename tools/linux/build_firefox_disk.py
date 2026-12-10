@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Builds a SprintFS data disk that runs Firefox on SprintOS (Linux compatibility layer, software rendering).
+usage: build_firefox_disk.py FIREFOX_DIR OUT.img [MEGABYTES]
+  FIREFOX_DIR: an unpacked Mozilla Firefox tarball (the directory holding `firefox`).
+  The disk gets: Firefox at /firefox, the shared-library closure of Firefox/Xvfb/dash (host libraries at their own paths), fonts, fontconfig,
+  /etc/xstart.sh (Xvfb + Firefox), /usr/bin/sp-xinput, /etc/sprintos.json (autostart "Linux display").
+  Boot: qemu-system-x86_64 -drive format=raw,file=sprintos.img,if=ide -drive format=raw,file=OUT.img,if=none,id=d1 -device virtio-blk-pci,drive=d1 ..."""
+import os, shutil, subprocess, sys, tempfile
+ff, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+mb = sys.argv[3] if len(sys.argv) > 3 else "1500"
+SP = os.environ.get("SPRINT", "build/sprint")
+root = tempfile.mkdtemp(prefix="ffdisk")
+stage = os.path.join(root, "stage"); os.makedirs(stage)
+def put(host, guest):
+    d = os.path.join(stage, guest.lstrip("/")); os.makedirs(os.path.dirname(d), exist_ok=True)
+    if not os.path.exists(d): shutil.copy2(os.path.realpath(host), d)
+seen = set()
+def closure(path, env):
+    for line in subprocess.run(["ldd", os.path.realpath(path)], capture_output=True, text=True, env=env).stdout.splitlines():
+        p = line.split(); g = p[2] if "=>" in line and len(p) >= 3 else (p[0] if p else "")
+        if g.startswith("/") and g not in seen and not g.startswith(ff): seen.add(g); put(g, g)
+env = dict(os.environ, LD_LIBRARY_PATH=ff)
+shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
+for exe in ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
+    closure(os.path.join(ff, exe), env)
+for exe in ["/usr/bin/Xvfb", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
+    put(exe, exe); closure(exe, os.environ)
+put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
+# GTK/pango/gdk-pixbuf runtime data and fonts
+for d in ["/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation", "/usr/share/X11/xkb", "/usr/share/glib-2.0/schemas"]:
+    if os.path.isdir(d): shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
+for lib in ["libgdk_pixbuf-2.0.so.0"]: pass
+here = os.path.dirname(os.path.abspath(__file__))
+subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-xinput"), os.path.join(here, "sp-xinput.c")], check=True)
+put(os.path.join(root, "sp-xinput"), "/usr/bin/sp-xinput")
+prefs = open(os.path.join(here, "..", "..", "docs", "xstart-firefox-net.sh.example")).read().split("<<'EOF'\n")[1].split("\nEOF")[0]
+xs = """#!/bin/dash
+export HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
+export MOZ_SHM_NO_SEALS=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_ACCELERATED=0 MOZ_WEBRENDER=0 MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1
+mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffprof /root/.config
+rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
+/usr/bin/Xvfb :1 -screen 0 1024x600x24 -fbdir /dev/shm -nolisten tcp -fp built-ins -extension MIT-SHM >/tmp/Xvfb.log 2>&1 &
+sleep 20
+cat > /tmp/ffprof/user.js <<'EOF'
+""" + prefs + """
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+EOF
+echo "ff: starting"
+exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof ${FF_URL:-about:blank}
+"""
+p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
+open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"debug": true, "autostart": "Linux display"}\n')
+size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]
+print("staged %s MB in %s" % (size, stage)); sys.stdout.flush()
+if os.path.exists(out): os.remove(out)
+def tool(*a):
+    r = subprocess.run([SP, "run", "--max-heap", "12884901888", "--allow-read=" + stage, "--allow-read=" + os.path.dirname(out), "--allow-write=" + os.path.dirname(out), "tools/sprintfs.sp", out] + list(a), capture_output=True, text=True)
+    if r.returncode: print(r.stdout[-500:], r.stderr[-500:]); sys.exit(1)
+    return r.stdout
+tool("mkfs", mb)
+for d in sorted(os.listdir(stage)):
+    p = os.path.join(stage, d)
+    if os.path.isdir(p): tool("putdir", p, "/" + d)
+print(tool("info"))
