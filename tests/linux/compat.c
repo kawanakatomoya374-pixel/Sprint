@@ -31,10 +31,30 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
 #include <sys/personality.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
 
+
+/* the Linux AIO ABI (musl has no linux/aio_abi.h) */
+typedef unsigned long aio_context_t;
+struct iocb {
+    unsigned long long aio_data;
+    unsigned int aio_key;
+    int aio_rw_flags;
+    unsigned short aio_lio_opcode;
+    short aio_reqprio;
+    unsigned int aio_fildes;
+    unsigned long long aio_buf, aio_nbytes;
+    long long aio_offset;
+    unsigned long long aio_reserved2;
+    unsigned int aio_flags, aio_resfd;
+};
+struct io_event { unsigned long long data, obj; long long res, res2; };
+enum { IOCB_CMD_PREAD = 0, IOCB_CMD_PWRITE = 1 };
 static int bad;
 static void res(const char *name, int ok) {
     if (ok) printf("compat: %s ok\n", name);
@@ -269,6 +289,57 @@ int main(void) {
     T("mount without a namespace: EPERM", mount("none", "/mnt", "tmpfs", 0, NULL) == -1 && errno == EPERM);
     T("unshare(CLONE_NEWNS): EPERM", unshare(CLONE_NEWNS) == -1 && errno == EPERM);
     T("personality", personality(0xffffffff) >= 0);
+    {
+        int sid = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600);
+        T("semget", sid >= 0);
+        union semun { int val; unsigned short *array; } su;
+        su.val = 1;
+        T("semctl SETVAL / GETVAL", semctl(sid, 0, SETVAL, su) == 0 && semctl(sid, 0, GETVAL) == 1);
+        struct sembuf down = {0, -1, 0}, up = {0, 1, 0}, nb = {0, -1, IPC_NOWAIT};
+        T("semop down", semop(sid, &down, 1) == 0 && semctl(sid, 0, GETVAL) == 0);
+        T("semop IPC_NOWAIT on zero: EAGAIN", semop(sid, &nb, 1) == -1 && errno == EAGAIN);
+        struct timespec to = {0, 50 * 1000000};
+        T("semtimedop times out: EAGAIN", semtimedop(sid, &down, 1, &to) == -1 && errno == EAGAIN);
+        pid_t sc = fork();
+        if (sc == 0) { usleep(150000); semop(sid, &up, 1); _exit(0); }
+        T("semop blocks until another process posts", semop(sid, &down, 1) == 0);
+        waitpid(sc, NULL, 0);
+        unsigned short all[2] = {0, 0};
+        su.array = all;
+        T("semctl GETALL", semctl(sid, 0, GETALL, su) == 0 && all[0] == 0 && all[1] == 0);
+        T("semctl IPC_RMID", semctl(sid, 0, IPC_RMID) == 0);
+        T("semop on a removed set fails", semop(sid, &up, 1) == -1);
+    }
+    {
+        int qid = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+        T("msgget", qid >= 0);
+        struct { long t; char d[8]; } m1 = {2, "bbbb"}, m2 = {1, "aaaa"}, rx;
+        T("msgsnd two messages", msgsnd(qid, &m1, 5, 0) == 0 && msgsnd(qid, &m2, 5, 0) == 0);
+        T("msgrcv by type 1 skips the older message", msgrcv(qid, &rx, 8, 1, 0) == 5 && rx.t == 1 && strcmp(rx.d, "aaaa") == 0);
+        T("msgrcv type 0 takes the oldest", msgrcv(qid, &rx, 8, 0, 0) == 5 && rx.t == 2 && strcmp(rx.d, "bbbb") == 0);
+        T("msgrcv IPC_NOWAIT on an empty queue: ENOMSG", msgrcv(qid, &rx, 8, 0, IPC_NOWAIT) == -1 && errno == ENOMSG);
+        struct msqid_ds ms;
+        T("msgctl IPC_STAT", msgctl(qid, IPC_STAT, &ms) == 0 && ms.msg_qnum == 0);
+        T("msgctl IPC_RMID", msgctl(qid, IPC_RMID, NULL) == 0);
+    }
+    {
+        aio_context_t ctx = 0;
+        T("io_setup", syscall(SYS_io_setup, 8, &ctx) == 0 && ctx != 0);
+        int af = open("/tmp/cmp/aio", O_CREAT | O_RDWR, 0644);
+        char wb[8] = "aio-data", rb[8] = {0};
+        struct iocb w = {0}, r = {0}, *ps[2];
+        w.aio_data = 11; w.aio_lio_opcode = IOCB_CMD_PWRITE; w.aio_fildes = af; w.aio_buf = (unsigned long)wb; w.aio_nbytes = 8; w.aio_offset = 0;
+        ps[0] = &w;
+        T("io_submit pwrite", syscall(SYS_io_submit, ctx, 1, ps) == 1);
+        struct io_event evs[2];
+        T("io_getevents returns the write", syscall(SYS_io_getevents, ctx, 1, 2, evs, NULL) == 1 && evs[0].data == 11 && evs[0].res == 8);
+        r.aio_data = 12; r.aio_lio_opcode = IOCB_CMD_PREAD; r.aio_fildes = af; r.aio_buf = (unsigned long)rb; r.aio_nbytes = 8; r.aio_offset = 0;
+        ps[0] = &r;
+        T("io_submit pread + io_getevents", syscall(SYS_io_submit, ctx, 1, ps) == 1 && syscall(SYS_io_getevents, ctx, 1, 2, evs, NULL) == 1 && evs[0].res == 8 && memcmp(rb, "aio-data", 8) == 0);
+        T("io_destroy", syscall(SYS_io_destroy, ctx) == 0);
+        close(af);
+        unlink("/tmp/cmp/aio");
+    }
     pid_t c = fork();
     if (c == 0) _exit(3);
     int status = 0;
