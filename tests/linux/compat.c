@@ -340,6 +340,68 @@ int main(void) {
         close(af);
         unlink("/tmp/cmp/aio");
     }
+    {
+        long attr[8] = {0, 4, 16, 0, 0, 0, 0, 0};
+        int mq = syscall(SYS_mq_open, "/cmpq", O_CREAT | O_RDWR | O_EXCL, 0600, attr);
+        T("mq_open create", mq >= 0);
+        T("mq_open O_EXCL again: EEXIST", syscall(SYS_mq_open, "/cmpq", O_CREAT | O_RDWR | O_EXCL, 0600, attr) == -1 && errno == EEXIST);
+        T("mq_timedsend low priority", syscall(SYS_mq_timedsend, mq, "low", 4, 1, NULL) == 0);
+        T("mq_timedsend high priority", syscall(SYS_mq_timedsend, mq, "high", 5, 9, NULL) == 0);
+        char mb[16]; unsigned pr = 0;
+        T("mq_timedreceive takes the highest priority first", syscall(SYS_mq_timedreceive, mq, mb, 16, &pr, NULL) == 5 && pr == 9 && strcmp(mb, "high") == 0);
+        long got[8] = {0};
+        T("mq_getsetattr", syscall(SYS_mq_getsetattr, mq, NULL, got) == 0 && got[1] == 4 && got[2] == 16 && got[3] == 1);
+        T("mq_timedreceive with a too small buffer: EMSGSIZE", syscall(SYS_mq_timedreceive, mq, mb, 4, &pr, NULL) == -1 && errno == EMSGSIZE);
+        T("mq_timedreceive the second", syscall(SYS_mq_timedreceive, mq, mb, 16, &pr, NULL) == 4 && strcmp(mb, "low") == 0);
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 50000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+        T("mq_timedreceive on an empty queue times out", syscall(SYS_mq_timedreceive, mq, mb, 16, &pr, &ts) == -1 && errno == ETIMEDOUT);
+        T("mq_unlink", syscall(SYS_mq_unlink, "/cmpq") == 0);
+        close(mq);
+    }
+    {
+        int df = open("/tmp/cmp", O_RDONLY | O_DIRECTORY);
+        char db[1024];
+        long n = syscall(SYS_getdents, df, db, sizeof db);
+        int found = 0;
+        for (long o = 0; n > 0 && o < n;) {
+            unsigned short rl = *(unsigned short *)(db + o + 16);
+            if (strcmp(db + o + 18, ".") == 0 || strcmp(db + o + 18, "..") == 0) found = 1;
+            o += rl;
+        }
+        T("getdents (old format) lists entries", n > 0 && found);
+        close(df);
+    }
+    {
+        struct { unsigned sq, cq, flags, cpu, idle, feat, wq, res[3]; unsigned sqo[10], cqo[10]; char x[64]; } p;
+        memset(&p, 0, sizeof p);
+        int ur = syscall(SYS_io_uring_setup, 4, &p);
+        T("io_uring_setup", ur >= 0 && p.sq == 4 && (p.feat & 1));
+        if (ur >= 0) {
+            unsigned cqsz = p.cqo[5] + p.cq * 16;
+            unsigned rsz = cqsz > p.sqo[6] + p.sq * 4 ? cqsz : p.sqo[6] + p.sq * 4;
+            char *ring = mmap(0, rsz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ur, 0);
+            char *sqes = mmap(0, p.sq * 64, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ur, 0x10000000);
+            T("io_uring mmap rings", ring != MAP_FAILED && sqes != MAP_FAILED);
+            if (ring != MAP_FAILED && sqes != MAP_FAILED) {
+                int tf = open("/tmp/cmp/ur", O_CREAT | O_RDWR, 0644);
+                char wb[6] = "uring", rb[6] = {0};
+                unsigned *sqh = (unsigned *)(ring + p.sqo[0]), *sqt = (unsigned *)(ring + p.sqo[1]), *sqa = (unsigned *)(ring + p.sqo[6]);
+                unsigned *cqh = (unsigned *)(ring + p.cqo[0]), *cqt = (unsigned *)(ring + p.cqo[1]);
+                char *cqes = ring + p.cqo[5];
+                memset(sqes, 0, 128);
+                /* sqe 0: WRITE, sqe 1: READ */
+                sqes[0] = 23; *(int *)(sqes + 4) = tf; *(unsigned long *)(sqes + 8) = 0; *(unsigned long *)(sqes + 16) = (unsigned long)wb; *(unsigned *)(sqes + 24) = 5; *(unsigned long *)(sqes + 32) = 77;
+                sqes[64] = 22; *(int *)(sqes + 68) = tf; *(unsigned long *)(sqes + 72) = 0; *(unsigned long *)(sqes + 80) = (unsigned long)rb; *(unsigned *)(sqes + 88) = 5; *(unsigned long *)(sqes + 96) = 78;
+                sqa[0] = 0; sqa[1] = 1; *sqt = *sqh + 2;
+                T("io_uring_enter submits two", syscall(SYS_io_uring_enter, ur, 2, 0, 0, NULL, 0) == 2);
+                T("io_uring completions", *cqt - *cqh == 2 && *(unsigned long *)cqes == 77 && *(int *)(cqes + 8) == 5 && *(unsigned long *)(cqes + 16) == 78 && *(int *)(cqes + 24) == 5);
+                T("io_uring read the data back", memcmp(rb, "uring", 5) == 0);
+                close(tf);
+                unlink("/tmp/cmp/ur");
+            }
+            close(ur);
+        }
+    }
     pid_t c = fork();
     if (c == 0) _exit(3);
     int status = 0;
