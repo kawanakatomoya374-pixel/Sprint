@@ -31,6 +31,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 static int bad;
 static void res(const char *name, int ok) {
@@ -173,6 +174,30 @@ int main(void) {
         T("inotify_add_watch", wd >= 0);
         close(open("/tmp/cmp/new", O_CREAT | O_WRONLY, 0644));
         unlink("/tmp/cmp/new");
+    }
+    T("mknodat regular file", syscall(SYS_mknodat, AT_FDCWD, "/tmp/cmp/mk", S_IFREG | 0644, 0) == 0 && access("/tmp/cmp/mk", F_OK) == 0);
+    unlink("/tmp/cmp/mk");
+    {
+        struct { unsigned long long flags, mode, resolve; } how = {O_RDONLY, 0, 0};
+        int ofd = syscall(SYS_openat2, AT_FDCWD, "/bin/compat", &how, sizeof how);
+        T("openat2", ofd >= 0);
+        if (ofd >= 0) close(ofd);
+    }
+    {
+        pid_t k = fork();
+        if (k == 0) { usleep(200000); _exit(0); }
+        int pfd = syscall(SYS_pidfd_open, k, 0);
+        T("pidfd_open", pfd >= 0);
+        T("pidfd_send_signal (0)", pfd >= 0 && syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) == 0);
+        int st2; waitpid(k, &st2, 0);
+        if (pfd >= 0) close(pfd);
+    }
+    {
+        int ep = epoll_create1(0);
+        struct epoll_event ev[2];
+        struct timespec zero = {0, 0};
+        T("epoll_pwait2", ep >= 0 && syscall(SYS_epoll_pwait2, ep, ev, 2, &zero, NULL, 0) == 0);
+        if (ep >= 0) close(ep);
     }
     pid_t c = fork();
     if (c == 0) _exit(3);
