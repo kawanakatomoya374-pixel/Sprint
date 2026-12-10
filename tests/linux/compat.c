@@ -170,10 +170,39 @@ int main(void) {
     int in = inotify_init1(IN_NONBLOCK);
     T("inotify_init1", in >= 0);
     if (in >= 0) {
-        int wd = inotify_add_watch(in, "/tmp/cmp", IN_CREATE);
+        struct pollfd ip = {in, POLLIN, 0};
+        int wd = inotify_add_watch(in, "/tmp/cmp", IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE);
         T("inotify_add_watch", wd >= 0);
-        close(open("/tmp/cmp/new", O_CREAT | O_WRONLY, 0644));
-        unlink("/tmp/cmp/new");
+        T("inotify read with no event: EAGAIN", read(in, buf, sizeof buf) < 0 && errno == EAGAIN);
+        T("inotify not readable yet", poll(&ip, 1, 0) == 0);
+        int nfd = open("/tmp/cmp/new", O_CREAT | O_WRONLY, 0644);
+        T("inotify poll: readable after a create", poll(&ip, 1, 0) == 1 && (ip.revents & POLLIN));
+        ssize_t got = read(in, buf, sizeof buf);
+        struct inotify_event *ev = (struct inotify_event *)buf;
+        T("inotify IN_CREATE with the name", got > 0 && ev->wd == wd && (ev->mask & IN_CREATE) && strcmp(ev->name, "new") == 0 && ev->len % 16 == 0);
+        write(nfd, "x", 1);
+        close(nfd);
+        got = read(in, buf, sizeof buf);
+        int sawmod = 0, sawclose = 0;
+        for (char *q = buf; q < buf + got;) {
+            struct inotify_event *e2 = (struct inotify_event *)q;
+            if (e2->mask & IN_MODIFY) sawmod = 1;
+            if (e2->mask & IN_CLOSE_WRITE) sawclose = 1;
+            q += sizeof *e2 + e2->len;
+        }
+        T("inotify IN_MODIFY and IN_CLOSE_WRITE", got > 0 && sawmod && sawclose);
+        rename("/tmp/cmp/new", "/tmp/cmp/new2");
+        got = read(in, buf, sizeof buf);
+        struct inotify_event *e3 = (struct inotify_event *)buf;
+        struct inotify_event *e4 = (struct inotify_event *)(buf + sizeof *e3 + e3->len);
+        T("inotify IN_MOVED_FROM / IN_MOVED_TO share a cookie", got > 0 && (e3->mask & IN_MOVED_FROM) && (e4->mask & IN_MOVED_TO) && e3->cookie == e4->cookie && e3->cookie != 0);
+        unlink("/tmp/cmp/new2");
+        got = read(in, buf, sizeof buf);
+        T("inotify IN_DELETE", got > 0 && (((struct inotify_event *)buf)->mask & IN_DELETE) && strcmp(((struct inotify_event *)buf)->name, "new2") == 0);
+        T("inotify_rm_watch", inotify_rm_watch(in, wd) == 0);
+        got = read(in, buf, sizeof buf);
+        T("inotify IN_IGNORED after rm_watch", got > 0 && (((struct inotify_event *)buf)->mask & IN_IGNORED));
+        close(in);
     }
     T("mknodat regular file", syscall(SYS_mknodat, AT_FDCWD, "/tmp/cmp/mk", S_IFREG | 0644, 0) == 0 && access("/tmp/cmp/mk", F_OK) == 0);
     unlink("/tmp/cmp/mk");
