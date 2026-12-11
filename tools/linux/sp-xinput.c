@@ -2,6 +2,7 @@
  *   m X Y        move the pointer to X, Y (screen pixels)
  *   b N 1|0      press (1) / release (0) pointer button N (1 left, 2 middle, 3 right, 4/5 wheel up/down)
  *   q            print the pointer position ('pointer X Y')
+ *   t CODEPOINT  type one Unicode character (any language): the last keycode is given the keysym 0x1000000+CODEPOINT and tapped, so no input method protocol is needed
  *   k KEYSYM 1|0 press / release a key given by its X keysym (a shifted one gets Shift around it)
  * `sp-xinput -w` prints the pointer motion events the root window receives (a test aid). The program must be linked -static-pie (linuxd cannot load fixed-address executables).
  * It retries the connection to the display ($DISPLAY, default :1) for a few minutes, so it can start before the X server is up. */
@@ -123,6 +124,21 @@ static int keycode_of(uint32_t sym, int *shift) {
             if (syms[k * per + col] == sym) { *shift = col; return k + minkc; }
     return 0;
 }
+/* type one Unicode character: map the highest keycode to its keysym, wait until the server has done it (a round trip), tap the key */
+static void type_cp(unsigned cp) {
+    uint8_t m[8 + 4 * 8] = {100, 1};
+    uint32_t sym = cp < 0x100 ? cp : 0x1000000u + cp;
+    if (per < 1 || per > 8) return;
+    put16(m + 2, (unsigned)(2 + per));
+    m[4] = (uint8_t)maxkc;
+    m[5] = (uint8_t)per;
+    for (int i = 0; i < per; i++) { m[8 + 4 * i] = (uint8_t)sym; m[9 + 4 * i] = (uint8_t)(sym >> 8); m[10 + 4 * i] = (uint8_t)(sym >> 16); m[11 + 4 * i] = (uint8_t)(sym >> 24); }
+    if (wr(m, 8 + 4 * (size_t)per) != 0) return;
+    uint8_t g[4] = {43, 0, 1, 0}, h[32], *e;                 /* GetInputFocus: its reply comes after the mapping is in place */
+    if (wr(g, 4) == 0 && reply(h, &e) == 0) free(e);
+    fake(2, maxkc, 0, 0);
+    fake(3, maxkc, 0, 0);
+}
 int main(int argc, char **argv) {
     struct termios t;
     if (tcgetattr(0, &t) == 0) { cfmakeraw(&t); (void)tcsetattr(0, TCSANOW, &t); }
@@ -160,6 +176,7 @@ int main(int argc, char **argv) {
             fflush(stdout);
         } else if (sscanf(line, "m %d %d", &a, &b) == 2) fake(6, 0, a, b);
         else if (sscanf(line, "b %d %d", &a, &b) == 2) fake(b ? 4 : 5, a, 0, 0);
+        else if (sscanf(line, "t %u", &s) == 1) type_cp(s);
         else if (sscanf(line, "k %u %d", &s, &c) == 2) {
             int sh, kc = keycode_of(s, &sh);
             if (kc == 0) continue;

@@ -28,7 +28,7 @@ for exe in ["/usr/bin/Xvfb", "/usr/bin/xkbcomp", "/usr/bin/dash", "/usr/bin/slee
 put("/usr/bin/dash", "/bin/sh")    # Xvfb starts xkbcomp through popen(), i.e. /bin/sh
 put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
 # GTK/pango/gdk-pixbuf runtime data and fonts
-for d in ["/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation", "/usr/share/X11/xkb", "/usr/share/glib-2.0/schemas"]:
+for d in ["/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/opentype/ipafont-gothic", "/usr/share/X11/xkb", "/usr/share/glib-2.0/schemas"]:
     if os.path.isdir(d): shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
 for lib in ["libgdk_pixbuf-2.0.so.0"]: pass
 here = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +36,7 @@ subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(ro
 put(os.path.join(root, "sp-xinput"), "/usr/bin/sp-xinput")
 prefs = open(os.path.join(here, "..", "..", "docs", "xstart-firefox-net.sh.example")).read().split("<<'EOF'\n")[1].split("\nEOF")[0]
 xs = """#!/bin/dash
-export HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
+export LANG=C.UTF-8 HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
 export MOZ_SHM_NO_SEALS=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_ACCELERATED=0 MOZ_WEBRENDER=0 MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1
 mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffprof /root/.config
 rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
