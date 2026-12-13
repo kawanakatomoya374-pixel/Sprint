@@ -56,6 +56,12 @@ echo "=== Xvfb.log"; cat /tmp/Xvfb.log; ls -la /dev/shm
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("termsofuse.bypassNotification", true);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("browser.startup.firstrunSkipsHomepage", true);
+user_pref("browser.messaging-system.whatsNewPanel.enabled", false);
 EOF
 echo "ff: starting"
 exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof ${FF_URL:-about:blank}
