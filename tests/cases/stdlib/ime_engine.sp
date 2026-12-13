@@ -56,3 +56,18 @@ print(m.key("Enter"))
 print(m.key("Enter"))
 m.on = false
 print(m.text("a"))
+# a dictionary loaded in slices
+let m3 = ime.Ime()
+m3.on = true
+m3.load_start("; comment\nてすと /テスト/試験;note/\nてすとけーす /テストケース/\nabc /skip/\n")
+print(m3.loading())
+print(m3.load_step(1))
+print(m3.progress() < 100)
+print(m3.load_step(10))
+print(m3.loading())
+print(m3.progress())
+typed(m3, "tesuto")
+m3.key("Space")
+print(m3.preedit())
+m3.key("Space")
+print(m3.preedit())

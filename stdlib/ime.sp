@@ -131,29 +131,56 @@ export class Ime:
     let cands = nil                # the candidates while converting, else nil
     let ci = 0
     let dict = nil
+    let lines = nil                    # a dictionary that is being loaded (see load_start)
+    let pos = 0
     func init(self):
         self.dict = {}
         self.add_dict(BASIC)
     # a dictionary in SKK format (UTF-8): "よみ /候補1/候補2;注釈/". Lines that start with ";" are comments. Entries with an okurigana mark (a trailing letter) are skipped.
     func add_dict(self, text):
         for line in text.split("\n"):
-            if len(line) == 0 or line.starts_with(";"):
-                continue
-            let sp = line.find(" /")
-            if sp < 0:
-                continue
-            let k = line.slice(0, sp)
-            let last = [c for c in k.codepoints()]
-            if len(last) > 0 and last[len(last) - 1] < 128:
-                continue
-            let parts = line.slice(sp + 2, len(line)).split("/")
-            let list = self.dict[k] ?? []
-            for p in parts:
-                let semi = p.find(";")
-                let w = p.slice(0, semi) if semi >= 0 else p
-                if len(w) > 0 and not (w in list):
-                    list.append(w)
-            self.dict[k] = list
+            self.add_line(line)
+    func add_line(self, line):
+        if len(line) == 0 or line.starts_with(";"):
+            return nil
+        let sp = line.find(" /")
+        if sp < 0:
+            return nil
+        let k = line.slice(0, sp)
+        let last = [c for c in k.codepoints()]
+        if len(last) > 0 and last[len(last) - 1] < 128:
+            return nil
+        let parts = line.slice(sp + 2, len(line)).split("/")
+        let list = self.dict[k] ?? []
+        for p in parts:
+            let semi = p.find(";")
+            let w = p.slice(0, semi) if semi >= 0 else p
+            if len(w) > 0 and not (w in list):
+                list.append(w)
+        self.dict[k] = list
+    # a big dictionary in slices, so that a window system keeps running while it loads: `load_start(text)`, then `load_step(lines)` on every frame until it returns true
+    func load_start(self, text):
+        self.lines = text.split("\n")
+        self.pos = 0
+    func loading(self):
+        return self.lines != nil
+    func progress(self):
+        if self.lines == nil or len(self.lines) == 0:
+            return 100
+        return self.pos * 100 // len(self.lines)
+    func load_step(self, n):
+        if self.lines == nil:
+            return true
+        let end = self.pos + n
+        if end > len(self.lines):
+            end = len(self.lines)
+        while self.pos < end:
+            self.add_line(self.lines[self.pos])
+            self.pos = self.pos + 1
+        if self.pos >= len(self.lines):
+            self.lines = nil
+            return true
+        return false
     func converting(self):
         return self.cands != nil
     func empty(self):
