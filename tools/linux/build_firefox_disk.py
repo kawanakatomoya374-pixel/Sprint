@@ -38,6 +38,13 @@ for d in ["/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/tr
     if os.path.isdir(d): shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
 for lib in ["libgdk_pixbuf-2.0.so.0"]: pass
 here = os.path.dirname(os.path.abspath(__file__))
+SKK = os.environ.get("SKK_DICT")     # SKK_DICT=SKK-JISYO.L: a big SKK dictionary for the input method (EUC-JP or UTF-8; stored as UTF-8 at /usr/share/skk/SKK-JISYO.L). Not part of this repository: see licenses/SKK-JISYO.md
+if SKK:
+    raw = open(SKK, "rb").read()
+    try: txt = raw.decode("utf-8")
+    except UnicodeDecodeError: txt = raw.decode("euc-jp")
+    d = os.path.join(stage, "usr", "share", "skk"); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "SKK-JISYO.L"), "w", encoding="utf-8").write(txt)
 subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-xinput"), os.path.join(here, "sp-xinput.c")], check=True)
 put(os.path.join(root, "sp-xinput"), "/usr/bin/sp-xinput")
 subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-xprobe"), os.path.join(here, "sp-xprobe.c")], check=True)
