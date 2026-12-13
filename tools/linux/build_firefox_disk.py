@@ -26,6 +26,11 @@ for exe in [] if PROBE else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.s
     closure(os.path.join(ff, exe), env)
 for exe in ["/usr/bin/Xvfb", "/usr/bin/xkbcomp", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
     put(exe, exe); closure(exe, os.environ)
+WM = bool(os.environ.get("SP_WM"))   # SP_WM=1: openbox runs before Firefox (focus handling; Xvfb has no window manager)
+if WM:
+    put("/usr/bin/openbox", "/usr/bin/openbox"); closure("/usr/bin/openbox", os.environ)
+    for d in ["/etc/xdg/openbox", "/usr/share/themes/Clearlooks", "/usr/share/themes/Default"]:
+        if os.path.isdir(d): shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
 put("/usr/bin/dash", "/bin/sh")    # Xvfb starts xkbcomp through popen(), i.e. /bin/sh
 put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
 # GTK/pango/gdk-pixbuf runtime data and fonts
@@ -46,7 +51,7 @@ rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
 /usr/bin/Xvfb :1 -screen 0 1024x600x24 -fbdir /dev/shm -nolisten tcp -fp built-ins -extension MIT-SHM >/tmp/Xvfb.log 2>&1 &
 sleep 20
 echo "=== Xvfb.log"; cat /tmp/Xvfb.log; ls -la /dev/shm
-cat > /tmp/ffprof/user.js <<'EOF'
+""" + ("/usr/bin/openbox >/tmp/openbox.log 2>&1 &\nsleep 5\necho openbox started\n" if WM else "") + """cat > /tmp/ffprof/user.js <<'EOF'
 """ + prefs + """
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
