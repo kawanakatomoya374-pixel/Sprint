@@ -20,7 +20,8 @@ def closure(path, env):
         p = line.split(); g = p[2] if "=>" in line and len(p) >= 3 else (p[0] if p else "")
         if g.startswith("/") and g not in seen and not g.startswith(ff): seen.add(g); put(g, g)
 env = dict(os.environ, LD_LIBRARY_PATH=ff)
-PROBE = bool(os.environ.get("SP_PROBE"))   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
+WRTEST = bool(os.environ.get("SP_WRTEST"))   # SP_WRTEST=1: no Firefox; /etc/xstart.sh runs /usr/bin/sp-wrtest (writes /root/Downloads/hello.txt and a 3 MiB file), for the download path
+PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
 if not PROBE: shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
 for exe in [] if PROBE else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
     closure(os.path.join(ff, exe), env)
@@ -51,6 +52,8 @@ subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(ro
 put(os.path.join(root, "sp-xinput"), "/usr/bin/sp-xinput")
 subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-xprobe"), os.path.join(here, "sp-xprobe.c")], check=True)
 put(os.path.join(root, "sp-xprobe"), "/usr/bin/sp-xprobe")
+subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-wrtest"), os.path.join(here, "sp-wrtest.c")], check=True)
+put(os.path.join(root, "sp-wrtest"), "/usr/bin/sp-wrtest")
 prefs = open(os.path.join(here, "..", "..", "docs", "xstart-firefox-net.sh.example")).read().split("<<'EOF'\n")[1].split("\nEOF")[0]
 xs = """#!/bin/dash
 export LANG=C.UTF-8 HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
@@ -84,6 +87,7 @@ echo "ff: starting"
 """ if os.environ.get("SP_DIAG") else "") + """exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
 """
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
+if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": "%s"' % os.environ["SP_DEBUG"] if os.environ.get("SP_DEBUG") else ""))
 size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]
