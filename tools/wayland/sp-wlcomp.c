@@ -11,6 +11,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <time.h>
+#include <xkbcommon/xkbcommon.h>
+#include <linux/input-event-codes.h>
 #include <wayland-server.h>
 #include "xdg-shell-server-protocol.h"
 
@@ -20,6 +23,7 @@ static uint64_t *glhdr;                   /* WL_GLWIN: the desktop's game-window
 static struct wl_display *dpy;
 static struct wl_list surfaces;           /* struct surf, bottom to top */
 static int next_x = 40, next_y = 40;
+struct surf; static struct surf *ptr_focus, *kb_focus;
 
 struct surf {
     struct wl_resource *res;
@@ -70,6 +74,8 @@ static void redraw(void) {
 /* ---- wl_compositor / wl_surface ---- */
 static void surf_destroy_res(struct wl_resource *r) {
     struct surf *s = wl_resource_get_user_data(r);
+    if (s == ptr_focus) ptr_focus = NULL;
+    if (s == kb_focus) kb_focus = NULL;
     wl_list_remove(&s->link);
     struct wl_resource *cb, *t; wl_resource_for_each_safe(cb, t, &s->frames) { wl_resource_destroy(cb); }
     free(s); redraw();
@@ -137,14 +143,129 @@ static void bind_output(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
     wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, W, H, 60000);
     if (v >= 2) wl_output_send_done(r);
 }
-static void seat_noop(struct wl_client *c, struct wl_resource *r, uint32_t id) {}
+static struct wl_list pointers, keyboards;   /* wl_resource links */
+static int px = -1, py = -1;
+static struct xkb_context *xctx; static struct xkb_keymap *xmap; static struct xkb_state *xst;
+static int keymap_fd = -1; static size_t keymap_size;
+static uint32_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
+
+static struct surf *surf_at(int x, int y) {
+    struct surf *s, *hit = NULL;
+    wl_list_for_each(s, &surfaces, link) if (s->mapped && s->buf && x >= s->x && y >= s->y && x < s->x + s->w && y < s->y + s->h) hit = s;   /* the last one is on top */
+    return hit;
+}
+static void send_mods(struct wl_resource *kb) {
+    wl_keyboard_send_modifiers(kb, wl_display_next_serial(dpy), xkb_state_serialize_mods(xst, XKB_STATE_MODS_DEPRESSED), xkb_state_serialize_mods(xst, XKB_STATE_MODS_LATCHED),
+                               xkb_state_serialize_mods(xst, XKB_STATE_MODS_LOCKED), xkb_state_serialize_layout(xst, XKB_STATE_LAYOUT_EFFECTIVE));
+}
+static void set_kb_focus(struct surf *s) {
+    if (s == kb_focus) return;
+    struct wl_resource *r;
+    if (kb_focus) wl_resource_for_each(r, &keyboards) if (wl_resource_get_client(r) == wl_resource_get_client(kb_focus->res)) wl_keyboard_send_leave(r, wl_display_next_serial(dpy), kb_focus->res);
+    kb_focus = s;
+    if (s) wl_resource_for_each(r, &keyboards) if (wl_resource_get_client(r) == wl_resource_get_client(s->res)) {
+        struct wl_array keys; wl_array_init(&keys);
+        wl_keyboard_send_enter(r, wl_display_next_serial(dpy), s->res, &keys); wl_array_release(&keys); send_mods(r);
+    }
+}
+static void set_ptr_focus(struct surf *s) {
+    struct wl_resource *r;
+    if (s == ptr_focus) return;
+    if (ptr_focus) wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(ptr_focus->res)) { wl_pointer_send_leave(r, wl_display_next_serial(dpy), ptr_focus->res); if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r); }
+    ptr_focus = s;
+    if (s) wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(s->res)) { wl_pointer_send_enter(r, wl_display_next_serial(dpy), s->res, wl_fixed_from_int(px - s->x), wl_fixed_from_int(py - s->y)); if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r); }
+}
+static void each_ptr(struct surf *s, int ev, uint32_t a, uint32_t b, int32_t c) {
+    struct wl_resource *r;
+    if (!s) return;
+    wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(s->res)) {
+        uint32_t t = now_ms();
+        if (ev == 0) wl_pointer_send_motion(r, t, wl_fixed_from_int(px - s->x), wl_fixed_from_int(py - s->y));
+        else if (ev == 1) wl_pointer_send_button(r, wl_display_next_serial(dpy), t, a, b);
+        else if (ev == 2) wl_pointer_send_axis(r, t, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(c));
+        if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r);
+    }
+}
+/* the desktop's key events are PS/2 set 1 scan codes (| 0x100 when extended); Wayland wants Linux input codes */
+static int evdev_of(int sc) {
+    if (!(sc & 0x100)) return sc;
+    switch (sc & 0xff) {
+        case 0x1c: return KEY_KPENTER; case 0x1d: return KEY_RIGHTCTRL; case 0x35: return KEY_KPSLASH; case 0x38: return KEY_RIGHTALT; case 0x47: return KEY_HOME;
+        case 0x48: return KEY_UP; case 0x49: return KEY_PAGEUP; case 0x4b: return KEY_LEFT; case 0x4d: return KEY_RIGHT; case 0x4f: return KEY_END; case 0x50: return KEY_DOWN;
+        case 0x51: return KEY_PAGEDOWN; case 0x52: return KEY_INSERT; case 0x53: return KEY_DELETE; case 0x5b: return KEY_LEFTMETA; case 0x5c: return KEY_RIGHTMETA;
+    }
+    return 0;
+}
+static void on_event(int64_t t, int64_t a, int64_t b) {
+    if (t == 6 || t == 2) {            /* pointer position (window coordinates) */
+        if (t == 6) { px = (int)a; py = (int)b; } else { px += (int)a; py += (int)b; }
+        struct surf *s = surf_at(px, py);
+        set_ptr_focus(s); each_ptr(s, 0, 0, 0, 0);
+    } else if (t == 3) {               /* button: 0 left, 1 right, 2 middle; b down */
+        struct surf *s = surf_at(px, py);
+        if (b && s) set_kb_focus(s);
+        each_ptr(ptr_focus, 1, a == 0 ? BTN_LEFT : (a == 1 ? BTN_RIGHT : BTN_MIDDLE), b ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED, 0);
+    } else if (t == 4) {
+        each_ptr(ptr_focus, 2, 0, 0, (int)(a * 10));
+    } else if (t == 1) {               /* key */
+        int code = evdev_of((int)a); struct wl_resource *r;
+        if (!code) return;
+        if (!kb_focus) { struct surf *s, *top = NULL; wl_list_for_each(s, &surfaces, link) if (s->mapped && s->buf) top = s; set_kb_focus(top); }
+        xkb_state_update_key(xst, code + 8, b ? XKB_KEY_DOWN : XKB_KEY_UP);
+        if (kb_focus) wl_resource_for_each(r, &keyboards) if (wl_resource_get_client(r) == wl_resource_get_client(kb_focus->res)) {
+            wl_keyboard_send_key(r, wl_display_next_serial(dpy), now_ms(), code, b ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED); send_mods(r);
+        }
+    }
+}
+static int64_t ring_read;
+static struct wl_event_source *ring_timer;
+static int poll_ring(void *d) {
+    if (glhdr) {
+        volatile int64_t *h = (volatile int64_t *)glhdr; int64_t wr = h[5];
+        while (ring_read < wr) { volatile int64_t *e = h + 8 + (ring_read & 255) * 4; int64_t t = e[0], a = e[1], b = e[2]; ++ring_read; on_event(t, a, b); }
+        h[6] = ring_read;
+    }
+    wl_event_source_timer_update(ring_timer, 10);
+    return 0;
+}
+static void kb_release(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static const struct wl_keyboard_interface keyboard_impl = { kb_release };
+static void ptr_set_cursor(struct wl_client *c, struct wl_resource *r, uint32_t serial, struct wl_resource *s, int32_t x, int32_t y) {}
+static const struct wl_pointer_interface pointer_impl = { ptr_set_cursor, kb_release };
+static void dev_gone(struct wl_resource *r) { wl_list_remove(wl_resource_get_link(r)); }
+static void seat_get_pointer(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+    struct wl_resource *p = wl_resource_create(c, &wl_pointer_interface, wl_resource_get_version(r), id);
+    if (!p) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(p, &pointer_impl, NULL, dev_gone); wl_list_insert(&pointers, wl_resource_get_link(p));
+}
+static void seat_get_keyboard(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+    struct wl_resource *k = wl_resource_create(c, &wl_keyboard_interface, wl_resource_get_version(r), id);
+    if (!k) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(k, &keyboard_impl, NULL, dev_gone); wl_list_insert(&keyboards, wl_resource_get_link(k));
+    wl_keyboard_send_keymap(k, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, keymap_fd, keymap_size);
+    if (wl_resource_get_version(k) >= 4) wl_keyboard_send_repeat_info(k, 25, 600);
+}
+static void seat_get_touch(struct wl_client *c, struct wl_resource *r, uint32_t id) { wl_resource_post_error(r, WL_SEAT_ERROR_MISSING_CAPABILITY, "no touch"); }
 static void seat_release(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
-static const struct wl_seat_interface seat_impl = { seat_noop, seat_noop, seat_noop, seat_release };
+static const struct wl_seat_interface seat_impl = { seat_get_pointer, seat_get_keyboard, seat_get_touch, seat_release };
 static void bind_seat(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
     struct wl_resource *r = wl_resource_create(c, &wl_seat_interface, v > 5 ? 5 : v, id);
     if (!r) { wl_client_post_no_memory(c); return; }
     wl_resource_set_implementation(r, &seat_impl, NULL, NULL);
-    wl_seat_send_capabilities(r, 0);
+    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+    if (v >= 2) wl_seat_send_name(r, "seat0");
+}
+static void init_keymap(void) {
+    xctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_rule_names rn = { 0 };
+    xmap = xctx ? xkb_keymap_new_from_names(xctx, &rn, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+    if (!xmap) { fprintf(stderr, "sp-wlcomp: no keymap (xkb data missing?)\n"); exit(1); }
+    xst = xkb_state_new(xmap);
+    char *txt = xkb_keymap_get_as_string(xmap, XKB_KEYMAP_FORMAT_TEXT_V1);
+    keymap_size = strlen(txt) + 1;
+    keymap_fd = memfd_create("wlkeymap", 0);
+    if (keymap_fd < 0 || ftruncate(keymap_fd, keymap_size) || write(keymap_fd, txt, keymap_size) != (ssize_t)keymap_size) { perror("keymap"); exit(1); }
+    free(txt);
 }
 
 /* ---- xdg_shell ---- */
@@ -206,7 +327,8 @@ int main(void) {
     if (map == MAP_FAILED) { perror("mmap"); return 1; }
     fb = (uint32_t *)((char *)map + off);
     if (gw) { glhdr = map; glhdr[1] = W; glhdr[2] = H; glhdr[3] = 0; glhdr[4] = 0; __sync_synchronize(); glhdr[0] = 0x57474C53; }
-    wl_list_init(&surfaces);
+    wl_list_init(&surfaces); wl_list_init(&pointers); wl_list_init(&keyboards);
+    init_keymap();
     dpy = wl_display_create();
     const char *sock = getenv("WL_SOCKET"); if (!sock) sock = "wayland-0";
     if (wl_display_add_socket(dpy, sock)) { fprintf(stderr, "sp-wlcomp: cannot add socket %s (XDG_RUNTIME_DIR=%s)\n", sock, getenv("XDG_RUNTIME_DIR")); return 1; }
@@ -216,6 +338,7 @@ int main(void) {
     wl_global_create(dpy, &wl_output_interface, 3, NULL, bind_output);
     wl_global_create(dpy, &wl_seat_interface, 5, NULL, bind_seat);
     wl_global_create(dpy, &xdg_wm_base_interface, 3, NULL, bind_wm);
+    ring_timer = wl_event_loop_add_timer(wl_display_get_event_loop(dpy), poll_ring, NULL); wl_event_source_timer_update(ring_timer, 10);
     redraw();
     fprintf(stderr, "sp-wlcomp: serving %s on %s, screen %s %dx%d\n", sock, getenv("XDG_RUNTIME_DIR"), sc, W, H);
     wl_display_run(dpy);
