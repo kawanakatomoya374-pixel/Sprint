@@ -131,33 +131,40 @@ export class Ime:
     let cands = nil                # the candidates while converting, else nil
     let ci = 0
     let dict = nil
+    let big = nil                      # readings of dictionaries loaded in slices: reading -> raw candidates
+    let skip = false
     let lines = nil                    # a dictionary that is being loaded (see load_start)
     let pos = 0
     func init(self):
         self.dict = {}
+        self.big = {}
         self.add_dict(BASIC)
     # a dictionary in SKK format (UTF-8): "よみ /候補1/候補2;注釈/". Lines that start with ";" are comments. Entries with an okurigana mark (a trailing letter) are skipped.
     func add_dict(self, text):
         for line in text.split("\n"):
             self.add_line(line)
+    # one line of a dictionary being loaded in slices: the candidates stay a raw string ("/機械/器械/") in `big` and are split when a conversion asks for them.
+    # The okuri-ari section (readings that end in a letter, which kana typing never produces) is skipped.
     func add_line(self, line):
-        if len(line) == 0 or line.starts_with(";"):
+        if len(line) == 0:
+            return nil
+        if line.starts_with(";"):
+            if line.starts_with(";; okuri-ari"):
+                self.skip = true
+            elif line.starts_with(";; okuri-nasi"):
+                self.skip = false
+            return nil
+        if self.skip:
             return nil
         let sp = line.find(" /")
         if sp < 0:
             return nil
         let k = line.slice(0, sp)
-        let last = [c for c in k.codepoints()]
-        if len(last) > 0 and last[len(last) - 1] < 128:
-            return nil
-        let parts = line.slice(sp + 2, len(line)).split("/")
-        let list = self.dict[k] ?? []
-        for p in parts:
-            let semi = p.find(";")
-            let w = p.slice(0, semi) if semi >= 0 else p
-            if len(w) > 0 and not (w in list):
-                list.append(w)
-        self.dict[k] = list
+        let old = self.big[k] ?? nil
+        self.big[k] = line.slice(sp + 1, len(line)) if old == nil else old .. line.slice(sp + 1, len(line))
+    # the readings that are known (the built-in words and the big dictionary)
+    func size(self):
+        return len(self.dict) + len(self.big)
     # a big dictionary in slices, so that a window system keeps running while it loads: `load_start(text)`, then `load_step(lines)` on every frame until it returns true
     func load_start(self, text):
         self.lines = text.split("\n")
@@ -228,6 +235,11 @@ export class Ime:
         let list = []
         for w in (self.dict[self.kana] ?? []):
             list.append(w)
+        for p in (self.big[self.kana] ?? "").split("/"):
+            let semi = p.find(";")
+            let w = p.slice(0, semi) if semi >= 0 else p
+            if len(w) > 0 and not (w in list):
+                list.append(w)
         list.append(self.kana)
         let kk = to_katakana(self.kana)
         if not (kk in list):
