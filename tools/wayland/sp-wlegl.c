@@ -32,6 +32,15 @@ static void top_conf(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, stru
 static void top_close(void *d, struct xdg_toplevel *t) {}
 static const struct xdg_toplevel_listener top_l = { top_conf, top_close };
 
+#include <dlfcn.h>
+static void *g_ew;
+/* interposer: Mesa calls wl_proxy_create_wrapper through the PLT; log what it passes (WLEGL_TRACE=1) */
+struct wl_proxy; void *wl_proxy_create_wrapper(void *proxy) {
+    static void *(*real)(void *);
+    if (!real) real = (void *(*)(void *))dlsym(RTLD_NEXT, "wl_proxy_create_wrapper");
+    if (getenv("WLEGL_TRACE")) { char b[200]; int n = snprintf(b, sizeof b, "WLEGL wrapper(%p) from %p ew %p [ew+0x38]=%p [ew]=%p\n", proxy, __builtin_return_address(0), g_ew, g_ew ? *(void **)((char *)g_ew + 56) : NULL, g_ew ? *(void **)g_ew : NULL); (void)!write(1, b, n); }
+    return real(proxy);
+}
 static void on_segv(int sig, siginfo_t *si, void *uc) {
     ucontext_t *u = uc; char b[160];
     int n = snprintf(b, sizeof b, "WLEGL SIGNAL %d addr %p rip %p\n", sig, si->si_addr, (void *)u->uc_mcontext.gregs[REG_RIP]); (void)!write(1, b, n);
@@ -75,6 +84,7 @@ int main(int argc, char **argv) {
     printf("WLEGL step context\n"); fflush(stdout);
     struct wl_egl_window *ew = wl_egl_window_create(surf, w, h);
     printf("WLEGL ew %p version %ld surface %p (surf %p) dpy %p\n", (void *)ew, ew ? *(long *)ew : -1, ew ? *(void **)((char *)ew + 56) : NULL, (void *)surf, (void *)dpy); fflush(stdout);
+    g_ew = ew;
     EGLSurface es;
     const char *sv = getenv("WLEGL_SURF");           /* 0: eglCreateWindowSurface (default), 1: eglCreatePlatformWindowSurfaceEXT(ew), 2: eglCreatePlatformWindowSurface(&ew) */
     printf("WLEGL surface variant %s\n", sv ? sv : "0"); fflush(stdout);
