@@ -80,7 +80,7 @@ user_pref("browser.download.panel.shown", true);
 user_pref("fission.autostart", false);
 """ if os.environ.get("SP_NOE10S") else "") + """EOF
 echo "ff: starting"
-""" + ("""(while :; do sleep 60; echo "=== procs"; for p in /proc/[0-9]*; do read -r c < $p/comm 2>/dev/null && echo "${p#/proc/} $c"; done; done) &
+""" + ("export MOZ_LOG='" + os.environ["SP_MOZLOG"] + "'\n" if os.environ.get("SP_MOZLOG") else "") + """""" + ("""(while :; do sleep 60; echo "=== procs"; for p in /proc/[0-9]*; do read -r c < $p/comm 2>/dev/null && echo "${p#/proc/} $c"; done; done) &
 """ if os.environ.get("SP_DIAG") else "") + """exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
 """
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
