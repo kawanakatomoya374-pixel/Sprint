@@ -1,0 +1,81 @@
+/* sp-wlegl: a Wayland EGL test client for sp-wlcomp: an xdg_toplevel with a wl_egl_window, an EGL (Wayland platform) GLES2 context that clears to a colour
+   (left half red by scissor, right half green) and draws a blue triangle, swaps several frames, prints WLEGL lines and WLEGL PASS.
+   Mesa's Wayland platform presents through wl_shm when it renders in software (LIBGL_ALWAYS_SOFTWARE=1) and through linux-dmabuf / wl_drm otherwise. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include <wayland-egl.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include "xdg-shell-client-protocol.h"
+
+static struct wl_compositor *comp; static struct xdg_wm_base *wm; static int configured;
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t v) {
+    if (!strcmp(iface, "wl_compositor")) comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+    else if (!strcmp(iface, "xdg_wm_base")) wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
+static const struct wl_registry_listener reg_l = { reg_global, reg_remove };
+static void wm_ping(void *d, struct xdg_wm_base *w, uint32_t s) { xdg_wm_base_pong(w, s); }
+static const struct xdg_wm_base_listener wm_l = { wm_ping };
+static void xs_conf(void *d, struct xdg_surface *x, uint32_t serial) { xdg_surface_ack_configure(x, serial); configured = 1; }
+static const struct xdg_surface_listener xs_l = { xs_conf };
+static void top_conf(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *s) {}
+static void top_close(void *d, struct xdg_toplevel *t) {}
+static const struct xdg_toplevel_listener top_l = { top_conf, top_close };
+
+static GLuint shader(GLenum type, const char *src) { GLuint s = glCreateShader(type); glShaderSource(s, 1, &src, NULL); glCompileShader(s); GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok); if (!ok) { char l[512]; glGetShaderInfoLog(s, 512, NULL, l); printf("WLEGL shader: %s\n", l); exit(1); } return s; }
+
+int main(int argc, char **argv) {
+    int w = argc > 1 ? atoi(argv[1]) : 200, h = argc > 2 ? atoi(argv[2]) : 120;
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) { printf("WLEGL connect failed\n"); return 1; }
+    struct wl_registry *reg = wl_display_get_registry(dpy); wl_registry_add_listener(reg, &reg_l, NULL); wl_display_roundtrip(dpy);
+    if (!comp || !wm) { printf("WLEGL missing globals\n"); return 1; }
+    xdg_wm_base_add_listener(wm, &wm_l, NULL);
+    struct wl_surface *surf = wl_compositor_create_surface(comp);
+    struct xdg_surface *xs = xdg_wm_base_get_xdg_surface(wm, surf); xdg_surface_add_listener(xs, &xs_l, NULL);
+    struct xdg_toplevel *top = xdg_surface_get_toplevel(xs); xdg_toplevel_add_listener(top, &top_l, NULL); xdg_toplevel_set_title(top, "sp-wlegl");
+    wl_surface_commit(surf);
+    while (!configured) if (wl_display_dispatch(dpy) < 0) { printf("WLEGL dispatch failed\n"); return 1; }
+
+    PFNEGLGETPLATFORMDISPLAYEXTPROC gpd = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    EGLDisplay ed = gpd ? gpd(EGL_PLATFORM_WAYLAND_KHR, dpy, NULL) : eglGetDisplay((EGLNativeDisplayType)dpy);
+    EGLint maj, min;
+    if (ed == EGL_NO_DISPLAY || !eglInitialize(ed, &maj, &min)) { printf("WLEGL eglInitialize failed (0x%x)\n", eglGetError()); return 1; }
+    printf("WLEGL EGL %d.%d %s\n", maj, min, eglQueryString(ed, EGL_VENDOR)); fflush(stdout);
+    eglBindAPI(EGL_OPENGL_ES_API);
+    EGLint ca[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+    EGLConfig cfg; EGLint n;
+    if (!eglChooseConfig(ed, ca, &cfg, 1, &n) || n < 1) { printf("WLEGL no config (0x%x)\n", eglGetError()); return 1; }
+    EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLContext ctx = eglCreateContext(ed, cfg, EGL_NO_CONTEXT, xa);
+    struct wl_egl_window *ew = wl_egl_window_create(surf, w, h);
+    EGLSurface es = eglCreateWindowSurface(ed, cfg, (EGLNativeWindowType)ew, NULL);
+    if (ctx == EGL_NO_CONTEXT || es == EGL_NO_SURFACE) { printf("WLEGL context/surface failed (0x%x)\n", eglGetError()); return 1; }
+    if (!eglMakeCurrent(ed, es, es, ctx)) { printf("WLEGL make current failed (0x%x)\n", eglGetError()); return 1; }
+    printf("WLEGL GL %s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION)); fflush(stdout);
+    GLuint vs = shader(GL_VERTEX_SHADER, "attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }");
+    GLuint fs = shader(GL_FRAGMENT_SHADER, "precision mediump float; void main(){ gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }");
+    GLuint pr = glCreateProgram(); glAttachShader(pr, vs); glAttachShader(pr, fs); glBindAttribLocation(pr, 0, "p"); glLinkProgram(pr); glUseProgram(pr);
+    static const GLfloat tri[] = { -0.5f, -0.5f, 0.5f, -0.5f, 0.0f, 0.5f };
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri); glEnableVertexAttribArray(0);
+    for (int f = 0; f < 6; f++) {
+        glViewport(0, 0, w, h);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, w / 2, h); glClearColor(1, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(w / 2, 0, w - w / 2, h); glClearColor(0, 1, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (!eglSwapBuffers(ed, es)) { printf("WLEGL swap %d failed (0x%x)\n", f, eglGetError()); return 1; }
+        wl_display_roundtrip(dpy);
+        printf("WLEGL frame %d\n", f); fflush(stdout);
+    }
+    printf("WLEGL PASS %dx%d\n", w, h); fflush(stdout);
+    if (getenv("WLEGL_HOLD")) { int n2 = atoi(getenv("WLEGL_HOLD")); while (n2-- > 0) { wl_display_roundtrip(dpy); eglSwapBuffers(ed, es); sleep(1); } }
+    return 0;
+}
