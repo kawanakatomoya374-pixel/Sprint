@@ -60,7 +60,10 @@ int main(int argc, char **argv) {
         int drm = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
         if (drm < 0) { perror("WLDMA open render node"); return 1; }
         struct gbm_device *gd = gbm_create_device(drm);
-        struct gbm_bo *bo = gd ? gbm_bo_create(gd, w, h, GBM_FORMAT_XRGB8888, GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING) : NULL;
+        struct gbm_bo *bo = NULL;
+        uint32_t tries[] = { GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING, GBM_BO_USE_RENDERING, GBM_BO_USE_LINEAR, 0 };
+        for (int i = 0; gd && !bo && i < 4; i++) { bo = gbm_bo_create(gd, w, h, GBM_FORMAT_XRGB8888, tries[i]); printf("WLDMA gbm_bo_create flags 0x%x: %s\n", tries[i], bo ? "ok" : "failed"); fflush(stdout); }
+        if (gd) printf("WLDMA gbm backend %s\n", gbm_device_get_backend_name(gd));
         if (!bo) { printf("WLDMA gbm_bo_create failed\n"); return 1; }
         stride = gbm_bo_get_stride(bo); fd = gbm_bo_get_fd(bo); size = (size_t)stride * h;
         printf("WLDMA gbm bo %dx%d stride %d fd %d\n", w, h, stride, fd); fflush(stdout);
