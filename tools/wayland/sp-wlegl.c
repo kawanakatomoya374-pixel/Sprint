@@ -39,6 +39,10 @@ struct wl_proxy; void *wl_proxy_create_wrapper(void *proxy) {
     static void *(*real)(void *);
     if (!real) real = (void *(*)(void *))dlsym(RTLD_NEXT, "wl_proxy_create_wrapper");
     if (getenv("WLEGL_TRACE")) { char b[200]; int n = snprintf(b, sizeof b, "WLEGL wrapper(%p) from %p ew %p [ew+0x38]=%p [ew]=%p\n", proxy, __builtin_return_address(0), g_ew, g_ew ? *(void **)((char *)g_ew + 56) : NULL, g_ew ? *(void **)g_ew : NULL); (void)!write(1, b, n); }
+    if (getenv("WLEGL_TRACE")) {            /* the code of the caller (libEGL_mesa 25.2.8 on Ubuntu 24.04): the instructions before the call that loads window->surface */
+        unsigned char *c = (unsigned char *)__builtin_return_address(0) - 0x32564 + 0x2dab0; char b[200]; int n = 0;
+        if ((unsigned long)__builtin_return_address(0) % 4096 == 0x564) { n = snprintf(b, sizeof b, "WLEGL code:"); for (int i = 0; i < 32; i++) n += snprintf(b + n, sizeof b - n, " %02x", c[i]); n += snprintf(b + n, sizeof b - n, "\n"); (void)!write(1, b, n); }
+    }
     return real(proxy);
 }
 static void on_segv(int sig, siginfo_t *si, void *uc) {
