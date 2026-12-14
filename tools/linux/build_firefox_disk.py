@@ -78,7 +78,8 @@ user_pref("browser.download.always_ask_before_handling_new_types", false);
 user_pref("browser.download.panel.shown", true);
 EOF
 echo "ff: starting"
-exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
+""" + ("""(while :; do sleep 60; echo "=== procs"; for p in /proc/[0-9]*; do read -r c < $p/comm 2>/dev/null && echo "${p#/proc/} $c"; done; done) &
+""" if os.environ.get("SP_DIAG") else "") + """exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
 """
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
