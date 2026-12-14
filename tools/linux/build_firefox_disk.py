@@ -76,7 +76,9 @@ user_pref("browser.download.dir", "/root/Downloads");
 user_pref("browser.download.useDownloadDir", true);
 user_pref("browser.download.always_ask_before_handling_new_types", false);
 user_pref("browser.download.panel.shown", true);
-EOF
+""" + ("""user_pref("browser.tabs.remote.autostart", false);
+user_pref("fission.autostart", false);
+""" if os.environ.get("SP_NOE10S") else "") + """EOF
 echo "ff: starting"
 """ + ("""(while :; do sleep 60; echo "=== procs"; for p in /proc/[0-9]*; do read -r c < $p/comm 2>/dev/null && echo "${p#/proc/} $c"; done; done) &
 """ if os.environ.get("SP_DIAG") else "") + """exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
