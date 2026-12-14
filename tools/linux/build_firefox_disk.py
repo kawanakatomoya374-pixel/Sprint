@@ -100,7 +100,7 @@ echo "ff: starting"
 """ if os.environ.get("SP_DIAG") else "") + """exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
 """
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
-if WLTEST: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\n" + ("export LIBGL_ALWAYS_SOFTWARE=1 LIBGL_DEBUG=verbose EGL_LOG_LEVEL=debug\nWLEGL_HOLD=3000 /usr/bin/sp-wlegl &\n" if WLEGL else "WLCLIENT_INPUT=1 WLCLIENT_HOLD=3000 /usr/bin/sp-wlclient &\n") + "sleep 100000\n"
+if WLTEST: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\n" + ("export LIBGL_ALWAYS_SOFTWARE=1 LIBGL_DEBUG=verbose EGL_LOG_LEVEL=debug\n(WLEGL_HOLD=3000 /usr/bin/sp-wlegl; echo \"wlegl rc=$?\") &\n" if WLEGL else "WLCLIENT_WRAP=1 WLCLIENT_INPUT=1 WLCLIENT_HOLD=3000 /usr/bin/sp-wlclient &\n") + "sleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": "%s"' % os.environ["SP_DEBUG"] if os.environ.get("SP_DEBUG") else ""))

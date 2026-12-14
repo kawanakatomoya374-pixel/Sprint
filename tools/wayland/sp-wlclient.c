@@ -54,6 +54,11 @@ int main(int argc, char **argv) {
     int w = argc > 1 ? atoi(argv[1]) : 200, h = argc > 2 ? atoi(argv[2]) : 120;
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) { printf("WLCLIENT connect failed\n"); return 1; }
+    if (getenv("WLCLIENT_WRAP")) {      /* what Mesa does for a window surface: a proxy wrapper of the display and an event queue */
+        void *wr = wl_proxy_create_wrapper(dpy); printf("WLCLIENT wrapper %p\n", wr); fflush(stdout);
+        struct wl_event_queue *q = wl_display_create_queue(dpy); wl_proxy_set_queue(wr, q); printf("WLCLIENT queue %p\n", (void *)q); fflush(stdout);
+        wl_proxy_wrapper_destroy(wr); wl_event_queue_destroy(q); printf("WLCLIENT wrapper ok\n"); fflush(stdout);
+    }
     struct wl_registry *reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &reg_l, NULL);
     wl_display_roundtrip(dpy);

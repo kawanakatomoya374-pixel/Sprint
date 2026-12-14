@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <execinfo.h>
+#include <ucontext.h>
 #include <wayland-client.h>
 #include <wayland-egl.h>
 #include <EGL/egl.h>
@@ -28,10 +32,18 @@ static void top_conf(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, stru
 static void top_close(void *d, struct xdg_toplevel *t) {}
 static const struct xdg_toplevel_listener top_l = { top_conf, top_close };
 
+static void on_segv(int sig, siginfo_t *si, void *uc) {
+    ucontext_t *u = uc; char b[160];
+    int n = snprintf(b, sizeof b, "WLEGL SIGNAL %d addr %p rip %p\n", sig, si->si_addr, (void *)u->uc_mcontext.gregs[REG_RIP]); (void)!write(1, b, n);
+    void *bt[24]; int k = backtrace(bt, 24); backtrace_symbols_fd(bt, k, 1);
+    { int fd = open("/proc/self/maps", 0); char mb[512]; int r; if (fd >= 0) { (void)!write(1, "WLEGL MAPS\n", 11); while ((r = read(fd, mb, sizeof mb)) > 0) (void)!write(1, mb, r); } }
+    _exit(139);
+}
 static GLuint shader(GLenum type, const char *src) { GLuint s = glCreateShader(type); glShaderSource(s, 1, &src, NULL); glCompileShader(s); GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok); if (!ok) { char l[512]; glGetShaderInfoLog(s, 512, NULL, l); printf("WLEGL shader: %s\n", l); exit(1); } return s; }
 
 int main(int argc, char **argv) {
     int w = argc > 1 ? atoi(argv[1]) : 200, h = argc > 2 ? atoi(argv[2]) : 120;
+    struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_segv; sa.sa_flags = SA_SIGINFO; sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) { printf("WLEGL connect failed\n"); return 1; }
     struct wl_registry *reg = wl_display_get_registry(dpy); wl_registry_add_listener(reg, &reg_l, NULL); wl_display_roundtrip(dpy);
@@ -48,16 +60,22 @@ int main(int argc, char **argv) {
     EGLint maj, min;
     if (ed == EGL_NO_DISPLAY || !eglInitialize(ed, &maj, &min)) { printf("WLEGL eglInitialize failed (0x%x)\n", eglGetError()); return 1; }
     printf("WLEGL EGL %d.%d %s\n", maj, min, eglQueryString(ed, EGL_VENDOR)); fflush(stdout);
+    printf("WLEGL step bind\n"); fflush(stdout);
     eglBindAPI(EGL_OPENGL_ES_API);
     EGLint ca[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
     EGLConfig cfg; EGLint n;
     if (!eglChooseConfig(ed, ca, &cfg, 1, &n) || n < 1) { printf("WLEGL no config (0x%x)\n", eglGetError()); return 1; }
+    printf("WLEGL step config %d\n", n); fflush(stdout);
     EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     EGLContext ctx = eglCreateContext(ed, cfg, EGL_NO_CONTEXT, xa);
+    printf("WLEGL step context\n"); fflush(stdout);
     struct wl_egl_window *ew = wl_egl_window_create(surf, w, h);
+    printf("WLEGL ew %p version %ld surface %p (surf %p) dpy %p\n", (void *)ew, ew ? *(long *)ew : -1, ew ? *(void **)((char *)ew + 56) : NULL, (void *)surf, (void *)dpy); fflush(stdout);
     EGLSurface es = eglCreateWindowSurface(ed, cfg, (EGLNativeWindowType)ew, NULL);
+    printf("WLEGL step surface\n"); fflush(stdout);
     if (ctx == EGL_NO_CONTEXT || es == EGL_NO_SURFACE) { printf("WLEGL context/surface failed (0x%x)\n", eglGetError()); return 1; }
     if (!eglMakeCurrent(ed, es, es, ctx)) { printf("WLEGL make current failed (0x%x)\n", eglGetError()); return 1; }
+    printf("WLEGL step made current\n"); fflush(stdout);
     printf("WLEGL GL %s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION)); fflush(stdout);
     GLuint vs = shader(GL_VERTEX_SHADER, "attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }");
     GLuint fs = shader(GL_FRAGMENT_SHADER, "precision mediump float; void main(){ gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }");
