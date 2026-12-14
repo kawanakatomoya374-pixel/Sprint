@@ -45,6 +45,8 @@ if SKK:
     except UnicodeDecodeError: txt = raw.decode("euc-jp")
     d = os.path.join(stage, "usr", "share", "skk"); os.makedirs(d, exist_ok=True)
     open(os.path.join(d, "SKK-JISYO.L"), "w", encoding="utf-8").write(txt)
+d = os.path.join(stage, "usr", "share", "sp-test"); os.makedirs(d, exist_ok=True)
+open(os.path.join(d, "dl.html"), "w").write('<meta charset=utf-8><a id=a download="hello.txt" href="data:text/plain;charset=utf-8,Hello%20SprintOS%0A">download hello.txt</a><br><input type=file id=f>\n')
 subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-xinput"), os.path.join(here, "sp-xinput.c")], check=True)
 put(os.path.join(root, "sp-xinput"), "/usr/bin/sp-xinput")
 subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-xprobe"), os.path.join(here, "sp-xprobe.c")], check=True)
@@ -53,7 +55,7 @@ prefs = open(os.path.join(here, "..", "..", "docs", "xstart-firefox-net.sh.examp
 xs = """#!/bin/dash
 export LANG=C.UTF-8 HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
 export MOZ_SHM_NO_SEALS=1 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_ACCELERATED=0 MOZ_WEBRENDER=0 MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1
-mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffprof /root/.config
+mkdir -p /tmp/.X11-unix /dev/shm /tmp/ffprof /root/.config /root/Downloads
 rm -f /dev/shm/Xvfb_screen0 /tmp/.X1-lock /tmp/.X11-unix/X1
 /usr/bin/Xvfb :1 -screen 0 1024x600x24 -fbdir /dev/shm -nolisten tcp -fp built-ins -extension MIT-SHM >/tmp/Xvfb.log 2>&1 &
 sleep 20
@@ -69,6 +71,11 @@ user_pref("termsofuse.bypassNotification", true);
 user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 user_pref("browser.startup.firstrunSkipsHomepage", true);
 user_pref("browser.messaging-system.whatsNewPanel.enabled", false);
+user_pref("browser.download.folderList", 2);
+user_pref("browser.download.dir", "/root/Downloads");
+user_pref("browser.download.useDownloadDir", true);
+user_pref("browser.download.always_ask_before_handling_new_types", false);
+user_pref("browser.download.panel.shown", true);
 EOF
 echo "ff: starting"
 exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof ${FF_URL:-about:blank}
