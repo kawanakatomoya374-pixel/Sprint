@@ -21,7 +21,8 @@ def closure(path, env):
         if g.startswith("/") and g not in seen and not g.startswith(ff): seen.add(g); put(g, g)
 env = dict(os.environ, LD_LIBRARY_PATH=ff)
 WRTEST = bool(os.environ.get("SP_WRTEST"))   # SP_WRTEST=1: no Firefox; /etc/xstart.sh runs /usr/bin/sp-wrtest (writes /root/Downloads/hello.txt and a 3 MiB file), for the download path
-PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
+WLTEST = bool(os.environ.get("SP_WLTEST"))   # SP_WLTEST=1: no Firefox; /etc/xstart.sh runs tools/wayland sp-wlcomp and sp-wlclient (the compositor shows its 640x400 screen as a desktop game window, /dev/shm/glwin1)
+PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST or WLTEST   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
 if not PROBE: shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
 for exe in [] if PROBE else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
     closure(os.path.join(ff, exe), env)
@@ -54,6 +55,10 @@ subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(ro
 put(os.path.join(root, "sp-xprobe"), "/usr/bin/sp-xprobe")
 subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-wrtest"), os.path.join(here, "sp-wrtest.c")], check=True)
 put(os.path.join(root, "sp-wrtest"), "/usr/bin/sp-wrtest")
+if WLTEST:
+    wb = os.path.join(root, "wl"); subprocess.run([os.path.join(here, "..", "wayland", "build.sh"), wb], check=True, capture_output=True)
+    for n in ["sp-wlcomp", "sp-wlclient"]:
+        put(os.path.join(wb, n), "/usr/bin/" + n); closure(os.path.join(wb, n), os.environ)
 prefs = open(os.path.join(here, "..", "..", "docs", "xstart-firefox-net.sh.example")).read().split("<<'EOF'\n")[1].split("\nEOF")[0]
 xs = """#!/bin/dash
 export LANG=C.UTF-8 HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
@@ -87,6 +92,7 @@ echo "ff: starting"
 """ if os.environ.get("SP_DIAG") else "") + """exec /firefox/firefox-bin --no-remote --profile /tmp/ffprof "${FF_URL:-""" + os.environ.get("FF_START_URL", "about:blank") + """}"
 """
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
+if WLTEST: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nWLCLIENT_HOLD=3000 /usr/bin/sp-wlclient &\nsleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": "%s"' % os.environ["SP_DEBUG"] if os.environ.get("SP_DEBUG") else ""))

@@ -16,6 +16,7 @@
 
 static int W = 1024, H = 600;
 static uint32_t *fb;
+static uint64_t *glhdr;                   /* WL_GLWIN: the desktop's game-window header (see guid.sp, GLView) */
 static struct wl_display *dpy;
 static struct wl_list surfaces;           /* struct surf, bottom to top */
 static int next_x = 40, next_y = 40;
@@ -58,6 +59,7 @@ static void redraw(void) {
         }
         wl_shm_buffer_end_access(sb);
     }
+    if (glhdr) { __sync_synchronize(); glhdr[4]++; }          /* frame counter: the desktop copies the picture when it changes */
     const char *dump = getenv("WL_DUMP");
     if (dump) {
         FILE *f = fopen(dump, "wb");
@@ -195,10 +197,15 @@ int main(void) {
     const char *sc = getenv("WL_SCREEN"); if (!sc) sc = "/dev/shm/Wayland_screen0";
     if (getenv("WL_W")) W = atoi(getenv("WL_W"));
     if (getenv("WL_H")) H = atoi(getenv("WL_H"));
+    const char *gw = getenv("WL_GLWIN");     /* WL_GLWIN=/dev/shm/glwin1: show the screen as a desktop window (header + pixels from byte 16384) */
+    if (gw) sc = gw;
+    size_t off = gw ? 16384 : 0;
     int fd = open(sc, O_RDWR | O_CREAT, 0644);
-    if (fd < 0 || ftruncate(fd, (off_t)W * H * 4)) { perror("screen"); return 1; }
-    fb = mmap(NULL, (size_t)W * H * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (fb == MAP_FAILED) { perror("mmap"); return 1; }
+    if (fd < 0 || ftruncate(fd, (off_t)(off + (size_t)W * H * 4))) { perror("screen"); return 1; }
+    void *map = mmap(NULL, off + (size_t)W * H * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) { perror("mmap"); return 1; }
+    fb = (uint32_t *)((char *)map + off);
+    if (gw) { glhdr = map; glhdr[1] = W; glhdr[2] = H; glhdr[3] = 0; glhdr[4] = 0; __sync_synchronize(); glhdr[0] = 0x57474C53; }
     wl_list_init(&surfaces);
     dpy = wl_display_create();
     const char *sock = getenv("WL_SOCKET"); if (!sock) sock = "wayland-0";
