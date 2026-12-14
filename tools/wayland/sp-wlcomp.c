@@ -25,6 +25,11 @@ static struct wl_list surfaces;           /* struct surf, bottom to top */
 static int next_x = 40, next_y = 40;
 struct surf; static struct surf *ptr_focus, *kb_focus;
 
+#include "linux-dmabuf-unstable-v1-server-protocol.h"
+#include <drm/drm_fourcc.h>
+struct dbuf { int w, h, fmt, stride, offset, fd; size_t size; void *map; };
+static void dbuf_destroy_req(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static const struct wl_buffer_interface dbuf_buffer_impl = { dbuf_destroy_req };
 struct surf {
     struct wl_resource *res;
     struct wl_resource *buf, *pending_buf;
@@ -43,11 +48,18 @@ static void redraw(void) {
     wl_list_for_each(s, &surfaces, link) {
         if (!s->mapped || !s->buf) continue;
         struct wl_shm_buffer *sb = wl_shm_buffer_get(s->buf);
-        if (!sb) continue;
-        int bw = wl_shm_buffer_get_width(sb), bh = wl_shm_buffer_get_height(sb), st = wl_shm_buffer_get_stride(sb);
-        uint32_t fmt = wl_shm_buffer_get_format(sb);
-        wl_shm_buffer_begin_access(sb);
-        uint8_t *src = wl_shm_buffer_get_data(sb);
+        struct dbuf *db = (!sb && wl_resource_instance_of(s->buf, &wl_buffer_interface, &dbuf_buffer_impl)) ? wl_resource_get_user_data(s->buf) : NULL;
+        if (!sb && !db) continue;
+        int bw, bh, st; uint32_t fmt; uint8_t *src;
+        if (sb) {
+            bw = wl_shm_buffer_get_width(sb); bh = wl_shm_buffer_get_height(sb); st = wl_shm_buffer_get_stride(sb);
+            fmt = wl_shm_buffer_get_format(sb);
+            wl_shm_buffer_begin_access(sb);
+            src = wl_shm_buffer_get_data(sb);
+        } else {
+            if (!db->map && (db->map = mmap(NULL, db->size, PROT_READ, MAP_SHARED, db->fd, 0)) == MAP_FAILED) { db->map = NULL; continue; }
+            bw = db->w; bh = db->h; st = db->stride; fmt = db->fmt; src = (uint8_t *)db->map + db->offset;
+        }
         for (int y = 0; y < bh; y++) {
             int dy = s->y + y; if (dy < 0 || dy >= H) continue;
             uint32_t *row = (uint32_t *)(src + (size_t)y * st);
@@ -61,7 +73,7 @@ static void redraw(void) {
                 } else fb[dy * W + dx] = 0xff000000 | (p & 0xffffff);
             }
         }
-        wl_shm_buffer_end_access(sb);
+        if (sb) wl_shm_buffer_end_access(sb);
     }
     if (glhdr) { __sync_synchronize(); glhdr[4]++; }          /* frame counter: the desktop copies the picture when it changes */
     const char *dump = getenv("WL_DUMP");
@@ -97,7 +109,7 @@ static void s_commit(struct wl_client *c, struct wl_resource *r) {
     if (s->has_pending) {
         if (s->buf) wl_buffer_send_release(s->buf);
         s->buf = s->pending_buf; s->pending_buf = NULL; s->has_pending = 0;
-        if (s->buf) { struct wl_shm_buffer *sb = wl_shm_buffer_get(s->buf); if (sb) { s->w = wl_shm_buffer_get_width(sb); s->h = wl_shm_buffer_get_height(sb); } }
+        if (s->buf) { struct wl_shm_buffer *sb = wl_shm_buffer_get(s->buf); if (sb) { s->w = wl_shm_buffer_get_width(sb); s->h = wl_shm_buffer_get_height(sb); } else if (wl_resource_instance_of(s->buf, &wl_buffer_interface, &dbuf_buffer_impl)) { struct dbuf *d = wl_resource_get_user_data(s->buf); s->w = d->w; s->h = d->h; } }
         if (s->buf && s->top && !s->mapped) { s->mapped = 1; s->x = next_x; s->y = next_y; next_x += 30; next_y += 30; if (next_x > W / 2) next_x = 40, next_y = 40; }
     }
     redraw();
@@ -314,6 +326,59 @@ static void bind_wm(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
     wl_resource_set_implementation(r, &wm_impl, NULL, NULL);
 }
 
+/* ---- zwp_linux_dmabuf_v1 (linear XRGB8888/ARGB8888 buffers; the compositor mmap()s them and copies, so a client that renders into a GBM buffer or a GPU resource shows up) ---- */
+struct dparams { int fd, offset, stride, used; };
+static void dbuf_gone(struct wl_resource *r) { struct dbuf *d = wl_resource_get_user_data(r); if (d->map) munmap(d->map, d->size); close(d->fd); free(d); }
+static void dp_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void dp_gone(struct wl_resource *r) { struct dparams *p = wl_resource_get_user_data(r); if (p->fd >= 0) close(p->fd); free(p); }
+static void dp_add(struct wl_client *c, struct wl_resource *r, int32_t fd, uint32_t plane, uint32_t offset, uint32_t stride, uint32_t mhi, uint32_t mlo) {
+    struct dparams *p = wl_resource_get_user_data(r);
+    if (plane != 0 || p->fd >= 0) { close(fd); wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX, "only plane 0"); return; }
+    p->fd = fd; p->offset = offset; p->stride = stride;
+}
+static void dp_make(struct wl_client *c, struct wl_resource *r, uint32_t id, int32_t w, int32_t h, uint32_t fmt, uint32_t flags, int immed) {
+    struct dparams *p = wl_resource_get_user_data(r);
+    if (p->used) { wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED, "already used"); return; }
+    p->used = 1;
+    if (p->fd < 0) { wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, "no plane"); return; }
+    if ((fmt != DRM_FORMAT_XRGB8888 && fmt != DRM_FORMAT_ARGB8888) || w <= 0 || h <= 0 || (flags & ~0u)) goto fail;
+    struct dbuf *d = calloc(1, sizeof *d);
+    d->w = w; d->h = h; d->fmt = fmt == DRM_FORMAT_ARGB8888 ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
+    d->stride = p->stride; d->offset = p->offset; d->fd = p->fd; p->fd = -1;
+    d->size = (size_t)d->offset + (size_t)d->stride * h;
+    struct wl_resource *b = wl_resource_create(c, &wl_buffer_interface, 1, id);
+    if (!b) { close(d->fd); free(d); wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(b, &dbuf_buffer_impl, d, dbuf_gone);
+    if (!immed) zwp_linux_buffer_params_v1_send_created(r, b);
+    return;
+fail:
+    if (immed) wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT, "unsupported format");
+    else zwp_linux_buffer_params_v1_send_failed(r);
+}
+static void dp_create(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h, uint32_t fmt, uint32_t flags) { dp_make(c, r, 0, w, h, fmt, flags, 0); }
+static void dp_create_immed(struct wl_client *c, struct wl_resource *r, uint32_t id, int32_t w, int32_t h, uint32_t fmt, uint32_t flags) { dp_make(c, r, id, w, h, fmt, flags, 1); }
+static const struct zwp_linux_buffer_params_v1_interface dp_impl = { dp_destroy, dp_add, dp_create, dp_create_immed };
+static void ld_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void ld_create_params(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+    struct dparams *p = calloc(1, sizeof *p); p->fd = -1;
+    struct wl_resource *pr = wl_resource_create(c, &zwp_linux_buffer_params_v1_interface, wl_resource_get_version(r), id);
+    if (!pr) { free(p); wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(pr, &dp_impl, p, dp_gone);
+}
+static void ld_feedback(struct wl_client *c, struct wl_resource *r, uint32_t id) { wl_resource_post_error(r, 0, "feedback is not supported (use version 3)"); }
+static void ld_sfeedback(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surf) { ld_feedback(c, r, id); }
+static const struct zwp_linux_dmabuf_v1_interface ld_impl = { ld_destroy, ld_create_params, ld_feedback, ld_sfeedback };
+static void bind_dmabuf(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
+    struct wl_resource *r = wl_resource_create(c, &zwp_linux_dmabuf_v1_interface, v > 3 ? 3 : v, id);
+    if (!r) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(r, &ld_impl, NULL, NULL);
+    uint32_t fm[2] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
+    for (int i = 0; i < 2; i++) {
+        if (v >= 3) zwp_linux_dmabuf_v1_send_modifier(r, fm[i], 0, 0);      /* DRM_FORMAT_MOD_LINEAR */
+        else zwp_linux_dmabuf_v1_send_format(r, fm[i]);
+    }
+}
+
 int main(void) {
     const char *sc = getenv("WL_SCREEN"); if (!sc) sc = "/dev/shm/Wayland_screen0";
     if (getenv("WL_W")) W = atoi(getenv("WL_W"));
@@ -338,6 +403,7 @@ int main(void) {
     wl_global_create(dpy, &wl_output_interface, 3, NULL, bind_output);
     wl_global_create(dpy, &wl_seat_interface, 5, NULL, bind_seat);
     wl_global_create(dpy, &xdg_wm_base_interface, 3, NULL, bind_wm);
+    wl_global_create(dpy, &zwp_linux_dmabuf_v1_interface, 3, NULL, bind_dmabuf);
     ring_timer = wl_event_loop_add_timer(wl_display_get_event_loop(dpy), poll_ring, NULL); wl_event_source_timer_update(ring_timer, 10);
     redraw();
     fprintf(stderr, "sp-wlcomp: serving %s on %s, screen %s %dx%d\n", sock, getenv("XDG_RUNTIME_DIR"), sc, W, H);
