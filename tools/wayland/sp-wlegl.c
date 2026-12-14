@@ -35,7 +35,11 @@ static const struct xdg_toplevel_listener top_l = { top_conf, top_close };
 static void on_segv(int sig, siginfo_t *si, void *uc) {
     ucontext_t *u = uc; char b[160];
     int n = snprintf(b, sizeof b, "WLEGL SIGNAL %d addr %p rip %p\n", sig, si->si_addr, (void *)u->uc_mcontext.gregs[REG_RIP]); (void)!write(1, b, n);
-    void *bt[24]; int k = backtrace(bt, 24); backtrace_symbols_fd(bt, k, 1);
+    { greg_t *g = u->uc_mcontext.gregs; int m = snprintf(b, sizeof b, "WLEGL REGS rdi %llx rsi %llx rbx %llx rbp %llx r12 %llx rsp %llx\n", (long long)g[REG_RDI], (long long)g[REG_RSI], (long long)g[REG_RBX], (long long)g[REG_RBP], (long long)g[REG_R12], (long long)g[REG_RSP]); (void)!write(1, b, m);
+      unsigned long long *sp = (unsigned long long *)g[REG_RSP];
+      for (int i = 0; i < 64; i++) { m = snprintf(b, sizeof b, "WLEGL STACK %d %llx\n", i, sp[i]); (void)!write(1, b, m); }
+      for (int i = 0; i < 24; i++) { unsigned long long v = sp[i]; if (v >= 0x8000500000ULL && v < 0x8000a00000ULL && !(v & 7)) { unsigned long long *q = (unsigned long long *)v;
+          m = snprintf(b, sizeof b, "WLEGL MEM %llx: %llx %llx %llx %llx %llx %llx %llx %llx\n", v, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]); (void)!write(1, b, m); } } }
     { int fd = open("/proc/self/maps", 0); char mb[512]; int r; if (fd >= 0) { (void)!write(1, "WLEGL MAPS\n", 11); while ((r = read(fd, mb, sizeof mb)) > 0) (void)!write(1, mb, r); } }
     _exit(139);
 }
@@ -71,7 +75,12 @@ int main(int argc, char **argv) {
     printf("WLEGL step context\n"); fflush(stdout);
     struct wl_egl_window *ew = wl_egl_window_create(surf, w, h);
     printf("WLEGL ew %p version %ld surface %p (surf %p) dpy %p\n", (void *)ew, ew ? *(long *)ew : -1, ew ? *(void **)((char *)ew + 56) : NULL, (void *)surf, (void *)dpy); fflush(stdout);
-    EGLSurface es = eglCreateWindowSurface(ed, cfg, (EGLNativeWindowType)ew, NULL);
+    EGLSurface es;
+    const char *sv = getenv("WLEGL_SURF");           /* 0: eglCreateWindowSurface (default), 1: eglCreatePlatformWindowSurfaceEXT(ew), 2: eglCreatePlatformWindowSurface(&ew) */
+    printf("WLEGL surface variant %s\n", sv ? sv : "0"); fflush(stdout);
+    if (sv && sv[0] == '1') { PFNEGLCREATEPLATFORMWINDOWSURFACEEXTPROC f = (PFNEGLCREATEPLATFORMWINDOWSURFACEEXTPROC)eglGetProcAddress("eglCreatePlatformWindowSurfaceEXT"); es = f(ed, cfg, ew, NULL); }
+    else if (sv && sv[0] == '2') { PFNEGLCREATEPLATFORMWINDOWSURFACEPROC f = (PFNEGLCREATEPLATFORMWINDOWSURFACEPROC)eglGetProcAddress("eglCreatePlatformWindowSurface"); es = f(ed, cfg, &ew, NULL); }
+    else es = eglCreateWindowSurface(ed, cfg, (EGLNativeWindowType)ew, NULL);
     printf("WLEGL step surface\n"); fflush(stdout);
     if (ctx == EGL_NO_CONTEXT || es == EGL_NO_SURFACE) { printf("WLEGL context/surface failed (0x%x)\n", eglGetError()); return 1; }
     if (!eglMakeCurrent(ed, es, es, ctx)) { printf("WLEGL make current failed (0x%x)\n", eglGetError()); return 1; }
