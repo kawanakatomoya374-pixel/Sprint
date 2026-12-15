@@ -66,6 +66,7 @@ export class App:
     let canvas = nil
     let timers = []
     let now = 0
+    let last_ev = 0                    # `now` at the last mouse / key event (idle time = now - last_ev)
     let frames = 0
     let log = []
     let needs_layout = true
@@ -246,6 +247,8 @@ export class App:
     # Dispatch one event now.
     func dispatch(self, ev):
         let t = ev.type
+        if t != "tick":
+            self.last_ev = self.now
         if self.needs_layout:
             self.relayout()
         if self.recording:

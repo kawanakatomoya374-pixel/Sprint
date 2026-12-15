@@ -131,7 +131,9 @@ int main(int argc, char **argv) {
     char bin[128], sctx[24], sthr[16], snp[16], sub[16], sbt[16], cache[256], logp[256];
     { const char *bd = getenv("SPAI_BIN"); snprintf(bin, sizeof bin, "%sllama-completion-%s", bd ? bd : BIN_DIR, avx2 ? "avx2" : "base"); }
     snprintf(sctx, sizeof sctx, "%lld", (long long)ctx); snprintf(sthr, sizeof sthr, "%ld", ncpu); snprintf(snp, sizeof snp, "%d", npred);
-    snprintf(sub, sizeof sub, "%d", low ? 32 : 128); snprintf(sbt, sizeof sbt, "%d", low ? 128 : 512);
+    /* the compute buffers grow with the micro-batch: 32 when short of memory, 64 below 1.5 GiB, else 128 */
+    int ubv = low ? 32 : (avail < (1536LL << 20) ? 64 : 128);
+    snprintf(sub, sizeof sub, "%d", ubv); snprintf(sbt, sizeof sbt, "%d", low ? 128 : (avail < (1536LL << 20) ? 256 : 512));
     snprintf(cache, sizeof cache, "%s.cache", out); snprintf(logp, sizeof logp, "%s.log", out);
     fprintf(stderr, "[sp-ai] %s ctx %lld kv %s free %lld MiB, starting %s\n", avx2 ? "AVX2" : "SSE4.2", (long long)ctx, kv, (long long)(avail >> 20), bin);
     FILE *lf = fopen(logp, "w");
