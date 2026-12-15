@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
         pid_t p = fork();
         if (p == 0) {
             setpgid(0, 0); dup2(pf[1], 1); dup2(pf[1], 2); close(pf[0]); close(pf[1]);
-            execl("/bin/dash", "dash", "-c", cmd, (char *)NULL); _exit(127);
+            execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127);
         }
         close(pf[1]);
         char out[8192]; size_t on = 0; int timed_out = 0;
