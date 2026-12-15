@@ -125,7 +125,7 @@ if WLVIRGL: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg
 if PIGLIT: xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport PIGLIT_PLATFORM=gbm PIGLIT_SOURCE_DIR=/usr/lib/x86_64-linux-gnu/piglit LIBGL_DEBUG=quiet MESA_DEBUG=silent PG_TIMEOUT=${PG_TIMEOUT:-90} PG_FILTER=${PG_FILTER:-" + os.environ.get("SP_PGFILTER", "") + "}\nB=/usr/lib/x86_64-linux-gnu/piglit/bin/egl-blob-cache\n$B -auto -fbo\necho \"diag rc=$?\"\n/usr/bin/sp-pgrun /usr/share/sp-test/piglit.list\necho \"piglit rc=$?\"\nsleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
-open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": "%s"' % os.environ["SP_DEBUG"] if os.environ.get("SP_DEBUG") else ""))
+open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": %s' % ("true" if os.environ["SP_DEBUG"] == "true" else '"%s"' % os.environ["SP_DEBUG"]) if os.environ.get("SP_DEBUG") else ""))
 size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]
 print("staged %s MB in %s" % (size, stage)); sys.stdout.flush()
 if os.path.exists(out): os.remove(out)
