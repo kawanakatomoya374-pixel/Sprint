@@ -12,9 +12,9 @@ import proc
 import str
 
 const THEME = gui.THEME
-const TB = 16
-const MB = 12                # the menu bar along the top
-const DOCK_H = 34            # the dock along the bottom (icons and the margin under them)
+const TB = 22                # a window's title bar (Windows style: the title at the left, minimise / maximise / close at the right)
+const MB = 0                 # no menu bar along the top: the desktop is Windows style
+const DOCK_H = 30            # the taskbar along the bottom: the Start button, the programs, the windows, the clock
 const ICON = 22
 const BORDER = 2
 const GRIP = 10
@@ -52,7 +52,7 @@ export class Frame extends gui.Widget:
     override func init(self, title, x, y, w, h, content = nil):
         super(x, y, w, h)
         self.title = title
-        self.shape_round(6)
+        self.shape_round(2)
         self.context = f => f.window_menu()
         if content != nil:
             self.set_content(content)
@@ -83,11 +83,11 @@ export class Frame extends gui.Widget:
     # which part of the window a point (relative to its corner) is in: the title bar carries the three buttons at its right end (minimise, maximise, close), the title at its left
     func part_at(self, px, py):
         if py < TB:
-            if px >= self.w - 18:
+            if px >= self.w - 28:
                 return "close"
-            if px >= self.w - 36:
+            if px >= self.w - 56:
                 return "max"
-            if px >= self.w - 54:
+            if px >= self.w - 84:
                 return "min"
             return "title"
         if self.resizable and self.state == "normal" and px >= self.w - GRIP and py >= self.h - GRIP:
@@ -159,25 +159,22 @@ export class Frame extends gui.Widget:
     override func draw_self(self, c, ax, ay):
         if not LAYERED:
             c.set_alpha(70 if self.active else 40)
-            c.fill_round_rect(ax + 1, ay + 4, self.w, self.h, 6, THEME.shadow)
+            c.fill_rect(ax + 2, ay + 3, self.w, self.h, THEME.shadow)
             c.set_alpha(255)
-        c.fill_round_rect(ax, ay, self.w, self.h, 6, THEME.panel)
-        # a flat title bar in the accent colour while the window is active (the same round corners as the window)
-        c.fill_round_rect(ax, ay, self.w, TB + 4, 6, THEME.accent if self.active else THEME.border)
-        c.fill_rect(ax, ay + TB - 2, self.w, 6, THEME.panel)
-        c.round_rect(ax, ay, self.w, self.h, 6, THEME.border)
-        c.text(ax + 6, ay + 4, gui.fit_text(self.title, self.w - 66), 0xffffff if self.active else THEME.dim)
+        c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
+        # a flat Windows title bar: the accent colour while the window is active, the title at the left, three square buttons at the right (the close button turns red)
+        c.fill_rect(ax, ay, self.w, TB, THEME.accent if self.active else THEME.border)
+        c.rect(ax, ay, self.w, self.h, THEME.accent if self.active else THEME.border)
         let fg = 0xffffff if self.active else THEME.dim
-        # the buttons: minimise (a bar), maximise (a square, two for a maximised window), close (a cross on red)
-        let bx = ax + self.w - 54
-        c.fill_rect(bx + 6, ay + 10, 6, 1, fg)
-        c.rect(bx + 24, ay + 5, 7, 7, fg)
+        c.text(ax + 8, ay + 7, gui.fit_text(self.title, self.w - 100), fg)
+        let bx = ax + self.w - 84
+        c.fill_rect(bx + 10, ay + 11, 8, 1, fg)
+        c.rect(bx + 38, ay + 7, 8, 8, fg)
         if self.state == "max":
-            c.rect(bx + 22, ay + 7, 7, 7, fg)
-        c.fill_round_rect(ax + self.w - 18, ay, 18, TB + 2, 6, 0xc0392b if self.active else THEME.border)
-        c.fill_rect(ax + self.w - 18, ay, 8, TB + 2, 0xc0392b if self.active else THEME.border)
-        c.line(ax + self.w - 13, ay + 5, ax + self.w - 7, ay + 11, 0xffffff)
-        c.line(ax + self.w - 7, ay + 5, ax + self.w - 13, ay + 11, 0xffffff)
+            c.rect(bx + 40, ay + 5, 8, 8, fg)
+        c.fill_rect(ax + self.w - 28, ay, 28, TB, 0xc42b1c if self.active else THEME.border)
+        c.line(ax + self.w - 18, ay + 7, ax + self.w - 10, ay + 15, 0xffffff)
+        c.line(ax + self.w - 10, ay + 7, ax + self.w - 18, ay + 15, 0xffffff)
         if self.resizable and self.state == "normal":
             c.line(ax + self.w - 4, ay + self.h - 9, ax + self.w - 9, ay + self.h - 4, THEME.dim)
             c.line(ax + self.w - 4, ay + self.h - 6, ax + self.w - 6, ay + self.h - 4, THEME.dim)
@@ -201,11 +198,13 @@ export class TopBar extends gui.Widget:
         super(0, 0, w, h)
         self.desktop = desktop
     override func on_mouse_down(self, px, py, button):
-        if px - self.abs_x() < START_W:
+        if self.h >= 4 and px - self.abs_x() < START_W:
             self.desktop.open_start()
     override func cursor_kind(self):
         return "arrow"
     override func draw_self(self, c, ax, ay):
+        if self.h < 4:
+            return nil
         c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
         c.fill_rect(ax, ay + self.h - 1, self.w, 1, THEME.border)
         if self.desktop.start_open():
@@ -321,27 +320,50 @@ export class Dock extends gui.Widget:
     func add_item(self, label, on_open, titles):
         self.items.append({label: label, on_open: on_open, titles: titles if titles != nil else [label]})
         self.dirty()
-    func pill(self):                     # [x, width] of the rounded strip behind the icons
-        let w = len(self.items) * (ICON + 6) + 8
-        return [(self.w - w) // 2, w]
+    func item_x(self, i):
+        return START_W + 8 + i * (ICON + 6)
     func index_at(self, px):
-        let pl = self.pill()
-        let i = (px - self.abs_x() - pl[0] - 4) // (ICON + 6)
-        return i if i >= 0 and i < len(self.items) else -1
+        let i = (px - self.abs_x() - START_W - 8) // (ICON + 6)
+        return i if i >= 0 and i < len(self.items) and px - self.abs_x() >= START_W + 8 else -1
     func windows_of(self, it):
         return self.desktop.wins.filter(f => it.titles.contains(f.title))
-    override func pick(self, px, py):
-        if not self.visible or not self.contains(px, py):
+    # the windows no icon claims get a button of their own (a program started from outside, a Linux window ...)
+    func loose(self):
+        let out = []
+        for f in self.desktop.wins:
+            let mine = false
+            for it in self.items:
+                if it.titles.contains(f.title):
+                    mine = true
+            if not mine:
+                out.append(f)
+        return out
+    func task_x(self):
+        return self.item_x(len(self.items)) + 8
+    func task_w(self, n):
+        let room = self.w - self.task_x() - 90
+        return imax(40, imin(130, room // imax(1, n)))
+    func task_at(self, px):
+        let l = self.loose()
+        if len(l) == 0:
             return nil
-        let pl = self.pill()
-        if py - self.abs_y() < 4 or px - self.abs_x() < pl[0] or px - self.abs_x() >= pl[0] + pl[1]:
-            return nil                   # the empty parts of the strip belong to the desktop behind it
-        return self
+        let w = self.task_w(len(l))
+        let i = (px - self.abs_x() - self.task_x()) // w
+        return l[i] if i >= 0 and i < len(l) else nil
     override func cursor_kind(self):
-        return "hand"
+        return "arrow"
     override func on_mouse_down(self, px, py, button):
+        if px - self.abs_x() < START_W:
+            self.desktop.open_start()
+            return nil
         let i = self.index_at(px)
         if i < 0:
+            let f = self.task_at(px)
+            if f != nil:
+                if f.active and f.visible:
+                    self.desktop.minimize(f)
+                else:
+                    self.desktop.activate(f)
             return nil
         let it = self.items[i]
         let ws = self.windows_of(it)
@@ -354,17 +376,31 @@ export class Dock extends gui.Widget:
             else:
                 self.desktop.activate(top)
     override func draw_self(self, c, ax, ay):
-        let pl = self.pill()
-        c.set_alpha(200)
-        c.fill_round_rect(ax + pl[0], ay + 4, pl[1], self.h - 6, 9, THEME.panel)
-        c.set_alpha(255)
-        c.round_rect(ax + pl[0], ay + 4, pl[1], self.h - 6, 9, THEME.border)
-        let x = ax + pl[0] + 7
+        c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
+        c.fill_rect(ax, ay, self.w, 1, THEME.border)
+        let on = self.desktop.start_open()
+        c.fill_rect(ax + 2, ay + 3, START_W - 4, self.h - 5, THEME.accent_dark if on else THEME.accent)
+        c.fill_rect(ax + 8, ay + 9, 6, 6, 0xffffff)
+        c.fill_rect(ax + 15, ay + 9, 6, 6, 0xffffff)
+        c.fill_rect(ax + 8, ay + 16, 6, 6, 0xffffff)
+        c.fill_rect(ax + 15, ay + 16, 6, 6, 0xffffff)
+        c.text(ax + 26, ay + 10, "Start", 0xffffff)
+        let k = 0
         for it in self.items:
-            draw_app_icon(c, it.label, x, ay + 7, ICON)
+            let x = ax + self.item_x(k)
+            draw_app_icon(c, it.label, x, ay + 4, ICON)
             if len(self.windows_of(it)) > 0:
-                c.fill_circle(x + ICON // 2, ay + 7 + ICON + 2, 1, THEME.text)
-            x += ICON + 6
+                c.fill_rect(x + 4, ay + self.h - 3, ICON - 8, 2, THEME.accent)
+            k += 1
+        let l = self.loose()
+        let w = self.task_w(len(l))
+        let x = ax + self.task_x()
+        for f in l:
+            c.fill_round_rect(x, ay + 4, w - 3, self.h - 7, 3, THEME.accent if f.active and f.visible else THEME.border)
+            c.text(x + 6, ay + 10, gui.fit_text(f.title, w - 16), 0xffffff if f.active else THEME.dim)
+            x += w
+        let ck = self.desktop.bar.clock
+        c.text(ax + self.w - gfx.text_advance(ck) - 8, ay + 10, ck, THEME.text)
 
 # a launcher on the desktop: double click opens it
 export class DesktopIcon extends gui.Widget:
@@ -372,7 +408,7 @@ export class DesktopIcon extends gui.Widget:
     let on_open = nil
     let selected = false
     override func init(self, label, x, y, on_open = nil):
-        super(x, y, 52, 46)
+        super(x, y, 64, 48)
         self.label = label
         self.on_open = on_open
         self.context = ic => [["Open", a => ic.on_open(ic)], "-", ["Hide icon", a => a.hide_icon(ic)]]
@@ -388,10 +424,10 @@ export class DesktopIcon extends gui.Widget:
             c.set_alpha(80)
             c.fill_round_rect(ax, ay, self.w, self.h, 4, THEME.accent)
             c.set_alpha(255)
-        c.fill_round_rect(ax + 14, ay + 4, 24, 22, 3, 0xf1c40f)
-        c.round_rect(ax + 14, ay + 4, 24, 22, 3, THEME.border)
+        draw_app_icon(c, self.label, ax + (self.w - ICON) // 2, ay + 5, ICON)
         let t = gui.fit_text(self.label, self.w - 2)
-        c.text(ax + (self.w - gfx.text_advance(t)) // 2, ay + 31, t, 0xffffff)
+        c.text(ax + (self.w - gfx.text_advance(t)) // 2 + 1, ay + 33, t, 0x000000)
+        c.text(ax + (self.w - gfx.text_advance(t)) // 2, ay + 32, t, 0xffffff)
 
 # a flat gradient behind everything
 export class Wallpaper extends gui.Widget:
@@ -540,7 +576,7 @@ export class Desktop extends gui.App:
         let h = 4
         for e in es:
             h += 5 if e == "-" else 12
-        self.context_menu(0, MB, es)
+        self.context_menu(0, imax(0, self.height - DOCK_H - h - 4), es)
         self.ctx.from_start = true
     # the menu a right click on the bare desktop opens
     func set_desktop_menu(self, entries):
