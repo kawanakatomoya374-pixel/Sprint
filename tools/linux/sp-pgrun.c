@@ -26,7 +26,12 @@ int main(int argc, char **argv) {
         line[strcspn(line, "\n")] = 0;
         char *name = line, *bin = strchr(name, '\t'); if (!bin) continue; *bin++ = 0;
         char *args = strchr(bin, '\t'); if (!args) continue; *args++ = 0;
-        if (filter && !strstr(name, filter)) continue;
+        if (filter && *filter) {              /* PG_FILTER: names (or parts of names) separated by | */
+            int hit = 0; char *fc = strdup(filter);
+            for (char *t = strtok(fc, "|"); t; t = strtok(NULL, "|")) if (strstr(name, t)) { hit = 1; break; }
+            free(fc);
+            if (!hit) continue;
+        }
         char cmd[1024]; snprintf(cmd, sizeof cmd, "exec /usr/lib/x86_64-linux-gnu/piglit/bin/%s %s 2>&1", bin, args);
         int pf[2]; if (pipe(pf)) return 1;
         double t0 = now();
@@ -62,7 +67,7 @@ int main(int argc, char **argv) {
         }
         if (strcmp(res, "pass") && strcmp(res, "skip")) {
             if (WIFSIGNALED(st)) printf("PGOUT (killed by signal %d)\n", WTERMSIG(st)); else printf("PGOUT (exit status %d)\n", WEXITSTATUS(st));
-            int shown = 0; for (char *s = strtok(out, "\n"); s && shown < 4; s = strtok(NULL, "\n"), shown++) printf("PGOUT %s\n", s);
+            int shown = 0, maxl = !strcmp(res, "crash") ? 40 : 4; for (char *s = strtok(out, "\n"); s && shown < maxl; s = strtok(NULL, "\n"), shown++) printf("PGOUT %s\n", s);
         }
         fflush(stdout);
     }
