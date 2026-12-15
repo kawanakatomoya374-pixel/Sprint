@@ -16,6 +16,10 @@
 #include <sys/time.h>
 #include <ucontext.h>
 #include <pthread.h>
+#include <dirent.h>
+#include <sys/sysinfo.h>
+#include <sys/wait.h>
+#include <sys/statvfs.h>
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 #include <sched.h>
@@ -267,7 +271,7 @@ static long dl_sym(long handle, const char *name) {
 }
 
 /* ---- the C-OS system calls (src/kernel/syscall.c: the native numbers; not the Linux-style table in src/include/syscall.h) ---- */
-enum { C_WIN2_CREATE = 180, C_WIN2_PRESENT = 181, C_WIN2_POLL = 182, C_WIN2_WAIT = 183, C_WIN2_SET_TITLE = 184, C_WIN2_CLOSE = 185, C_WIN2_SCREEN = 186, C_WIN2_PRESENT_RECTS = 213, C_WIN2_INPUT = 251, C_WIN2_GRAB = 252, C_WIN2_FULLSCREEN = 253, C_DLOPEN = 14, C_DLSYM = 15, C_DL_INFO = 44, C_DLOPEN2 = 45, C_DLCLOSE = 46, C_DLCTL = 248, C_THREAD_CREATE = 30, C_THREAD_EXIT = 31, C_THREAD_JOIN = 32, C_MKDIR = 35, C_UNLINK = 36, C_RENAME = 37, C_STAT = 38, C_FUTEX_WAIT = 47, C_FUTEX_WAKE = 48, C_WRITE = 0, C_EXIT = 1, C_BRK = 5, C_SBRK = 6, C_READ_FILE = 7, C_WRITE_FILE = 8, C_YIELD = 9, C_SLEEP_MS = 10, C_GETPID = 11,
+enum { C_SETTINGS_GET = 198, C_SYSTEM_INFO = 216, C_PROCLIST = 217, C_SPAWN = 12, C_WAITPID = 13, C_FD_OPENDIR = 17, C_FD_READDIR = 21, C_SIGACTION = 23, C_KILL = 24, C_SPAWN2 = 50, C_STAT_EX = 190, C_FS_SPACE = 191, C_UI_PREFS = 193, C_LISTDIR_EX = 194, C_CLIP_SET = 195, C_CLIP_GET = 196, C_RTC_NOW = 197, C_CPU_STATS = 298, C_GETCPU = 299, C_WIN2_RESIZE = 254, C_WIN2_CREATE = 180, C_WIN2_PRESENT = 181, C_WIN2_POLL = 182, C_WIN2_WAIT = 183, C_WIN2_SET_TITLE = 184, C_WIN2_CLOSE = 185, C_WIN2_SCREEN = 186, C_WIN2_PRESENT_RECTS = 213, C_WIN2_INPUT = 251, C_WIN2_GRAB = 252, C_WIN2_FULLSCREEN = 253, C_DLOPEN = 14, C_DLSYM = 15, C_DL_INFO = 44, C_DLOPEN2 = 45, C_DLCLOSE = 46, C_DLCTL = 248, C_THREAD_CREATE = 30, C_THREAD_EXIT = 31, C_THREAD_JOIN = 32, C_MKDIR = 35, C_UNLINK = 36, C_RENAME = 37, C_STAT = 38, C_FUTEX_WAIT = 47, C_FUTEX_WAKE = 48, C_WRITE = 0, C_EXIT = 1, C_BRK = 5, C_SBRK = 6, C_READ_FILE = 7, C_WRITE_FILE = 8, C_YIELD = 9, C_SLEEP_MS = 10, C_GETPID = 11,
        C_FD_OPEN = 16, C_FD_READ = 18, C_FD_WRITE = 19, C_FD_LSEEK = 20, C_FD_CLOSE = 22, C_MMAP = 26, C_MUNMAP = 27,
        C_TIME_MS = 33, C_TIME_UNIX = 34, C_SET_TLS = 42, C_GET_TLS = 43, C_GETTID = 49, C_MPROTECT = 57, C_TIME_US = 261 };
 #include <sys/syscall.h>
@@ -280,7 +284,7 @@ static NOSSP __attribute__((noinline)) int th_slot(long tid) { for (int i = 0; i
 static int th_new(long tid) { for (int i = 0; i < MAXTH; i++) if (!thr[i].tid) { memset(&thr[i], 0, sizeof thr[i]); thr[i].tid = tid; return i; } return -1; }
 static uint8_t *heap_lo, *heap_end; static size_t heap_max = 256u << 20;
 #define MAXFD 256
-static int fdmap[MAXFD];               /* C-OS descriptor (slot+1) -> host descriptor, -1 = free */
+static int fdmap[MAXFD]; static DIR *dirmap[MAXFD];               /* C-OS descriptor (slot+1) -> host descriptor, -1 = free */
 
 static const char *cpath(long p) { static char b[4096]; strncpy(b, (const char *)p, sizeof b - 1); b[sizeof b - 1] = 0; return b; }
 static int cprot(long p) { return PROT_READ | ((p & 2) ? PROT_WRITE : 0) | ((p & 4) ? PROT_EXEC : 0); }
@@ -288,15 +292,15 @@ static int cprot(long p) { return PROT_READ | ((p & 2) ? PROT_WRITE : 0) | ((p &
 /* ---- windows: a C-OS window is a SprintOS game window (guid shows /dev/shm/glwin*: header, pixels from byte 16384, an input ring from byte 64) ---- */
 #define GLW_PIX 16384
 #define MAXWIN 8
-struct win { int used; uint8_t *base; size_t size; int32_t w, h; int64_t handle; uint64_t seen; uint8_t mods, buttons; int32_t mx, my; char path[64]; uint8_t keys[32]; };
+struct win { int used; uint8_t *base; size_t size, cap; int32_t w, h; int64_t handle; uint64_t seen; uint8_t mods, buttons; int32_t mx, my; char path[64]; uint8_t keys[32]; };
 static struct win wins[MAXWIN]; static int64_t next_handle = 1;
 static volatile uint64_t *whdr(struct win *w) { return (volatile uint64_t *)w->base; }
 static struct win *win_get(long h) { for (int i = 0; i < MAXWIN; i++) if (wins[i].used && wins[i].handle == h) return &wins[i]; return 0; }
 typedef struct { int64_t handle; uint32_t *pixels; int32_t width, height, stride, reserved; } win_info_t;
 typedef struct { uint32_t type; int32_t x, y; uint8_t button, buttons, mods, special; int32_t wheel; char ascii; uint8_t pad[3]; } win_event_t;
 
+static void win_title(struct win *w, const char *t) { if (!t) return; size_t l = strlen(t); if (l > 99) l = 99; memcpy(w->base + 12288, t, l); w->base[12288 + l] = 0; }
 static long win_create(const char *title, long wh, win_info_t *out) {
-    (void)title;
     int32_t w = (int32_t)(wh & 0xffffffff), h = (int32_t)(wh >> 32);
     if (w < 8 || h < 8 || w > 2000 || h > 2000) return FAIL;
     struct win *x = 0; for (int i = 0; i < MAXWIN; i++) if (!wins[i].used) { x = &wins[i]; break; }
@@ -305,13 +309,15 @@ static long win_create(const char *title, long wh, win_info_t *out) {
     mkdir("/dev", 0777); mkdir("/dev/shm", 0777);                                          /* (a plain SprintOS disk has none) */
     snprintf(x->path, sizeof x->path, "/dev/shm/glwin%d_%ld", (int)getpid(), (long)next_handle);
     int fd = open(x->path, O_RDWR | O_CREAT | O_TRUNC, 0666); if (fd < 0) { fprintf(stderr, "[cosrun] window: open %s: %s\n", x->path, strerror(errno)); return FAIL; }
-    x->size = GLW_PIX + (size_t)w * h * 4;
+    size_t want = (size_t)w * h * 4, floor = (size_t)1280 * 800 * 4; x->cap = want > floor ? want : floor;      /* room for the window to grow (WIN2_RESIZE keeps the same buffer) */
+    x->size = GLW_PIX + x->cap;
     if (ftruncate(fd, (off_t)x->size)) { fprintf(stderr, "[cosrun] window: ftruncate: %s\n", strerror(errno)); close(fd); return FAIL; }
     x->base = mmap(0, x->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);
     if (x->base == MAP_FAILED) { fprintf(stderr, "[cosrun] window: mmap: %s\n", strerror(errno)); return FAIL; }
     volatile uint64_t *hd = whdr(x); hd[1] = (uint64_t)w; hd[2] = (uint64_t)h; hd[3] = 0; hd[4] = 0; hd[5] = 0; hd[6] = 0;
     __sync_synchronize(); hd[0] = 0x57474C53;                         /* the magic last: guid reads the size once it sees it */
     x->w = w; x->h = h; x->handle = next_handle++; x->used = 1;
+    win_title(x, title);
     if (out) { out->handle = x->handle; out->pixels = (uint32_t *)(x->base + GLW_PIX); out->width = w; out->height = h; out->stride = w; out->reserved = 0; }
     return (long)x->handle;
 }
@@ -370,6 +376,40 @@ static long futex_wait(uint32_t *addr, uint32_t expect, long ms) {
     long r = syscall(SYS_futex, addr, FUTEX_WAIT, expect, ms > 0 ? &ts : 0, 0, 0);
     return r == 0 ? 0 : FAIL;
 }
+
+
+typedef struct { uint64_t uptime_ticks, ctx_switches, load_now, load_1m, load_5m, load_15m, ram_total, kheap_used, kheap_free, pages_total, pages_free, stor_total, stor_used, stor_free, ustor_total, ustor_free;
+    uint32_t ustor_devices, has_password, cpus_online, cpus_possible, cpus_bios, has_apic, has_acpi, reserved; char cpu_vendor[16], bios_vendor[16], bios_version[16], bios_date[16], os_name[48], os_version[32], boot_msg[96]; uint32_t pcache_frames, pcache_maps; } sysinfo_c;
+typedef struct { uint64_t pid, parent_pid, cpu_time, ctx_switches, page_faults, heap_bytes; uint32_t state, is_user, threads, caps; char name[32]; } procinfo_c;
+typedef struct { uint64_t mem_total, mem_used, mem_free, storage_total, storage_used, storage_free; char cpu_vendor[64], os_version[32], build_info[96]; int32_t screen_w, screen_h, net_connected; char net_ip[16], net_mac[24], net_iface[16], net_netmask[16], net_gateway[16];
+    int32_t theme_idx, font_scale, wallpaper_idx, wallpaper_count, dark_mode, japanese, icon_size, file_count, developer_mode; uint32_t auto_save_interval; int32_t font_family, font_pixel_width, render_backend, render_backend_gpu_available, gpu_full_draw, virgl_available, window_animations,
+    notifications_enabled, fps_overlay, autostart_terminal, autostart_file_manager, autostart_browser, mouse_sensitivity, mouse_raw_input, mouse_drag_threshold, multi_cursor, efm_show_hidden, efm_confirm_delete, efm_default_view, terminal_autoscroll, has_password, desktop_color, desktop_color2; } settings_c;
+static char self_exe[512]; static char dirnames[MAXFD][1024];
+static char *clip_buf; static size_t clip_len;
+static void *guest_sig[65];
+static NOSSP void sig_tramp(int sig, siginfo_t *si, void *uc) {
+    (void)si; (void)uc;
+    uint64_t entry_fs; __asm__ volatile("mov %%fs:0, %0" : "=r"(entry_fs));
+    int ti = th_slot(rawsys(SYS_gettid, 0, 0));
+    uint64_t pf = ti >= 0 ? thr[ti].prog_fs : 0;
+    if (pf) rawsys(SYS_arch_prctl, 0x1002, (long)pf);
+    if (guest_sig[sig] > (void *)1) ((void (*)(int))guest_sig[sig])(sig);
+    if (pf) rawsys(SYS_arch_prctl, 0x1002, (long)entry_fs);
+}
+static void fill_dirent(const char *dir, struct dirent *de, char *name, uint8_t *is_dir, uint64_t *size, uint64_t *mtime, uint8_t *attr) {
+    char p[1024]; snprintf(p, sizeof p, "%s/%s", dir, de->d_name); struct stat st;
+    snprintf(name, 256, "%s", de->d_name); *is_dir = 0; *size = 0; if (mtime) *mtime = 0; if (attr) *attr = 0;
+    if (!stat(p, &st)) { *is_dir = S_ISDIR(st.st_mode); *size = (uint64_t)st.st_size; if (mtime) *mtime = (uint64_t)st.st_mtime; if (attr && !(st.st_mode & 0200)) *attr = 1; }
+}
+static long cos_spawn(const char *path, char **argv, char **envp) {
+    char *args[64]; int n = 0; args[n++] = self_exe; args[n++] = (char *)path;
+    if (argv) for (int i = 1; argv[i] && n < 62; i++) args[n++] = argv[i];
+    args[n] = 0;
+    pid_t p = fork();
+    if (p < 0) return FAIL;
+    if (p == 0) { extern char **environ; execve(self_exe, args, envp ? envp : environ); _exit(127); }
+    return (long)p;
+}
 static long cos_syscall(long n, long a, long b, long c) {
     switch (n) {
     case C_WRITE: { long r = write(1, (void *)a, (size_t)b); return r < 0 ? FAIL : r; }
@@ -403,7 +443,7 @@ static long cos_syscall(long n, long a, long b, long c) {
     case C_FD_READ: if (a <= 0 || a >= MAXFD || fdmap[a] < 0) return FAIL; { long r = read(fdmap[a], (void *)b, (size_t)c); return r; }
     case C_FD_WRITE: if (a <= 0 || a >= MAXFD || fdmap[a] < 0) return FAIL; { long r = write(fdmap[a], (void *)b, (size_t)c); return r; }
     case C_FD_LSEEK: if (a <= 0 || a >= MAXFD || fdmap[a] < 0) return FAIL; { off_t r = lseek(fdmap[a], b, SEEK_SET); return r; }
-    case C_FD_CLOSE: if (a <= 0 || a >= MAXFD || fdmap[a] < 0) return FAIL; close(fdmap[a]); fdmap[a] = -1; return 0;
+    case C_FD_CLOSE: if (a <= 0 || a >= MAXFD || fdmap[a] < 0) return FAIL; if (dirmap[a]) { closedir(dirmap[a]); dirmap[a] = 0; } else close(fdmap[a]); fdmap[a] = -1; return 0;
     case C_MMAP: { if (a <= 0) return FAIL; void *p = mmap(0, (size_t)a, cprot(b), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); return p == MAP_FAILED ? FAIL : (long)p; }
     case C_MUNMAP: return munmap((void *)a, (size_t)b) ? FAIL : 0;
     case C_MPROTECT: if ((c & 2) && (c & 4)) return FAIL; return mprotect((void *)a, (size_t)b, cprot(c)) ? FAIL : 0;
@@ -423,11 +463,78 @@ static long cos_syscall(long n, long a, long b, long c) {
         struct win *w = win_get(a); if (!w) return FAIL;
         for (long ms = 0;; ms += 4) { if (win_poll(w, (win_event_t *)b)) return 1; if (c && ms >= c) return 0; usleep(4000); }
     }
-    case C_WIN2_SET_TITLE: return 0;
+    case C_WIN2_SET_TITLE: { struct win *w = win_get(a); if (!w) return FAIL; win_title(w, (const char *)b); return 0; }
+    case C_WIN2_RESIZE: {
+        struct win *w = win_get(a); if (!w) return FAIL;
+        int32_t nw = (int32_t)(b & 0xffffffff), nh = (int32_t)(b >> 32);
+        if (nw < 8 || nh < 8 || nw > 2000 || nh > 2000 || (size_t)nw * nh * 4 > w->cap) return FAIL;
+        w->w = nw; w->h = nh; volatile uint64_t *hd = whdr(w); hd[1] = (uint64_t)nw; hd[2] = (uint64_t)nh;
+        win_info_t *o = (win_info_t *)c; if (o) { o->handle = w->handle; o->pixels = (uint32_t *)(w->base + GLW_PIX); o->width = nw; o->height = nh; o->stride = nw; o->reserved = 0; }
+        return 0;
+    }
     case C_WIN2_CLOSE: { struct win *w = win_get(a); if (!w) return FAIL; whdr(w)[3] |= 2; munmap(w->base, w->size); unlink(w->path); w->used = 0; return 0; }
     case C_WIN2_SCREEN: ((int32_t *)a)[0] = 1024; ((int32_t *)a)[1] = 768; return 0;
     case C_WIN2_INPUT: { struct win *w = win_get(a); if (!w) return FAIL; unsigned char *o = (unsigned char *)b; memset(o, 0, 44); memcpy(o, w->keys, 32); o[40] = 1; return 0; }
     case C_WIN2_GRAB: case C_WIN2_FULLSCREEN: return FAIL;
+    case C_SYSTEM_INFO: {
+        sysinfo_c *o = (sysinfo_c *)a; struct sysinfo si; sysinfo(&si); memset(o, 0, sizeof *o);
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); o->uptime_ticks = (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        o->ram_total = (uint64_t)si.totalram * si.mem_unit; o->pages_total = o->ram_total / 4096; o->pages_free = (uint64_t)si.freeram * si.mem_unit / 4096;
+        o->kheap_used = (o->ram_total - (uint64_t)si.freeram * si.mem_unit) ; o->kheap_free = (uint64_t)si.freeram * si.mem_unit;
+        struct statvfs sv; if (!statvfs("/", &sv)) { o->stor_total = (uint64_t)sv.f_blocks * sv.f_frsize; o->stor_free = (uint64_t)sv.f_bavail * sv.f_frsize; o->stor_used = o->stor_total - o->stor_free; }
+        long nc = sysconf(_SC_NPROCESSORS_ONLN); o->cpus_online = o->cpus_possible = (uint32_t)(nc < 1 ? 1 : nc);
+        snprintf(o->os_name, sizeof o->os_name, "C-OS programs on SprintOS (sp-cosrun)"); snprintf(o->os_version, sizeof o->os_version, "sp-cosrun"); snprintf(o->cpu_vendor, sizeof o->cpu_vendor, "x86-64");
+        return 0;
+    }
+    case C_PROCLIST: { procinfo_c *o = (procinfo_c *)a; if (b < 1) return 0; memset(o, 0, sizeof *o); o->pid = (uint64_t)getpid(); o->parent_pid = (uint64_t)getppid(); o->state = 3; o->is_user = 1; o->threads = 1; o->caps = 0xFFFF; snprintf(o->name, sizeof o->name, "sp-cosrun"); return 1; }
+    case C_SETTINGS_GET: {
+        settings_c *o = (settings_c *)a; struct sysinfo si; sysinfo(&si); memset(o, 0, sizeof *o);
+        o->mem_total = (uint64_t)si.totalram * si.mem_unit; o->mem_free = (uint64_t)si.freeram * si.mem_unit; o->mem_used = o->mem_total - o->mem_free;
+        struct statvfs sv; if (!statvfs("/", &sv)) { o->storage_total = (uint64_t)sv.f_blocks * sv.f_frsize; o->storage_free = (uint64_t)sv.f_bavail * sv.f_frsize; o->storage_used = o->storage_total - o->storage_free; }
+        snprintf(o->cpu_vendor, sizeof o->cpu_vendor, "x86-64"); snprintf(o->os_version, sizeof o->os_version, "sp-cosrun"); snprintf(o->build_info, sizeof o->build_info, "C-OS programs on SprintOS");
+        o->screen_w = 1024; o->screen_h = 768; o->theme_idx = 1; o->font_scale = 1; o->wallpaper_count = 1; o->icon_size = 48; o->font_pixel_width = 8; o->mouse_sensitivity = 2; o->mouse_drag_threshold = 4; o->notifications_enabled = 1; o->efm_confirm_delete = 1;
+        return 0;
+    }
+    case C_SPAWN: return cos_spawn(cpath(a), 0, 0);
+    case C_SPAWN2: { static char pb[4096]; snprintf(pb, sizeof pb, "%s", cpath(a)); return cos_spawn(pb, (char **)b, (char **)c); }
+    case C_WAITPID: { int st = 0; pid_t r = waitpid((pid_t)a, &st, c ? 0 : WNOHANG); if (r < 0) return FAIL; if (r > 0 && b) *(int *)b = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st); return r; }
+    case C_KILL: if (b == 0) return kill((pid_t)a, 0) ? FAIL : 0; return kill((pid_t)a, (int)b) ? FAIL : 0;
+    case C_SIGACTION: {
+        if (a <= 0 || a >= 65) return FAIL;
+        struct sigaction sa; memset(&sa, 0, sizeof sa);
+        guest_sig[a] = (void *)b;
+        if (b == 0) sa.sa_handler = SIG_DFL; else if (b == 1) sa.sa_handler = SIG_IGN; else { sa.sa_sigaction = sig_tramp; sa.sa_flags = SA_SIGINFO | SA_RESTART; }
+        return sigaction((int)a, &sa, 0) ? FAIL : 0;
+    }
+    case C_FD_OPENDIR: {
+        DIR *d = opendir(cpath(a)); if (!d) return FAIL;
+        for (int i = 1; i < MAXFD; i++) if (fdmap[i] < 0) { fdmap[i] = dirfd(d); dirmap[i] = d; strncpy(dirnames[i], cpath(a), 1023); return i; }
+        closedir(d); return FAIL;
+    }
+    case C_FD_READDIR: {
+        if (a <= 0 || a >= MAXFD || !dirmap[a]) return FAIL;
+        struct dirent *de; do de = readdir(dirmap[a]); while (de && (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")));
+        if (!de) return 0;
+        uint8_t *o = (uint8_t *)b; uint8_t isd; uint64_t sz; fill_dirent(dirnames[a], de, (char *)o, &isd, &sz, 0, 0); o[256] = isd; *(uint64_t *)(o + 264) = sz; return 1;
+    }
+    case C_STAT_EX: { struct stat st; if (stat(cpath(a), &st)) return FAIL; uint8_t *o = (uint8_t *)b; memset(o, 0, 24); *(uint64_t *)o = (uint64_t)st.st_size; *(uint64_t *)(o + 8) = (uint64_t)st.st_mtime; o[16] = S_ISDIR(st.st_mode); o[17] = !(st.st_mode & 0200); return 0; }
+    case C_LISTDIR_EX: {
+        DIR *d = opendir(cpath(a)); if (!d) return FAIL; char dir[1024]; snprintf(dir, sizeof dir, "%s", cpath(a));
+        long n = 0; struct dirent *de;
+        while (n < c && (de = readdir(d))) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            uint8_t *o = (uint8_t *)b + n * 288; memset(o, 0, 288); uint8_t isd, attr; uint64_t sz, mt;
+            fill_dirent(dir, de, (char *)o, &isd, &sz, &mt, &attr); *(uint64_t *)(o + 256) = sz; *(uint64_t *)(o + 264) = mt; o[272] = isd; o[273] = attr; n++;
+        }
+        closedir(d); return n;
+    }
+    case C_FS_SPACE: { struct statvfs sv; if (statvfs("/", &sv)) return FAIL; ((uint64_t *)a)[0] = (uint64_t)sv.f_blocks * sv.f_frsize; ((uint64_t *)a)[1] = (uint64_t)sv.f_bavail * sv.f_frsize; return 0; }
+    case C_CLIP_SET: { free(clip_buf); clip_buf = 0; clip_len = 0; if (b > 0 || a) { if ((size_t)b > (256u << 10)) return FAIL; clip_buf = malloc((size_t)b + 1); if (!clip_buf) return FAIL; memcpy(clip_buf, (void *)a, (size_t)b); clip_len = (size_t)b; } return 0; }
+    case C_CLIP_GET: { if (!a) return (long)clip_len; size_t n = clip_len < (size_t)b ? clip_len : (size_t)b; if (n) memcpy((void *)a, clip_buf, n); return (long)n; }
+    case C_RTC_NOW: { time_t t = time(0); struct tm tm; localtime_r(&t, &tm); uint32_t *o = (uint32_t *)a; o[0] = (uint32_t)tm.tm_year + 1900; o[1] = (uint32_t)tm.tm_mon + 1; o[2] = (uint32_t)tm.tm_mday; o[3] = (uint32_t)tm.tm_hour; o[4] = (uint32_t)tm.tm_min; o[5] = (uint32_t)tm.tm_sec; return 0; }
+    case C_CPU_STATS: { long nc = sysconf(_SC_NPROCESSORS_ONLN); if (nc < 1) nc = 1; for (long i = 0; i < nc && i < b; i++) ((uint8_t *)a)[i] = 0; return nc; }
+    case C_GETCPU: return sched_getcpu() < 0 ? 0 : sched_getcpu();
+    case C_UI_PREFS: return 0;
     case C_MKDIR: return mkdir(cpath(a), 0755) ? FAIL : 0;
     case C_UNLINK: return (unlink(cpath(a)) && rmdir(cpath(a))) ? FAIL : 0;
     case C_RENAME: { char o[4096]; strncpy(o, cpath(a), sizeof o - 1); o[sizeof o - 1] = 0; return rename(o, cpath(b)) ? FAIL : 0; }
@@ -472,6 +579,7 @@ int main(int argc, char **argv, char **envp) {
     if (argc < 2) { fprintf(stderr, "usage: sp-cosrun PROGRAM.c-os [ARGS...]\n"); return 2; }
     trace = getenv("COS_TRACE") != NULL;
     for (int i = 0; i < MAXFD; i++) fdmap[i] = -1;
+    { ssize_t l = readlink("/proc/self/exe", self_exe, sizeof self_exe - 1); if (l > 0) self_exe[l] = 0; else snprintf(self_exe, sizeof self_exe, "%s", argv[0]); }
     { int i = th_new(syscall(SYS_gettid)); thr[i].own_fs = self_fs(); thr[i].th = pthread_self(); }
     heap_lo = mmap(0, heap_max, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); heap_end = heap_lo;
     struct obj *exe = load_object(argv[1], "", ".");
