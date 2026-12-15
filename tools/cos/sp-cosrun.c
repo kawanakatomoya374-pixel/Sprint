@@ -25,78 +25,258 @@
 static int trace;
 static uint64_t sys_count;
 
-/* ---- loading ---- */
-static uint64_t load_elf(const char *path, uint64_t *phdr_va, int *phnum, uint64_t *base_out) {
+/* ---- loading: the executable and its DT_NEEDED libraries (.c-osll), the dl interface ---- */
+#define MAXOBJ 32
+#define FAIL ((long)-1)
+#define MAXIFUNC 192
+struct obj {
+    char name[64], path[512], dir[512];
+    uint64_t bias, lo, hi, entry, phdr; int phnum;
+    Elf64_Dyn *dyn; Elf64_Sym *symtab; const char *strtab; uint32_t nsyms;
+    Elf64_Rela *rela; uint64_t relasz, jmprel, pltrelsz;
+    uint64_t init, init_array, init_array_sz, fini, fini_array, fini_array_sz, preinit, preinit_sz;
+    uint64_t tls_image, tls_filesz, tls_memsz, tls_align; int tls_modid; int64_t tls_offset;
+    uint64_t needed_off[16]; int nneeded; char rpath[512];
+    int relocated; uint32_t serial;
+};
+static struct obj objs[MAXOBJ]; static int nobj; static uint32_t next_serial = 1;
+static char dl_error[160];
+
+/* what the C-OS kernel publishes through AUX tag 0x434F5300 (userland/lib/cos_rtld.c reads it): the objects, constructors, TLS layout, ifunc slots */
+typedef struct {
+    uint64_t base, map_start, map_end, dynamic, init, init_array, init_array_sz, fini, fini_array, fini_array_sz, preinit_array, preinit_array_sz;
+    int32_t tls_modid; int64_t tls_offset; uint64_t tls_image, tls_filesz, tls_memsz, tls_align; uint32_t flags, serial; char name[64];
+} lm_obj_t;
+typedef struct {
+    uint64_t magic; uint32_t version, obj_count; uint64_t tls_tp, tls_block_size; uint32_t ifunc_count, _pad;
+    uint64_t ifunc_target[MAXIFUNC], ifunc_resolver[MAXIFUNC]; lm_obj_t obj[MAXOBJ];
+} linkmap_t;
+static linkmap_t *linkmap;
+static uint64_t main_tp, tls_total, tls_maxalign = 8;
+
+static uint64_t align_up(uint64_t v, uint64_t a) { return a > 1 ? (v + a - 1) & ~(a - 1) : v; }
+static void fail(const char *a, const char *b) { fprintf(stderr, "sp-cosrun: %s: %s\n", a, b); exit(126); }
+
+static int find_file(const char *name, const char *rpath, const char *dir, char *out) {
+    if (strchr(name, '/')) { if (access(name, R_OK) == 0) { strcpy(out, name); return 1; } return 0; }
+    char list[1536]; snprintf(list, sizeof list, "%s:%s:/lib:/usr/lib:/", rpath, dir);
+    for (char *save, *d = strtok_r(list, ":", &save); d; d = strtok_r(0, ":", &save)) {
+        snprintf(out, 512, "%s/%s", *d ? d : ".", name); if (access(out, R_OK) == 0) return 1;
+    }
+    snprintf(out, 512, "%s", name); return access(out, R_OK) == 0;
+}
+
+static struct obj *load_object(const char *name, const char *rpath, const char *dir);
+static struct obj *load_file(const char *path, const char *name) {
+    for (int i = 0; i < nobj; i++) if (!strcmp(objs[i].name, name) || !strcmp(objs[i].path, path)) return &objs[i];
+    if (nobj >= MAXOBJ) fail(path, "too many objects");
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { perror(path); exit(127); }
+    if (fd < 0) fail(path, strerror(errno));
     struct stat st; fstat(fd, &st);
     uint8_t *f = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (f == MAP_FAILED) { perror("mmap"); exit(127); }
+    close(fd);
+    if (f == MAP_FAILED) fail(path, "mmap");
     Elf64_Ehdr *eh = (Elf64_Ehdr *)f;
-    if (memcmp(eh->e_ident, ELFMAG, 4) || eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_machine != EM_X86_64) { fprintf(stderr, "%s: not an x86-64 ELF\n", path); exit(126); }
+    if (st.st_size < (off_t)sizeof *eh || memcmp(eh->e_ident, ELFMAG, 4) || eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_machine != EM_X86_64) fail(path, "not an x86-64 ELF");
     Elf64_Phdr *ph = (Elf64_Phdr *)(f + eh->e_phoff);
     uint64_t lo = ~0ull, hi = 0;
     for (int i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_INTERP) { fprintf(stderr, "%s: PT_INTERP (a C-OS program has none)\n", path); exit(126); }
+        if (ph[i].p_type == PT_INTERP) fail(path, "PT_INTERP (a C-OS program has none)");
         if (ph[i].p_type != PT_LOAD) continue;
-        if (ph[i].p_vaddr < lo) lo = ph[i].p_vaddr & ~4095ull;
+        if ((ph[i].p_vaddr & ~4095ull) < lo) lo = ph[i].p_vaddr & ~4095ull;
         if (ph[i].p_vaddr + ph[i].p_memsz > hi) hi = ph[i].p_vaddr + ph[i].p_memsz;
     }
     hi = (hi + 4095) & ~4095ull;
     uint8_t *base = mmap(eh->e_type == ET_EXEC ? (void *)lo : 0, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | (eh->e_type == ET_EXEC ? MAP_FIXED : 0), -1, 0);
-    if (base == MAP_FAILED) { perror("mmap image"); exit(127); }
-    uint64_t bias = eh->e_type == ET_EXEC ? 0 : (uint64_t)base - lo;
-    Elf64_Dyn *dyn = 0;
+    if (base == MAP_FAILED) fail(path, "mmap image");
+    struct obj *o = &objs[nobj]; memset(o, 0, sizeof *o);
+    o->bias = eh->e_type == ET_EXEC ? 0 : (uint64_t)base - lo; o->lo = lo; o->hi = hi;
+    o->entry = o->bias + eh->e_entry; o->phdr = o->bias + lo + eh->e_phoff; o->phnum = eh->e_phnum;
+    snprintf(o->name, sizeof o->name, "%s", name); snprintf(o->path, sizeof o->path, "%s", path);
+    snprintf(o->dir, sizeof o->dir, "%s", path); char *sl = strrchr(o->dir, '/'); if (sl) *sl = 0; else strcpy(o->dir, ".");
     int patched = 0;
     for (int i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_DYNAMIC) dyn = (Elf64_Dyn *)(bias + ph[i].p_vaddr);
+        if (ph[i].p_type == PT_DYNAMIC) o->dyn = (Elf64_Dyn *)(o->bias + ph[i].p_vaddr);
+        if (ph[i].p_type == PT_TLS) { o->tls_image = o->bias + ph[i].p_vaddr; o->tls_filesz = ph[i].p_filesz; o->tls_memsz = ph[i].p_memsz; o->tls_align = ph[i].p_align ? ph[i].p_align : 1; }
         if (ph[i].p_type != PT_LOAD) continue;
-        memcpy((void *)(bias + ph[i].p_vaddr), f + ph[i].p_offset, ph[i].p_filesz);
+        memcpy((void *)(o->bias + ph[i].p_vaddr), f + ph[i].p_offset, ph[i].p_filesz);
         if (ph[i].p_flags & PF_X) {
-            uint8_t *c = (uint8_t *)(bias + ph[i].p_vaddr);
-            for (uint64_t k = 0; k + 1 < ph[i].p_filesz; k++)
-                if (c[k] == 0xcd && c[k + 1] == 0x80) { c[k] = 0x0f; c[k + 1] = 0x0b; patched++; k++; }
+            uint8_t *c = (uint8_t *)(o->bias + ph[i].p_vaddr);
+            for (uint64_t k = 0; k + 1 < ph[i].p_filesz; k++) if (c[k] == 0xcd && c[k + 1] == 0x80) { c[k] = 0x0f; c[k + 1] = 0x0b; patched++; k++; }
         }
     }
-    if (trace) fprintf(stderr, "[cosrun] %s: bias %#lx, %d int-0x80 sites patched\n", path, (unsigned long)bias, patched);
-    if (dyn) {
-        Elf64_Rela *rela = 0; uint64_t relasz = 0, jmprel = 0, pltrelsz = 0; Elf64_Sym *symtab = 0;
-        for (Elf64_Dyn *d = dyn; d->d_tag != DT_NULL; d++) switch (d->d_tag) {
-            case DT_RELA: rela = (Elf64_Rela *)(bias + d->d_un.d_ptr); break;
-            case DT_RELASZ: relasz = d->d_un.d_val; break;
-            case DT_JMPREL: jmprel = bias + d->d_un.d_ptr; break;
-            case DT_PLTRELSZ: pltrelsz = d->d_un.d_val; break;
-            case DT_SYMTAB: symtab = (Elf64_Sym *)(bias + d->d_un.d_ptr); break;
-            case DT_NEEDED: fprintf(stderr, "%s: DT_NEEDED libraries are not supported yet\n", path); exit(126);
+    if (trace) fprintf(stderr, "[cosrun] %s: bias %#lx, %d int-0x80 sites patched\n", path, (unsigned long)o->bias, patched);
+    uint64_t rpath_off = 0; int have_rpath = 0;
+    if (o->dyn) for (Elf64_Dyn *d = o->dyn; d->d_tag != DT_NULL; d++) switch (d->d_tag) {
+        case DT_RELA: o->rela = (Elf64_Rela *)(o->bias + d->d_un.d_ptr); break;
+        case DT_RELASZ: o->relasz = d->d_un.d_val; break;
+        case DT_JMPREL: o->jmprel = o->bias + d->d_un.d_ptr; break;
+        case DT_PLTRELSZ: o->pltrelsz = d->d_un.d_val; break;
+        case DT_SYMTAB: o->symtab = (Elf64_Sym *)(o->bias + d->d_un.d_ptr); break;
+        case DT_STRTAB: o->strtab = (const char *)(o->bias + d->d_un.d_ptr); break;
+        case DT_NEEDED: if (o->nneeded < 16) o->needed_off[o->nneeded++] = d->d_un.d_val; break;
+        case DT_RPATH: if (!have_rpath) { rpath_off = d->d_un.d_val; have_rpath = 1; } break;
+        case DT_RUNPATH: rpath_off = d->d_un.d_val; have_rpath = 1; break;
+        case DT_INIT: o->init = o->bias + d->d_un.d_ptr; break;
+        case DT_FINI: o->fini = o->bias + d->d_un.d_ptr; break;
+        case DT_INIT_ARRAY: o->init_array = o->bias + d->d_un.d_ptr; break;
+        case DT_INIT_ARRAYSZ: o->init_array_sz = d->d_un.d_val; break;
+        case DT_FINI_ARRAY: o->fini_array = o->bias + d->d_un.d_ptr; break;
+        case DT_FINI_ARRAYSZ: o->fini_array_sz = d->d_un.d_val; break;
+        case DT_PREINIT_ARRAY: o->preinit = o->bias + d->d_un.d_ptr; break;
+        case DT_PREINIT_ARRAYSZ: o->preinit_sz = d->d_un.d_val; break;
+    }
+    if (o->symtab && o->strtab && (const char *)o->strtab > (const char *)o->symtab) o->nsyms = ((const char *)o->strtab - (const char *)o->symtab) / sizeof(Elf64_Sym);
+    if (have_rpath && o->strtab) snprintf(o->rpath, sizeof o->rpath, "%s", o->strtab + rpath_off);
+    o->serial = next_serial++;
+    nobj++;
+    munmap(f, st.st_size);
+    return o;
+}
+
+static struct obj *load_object(const char *name, const char *rpath, const char *dir) {
+    char path[512];
+    if (!find_file(name, rpath, dir, path)) { snprintf(dl_error, sizeof dl_error, "%s: not found", name); return 0; }
+    const char *base = strrchr(name, '/'); base = base ? base + 1 : name;
+    int before = nobj;
+    struct obj *o = load_file(path, base);
+    if (nobj == before) return o;                                     /* already loaded */
+    int idx = (int)(o - objs);
+    for (int i = 0; i < o->nneeded; i++) {
+        const char *dep = o->strtab + o->needed_off[i];
+        char sub[512]; snprintf(sub, sizeof sub, "%s", o->rpath);
+        if (!load_object(dep, sub, objs[idx].dir)) return 0;
+    }
+    return &objs[idx];
+}
+
+/* global scope: the executable, then the libraries in load order */
+static Elf64_Sym *lookup(const char *name, struct obj **def, int allow_undef_weak) {
+    (void)allow_undef_weak;
+    for (int i = 0; i < nobj; i++) {
+        struct obj *o = &objs[i];
+        for (uint32_t k = 1; k < o->nsyms; k++) {
+            Elf64_Sym *s = &o->symtab[k];
+            if (s->st_shndx == SHN_UNDEF || ELF64_ST_BIND(s->st_info) == STB_LOCAL) continue;
+            if (!strcmp(o->strtab + s->st_name, name)) { *def = o; return s; }
         }
-        for (int pass = 0; pass < 2; pass++) {
-            Elf64_Rela *r = pass ? (Elf64_Rela *)jmprel : rela; uint64_t n = (pass ? pltrelsz : relasz) / sizeof *r;
-            for (uint64_t i = 0; i < n; i++) {
-                uint64_t *where = (uint64_t *)(bias + r[i].r_offset);
-                uint32_t type = ELF64_R_TYPE(r[i].r_info), sym = ELF64_R_SYM(r[i].r_info);
-                if (type == R_X86_64_RELATIVE) *where = bias + r[i].r_addend;
-                else if (type == R_X86_64_64 || type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT) {
-                    if (!symtab || symtab[sym].st_shndx == SHN_UNDEF) { if (ELF64_ST_BIND(symtab[sym].st_info) != STB_WEAK) { fprintf(stderr, "%s: unresolved symbol %u\n", path, sym); exit(126); } *where = 0; }
-                    else *where = bias + symtab[sym].st_value + (type == R_X86_64_64 ? r[i].r_addend : 0);
-                } else if (type != R_X86_64_NONE) { fprintf(stderr, "%s: unsupported relocation type %u\n", path, type); exit(126); }
+    }
+    return 0;
+}
+
+static void assign_tls(int from) {
+    for (int i = from; i < nobj; i++) {
+        struct obj *o = &objs[i];
+        if (!o->tls_memsz) continue;
+        if (from > 0 && main_tp) fail(o->path, "a library with thread-local data cannot be opened after startup");
+        o->tls_modid = 0; for (int j = 0; j < i; j++) if (objs[j].tls_modid >= o->tls_modid) o->tls_modid = objs[j].tls_modid;
+        o->tls_modid++;
+        tls_total = align_up(tls_total + o->tls_memsz, o->tls_align);
+        o->tls_offset = (int64_t)tls_total;
+        if (o->tls_align > tls_maxalign) tls_maxalign = o->tls_align;
+    }
+}
+
+static int nifunc;
+static uint64_t ifunc_target[MAXIFUNC], ifunc_resolver[MAXIFUNC];
+static int relocate_object(struct obj *o) {
+    for (int pass = 0; pass < 2; pass++) {
+        Elf64_Rela *r = pass ? (Elf64_Rela *)o->jmprel : o->rela; uint64_t n = (pass ? o->pltrelsz : o->relasz) / sizeof *r;
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t *where = (uint64_t *)(o->bias + r[i].r_offset);
+            uint32_t type = ELF64_R_TYPE(r[i].r_info), sym = ELF64_R_SYM(r[i].r_info);
+            struct obj *def = o; Elf64_Sym *sp = sym ? &o->symtab[sym] : 0; uint64_t sval = 0;
+            if (sp && type != R_X86_64_RELATIVE) {
+                if (ELF64_ST_BIND(sp->st_info) != STB_LOCAL) {
+                    Elf64_Sym *g = lookup(o->strtab + sp->st_name, &def, 1);
+                    if (g) { sp = g; } else if (sp->st_shndx == SHN_UNDEF) {
+                        if (ELF64_ST_BIND(sp->st_info) != STB_WEAK) { snprintf(dl_error, sizeof dl_error, "%s: undefined symbol %s", o->name, o->strtab + sp->st_name); return -1; }
+                        def = 0;
+                    }
+                }
+                sval = def ? sp->st_value : 0;
+            }
+            switch (type) {
+            case R_X86_64_NONE: break;
+            case R_X86_64_RELATIVE: *where = o->bias + r[i].r_addend; break;
+            case R_X86_64_64: case R_X86_64_GLOB_DAT: case R_X86_64_JUMP_SLOT: {
+                if (!def) { *where = 0; break; }
+                if (ELF64_ST_TYPE(sp->st_info) == 10 /* STT_GNU_IFUNC */) { if (nifunc < MAXIFUNC) { ifunc_target[nifunc] = (uint64_t)where; ifunc_resolver[nifunc++] = def->bias + sval; } *where = 0; break; }
+                *where = def->bias + sval + (type == R_X86_64_64 ? r[i].r_addend : 0); break;
+            }
+            case R_X86_64_COPY: if (def && def != o) memcpy(where, (void *)(def->bias + sval), sp->st_size); break;
+            case R_X86_64_DTPMOD64: *where = sym ? (def ? def->tls_modid : 0) : o->tls_modid; break;
+            case R_X86_64_DTPOFF64: *where = sval + r[i].r_addend; break;
+            case R_X86_64_TPOFF64: { struct obj *t = sym ? def : o; *where = t ? sval + r[i].r_addend - t->tls_offset : 0; break; }
+            case R_X86_64_IRELATIVE: if (nifunc < MAXIFUNC) { ifunc_target[nifunc] = (uint64_t)where; ifunc_resolver[nifunc++] = o->bias + r[i].r_addend; } *where = 0; break;
+            default: snprintf(dl_error, sizeof dl_error, "%s: unsupported relocation type %u", o->name, type); return -1;
             }
         }
     }
-    *phdr_va = bias + eh->e_phoff + lo;     /* the headers are inside the first segment when it starts at offset 0 */
-    *phnum = eh->e_phnum; *base_out = bias;
-    return bias + eh->e_entry;
+    o->relocated = 1; return 0;
+}
+
+static void fill_linkmap(void) {
+    if (!linkmap) { linkmap = mmap(0, sizeof *linkmap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); linkmap->magic = 0x434F534C4D415031ULL; linkmap->version = 1; }
+    linkmap->obj_count = (uint32_t)nobj; linkmap->tls_tp = main_tp; linkmap->tls_block_size = tls_total; linkmap->ifunc_count = (uint32_t)nifunc;
+    memcpy(linkmap->ifunc_target, ifunc_target, sizeof ifunc_target); memcpy(linkmap->ifunc_resolver, ifunc_resolver, sizeof ifunc_resolver);
+    for (int i = 0; i < nobj; i++) {
+        struct obj *o = &objs[i]; lm_obj_t *m = &linkmap->obj[i];
+        m->base = o->bias; m->map_start = o->bias + o->lo; m->map_end = o->bias + o->hi; m->dynamic = (uint64_t)o->dyn;
+        m->init = o->init; m->init_array = o->init_array; m->init_array_sz = o->init_array_sz; m->fini = o->fini; m->fini_array = o->fini_array; m->fini_array_sz = o->fini_array_sz; m->preinit_array = o->preinit; m->preinit_array_sz = o->preinit_sz;
+        m->tls_modid = o->tls_modid; m->tls_offset = o->tls_offset; m->tls_image = o->tls_image; m->tls_filesz = o->tls_filesz; m->tls_memsz = o->tls_memsz; m->tls_align = o->tls_align;
+        m->serial = o->serial; snprintf(m->name, sizeof m->name, "%s", o->name);
+    }
+}
+
+/* the main thread's TLS block (variant II): [module data][TCB (self pointer, DTV pointer)][DTV] */
+static void build_main_tls(void) {
+    if (!tls_total) return;
+    int mods = 0; for (int i = 0; i < nobj; i++) if (objs[i].tls_modid > 0) mods++;
+    uint64_t need = tls_total + 64 + ((uint64_t)mods + 1) * 8 + tls_maxalign;
+    uint8_t *base = mmap(0, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint64_t tp = align_up((uint64_t)base + tls_total, tls_maxalign), dtv = tp + 64;
+    for (int i = 0; i < nobj; i++) {
+        struct obj *o = &objs[i]; if (o->tls_modid <= 0) continue;
+        uint8_t *dest = (uint8_t *)(tp - (uint64_t)o->tls_offset); memcpy(dest, (void *)o->tls_image, o->tls_filesz);
+        ((uint64_t *)dtv)[o->tls_modid] = (uint64_t)dest;
+    }
+    *(uint64_t *)tp = tp; *(uint64_t *)(tp + 8) = dtv; *(uint64_t *)dtv = (uint64_t)mods;
+    main_tp = tp;
+}
+
+/* SYS_DLOPEN2 / DLOPEN: loads (with its DT_NEEDED libraries), relocates and returns a handle (the serial of the object) */
+static long dl_open(const char *name) {
+    int first = nobj; dl_error[0] = 0;
+    struct obj *o = load_object(name, "", ".");
+    if (!o) { return FAIL; }
+    if (nobj > first) {
+        assign_tls(first);
+        for (int i = first; i < nobj; i++) if (relocate_object(&objs[i])) { nobj = first; return FAIL; }
+        fill_linkmap();
+    }
+    return (long)o->serial;
+}
+static long dl_sym(long handle, const char *name) {
+    struct obj *root = 0; for (int i = 0; i < nobj; i++) if ((long)objs[i].serial == handle) root = &objs[i];
+    if (handle && !root) return 0;
+    struct obj *def; Elf64_Sym *s = lookup(name, &def, 0);
+    if (!s) return 0;
+    if (root) { /* the symbol must come from the handle's object or one of its dependencies: accept any loaded object (global scope) */ }
+    return (long)(def->bias + s->st_value);
 }
 
 /* ---- the C-OS system calls (src/kernel/syscall.c: the native numbers; not the Linux-style table in src/include/syscall.h) ---- */
-enum { C_THREAD_CREATE = 30, C_THREAD_EXIT = 31, C_THREAD_JOIN = 32, C_MKDIR = 35, C_UNLINK = 36, C_RENAME = 37, C_STAT = 38, C_FUTEX_WAIT = 47, C_FUTEX_WAKE = 48, C_WRITE = 0, C_EXIT = 1, C_BRK = 5, C_SBRK = 6, C_READ_FILE = 7, C_WRITE_FILE = 8, C_YIELD = 9, C_SLEEP_MS = 10, C_GETPID = 11,
+enum { C_DLOPEN = 14, C_DLSYM = 15, C_DL_INFO = 44, C_DLOPEN2 = 45, C_DLCLOSE = 46, C_DLCTL = 248, C_THREAD_CREATE = 30, C_THREAD_EXIT = 31, C_THREAD_JOIN = 32, C_MKDIR = 35, C_UNLINK = 36, C_RENAME = 37, C_STAT = 38, C_FUTEX_WAIT = 47, C_FUTEX_WAKE = 48, C_WRITE = 0, C_EXIT = 1, C_BRK = 5, C_SBRK = 6, C_READ_FILE = 7, C_WRITE_FILE = 8, C_YIELD = 9, C_SLEEP_MS = 10, C_GETPID = 11,
        C_FD_OPEN = 16, C_FD_READ = 18, C_FD_WRITE = 19, C_FD_LSEEK = 20, C_FD_CLOSE = 22, C_MMAP = 26, C_MUNMAP = 27,
        C_TIME_MS = 33, C_TIME_UNIX = 34, C_SET_TLS = 42, C_GET_TLS = 43, C_GETTID = 49, C_MPROTECT = 57, C_TIME_US = 261 };
-#define FAIL ((long)-1)
 #include <sys/syscall.h>
+#define NOSSP __attribute__((no_stack_protector))           /* the handler starts with the program's FS: nothing may read the runner's stack canary before FS is switched */
+static inline long rawsys(long n, long a, long b) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b) : "rcx", "r11", "memory"); return r; }
 #define MAXTH 64
 static struct { long tid; uint64_t own_fs, prog_fs; pthread_t th; volatile int done; } thr[MAXTH];
-static uint64_t self_fs(void) { uint64_t v; __asm__ volatile("mov %%fs:0, %0" : "=r"(v)); return v; }   /* musl: the thread pointer points at itself (ARCH_GET_FS is not available on every kernel) */
-static __attribute__((noinline)) int th_slot(long tid) { for (int i = 0; i < MAXTH; i++) if (thr[i].tid == tid) return i; return -1; }
+static NOSSP uint64_t self_fs(void) { uint64_t v; __asm__ volatile("mov %%fs:0, %0" : "=r"(v)); return v; }   /* musl: the thread pointer points at itself (ARCH_GET_FS is not available on every kernel) */
+static NOSSP __attribute__((noinline)) int th_slot(long tid) { for (int i = 0; i < MAXTH; i++) if (thr[i].tid == tid) return i; return -1; }
 static int th_new(long tid) { for (int i = 0; i < MAXTH; i++) if (!thr[i].tid) { memset(&thr[i], 0, sizeof thr[i]); thr[i].tid = tid; return i; } return -1; }
 static uint8_t *heap_lo, *heap_end; static size_t heap_max = 256u << 20;
 #define MAXFD 256
@@ -162,6 +342,11 @@ static long cos_syscall(long n, long a, long b, long c) {
     case C_TIME_UNIX: return time(0);
     case C_SET_TLS: { int i = th_slot(syscall(SYS_gettid)); if (i >= 0) thr[i].prog_fs = (uint64_t)a; return 0; }
     case C_GET_TLS: { int i = th_slot(syscall(SYS_gettid)); return i >= 0 ? (long)thr[i].prog_fs : 0; }
+    case C_DLOPEN: case C_DLOPEN2: return dl_open(cpath(a));
+    case C_DLSYM: return dl_sym(a, cpath(b));
+    case C_DL_INFO: return (long)linkmap;
+    case C_DLCLOSE: return 0;
+    case C_DLCTL: if (a == 4) { size_t l = strlen(dl_error); if (!l) return -1; size_t cap = (size_t)c; if (l + 1 > cap) l = cap - 1; memcpy((void *)b, dl_error, l); ((char *)b)[l] = 0; return (long)l; } if (a == 1) return 0; return FAIL;
     case C_MKDIR: return mkdir(cpath(a), 0755) ? FAIL : 0;
     case C_UNLINK: return (unlink(cpath(a)) && rmdir(cpath(a))) ? FAIL : 0;
     case C_RENAME: { char o[4096]; strncpy(o, cpath(a), sizeof o - 1); o[sizeof o - 1] = 0; return rename(o, cpath(b)) ? FAIL : 0; }
@@ -186,19 +371,19 @@ static long cos_syscall(long n, long a, long b, long c) {
     }
 }
 
-static void on_ill(int sig, siginfo_t *si, void *uc_) {
+static NOSSP void on_ill(int sig, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_; greg_t *g = uc->uc_mcontext.gregs;
     uint8_t *ip = (uint8_t *)g[REG_RIP];
     if (ip[0] != 0x0f || ip[1] != 0x0b) { fprintf(stderr, "[cosrun] SIGILL at %p\n", (void *)ip); _exit(132); }
     long n = g[REG_RAX];
     sys_count++;
-    long me = syscall(SYS_gettid); int ti = th_slot(me);
+    long me = rawsys(SYS_gettid, 0, 0); int ti = th_slot(me);
     uint64_t pf = ti >= 0 ? thr[ti].prog_fs : 0;
-    if (ti >= 0) syscall(SYS_arch_prctl, 0x1002, thr[ti].own_fs);   /* the program's FS points at its own TLS: use the runner's while emulating */
+    if (ti >= 0) rawsys(SYS_arch_prctl, 0x1002, (long)thr[ti].own_fs);   /* the program's FS points at its own TLS: use the runner's while emulating */
     long r = cos_syscall(n, g[REG_RDI], g[REG_RSI], g[REG_RDX]);
     if (trace) fprintf(stderr, "[cosrun] syscall %ld(%#lx,%#lx,%#lx) = %ld\n", n, (long)g[REG_RDI], (long)g[REG_RSI], (long)g[REG_RDX], r);
     g[REG_RAX] = r; g[REG_RIP] += 2;
-    ti = th_slot(me); if (ti >= 0) { pf = thr[ti].prog_fs; if (pf) syscall(SYS_arch_prctl, 0x1002, pf); }   /* ARCH_SET_FS back to the program's TLS */
+    ti = th_slot(me); if (ti >= 0) { pf = thr[ti].prog_fs; if (pf) rawsys(SYS_arch_prctl, 0x1002, (long)pf); }   /* ARCH_SET_FS back to the program's TLS */
     (void)sig; (void)si;
 }
 
@@ -208,8 +393,13 @@ int main(int argc, char **argv, char **envp) {
     for (int i = 0; i < MAXFD; i++) fdmap[i] = -1;
     { int i = th_new(syscall(SYS_gettid)); thr[i].own_fs = self_fs(); thr[i].th = pthread_self(); }
     heap_lo = mmap(0, heap_max, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); heap_end = heap_lo;
-    uint64_t phdr, base; int phnum;
-    uint64_t entry = load_elf(argv[1], &phdr, &phnum, &base);
+    struct obj *exe = load_object(argv[1], "", ".");
+    if (!exe) fail(argv[1], dl_error);
+    assign_tls(0);
+    for (int i = 0; i < nobj; i++) if (relocate_object(&objs[i])) fail(argv[1], dl_error);
+    build_main_tls();
+    fill_linkmap();
+    uint64_t entry = exe->entry, phdr = exe->phdr; int phnum = exe->phnum;
     struct sigaction sa; memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_ill; sa.sa_flags = SA_SIGINFO | SA_NODEFER; sigaction(SIGILL, &sa, 0);
     /* the program's stack: argc, argv, NULL, envp, NULL, auxv */
@@ -227,9 +417,10 @@ int main(int argc, char **argv, char **envp) {
     *p++ = 0;
     for (int i = 0; i < ec; i++) { size_t l = strlen(envp[i]) + 1; if (sc + l > (char *)stk + ssz - 16) break; memcpy(sc, envp[i], l); *p++ = (uint64_t)sc; sc += l; }
     *p++ = 0;
-    uint64_t aux[][2] = {{AT_PHDR, phdr}, {AT_PHENT, sizeof(Elf64_Phdr)}, {AT_PHNUM, (uint64_t)phnum}, {AT_PAGESZ, 4096}, {AT_BASE, 0}, {AT_ENTRY, entry}, {AT_NULL, 0}};
+    uint64_t aux[][2] = {{AT_PHDR, phdr}, {AT_PHENT, sizeof(Elf64_Phdr)}, {AT_PHNUM, (uint64_t)phnum}, {AT_PAGESZ, 4096}, {AT_BASE, 0}, {AT_ENTRY, entry}, {0x434F5300u, (uint64_t)linkmap}, {0x434F5301u, main_tp}, {AT_NULL, 0}};
     for (unsigned i = 0; i < sizeof aux / sizeof *aux; i++) { *p++ = aux[i][0]; *p++ = aux[i][1]; }
     (void)strs;
+    if (main_tp) { int ti = th_slot(syscall(SYS_gettid)); thr[ti].prog_fs = main_tp; rawsys(SYS_arch_prctl, 0x1002, (long)main_tp); }   /* the kernel sets the main thread's FS before the entry */
     __asm__ volatile("mov %0, %%rsp\n xor %%ebp, %%ebp\n xor %%edx, %%edx\n jmp *%%rax" : : "r"(sp), "a"(entry) : "memory");
     __builtin_unreachable();
 }
