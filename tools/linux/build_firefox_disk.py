@@ -25,10 +25,11 @@ COSGUI = bool(os.environ.get("SP_COSGUI"))   # SP_COSGUI=1: no Firefox; /etc/xst
 PIGLIT = bool(os.environ.get("SP_PIGLIT"))   # SP_PIGLIT=1: no Firefox; /etc/xstart.sh runs sp-pgrun over a Piglit selection (tools/linux/piglit_pick.py; needs the `piglit` package) on the GBM render node and prints "PGRUN ..." lines
 WLDMA = bool(os.environ.get("SP_WLDMA"))   # SP_WLDMA=1: like SP_WLEGL (Mesa/GBM libraries) but runs sp-wldmabuf: a GBM buffer from the render node, sent to the compositor as a linux-dmabuf
 WLVIRGL = bool(os.environ.get("SP_WLVIRGL"))   # SP_WLVIRGL=1: like SP_WLDMA, but sp-wlvirgl renders with the GPU (virgl, no LIBGL_ALWAYS_SOFTWARE) into the GBM surface before exporting the front buffer as a dmabuf
-WLEGL = bool(os.environ.get("SP_WLEGL")) or WLDMA or WLVIRGL or PIGLIT   # SP_WLEGL=1: like SP_WLTEST, with Mesa (EGL, GLES2, llvmpipe) and the EGL client sp-wlegl instead of sp-wlclient (a disk of about 600 MB)
+FFWL = bool(os.environ.get("SP_FFWL"))   # SP_FFWL=1: Firefox on Wayland (sp-wlcomp + Mesa virgl GPU, WebGL/WebRender), shown as a desktop window
+WLEGL = bool(os.environ.get("SP_WLEGL")) or FFWL or WLDMA or WLVIRGL or PIGLIT   # SP_WLEGL=1: like SP_WLTEST, with Mesa (EGL, GLES2, llvmpipe) and the EGL client sp-wlegl instead of sp-wlclient (a disk of about 600 MB)
 WLPLAY = bool(os.environ.get("SP_WLPLAY"))   # SP_WLPLAY=1: like SP_WLTEST, with the FFmpeg video player sp-wlplay playing /usr/share/sp-test/clip.mp4 (tools/wayland/testclip.mp4)
-WLTEST = bool(os.environ.get("SP_WLTEST")) or (WLEGL and not PIGLIT) or WLPLAY   # SP_WLTEST=1: no Firefox; /etc/xstart.sh runs tools/wayland sp-wlcomp and sp-wlclient (the compositor shows its 640x400 screen as a desktop game window, /dev/shm/glwin1)
-PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST or WLTEST or PIGLIT   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
+WLTEST = bool(os.environ.get("SP_WLTEST")) or FFWL or (WLEGL and not PIGLIT) or WLPLAY   # SP_WLTEST=1: no Firefox; /etc/xstart.sh runs tools/wayland sp-wlcomp and sp-wlclient (the compositor shows its 640x400 screen as a desktop game window, /dev/shm/glwin1)
+PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST or (WLTEST and not FFWL) or PIGLIT   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
 if not PROBE: shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
 for exe in [] if PROBE else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
     closure(os.path.join(ff, exe), env)
@@ -73,6 +74,9 @@ if WLEGL:       # Mesa as in os/tests/egl_test.py: the GL libraries are loaded b
     for n in ["swrast_dri.so", "kms_swrast_dri.so", "virtio_gpu_dri.so"]:
         put(os.path.join(L64, "dri/libdril_dri.so"), os.path.join(L64, "dri", n))
     put("/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+if FFWL:       # GTK on Wayland draws client-side decorations: it needs gdk-pixbuf loaders and the mime database for its icons
+    for d in ["/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0", "/usr/share/mime"]:
+        shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
 if PIGLIT:
     PL = "/usr/lib/x86_64-linux-gnu/piglit"
     lst, binf = os.path.join(root, "piglit.list"), os.path.join(root, "piglit.bins")
@@ -123,6 +127,14 @@ echo "ff: starting"
 """
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
 if WLTEST: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\n" + ("export LIBGL_ALWAYS_SOFTWARE=1 LIBGL_DEBUG=verbose EGL_LOG_LEVEL=debug WLEGL_SURF=0\n(WLEGL_HOLD=3000 /usr/bin/sp-wlegl; echo \"wlegl rc=$?\") &\n" if WLEGL else "(WLPLAY_HOLD=3000 /usr/bin/sp-wlplay /usr/share/sp-test/clip.mp4 2; echo \"wlplay rc=$?\") &\n" if WLPLAY else "WLCLIENT_WRAP=1 WLCLIENT_INPUT=1 WLCLIENT_HOLD=3000 /usr/bin/sp-wlclient &\n") + "sleep 100000\n"
+if FFWL:
+    xs = ("#!/bin/dash\nexport LANG=C.UTF-8 HOME=/root NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts\n"
+      "mkdir -p /dev/shm /root /root/Downloads /tmp/ffprof\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=1024 WL_H=600\n"
+      "/usr/bin/sp-wlcomp &\nsleep 5\n"
+      "export MOZ_DISABLE_WAYLAND_PROXY=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland WAYLAND_DISPLAY=wayland-0 MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1 MOZ_SHM_NO_SEALS=1\n"
+      "cat > /tmp/ffprof/user.js <<'EOF'\n" + prefs + "\nuser_pref(\"browser.shell.checkDefaultBrowser\", false);\nuser_pref(\"browser.aboutwelcome.enabled\", false);\nuser_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\n"
+      "user_pref(\"webgl.force-enabled\", true);\nuser_pref(\"webgl.disabled\", false);\nuser_pref(\"gfx.webrender.all\", true);\nuser_pref(\"gfx.webrender.software\", false);\nuser_pref(\"layers.acceleration.force-enabled\", true);\nuser_pref(\"widget.dmabuf.force-enabled\", true);\n"
+      "EOF\necho ff-wayland: starting\nexec /firefox/firefox-bin --no-remote --profile /tmp/ffprof \"${FF_URL:-" + os.environ.get("FF_START_URL", "about:support") + "}\"\n")
 if WLDMA: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nexport LIBGL_ALWAYS_SOFTWARE=0 LIBGL_DEBUG=verbose MESA_DEBUG=1 EGL_LOG_LEVEL=debug\n(WLDMA_SRC=gbm WLDMA_HOLD=3000 /usr/bin/sp-wldmabuf; echo \"wldma rc=$?\") &\nsleep 100000\n"
 if WLVIRGL: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nexport LIBGL_DEBUG=verbose MESA_DEBUG=1 EGL_LOG_LEVEL=debug\n(WLVIRGL_HOLD=3000 /usr/bin/sp-wlvirgl; echo \"wlvirgl rc=$?\") &\nsleep 100000\n"
 if PIGLIT: xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport "+os.environ.get("SP_PGENV","")+" PG_SKIPWHY=1 LD_PRELOAD=${PG_PRELOAD:-/usr/lib/libpgsegv.so} PIGLIT_PLATFORM=gbm EGL_PLATFORM=${EGL_PLATFORM:-surfaceless} PIGLIT_SOURCE_DIR=/usr/lib/x86_64-linux-gnu/piglit LIBGL_DEBUG=quiet MESA_DEBUG=silent PG_TIMEOUT=${PG_TIMEOUT:-90} PG_FILTER=${PG_FILTER:-" + os.environ.get("SP_PGFILTER", "") + "}\nB=/usr/lib/x86_64-linux-gnu/piglit/bin/egl-blob-cache\n$B -auto -fbo\necho \"diag rc=$?\"\n/usr/bin/sp-pgrun /usr/share/sp-test/piglit.list\necho \"piglit rc=$?\"\nsleep 100000\n"
