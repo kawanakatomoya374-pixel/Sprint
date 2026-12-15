@@ -49,6 +49,8 @@ export class ChatView extends gui.Widget:
     let on_send = nil
     let on_new = nil
     let on_settings = nil
+    let on_memory = nil              # the "Memory" button (the 256-character note the assistant always sees)
+    let on_history = nil             # the "History" button (earlier conversations)
     let composer = nil
     let suggestions = []
     let chips = []                    # hit boxes [x, y, w, h, text]
@@ -233,6 +235,10 @@ export class ChatView extends gui.Widget:
                 return "settings"
             if x >= self.w - 150 and x < self.w - 74:
                 return "new"
+            if x >= self.w - 210 and x < self.w - 154:
+                return "memory"
+            if x >= self.w - 270 and x < self.w - 214:
+                return "history"
         let r = self.send_rect()
         if x >= r[0] and x < r[0] + r[2] and y >= r[1] and y < r[1] + r[3]:
             return "send"
@@ -257,7 +263,7 @@ export class ChatView extends gui.Widget:
                 self.menu = false
             self.dirty()
             return nil
-        if ly >= 0 and ly < TOP and lx < self.w - 160:
+        if ly >= 0 and ly < TOP and lx < self.w - 280:
             self.menu = true
             self.dirty()
             return nil
@@ -266,6 +272,10 @@ export class ChatView extends gui.Widget:
             call1(self.on_new, self)
         elif b == "settings":
             call1(self.on_settings, self)
+        elif b == "memory":
+            call1(self.on_memory, self)
+        elif b == "history":
+            call1(self.on_history, self)
         elif b == "send":
             self.send_now()
         elif b != "":
@@ -344,6 +354,12 @@ export class ChatView extends gui.Widget:
             c.fill_round_rect(ax + self.w - 150, ay + 4, 76, 22, 6, bubble)
         if self.hot == "settings":
             c.fill_round_rect(ax + self.w - 70, ay + 4, 62, 22, 6, bubble)
+        if self.hot == "memory":
+            c.fill_round_rect(ax + self.w - 210, ay + 4, 56, 22, 6, bubble)
+        if self.hot == "history":
+            c.fill_round_rect(ax + self.w - 270, ay + 4, 56, 22, 6, bubble)
+        c.text(ax + self.w - 210 + (56 - c.text_width("Memory")) // 2, ay + 11, "Memory", ink)
+        c.text(ax + self.w - 270 + (56 - c.text_width("History")) // 2, ay + 11, "History", ink)
         c.text(ax + self.w - 150 + (76 - c.text_width(nlab)) // 2, ay + 11, nlab, ink)
         c.text(ax + self.w - 70 + (62 - c.text_width(slab)) // 2, ay + 11, slab, ink)
         let cx = ax + self.col_x()
