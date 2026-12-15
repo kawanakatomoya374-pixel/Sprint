@@ -21,11 +21,13 @@ def closure(path, env):
         if g.startswith("/") and g not in seen and not g.startswith(ff): seen.add(g); put(g, g)
 env = dict(os.environ, LD_LIBRARY_PATH=ff)
 WRTEST = bool(os.environ.get("SP_WRTEST"))   # SP_WRTEST=1: no Firefox; /etc/xstart.sh runs /usr/bin/sp-wrtest (writes /root/Downloads/hello.txt and a 3 MiB file), for the download path
+PIGLIT = bool(os.environ.get("SP_PIGLIT"))   # SP_PIGLIT=1: no Firefox; /etc/xstart.sh runs sp-pgrun over a Piglit selection (tools/linux/piglit_pick.py; needs the `piglit` package) on the GBM render node and prints "PGRUN ..." lines
 WLDMA = bool(os.environ.get("SP_WLDMA"))   # SP_WLDMA=1: like SP_WLEGL (Mesa/GBM libraries) but runs sp-wldmabuf: a GBM buffer from the render node, sent to the compositor as a linux-dmabuf
-WLEGL = bool(os.environ.get("SP_WLEGL")) or WLDMA   # SP_WLEGL=1: like SP_WLTEST, with Mesa (EGL, GLES2, llvmpipe) and the EGL client sp-wlegl instead of sp-wlclient (a disk of about 600 MB)
+WLVIRGL = bool(os.environ.get("SP_WLVIRGL"))   # SP_WLVIRGL=1: like SP_WLDMA, but sp-wlvirgl renders with the GPU (virgl, no LIBGL_ALWAYS_SOFTWARE) into the GBM surface before exporting the front buffer as a dmabuf
+WLEGL = bool(os.environ.get("SP_WLEGL")) or WLDMA or WLVIRGL or PIGLIT   # SP_WLEGL=1: like SP_WLTEST, with Mesa (EGL, GLES2, llvmpipe) and the EGL client sp-wlegl instead of sp-wlclient (a disk of about 600 MB)
 WLPLAY = bool(os.environ.get("SP_WLPLAY"))   # SP_WLPLAY=1: like SP_WLTEST, with the FFmpeg video player sp-wlplay playing /usr/share/sp-test/clip.mp4 (tools/wayland/testclip.mp4)
-WLTEST = bool(os.environ.get("SP_WLTEST")) or WLEGL or WLPLAY   # SP_WLTEST=1: no Firefox; /etc/xstart.sh runs tools/wayland sp-wlcomp and sp-wlclient (the compositor shows its 640x400 screen as a desktop game window, /dev/shm/glwin1)
-PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST or WLTEST   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
+WLTEST = bool(os.environ.get("SP_WLTEST")) or (WLEGL and not PIGLIT) or WLPLAY   # SP_WLTEST=1: no Firefox; /etc/xstart.sh runs tools/wayland sp-wlcomp and sp-wlclient (the compositor shows its 640x400 screen as a desktop game window, /dev/shm/glwin1)
+PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST or WLTEST or PIGLIT   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
 if not PROBE: shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
 for exe in [] if PROBE else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
     closure(os.path.join(ff, exe), env)
@@ -60,7 +62,7 @@ subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(ro
 put(os.path.join(root, "sp-wrtest"), "/usr/bin/sp-wrtest")
 if WLTEST:
     wb = os.path.join(root, "wl"); subprocess.run([os.path.join(here, "..", "wayland", "build.sh"), wb], check=True, capture_output=True)
-    for n in ["sp-wlcomp", "sp-wlclient"] + (["sp-wlegl"] if WLEGL else []) + (["sp-wldmabuf"] if WLDMA else []) + (["sp-wlplay"] if WLPLAY else []):
+    for n in ["sp-wlcomp", "sp-wlclient"] + (["sp-wlegl"] if WLEGL else []) + (["sp-wldmabuf"] if WLDMA else []) + (["sp-wlvirgl"] if WLVIRGL else []) + (["sp-wlplay"] if WLPLAY else []):
         put(os.path.join(wb, n), "/usr/bin/" + n); closure(os.path.join(wb, n), os.environ)
 if WLPLAY: put(os.path.join(here, "..", "wayland", "testclip.mp4"), "/usr/share/sp-test/clip.mp4")
 if WLEGL:       # Mesa as in os/tests/egl_test.py: the GL libraries are loaded by name at run time, so their closure is added by hand
@@ -70,6 +72,20 @@ if WLEGL:       # Mesa as in os/tests/egl_test.py: the GL libraries are loaded b
     for n in ["swrast_dri.so", "kms_swrast_dri.so", "virtio_gpu_dri.so"]:
         put(os.path.join(L64, "dri/libdril_dri.so"), os.path.join(L64, "dri", n))
     put("/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+if PIGLIT:
+    PL = "/usr/lib/x86_64-linux-gnu/piglit"
+    lst, binf = os.path.join(root, "piglit.list"), os.path.join(root, "piglit.bins")
+    subprocess.run([sys.executable, os.path.join(here, "piglit_pick.py"), lst, binf], check=True)
+    penv = dict(os.environ, LD_LIBRARY_PATH=PL + "/lib")
+    for b in open(binf).read().split():
+        put(b, PL + "/bin/" + os.path.basename(b)); closure(b, penv)
+    for r in os.listdir(PL + "/lib"):
+        put(os.path.join(PL, "lib", r), PL + "/lib/" + r); closure(os.path.join(PL, "lib", r), penv)
+    for r in ["libGL.so.1", "libGLX.so.0", "libGLX_mesa.so.0", "libGLESv1_CM.so.1"]:
+        p = os.path.join("/usr/lib/x86_64-linux-gnu", r)
+        if os.path.exists(p): put(p, p); closure(p, os.environ)
+    subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-pgrun"), os.path.join(here, "sp-pgrun.c")], check=True)
+    put(os.path.join(root, "sp-pgrun"), "/usr/bin/sp-pgrun"); put(lst, "/usr/share/sp-test/piglit.list")
 prefs = open(os.path.join(here, "..", "..", "docs", "xstart-firefox-net.sh.example")).read().split("<<'EOF'\n")[1].split("\nEOF")[0]
 xs = """#!/bin/dash
 export LANG=C.UTF-8 HOME=/root DISPLAY=:1 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR=/tmp LD_LIBRARY_PATH=/firefox FONTCONFIG_PATH=/etc/fonts
@@ -105,6 +121,8 @@ echo "ff: starting"
 if PROBE: xs = xs.split("cat > /tmp/ffprof/user.js")[0] + "exec /usr/bin/sp-xprobe ${PROBE_MODE}\n"
 if WLTEST: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\n" + ("export LIBGL_ALWAYS_SOFTWARE=1 LIBGL_DEBUG=verbose EGL_LOG_LEVEL=debug WLEGL_SURF=0\n(WLEGL_HOLD=3000 /usr/bin/sp-wlegl; echo \"wlegl rc=$?\") &\n" if WLEGL else "(WLPLAY_HOLD=3000 /usr/bin/sp-wlplay /usr/share/sp-test/clip.mp4 2; echo \"wlplay rc=$?\") &\n" if WLPLAY else "WLCLIENT_WRAP=1 WLCLIENT_INPUT=1 WLCLIENT_HOLD=3000 /usr/bin/sp-wlclient &\n") + "sleep 100000\n"
 if WLDMA: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nexport LIBGL_ALWAYS_SOFTWARE=0 LIBGL_DEBUG=verbose MESA_DEBUG=1 EGL_LOG_LEVEL=debug\n(WLDMA_SRC=gbm WLDMA_HOLD=3000 /usr/bin/sp-wldmabuf; echo \"wldma rc=$?\") &\nsleep 100000\n"
+if WLVIRGL: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nexport LIBGL_DEBUG=verbose MESA_DEBUG=1 EGL_LOG_LEVEL=debug\n(WLVIRGL_HOLD=3000 /usr/bin/sp-wlvirgl; echo \"wlvirgl rc=$?\") &\nsleep 100000\n"
+if PIGLIT: xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport PIGLIT_PLATFORM=gbm LIBGL_DEBUG=quiet MESA_DEBUG=silent PG_TIMEOUT=${PG_TIMEOUT:-90}\n/usr/bin/sp-pgrun /usr/share/sp-test/piglit.list\necho \"piglit rc=$?\"\nsleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": "%s"' % os.environ["SP_DEBUG"] if os.environ.get("SP_DEBUG") else ""))
