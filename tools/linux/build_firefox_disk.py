@@ -21,6 +21,7 @@ def closure(path, env):
         if g.startswith("/") and g not in seen and not g.startswith(ff): seen.add(g); put(g, g)
 env = dict(os.environ, LD_LIBRARY_PATH=ff)
 WRTEST = bool(os.environ.get("SP_WRTEST"))   # SP_WRTEST=1: no Firefox; /etc/xstart.sh runs /usr/bin/sp-wrtest (writes /root/Downloads/hello.txt and a 3 MiB file), for the download path
+COSGUI = bool(os.environ.get("SP_COSGUI"))   # SP_COSGUI=1: no Firefox; /etc/xstart.sh runs a C-OS program (SP_COSPROG, default tests/cos/guitest.c-os) through sp-cosrun: its window appears on the desktop
 PIGLIT = bool(os.environ.get("SP_PIGLIT"))   # SP_PIGLIT=1: no Firefox; /etc/xstart.sh runs sp-pgrun over a Piglit selection (tools/linux/piglit_pick.py; needs the `piglit` package) on the GBM render node and prints "PGRUN ..." lines
 WLDMA = bool(os.environ.get("SP_WLDMA"))   # SP_WLDMA=1: like SP_WLEGL (Mesa/GBM libraries) but runs sp-wldmabuf: a GBM buffer from the render node, sent to the compositor as a linux-dmabuf
 WLVIRGL = bool(os.environ.get("SP_WLVIRGL"))   # SP_WLVIRGL=1: like SP_WLDMA, but sp-wlvirgl renders with the GPU (virgl, no LIBGL_ALWAYS_SOFTWARE) into the GBM surface before exporting the front buffer as a dmabuf
@@ -125,6 +126,12 @@ if WLTEST: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\
 if WLDMA: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nexport LIBGL_ALWAYS_SOFTWARE=0 LIBGL_DEBUG=verbose MESA_DEBUG=1 EGL_LOG_LEVEL=debug\n(WLDMA_SRC=gbm WLDMA_HOLD=3000 /usr/bin/sp-wldmabuf; echo \"wldma rc=$?\") &\nsleep 100000\n"
 if WLVIRGL: xs = "#!/bin/dash\nmkdir -p /dev/shm /root\nmkdir -m 700 -p /tmp/xdg\nexport XDG_RUNTIME_DIR=/tmp/xdg WL_GLWIN=/dev/shm/glwin1 WL_W=640 WL_H=400\n/usr/bin/sp-wlcomp &\nsleep 5\nexport LIBGL_DEBUG=verbose MESA_DEBUG=1 EGL_LOG_LEVEL=debug\n(WLVIRGL_HOLD=3000 /usr/bin/sp-wlvirgl; echo \"wlvirgl rc=$?\") &\nsleep 100000\n"
 if PIGLIT: xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport "+os.environ.get("SP_PGENV","")+" PG_SKIPWHY=1 LD_PRELOAD=${PG_PRELOAD:-/usr/lib/libpgsegv.so} PIGLIT_PLATFORM=gbm EGL_PLATFORM=${EGL_PLATFORM:-surfaceless} PIGLIT_SOURCE_DIR=/usr/lib/x86_64-linux-gnu/piglit LIBGL_DEBUG=quiet MESA_DEBUG=silent PG_TIMEOUT=${PG_TIMEOUT:-90} PG_FILTER=${PG_FILTER:-" + os.environ.get("SP_PGFILTER", "") + "}\nB=/usr/lib/x86_64-linux-gnu/piglit/bin/egl-blob-cache\n$B -auto -fbo\necho \"diag rc=$?\"\n/usr/bin/sp-pgrun /usr/share/sp-test/piglit.list\necho \"piglit rc=$?\"\nsleep 100000\n"
+if COSGUI:
+    subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-pthread", "-fno-stack-protector", "-o", os.path.join(root, "sp-cosrun"), os.path.join(here, "..", "cos", "sp-cosrun.c")], check=True)
+    put(os.path.join(root, "sp-cosrun"), "/usr/bin/sp-cosrun")
+    cosprog = os.environ.get("SP_COSPROG", os.path.join(here, "..", "..", "tests", "cos", "guitest.c-os"))
+    put(cosprog, "/usr/share/sp-test/cosprog.c-os")
+    xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport " + os.environ.get("SP_COSENV", "") + "\n/usr/bin/sp-cosrun /usr/share/sp-test/cosprog.c-os\necho \"cosgui rc=$?\"\nsleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": %s' % ("true" if os.environ["SP_DEBUG"] == "true" else '"%s"' % os.environ["SP_DEBUG"]) if os.environ.get("SP_DEBUG") else ""))

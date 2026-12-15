@@ -267,7 +267,7 @@ static long dl_sym(long handle, const char *name) {
 }
 
 /* ---- the C-OS system calls (src/kernel/syscall.c: the native numbers; not the Linux-style table in src/include/syscall.h) ---- */
-enum { C_DLOPEN = 14, C_DLSYM = 15, C_DL_INFO = 44, C_DLOPEN2 = 45, C_DLCLOSE = 46, C_DLCTL = 248, C_THREAD_CREATE = 30, C_THREAD_EXIT = 31, C_THREAD_JOIN = 32, C_MKDIR = 35, C_UNLINK = 36, C_RENAME = 37, C_STAT = 38, C_FUTEX_WAIT = 47, C_FUTEX_WAKE = 48, C_WRITE = 0, C_EXIT = 1, C_BRK = 5, C_SBRK = 6, C_READ_FILE = 7, C_WRITE_FILE = 8, C_YIELD = 9, C_SLEEP_MS = 10, C_GETPID = 11,
+enum { C_WIN2_CREATE = 180, C_WIN2_PRESENT = 181, C_WIN2_POLL = 182, C_WIN2_WAIT = 183, C_WIN2_SET_TITLE = 184, C_WIN2_CLOSE = 185, C_WIN2_SCREEN = 186, C_WIN2_PRESENT_RECTS = 213, C_WIN2_INPUT = 251, C_WIN2_GRAB = 252, C_WIN2_FULLSCREEN = 253, C_DLOPEN = 14, C_DLSYM = 15, C_DL_INFO = 44, C_DLOPEN2 = 45, C_DLCLOSE = 46, C_DLCTL = 248, C_THREAD_CREATE = 30, C_THREAD_EXIT = 31, C_THREAD_JOIN = 32, C_MKDIR = 35, C_UNLINK = 36, C_RENAME = 37, C_STAT = 38, C_FUTEX_WAIT = 47, C_FUTEX_WAKE = 48, C_WRITE = 0, C_EXIT = 1, C_BRK = 5, C_SBRK = 6, C_READ_FILE = 7, C_WRITE_FILE = 8, C_YIELD = 9, C_SLEEP_MS = 10, C_GETPID = 11,
        C_FD_OPEN = 16, C_FD_READ = 18, C_FD_WRITE = 19, C_FD_LSEEK = 20, C_FD_CLOSE = 22, C_MMAP = 26, C_MUNMAP = 27,
        C_TIME_MS = 33, C_TIME_UNIX = 34, C_SET_TLS = 42, C_GET_TLS = 43, C_GETTID = 49, C_MPROTECT = 57, C_TIME_US = 261 };
 #include <sys/syscall.h>
@@ -284,6 +284,75 @@ static int fdmap[MAXFD];               /* C-OS descriptor (slot+1) -> host descr
 
 static const char *cpath(long p) { static char b[4096]; strncpy(b, (const char *)p, sizeof b - 1); b[sizeof b - 1] = 0; return b; }
 static int cprot(long p) { return PROT_READ | ((p & 2) ? PROT_WRITE : 0) | ((p & 4) ? PROT_EXEC : 0); }
+
+/* ---- windows: a C-OS window is a SprintOS game window (guid shows /dev/shm/glwin*: header, pixels from byte 16384, an input ring from byte 64) ---- */
+#define GLW_PIX 16384
+#define MAXWIN 8
+struct win { int used; uint8_t *base; size_t size; int32_t w, h; int64_t handle; uint64_t seen; uint8_t mods, buttons; int32_t mx, my; char path[64]; uint8_t keys[32]; };
+static struct win wins[MAXWIN]; static int64_t next_handle = 1;
+static volatile uint64_t *whdr(struct win *w) { return (volatile uint64_t *)w->base; }
+static struct win *win_get(long h) { for (int i = 0; i < MAXWIN; i++) if (wins[i].used && wins[i].handle == h) return &wins[i]; return 0; }
+typedef struct { int64_t handle; uint32_t *pixels; int32_t width, height, stride, reserved; } win_info_t;
+typedef struct { uint32_t type; int32_t x, y; uint8_t button, buttons, mods, special; int32_t wheel; char ascii; uint8_t pad[3]; } win_event_t;
+
+static long win_create(const char *title, long wh, win_info_t *out) {
+    (void)title;
+    int32_t w = (int32_t)(wh & 0xffffffff), h = (int32_t)(wh >> 32);
+    if (w < 8 || h < 8 || w > 2000 || h > 2000) return FAIL;
+    struct win *x = 0; for (int i = 0; i < MAXWIN; i++) if (!wins[i].used) { x = &wins[i]; break; }
+    if (!x) return FAIL;
+    memset(x, 0, sizeof *x);
+    mkdir("/dev", 0777); mkdir("/dev/shm", 0777);                                          /* (a plain SprintOS disk has none) */
+    snprintf(x->path, sizeof x->path, "/dev/shm/glwin%d_%ld", (int)getpid(), (long)next_handle);
+    int fd = open(x->path, O_RDWR | O_CREAT | O_TRUNC, 0666); if (fd < 0) { fprintf(stderr, "[cosrun] window: open %s: %s\n", x->path, strerror(errno)); return FAIL; }
+    x->size = GLW_PIX + (size_t)w * h * 4;
+    if (ftruncate(fd, (off_t)x->size)) { fprintf(stderr, "[cosrun] window: ftruncate: %s\n", strerror(errno)); close(fd); return FAIL; }
+    x->base = mmap(0, x->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);
+    if (x->base == MAP_FAILED) { fprintf(stderr, "[cosrun] window: mmap: %s\n", strerror(errno)); return FAIL; }
+    volatile uint64_t *hd = whdr(x); hd[1] = (uint64_t)w; hd[2] = (uint64_t)h; hd[3] = 0; hd[4] = 0; hd[5] = 0; hd[6] = 0;
+    __sync_synchronize(); hd[0] = 0x57474C53;                         /* the magic last: guid reads the size once it sees it */
+    x->w = w; x->h = h; x->handle = next_handle++; x->used = 1;
+    if (out) { out->handle = x->handle; out->pixels = (uint32_t *)(x->base + GLW_PIX); out->width = w; out->height = h; out->stride = w; out->reserved = 0; }
+    return (long)x->handle;
+}
+static void win_present(struct win *w) { volatile uint64_t *hd = whdr(w); __sync_synchronize(); hd[4]++; }
+
+static int sc_special(uint32_t code, int ext) {
+    if (!ext) switch (code) { case 0x1c: return 1; case 0x0e: return 2; case 0x01: return 3; case 0x0f: return 8; case 0x47: return 10; case 0x4f: return 11; case 0x49: return 12; case 0x51: return 13; case 0x52: return 14; }
+    else switch (code) { case 0x1c: return 1; case 0x48: return 4; case 0x50: return 5; case 0x4b: return 6; case 0x4d: return 7; case 0x53: return 9; case 0x47: return 10; case 0x4f: return 11; case 0x49: return 12; case 0x51: return 13; case 0x52: return 14; }
+    if (!ext && code >= 0x3b && code <= 0x44) return 16 + (int)(code - 0x3b);
+    if (!ext && (code == 0x57 || code == 0x58)) return 16 + 10 + (int)(code - 0x57);
+    return 0;
+}
+/* turns the next guid input event into a C-OS event; 1 = filled, 0 = none */
+static int win_poll(struct win *w, win_event_t *ev) {
+    volatile uint64_t *hd = whdr(w);
+    for (;;) {
+        uint64_t wr = hd[5], rd = hd[6];
+        if (rd >= wr) { if (hd[3] & 4) { memset(ev, 0, sizeof *ev); ev->type = 6; hd[3] &= ~4ull; return 1; } return 0; }   /* flags bit 4: the user closed the window */
+        if (wr - rd > 256) rd = wr - 256;
+        volatile uint64_t *e = (volatile uint64_t *)(w->base + 64 + (rd % 256) * 32);
+        uint64_t t = e[0], a = e[1], b = e[2]; hd[6] = rd + 1;
+        memset(ev, 0, sizeof *ev); ev->mods = w->mods; ev->buttons = w->buttons; ev->x = w->mx; ev->y = w->my;
+        if (t == 1) {                                                  /* key: scan code | extended << 8, down */
+            uint32_t code = (uint32_t)(a & 0xff); int ext = (a >> 8) & 1; int down = (int)b;
+            uint8_t bit = 0; if (!ext && (code == 0x2a || code == 0x36)) bit = 1; else if (code == 0x1d) bit = 2; else if (code == 0x38) bit = 4;
+            if (bit) { if (down) w->mods |= bit; else w->mods &= ~bit; continue; }
+            uint32_t k = code + (ext ? 128 : 0); if (k < 256) { if (down) w->keys[k >> 3] |= 1u << (k & 7); else w->keys[k >> 3] &= ~(1u << (k & 7)); }
+            int sp = sc_special(code, ext);
+            if (down && sp) { ev->type = 1; ev->special = (uint8_t)sp; ev->mods = w->mods; return 1; }
+            continue;
+        } else if (t == 5) {                                           /* a typed character */
+            if (a < 32 || a == 127 || a > 126) continue;
+            ev->type = 1; ev->ascii = (char)a; ev->mods = w->mods; return 1;
+        } else if (t == 6) { w->mx = (int32_t)a; w->my = (int32_t)b; ev->x = w->mx; ev->y = w->my; ev->type = 2; return 1;
+        } else if (t == 3) {
+            uint8_t m = a == 0 ? 1 : a == 1 ? 2 : 4;
+            if (b) w->buttons |= m; else w->buttons &= ~m;
+            ev->buttons = w->buttons; ev->button = m; ev->type = b ? 3 : 4; return 1;
+        } else if (t == 4) { ev->type = 5; ev->wheel = (int32_t)(-(int64_t)a); return 1; }
+    }
+}
 
 struct thstart { long fn, arg, stack; };
 static void *thread_main(void *p) {
@@ -347,6 +416,18 @@ static long cos_syscall(long n, long a, long b, long c) {
     case C_DL_INFO: return (long)linkmap;
     case C_DLCLOSE: return 0;
     case C_DLCTL: if (a == 4) { size_t l = strlen(dl_error); if (!l) return -1; size_t cap = (size_t)c; if (l + 1 > cap) l = cap - 1; memcpy((void *)b, dl_error, l); ((char *)b)[l] = 0; return (long)l; } if (a == 1) return 0; return FAIL;
+    case C_WIN2_CREATE: return win_create((const char *)a, b, (win_info_t *)c);
+    case C_WIN2_PRESENT: case C_WIN2_PRESENT_RECTS: { struct win *w = win_get(a); if (!w) return FAIL; win_present(w); return 0; }
+    case C_WIN2_POLL: { struct win *w = win_get(a); if (!w) return FAIL; return win_poll(w, (win_event_t *)b); }
+    case C_WIN2_WAIT: {
+        struct win *w = win_get(a); if (!w) return FAIL;
+        for (long ms = 0;; ms += 4) { if (win_poll(w, (win_event_t *)b)) return 1; if (c && ms >= c) return 0; usleep(4000); }
+    }
+    case C_WIN2_SET_TITLE: return 0;
+    case C_WIN2_CLOSE: { struct win *w = win_get(a); if (!w) return FAIL; whdr(w)[3] |= 2; munmap(w->base, w->size); unlink(w->path); w->used = 0; return 0; }
+    case C_WIN2_SCREEN: ((int32_t *)a)[0] = 1024; ((int32_t *)a)[1] = 768; return 0;
+    case C_WIN2_INPUT: { struct win *w = win_get(a); if (!w) return FAIL; unsigned char *o = (unsigned char *)b; memset(o, 0, 44); memcpy(o, w->keys, 32); o[40] = 1; return 0; }
+    case C_WIN2_GRAB: case C_WIN2_FULLSCREEN: return FAIL;
     case C_MKDIR: return mkdir(cpath(a), 0755) ? FAIL : 0;
     case C_UNLINK: return (unlink(cpath(a)) && rmdir(cpath(a))) ? FAIL : 0;
     case C_RENAME: { char o[4096]; strncpy(o, cpath(a), sizeof o - 1); o[sizeof o - 1] = 0; return rename(o, cpath(b)) ? FAIL : 0; }
