@@ -134,7 +134,11 @@ if COSGUI:
     xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport " + os.environ.get("SP_COSENV", "") + "\n/usr/bin/sp-cosrun /usr/share/sp-test/cosprog.c-os\necho \"cosgui rc=$?\"\nsleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
-open(os.path.join(stage, "etc", "sprintos.json"), "w").write('{"autostart": "Linux display"%s}\n' % (', "debug": %s' % ("true" if os.environ["SP_DEBUG"] == "true" else '"%s"' % os.environ["SP_DEBUG"]) if os.environ.get("SP_DEBUG") else ""))
+cfg = '"autostart": "%s"' % os.environ.get("SP_AUTOSTART", "Linux display")
+if os.environ.get("SP_STORE"): cfg += ', "store": "%s"' % os.environ["SP_STORE"]
+if os.environ.get("SP_STORETEST"): cfg += ', "storetest": "%s"' % os.environ["SP_STORETEST"]
+if os.environ.get("SP_DEBUG"): cfg += ', "debug": %s' % ("true" if os.environ["SP_DEBUG"] == "true" else '"%s"' % os.environ["SP_DEBUG"])
+open(os.path.join(stage, "etc", "sprintos.json"), "w").write("{" + cfg + "}\n")
 size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]
 print("staged %s MB in %s" % (size, stage)); sys.stdout.flush()
 if os.path.exists(out): os.remove(out)

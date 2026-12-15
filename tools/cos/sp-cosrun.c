@@ -535,6 +535,7 @@ static long cos_syscall(long n, long a, long b, long c) {
     case C_CPU_STATS: { long nc = sysconf(_SC_NPROCESSORS_ONLN); if (nc < 1) nc = 1; for (long i = 0; i < nc && i < b; i++) ((uint8_t *)a)[i] = 0; return nc; }
     case C_GETCPU: return sched_getcpu() < 0 ? 0 : sched_getcpu();
     case C_UI_PREFS: return 0;
+    case 170: case 171: case 172: case 173: case 174: case 175: case 176: return -1;   /* audio: no sound device behind sp-cosrun yet (a program carries on without sound) */
     case C_MKDIR: return mkdir(cpath(a), 0755) ? FAIL : 0;
     case C_UNLINK: return (unlink(cpath(a)) && rmdir(cpath(a))) ? FAIL : 0;
     case C_RENAME: { char o[4096]; strncpy(o, cpath(a), sizeof o - 1); o[sizeof o - 1] = 0; return rename(o, cpath(b)) ? FAIL : 0; }
