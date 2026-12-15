@@ -57,6 +57,9 @@ int main(int argc, char **argv) {
         else if (!res) res = WIFSIGNALED(st) ? "crash" : WEXITSTATUS(st) == 0 ? "pass" : WEXITSTATUS(st) == 77 ? "skip" : "fail";
         if (!strcmp(res, "pass")) n_pass++; else if (!strcmp(res, "skip") || !strcmp(res, "warn")) n_skip++; else if (!strcmp(res, "timeout")) n_timeout++; else if (!strcmp(res, "crash")) n_crash++; else n_fail++;
         printf("PGRUN %s %.1f %s\n", res, now() - t0, name);
+        if (!strcmp(res, "skip") && getenv("PG_SKIPWHY")) {      /* why a test skipped (a missing extension, a missing config ...) */
+            int shown = 0; for (char *s = strtok(out, "\n"); s && shown < 2; s = strtok(NULL, "\n"), shown++) printf("PGSKIP %s\n", s);
+        }
         if (strcmp(res, "pass") && strcmp(res, "skip")) {
             if (WIFSIGNALED(st)) printf("PGOUT (killed by signal %d)\n", WTERMSIG(st)); else printf("PGOUT (exit status %d)\n", WEXITSTATUS(st));
             int shown = 0; for (char *s = strtok(out, "\n"); s && shown < 4; s = strtok(NULL, "\n"), shown++) printf("PGOUT %s\n", s);
