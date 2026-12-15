@@ -149,6 +149,8 @@ p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exi
 cfg = '"autostart": "%s"' % os.environ.get("SP_AUTOSTART", "Linux display")
 if os.environ.get("SP_STORE"): cfg += ', "store": "%s"' % os.environ["SP_STORE"]
 if os.environ.get("SP_STORETEST"): cfg += ', "storetest": "%s"' % os.environ["SP_STORETEST"]
+for env_name, key in [("SP_AITEST", "aitest"), ("SP_AIBASE", "ai_base"), ("SP_AIKEY", "ai_key"), ("SP_AIMODEL", "ai_model"), ("SP_AILOCAL", "ai_local"), ("SP_AIENGINE", "ai_engine")]:
+    if os.environ.get(env_name): cfg += ', "%s": "%s"' % (key, os.environ[env_name].replace('"', '\\"'))   # AI Chat test aids: the chat sends SP_AITEST by itself
 if os.environ.get("SP_DEBUG"): cfg += ', "debug": %s' % ("true" if os.environ["SP_DEBUG"] == "true" else '"%s"' % os.environ["SP_DEBUG"])
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write("{" + cfg + "}\n")
 size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]

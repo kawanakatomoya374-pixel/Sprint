@@ -97,7 +97,20 @@ func hex_val(s):
 
 # a GET request on an open connection; reads the whole answer (Content-Length, chunked or until the server closes)
 export func http_get(conn, host, path, timeout = 10000):
-    conn.write(sslcore.from_str("GET " .. path .. " HTTP/1.1\r\nHost: " .. host .. "\r\nUser-Agent: SprintSSL\r\nAccept: */*\r\nConnection: close\r\n\r\n"))
+    return http_request(conn, host, "GET", path, [], nil, timeout)
+
+# any request: extra_headers is a list of "Name: value" lines, body a string or nil (Content-Length is added)
+export func http_request(conn, host, method, path, extra_headers, body, timeout = 10000):
+    let req = method .. " " .. path .. " HTTP/1.1\r\nHost: " .. host .. "\r\nUser-Agent: SprintSSL\r\nAccept: */*\r\nConnection: close\r\n"
+    for h in extra_headers:
+        req = req .. h .. "\r\n"
+    if body != nil:
+        req = req .. "Content-Length: " .. to_string(len(body)) .. "\r\n"
+    req = req .. "\r\n"
+    if body == nil:
+        conn.write(sslcore.from_str(req))
+    else:
+        conn.write(sslcore.concat([sslcore.from_str(req), sslcore.from_str(body) if type(body) == "string" else body]))     # (bytes are sent as they are)
     let buf = sslcore.concat([[]])
     let sep = -1
     while sep < 0:
