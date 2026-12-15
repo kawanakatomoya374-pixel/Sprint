@@ -27,6 +27,7 @@ struct surf; static struct surf *ptr_focus, *kb_focus;
 
 #include "linux-dmabuf-unstable-v1-server-protocol.h"
 #include <drm/drm_fourcc.h>
+#include <sys/ioctl.h>
 struct dbuf { int w, h, fmt, stride, offset, fd; size_t size; void *map; };
 static void dbuf_destroy_req(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
 static const struct wl_buffer_interface dbuf_buffer_impl = { dbuf_destroy_req };
@@ -58,6 +59,8 @@ static void redraw(void) {
             src = wl_shm_buffer_get_data(sb);
         } else {
             if (!db->map && (db->map = mmap(NULL, db->size, PROT_READ, MAP_SHARED, db->fd, 0)) == MAP_FAILED) { db->map = NULL; continue; }
+            struct { uint64_t flags; } sy = { 1 | 0 };        /* DMA_BUF_SYNC_START | READ: the kernel pulls what the GPU drew into the shared pages */
+            ioctl(db->fd, 0x40086200, &sy);
             bw = db->w; bh = db->h; st = db->stride; fmt = db->fmt; src = (uint8_t *)db->map + db->offset;
         }
         for (int y = 0; y < bh; y++) {
@@ -73,6 +76,7 @@ static void redraw(void) {
                 } else fb[dy * W + dx] = 0xff000000 | (p & 0xffffff);
             }
         }
+        if (db) { struct { uint64_t flags; } sy = { 1 | 4 }; ioctl(db->fd, 0x40086200, &sy); }
         if (sb) wl_shm_buffer_end_access(sb);
     }
     if (glhdr) { __sync_synchronize(); glhdr[4]++; }          /* frame counter: the desktop copies the picture when it changes */
