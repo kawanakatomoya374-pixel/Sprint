@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
         const char *res = NULL; char rbuf[32] = "";
         const char *m = strstr(out, "PIGLIT: {\"result\": \"");
         if (m) { m += 20; size_t k = strcspn(m, "\""); if (k < sizeof rbuf) { memcpy(rbuf, m, k); rbuf[k] = 0; res = rbuf; } }
+        if (!res && strstr(out, "\"enumerate subtests\"")) res = "skip";      /* a test that only lists its subtests: the runner would run each by name */
         if (timed_out) res = "timeout";
         else if (!res) res = WIFSIGNALED(st) ? "crash" : WEXITSTATUS(st) == 0 ? "pass" : WEXITSTATUS(st) == 77 ? "skip" : "fail";
         if (!strcmp(res, "pass")) n_pass++; else if (!strcmp(res, "skip") || !strcmp(res, "warn")) n_skip++; else if (!strcmp(res, "timeout")) n_timeout++; else if (!strcmp(res, "crash")) n_crash++; else n_fail++;
