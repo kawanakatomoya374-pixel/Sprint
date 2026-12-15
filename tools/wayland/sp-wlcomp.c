@@ -42,12 +42,23 @@ struct surf {
     struct wl_resource *top;              /* xdg_toplevel */
     uint32_t serial;
     struct wl_list frames;                /* wl_callback resources */
+    struct surf *parent;                  /* a subsurface's or popup's parent surface */
+    int is_sub, is_popup, sub_x, sub_y;   /* subsurface position / popup position, relative to the parent's origin */
+    struct wl_resource *popup;            /* xdg_popup */
 };
+static int abs_x(struct surf *s) { return (s->is_sub || s->is_popup) && s->parent ? abs_x(s->parent) + s->sub_x : s->x; }
+static int abs_y(struct surf *s) { return (s->is_sub || s->is_popup) && s->parent ? abs_y(s->parent) + s->sub_y : s->y; }
+static int surf_visible(struct surf *s) {
+    if (!s->buf) return 0;
+    if (s->is_sub || s->is_popup) return s->parent && surf_visible(s->parent);
+    return s->mapped;
+}
 static void redraw(void) {
     for (int i = 0; i < W * H; i++) fb[i] = 0xff203a5c;      /* desktop colour */
     struct surf *s;
     wl_list_for_each(s, &surfaces, link) {
-        if (!s->mapped || !s->buf) continue;
+        if (!surf_visible(s)) continue;
+        int ox = abs_x(s), oy = abs_y(s);
         struct wl_shm_buffer *sb = wl_shm_buffer_get(s->buf);
         struct dbuf *db = (!sb && wl_resource_instance_of(s->buf, &wl_buffer_interface, &dbuf_buffer_impl)) ? wl_resource_get_user_data(s->buf) : NULL;
         if (!sb && !db) continue;
@@ -64,10 +75,10 @@ static void redraw(void) {
             bw = db->w; bh = db->h; st = db->stride; fmt = db->fmt; src = (uint8_t *)db->map + db->offset;
         }
         for (int y = 0; y < bh; y++) {
-            int dy = s->y + y; if (dy < 0 || dy >= H) continue;
+            int dy = oy + y; if (dy < 0 || dy >= H) continue;
             uint32_t *row = (uint32_t *)(src + (size_t)y * st);
             for (int x = 0; x < bw; x++) {
-                int dx = s->x + x; if (dx < 0 || dx >= W) continue;
+                int dx = ox + x; if (dx < 0 || dx >= W) continue;
                 uint32_t p = row[x];
                 if (fmt == WL_SHM_FORMAT_ARGB8888) {
                     uint32_t a = p >> 24, d = fb[dy * W + dx];
@@ -92,6 +103,7 @@ static void surf_destroy_res(struct wl_resource *r) {
     struct surf *s = wl_resource_get_user_data(r);
     if (s == ptr_focus) ptr_focus = NULL;
     if (s == kb_focus) kb_focus = NULL;
+    { struct surf *o; wl_list_for_each(o, &surfaces, link) if (o->parent == s) o->parent = NULL; }
     wl_list_remove(&s->link);
     struct wl_resource *cb, *t; wl_resource_for_each_safe(cb, t, &s->frames) { wl_resource_destroy(cb); }
     free(s); redraw();
@@ -167,7 +179,7 @@ static uint32_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 
 static struct surf *surf_at(int x, int y) {
     struct surf *s, *hit = NULL;
-    wl_list_for_each(s, &surfaces, link) if (s->mapped && s->buf && x >= s->x && y >= s->y && x < s->x + s->w && y < s->y + s->h) hit = s;   /* the last one is on top */
+    wl_list_for_each(s, &surfaces, link) if (surf_visible(s) && x >= abs_x(s) && y >= abs_y(s) && x < abs_x(s) + s->w && y < abs_y(s) + s->h) hit = s;   /* the last one is on top */
     return hit;
 }
 static void send_mods(struct wl_resource *kb) {
@@ -189,14 +201,14 @@ static void set_ptr_focus(struct surf *s) {
     if (s == ptr_focus) return;
     if (ptr_focus) wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(ptr_focus->res)) { wl_pointer_send_leave(r, wl_display_next_serial(dpy), ptr_focus->res); if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r); }
     ptr_focus = s;
-    if (s) wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(s->res)) { wl_pointer_send_enter(r, wl_display_next_serial(dpy), s->res, wl_fixed_from_int(px - s->x), wl_fixed_from_int(py - s->y)); if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r); }
+    if (s) wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(s->res)) { wl_pointer_send_enter(r, wl_display_next_serial(dpy), s->res, wl_fixed_from_int(px - abs_x(s)), wl_fixed_from_int(py - abs_y(s))); if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r); }
 }
 static void each_ptr(struct surf *s, int ev, uint32_t a, uint32_t b, int32_t c) {
     struct wl_resource *r;
     if (!s) return;
     wl_resource_for_each(r, &pointers) if (wl_resource_get_client(r) == wl_resource_get_client(s->res)) {
         uint32_t t = now_ms();
-        if (ev == 0) wl_pointer_send_motion(r, t, wl_fixed_from_int(px - s->x), wl_fixed_from_int(py - s->y));
+        if (ev == 0) wl_pointer_send_motion(r, t, wl_fixed_from_int(px - abs_x(s)), wl_fixed_from_int(py - abs_y(s)));
         else if (ev == 1) wl_pointer_send_button(r, wl_display_next_serial(dpy), t, a, b);
         else if (ev == 2) wl_pointer_send_axis(r, t, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(c));
         if (wl_resource_get_version(r) >= 5) wl_pointer_send_frame(r);
@@ -226,7 +238,7 @@ static void on_event(int64_t t, int64_t a, int64_t b) {
     } else if (t == 1) {               /* key */
         int code = evdev_of((int)a); struct wl_resource *r;
         if (!code) return;
-        if (!kb_focus) { struct surf *s, *top = NULL; wl_list_for_each(s, &surfaces, link) if (s->mapped && s->buf) top = s; set_kb_focus(top); }
+        if (!kb_focus) { struct surf *s, *top = NULL; wl_list_for_each(s, &surfaces, link) if (s->mapped && s->buf && !s->is_sub && !s->is_popup) top = s; set_kb_focus(top); }
         xkb_state_update_key(xst, code + 8, b ? XKB_KEY_DOWN : XKB_KEY_UP);
         if (kb_focus) wl_resource_for_each(r, &keyboards) if (wl_resource_get_client(r) == wl_resource_get_client(kb_focus->res)) {
             wl_keyboard_send_key(r, wl_display_next_serial(dpy), now_ms(), code, b ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED); send_mods(r);
@@ -288,6 +300,11 @@ static void init_keymap(void) {
 static void top_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
 static void top_destroyed(struct wl_resource *r) { struct surf *s = wl_resource_get_user_data(r); if (s) { s->top = NULL; s->mapped = 0; redraw(); } }
 static void top_noop_s(struct wl_client *c, struct wl_resource *r, const char *s) {}
+static void top_title(struct wl_client *c, struct wl_resource *r, const char *t) {      /* the desktop shows it in the window's title bar (byte 12288 of the game-window file) */
+    if (!glhdr) return;
+    char *dst = (char *)glhdr + 12288; size_t n = strlen(t); if (n > 100) n = 100;
+    memcpy(dst, t, n); dst[n] = 0;
+}
 static void top_set_parent(struct wl_client *c, struct wl_resource *r, struct wl_resource *p) {}
 static void top_show_menu(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t serial, int32_t x, int32_t y) {}
 static void top_move(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t serial) {}
@@ -295,7 +312,7 @@ static void top_resize(struct wl_client *c, struct wl_resource *r, struct wl_res
 static void top_size(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h) {}
 static void top_void(struct wl_client *c, struct wl_resource *r) {}
 static void top_output(struct wl_client *c, struct wl_resource *r, struct wl_resource *o) {}
-static const struct xdg_toplevel_interface toplevel_impl = { top_destroy, top_set_parent, top_noop_s, top_noop_s, top_show_menu, top_move, top_resize, top_size, top_size, top_void, top_void, top_output, top_void, top_void };
+static const struct xdg_toplevel_interface toplevel_impl = { top_destroy, top_set_parent, top_title, top_noop_s, top_show_menu, top_move, top_resize, top_size, top_size, top_void, top_void, top_output, top_void, top_void };
 static void xs_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
 static void xs_get_toplevel(struct wl_client *c, struct wl_resource *r, uint32_t id) {
     struct surf *s = wl_resource_get_user_data(r);
@@ -308,13 +325,67 @@ static void xs_get_toplevel(struct wl_client *c, struct wl_resource *r, uint32_t
     wl_array_release(&states);
     xdg_surface_send_configure(r, ++s->serial);
 }
-static void xs_get_popup(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *p, struct wl_resource *pos) { wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "popups are not supported yet"); }
+/* xdg_positioner / xdg_popup: the popup's place is worked out from the anchor rectangle, the anchor, the gravity and the offset (constraints are not adjusted) */
+struct positioner { int w, h, ax, ay, aw, ah, anchor, gravity, ox, oy; };
+static void pos_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void pos_gone(struct wl_resource *r) { free(wl_resource_get_user_data(r)); }
+static void pos_size(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h) { struct positioner *p = wl_resource_get_user_data(r); p->w = w; p->h = h; }
+static void pos_rect(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h) { struct positioner *p = wl_resource_get_user_data(r); p->ax = x; p->ay = y; p->aw = w; p->ah = h; }
+static void pos_anchor(struct wl_client *c, struct wl_resource *r, uint32_t a) { struct positioner *p = wl_resource_get_user_data(r); p->anchor = (int)a; }
+static void pos_gravity(struct wl_client *c, struct wl_resource *r, uint32_t g) { struct positioner *p = wl_resource_get_user_data(r); p->gravity = (int)g; }
+static void pos_u32(struct wl_client *c, struct wl_resource *r, uint32_t v) {}
+static void pos_offset(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y) { struct positioner *p = wl_resource_get_user_data(r); p->ox = x; p->oy = y; }
+static void pos_void(struct wl_client *c, struct wl_resource *r) {}
+static void pos_psize(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h) {}
+static void pos_pcfg(struct wl_client *c, struct wl_resource *r, uint32_t s) {}
+static const struct xdg_positioner_interface positioner_impl = { pos_destroy, pos_size, pos_rect, pos_anchor, pos_gravity, pos_u32, pos_offset, pos_void, pos_psize, pos_pcfg };
+/* XDG_POSITIONER_ANCHOR / GRAVITY: 0 none, 1 top, 2 bottom, 3 left, 4 right, 5 top_left, 6 bottom_left, 7 top_right, 8 bottom_right */
+static void place_popup(struct positioner *p, int *x, int *y) {
+    int a = p->anchor, g = p->gravity;
+    int px = p->ax + p->aw / 2, py = p->ay + p->ah / 2;
+    if (a == 3 || a == 5 || a == 6) px = p->ax; else if (a == 4 || a == 7 || a == 8) px = p->ax + p->aw;
+    if (a == 1 || a == 5 || a == 7) py = p->ay; else if (a == 2 || a == 6 || a == 8) py = p->ay + p->ah;
+    int x0 = px, y0 = py;
+    if (g == 3 || g == 5 || g == 6) x0 = px - p->w; else if (g == 4 || g == 7 || g == 8) x0 = px; else x0 = px - p->w / 2;
+    if (g == 1 || g == 5 || g == 7) y0 = py - p->h; else if (g == 2 || g == 6 || g == 8) y0 = py; else y0 = py - p->h / 2;
+    *x = x0 + p->ox; *y = y0 + p->oy;
+}
+static void popup_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void popup_grab(struct wl_client *c, struct wl_resource *r, struct wl_resource *seat, uint32_t serial) {}
+static void popup_reposition(struct wl_client *c, struct wl_resource *r, struct wl_resource *pos, uint32_t token) {
+    struct surf *s = wl_resource_get_user_data(r); struct positioner *p = wl_resource_get_user_data(pos);
+    if (!s || !p) return;
+    place_popup(p, &s->sub_x, &s->sub_y);
+    xdg_popup_send_repositioned(r, token);
+    xdg_popup_send_configure(r, s->sub_x, s->sub_y, p->w, p->h);
+    if (s->xdg) xdg_surface_send_configure(s->xdg, ++s->serial);
+    redraw();
+}
+static const struct xdg_popup_interface popup_impl = { popup_destroy, popup_grab, popup_reposition };
+static void popup_gone(struct wl_resource *r) { struct surf *s = wl_resource_get_user_data(r); if (s) { s->popup = NULL; s->is_popup = 0; redraw(); } }
+static void xs_get_popup(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *parent, struct wl_resource *pos) {
+    struct surf *s = wl_resource_get_user_data(r);
+    struct surf *ps = parent ? wl_resource_get_user_data(parent) : NULL;
+    struct positioner *p = wl_resource_get_user_data(pos);
+    struct wl_resource *pr = wl_resource_create(c, &xdg_popup_interface, wl_resource_get_version(r), id);
+    if (!pr) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(pr, &popup_impl, s, popup_gone);
+    s->popup = pr; s->is_popup = 1; s->parent = ps;
+    place_popup(p, &s->sub_x, &s->sub_y);
+    xdg_popup_send_configure(pr, s->sub_x, s->sub_y, p->w, p->h);
+    xdg_surface_send_configure(r, ++s->serial);
+}
 static void xs_geometry(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h) {}
 static void xs_ack(struct wl_client *c, struct wl_resource *r, uint32_t serial) {}
 static const struct xdg_surface_interface xdg_surface_impl = { xs_destroy, xs_get_toplevel, xs_get_popup, xs_geometry, xs_ack };
 static void xdg_surface_gone(struct wl_resource *r) { struct surf *s = wl_resource_get_user_data(r); if (s) s->xdg = NULL; }
 static void wm_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
-static void wm_create_positioner(struct wl_client *c, struct wl_resource *r, uint32_t id) { wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "positioners are not supported yet"); }
+static void wm_create_positioner(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+    struct positioner *p = calloc(1, sizeof *p);
+    struct wl_resource *pr = wl_resource_create(c, &xdg_positioner_interface, wl_resource_get_version(r), id);
+    if (!pr) { free(p); wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(pr, &positioner_impl, p, pos_gone);
+}
 static void wm_get_xdg_surface(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surface) {
     struct surf *s = wl_resource_get_user_data(surface);
     struct wl_resource *x = wl_resource_create(c, &xdg_surface_interface, wl_resource_get_version(r), id);
@@ -328,6 +399,55 @@ static void bind_wm(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
     struct wl_resource *r = wl_resource_create(c, &xdg_wm_base_interface, v > 3 ? 3 : v, id);
     if (!r) { wl_client_post_no_memory(c); return; }
     wl_resource_set_implementation(r, &wm_impl, NULL, NULL);
+}
+
+/* ---- wl_subcompositor: a subsurface is drawn at its position inside the parent (applied at once: sync and desync behave alike) ---- */
+static void sub_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void sub_gone(struct wl_resource *r) { struct surf *s = wl_resource_get_user_data(r); if (s) { s->is_sub = 0; redraw(); } }
+static void sub_pos(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y) { struct surf *s = wl_resource_get_user_data(r); if (s) { s->sub_x = x; s->sub_y = y; } }
+static void sub_above(struct wl_client *c, struct wl_resource *r, struct wl_resource *sib) { struct surf *s = wl_resource_get_user_data(r), *o = wl_resource_get_user_data(sib); if (s && o && s != o) { wl_list_remove(&s->link); wl_list_insert(&o->link, &s->link); } }
+static void sub_below(struct wl_client *c, struct wl_resource *r, struct wl_resource *sib) { struct surf *s = wl_resource_get_user_data(r), *o = wl_resource_get_user_data(sib); if (s && o && s != o) { wl_list_remove(&s->link); wl_list_insert(o->link.prev, &s->link); } }
+static void sub_void(struct wl_client *c, struct wl_resource *r) {}
+static const struct wl_subsurface_interface subsurface_impl = { sub_destroy, sub_pos, sub_above, sub_below, sub_void, sub_void };
+static void subc_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void subc_get(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *surface, struct wl_resource *parent) {
+    struct surf *s = wl_resource_get_user_data(surface), *p = wl_resource_get_user_data(parent);
+    struct wl_resource *sr = wl_resource_create(c, &wl_subsurface_interface, wl_resource_get_version(r), id);
+    if (!sr) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(sr, &subsurface_impl, s, sub_gone);
+    s->is_sub = 1; s->parent = p;
+}
+static const struct wl_subcompositor_interface subc_impl = { subc_destroy, subc_get };
+static void bind_subc(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
+    struct wl_resource *r = wl_resource_create(c, &wl_subcompositor_interface, 1, id);
+    if (!r) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(r, &subc_impl, NULL, NULL);
+}
+
+/* ---- wl_data_device_manager: accepted so that clients start; there is no clipboard or drag and drop yet ---- */
+static void dsrc_offer(struct wl_client *c, struct wl_resource *r, const char *m) {}
+static void dsrc_destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static void dsrc_actions(struct wl_client *c, struct wl_resource *r, uint32_t a) {}
+static const struct wl_data_source_interface dsrc_impl = { dsrc_offer, dsrc_destroy, dsrc_actions };
+static void ddev_drag(struct wl_client *c, struct wl_resource *r, struct wl_resource *src, struct wl_resource *origin, struct wl_resource *icon, uint32_t serial) {}
+static void ddev_sel(struct wl_client *c, struct wl_resource *r, struct wl_resource *src, uint32_t serial) {}
+static void ddev_release(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
+static const struct wl_data_device_interface ddev_impl = { ddev_drag, ddev_sel, ddev_release };
+static void ddm_create_source(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+    struct wl_resource *x = wl_resource_create(c, &wl_data_source_interface, wl_resource_get_version(r), id);
+    if (!x) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(x, &dsrc_impl, NULL, NULL);
+}
+static void ddm_get_device(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *seat) {
+    struct wl_resource *x = wl_resource_create(c, &wl_data_device_interface, wl_resource_get_version(r), id);
+    if (!x) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(x, &ddev_impl, NULL, NULL);
+}
+static const struct wl_data_device_manager_interface ddm_impl = { ddm_create_source, ddm_get_device };
+static void bind_ddm(struct wl_client *c, void *d, uint32_t v, uint32_t id) {
+    struct wl_resource *r = wl_resource_create(c, &wl_data_device_manager_interface, v > 3 ? 3 : v, id);
+    if (!r) { wl_client_post_no_memory(c); return; }
+    wl_resource_set_implementation(r, &ddm_impl, NULL, NULL);
 }
 
 /* ---- zwp_linux_dmabuf_v1 (linear XRGB8888/ARGB8888 buffers; the compositor mmap()s them and copies, so a client that renders into a GBM buffer or a GPU resource shows up) ---- */
@@ -407,6 +527,8 @@ int main(void) {
     wl_global_create(dpy, &wl_output_interface, 3, NULL, bind_output);
     wl_global_create(dpy, &wl_seat_interface, 5, NULL, bind_seat);
     wl_global_create(dpy, &xdg_wm_base_interface, 3, NULL, bind_wm);
+    wl_global_create(dpy, &wl_subcompositor_interface, 1, NULL, bind_subc);
+    wl_global_create(dpy, &wl_data_device_manager_interface, 3, NULL, bind_ddm);
     wl_global_create(dpy, &zwp_linux_dmabuf_v1_interface, 3, NULL, bind_dmabuf);
     ring_timer = wl_event_loop_add_timer(wl_display_get_event_loop(dpy), poll_ring, NULL); wl_event_source_timer_update(ring_timer, 10);
     redraw();
