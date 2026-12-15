@@ -110,12 +110,17 @@ int main(int argc, char **argv) {
     int low = avail < (768LL << 20);
     int64_t budget = avail - reserve - (low ? 64LL << 20 : 160LL << 20) - weights; if (budget < 0) budget = 0;
     int64_t ctx = want; if (known && d.n_ctx > 0 && ctx > d.n_ctx) ctx = d.n_ctx;
-    const char *kv = "q8_0"; double bpe = 34.0 / 32.0;
+    /* right-size the window: the KV cache is allocated for the whole -c, so only ask for what this prompt and answer can use
+       (prompt bytes/2 is a safe token bound for text; +64 for the template); the slider value stays the upper limit */
+    { struct stat ps; if (!stat(prompt, &ps)) { int64_t need = (int64_t)ps.st_size / 2 + npred + 64; need = (need + 511) & ~511LL; if (need < 1024) need = 1024; if (need < ctx) ctx = need; } }
+    const char *kv = "q8_0", *vv = "q8_0"; double bpe = 34.0 / 32.0;
     if (known) {
         int64_t head_kv = d.n_head_kv > 0 ? d.n_head_kv : (d.n_head > 0 ? d.n_head : 8);
         int64_t klen = d.key_len > 0 ? d.key_len : (d.n_head > 0 ? d.n_embd / d.n_head : 128), vlen = d.val_len > 0 ? d.val_len : klen;
         double per_tok = (double)d.n_layer * (double)head_kv * (double)(klen + vlen);              /* elements per token (K and V) */
-        if (ctx > 8192 || (double)ctx * per_tok * bpe > (double)budget) { kv = "q4_0"; bpe = 18.0 / 32.0; }
+        /* K is the precision-critical half: q8_0 for K and V while it fits, then V alone drops to q4_0, only then both */
+        if ((double)ctx * per_tok * bpe > (double)budget || ctx > 16384) { vv = "q4_0"; bpe = (34.0 + 18.0) / 64.0; }
+        if ((double)ctx * per_tok * bpe > (double)budget || ctx > 32768) { kv = "q4_0"; bpe = 18.0 / 32.0; }
         int64_t fit = (int64_t)((double)budget / (per_tok * bpe)); fit &= ~255LL;
         if (ctx > fit) ctx = fit;
     }
@@ -130,13 +135,13 @@ int main(int argc, char **argv) {
     snprintf(cache, sizeof cache, "%s.cache", out); snprintf(logp, sizeof logp, "%s.log", out);
     fprintf(stderr, "[sp-ai] %s ctx %lld kv %s free %lld MiB, starting %s\n", avx2 ? "AVX2" : "SSE4.2", (long long)ctx, kv, (long long)(avail >> 20), bin);
     FILE *lf = fopen(logp, "w");
-    if (lf) { fprintf(lf, "[sp-ai] %s, ctx %lld (wanted %lld), kv %s, threads %ld, batch %s/%s, free %lld MiB of %lld MiB, model %lld MiB%s\n", avx2 ? "AVX2" : "SSE4.2", (long long)ctx, (long long)want, kv, ncpu, sbt, sub, (long long)(avail >> 20), (long long)(total >> 20), (long long)(st.st_size >> 20), known ? "" : " (no GGUF dims)"); fclose(lf); }
+    if (lf) { fprintf(lf, "[sp-ai] %s, ctx %lld (wanted %lld), kv %s/%s, threads %ld, batch %s/%s, free %lld MiB of %lld MiB, model %lld MiB%s\n", avx2 ? "AVX2" : "SSE4.2", (long long)ctx, (long long)want, kv, vv, ncpu, sbt, sub, (long long)(avail >> 20), (long long)(total >> 20), (long long)(st.st_size >> 20), known ? "" : " (no GGUF dims)"); fclose(lf); }
     int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd < 0) return 4;
     int lg = open(logp, O_WRONLY | O_APPEND);
     pid_t p = fork();
     if (p == 0) {
         dup2(fd, 1); if (lg >= 0) dup2(lg, 2);
-        execl(bin, bin, "-m", model, "-f", prompt, "-n", snp, "-c", sctx, "-t", sthr, "-b", sbt, "-ub", sub, "-fa", "on", "-ctk", kv, "-ctv", kv, "--no-warmup", "-no-cnv", "--no-display-prompt",
+        execl(bin, bin, "-m", model, "-f", prompt, "-n", snp, "-c", sctx, "-t", sthr, "-b", sbt, "-ub", sub, "-fa", "on", "-ctk", kv, "-ctv", vv, "--no-warmup", "-no-cnv", "--no-display-prompt",
               "--temp", "0.7", "--top-k", "40", "--top-p", "0.9", "--repeat-penalty", "1.1", "--prompt-cache", cache, "--prompt-cache-all", "-r", stop, (char *)NULL);
         _exit(127);
     }
