@@ -149,8 +149,17 @@ p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exi
 cfg = '"autostart": "%s"' % os.environ.get("SP_AUTOSTART", "Linux display")
 if os.environ.get("SP_STORE"): cfg += ', "store": "%s"' % os.environ["SP_STORE"]
 if os.environ.get("SP_STORETEST"): cfg += ', "storetest": "%s"' % os.environ["SP_STORETEST"]
-for env_name, key in [("SP_AITEST", "aitest"), ("SP_AIBASE", "ai_base"), ("SP_AIKEY", "ai_key"), ("SP_AIMODEL", "ai_model"), ("SP_AILOCAL", "ai_local"), ("SP_AIENGINE", "ai_engine")]:
+if os.environ.get("SP_AI"):       # SP_AI=1: the local AI: llama.cpp (llama-completion-base / -avx2 from SP_AIBIN, built by tools/linux/build_llama.sh) and the launcher sp-ai in /opt/ai/bin;
+    ai_bin = os.environ.get("SP_AIBIN", "/tmp/lcpp/opt/bin")        # SP_AIFILE=file.gguf puts a model at /opt/ai/models/ (so that nothing has to be downloaded); the CA bundle of this machine is added for HTTPS
+    subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-ai"), os.path.join(here, "sp-ai.c")], check=True)
+    put(os.path.join(root, "sp-ai"), "/opt/ai/bin/sp-ai")
+    for n in ["llama-completion-base", "llama-completion-avx2"]:
+        put(os.path.join(ai_bin, n), "/opt/ai/bin/" + n); os.chmod(os.path.join(stage, "opt/ai/bin", n), 0o755); closure(os.path.join(ai_bin, n), os.environ)
+    if os.environ.get("SP_AIFILE"): put(os.environ["SP_AIFILE"], "/opt/ai/models/" + os.path.basename(os.environ["SP_AIFILE"]))
+    if os.path.exists("/etc/ssl/certs/ca-certificates.crt"): put("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt")
+for env_name, key in [("SP_AILMODEL", "ai_lmodel"), ("SP_AITEST", "aitest"), ("SP_AIBASE", "ai_base"), ("SP_AIKEY", "ai_key"), ("SP_AIFILE", "ai_model"), ("SP_AILOCAL", "ai_local"), ("SP_AIENGINE", "ai_engine")]:
     if os.environ.get(env_name): cfg += ', "%s": "%s"' % (key, os.environ[env_name].replace('"', '\\"'))   # AI Chat test aids: the chat sends SP_AITEST by itself
+if os.environ.get("SP_AICTX"): cfg += ', "ai_ctx": %d' % int(os.environ["SP_AICTX"])
 if os.environ.get("SP_DEBUG"): cfg += ', "debug": %s' % ("true" if os.environ["SP_DEBUG"] == "true" else '"%s"' % os.environ["SP_DEBUG"])
 open(os.path.join(stage, "etc", "sprintos.json"), "w").write("{" + cfg + "}\n")
 size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdout.split()[0]

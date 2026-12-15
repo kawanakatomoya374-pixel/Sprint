@@ -5,6 +5,8 @@
 #   view.set_notice(text)                        the small line under the input box (status, errors)
 #   view.clear()                                 empties the conversation (the greeting and the suggestions come back)
 #   view.on_new / view.on_settings               called by the "New chat" / "Settings" buttons of the top bar
+#   view.model_items = [[key, label, note, ready]]; view.model_key; view.on_model(view, key)   the model menu (click the name in the top bar): a list and two sliders
+#   view.ctx_labels / view.ctx_index / view.on_ctx(view, i)      the Context slider;  view.think_labels / view.think_index / view.think_enabled / view.on_think(view, i)   the Thinking slider
 #   view.suggestions = [...]                     the buttons of the empty screen; a click sends the text
 import gui
 import gfx
@@ -52,6 +54,19 @@ export class ChatView extends gui.Widget:
     let chips = []                    # hit boxes [x, y, w, h, text]
     let hot = ""                      # the button under the pointer ("new", "settings", "send", chip text)
     let max_scroll = 0
+    let menu = false                  # the model menu is open
+    let model_items = []
+    let model_key = ""
+    let on_model = nil
+    let ctx_labels = []
+    let ctx_index = 0
+    let on_ctx = nil
+    let think_labels = []
+    let think_index = 0
+    let think_enabled = true
+    let on_think = nil
+    let menu_scroll = 0
+    let grab = ""                     # the slider being dragged ("ctx" or "think")
     override func init(self, on_send, title = "AI Chat"):
         super(0, 0, 480, 330)
         self.on_send = on_send
@@ -89,6 +104,35 @@ export class ChatView extends gui.Widget:
         let cx = self.col_x()
         let cw = self.col_w()
         return [cx + cw - 12 - 30, self.h - self.bottom_h() + 8 + (self.comp_h() - 30) // 2, 30, 30]
+
+
+    # ---- the model menu ----
+    func menu_rect(self):
+        let rows = imin(len(self.model_items), 6)
+        let h = 30 + rows * 28 + 8 + 2 * 44 + 8
+        return [10, TOP + 2, imin(self.w - 20, 330), h]
+    func slider_track(self, i):        # i = 0 context, 1 thinking: [x, y, w] of the track
+        let r = self.menu_rect()
+        let rows = imin(len(self.model_items), 6)
+        return [r[0] + 16, r[1] + 30 + rows * 28 + 8 + i * 44 + 30, r[2] - 32]
+    func slider_value(self, i, x):
+        let t = self.slider_track(i)
+        let n = len(self.ctx_labels) if i == 0 else len(self.think_labels)
+        if n < 2:
+            return 0
+        return clamp((x - t[0] + (t[2] // (n - 1)) // 2) * (n - 1) // t[2], 0, n - 1)
+    func menu_hit(self, x, y):         # [what, index]: "model", "ctx", "think", "inside", "" (outside)
+        let r = self.menu_rect()
+        if x < r[0] or x >= r[0] + r[2] or y < r[1] or y >= r[1] + r[3]:
+            return ["", 0]
+        let rows = imin(len(self.model_items), 6)
+        if y >= r[1] + 30 and y < r[1] + 30 + rows * 28:
+            return ["model", self.menu_scroll + (y - r[1] - 30) // 28]
+        for i in range(2):
+            let t = self.slider_track(i)
+            if y >= t[1] - 14 and y < t[1] + 14:
+                return ["ctx" if i == 0 else "think", 0]
+        return ["inside", 0]
 
     # ---- messages ----
     func add_msg(self, role, text):
@@ -152,12 +196,33 @@ export class ChatView extends gui.Widget:
         self.composer.cursor = 0
         call2(self.on_send, self, t)
     override func on_wheel(self, dy):
+        if self.menu:
+            self.menu_scroll = clamp(self.menu_scroll + (1 if dy > 0 else -1), 0, imax(0, len(self.model_items) - 6))
+            self.dirty()
+            return true
         self.rebuild()
         if self.max_scroll == 0:
             return false
         self.scroll = clamp(self.scroll + (36 if dy > 0 else -36), 0, self.max_scroll)
         self.dirty()
         return true
+    func set_slider(self, which, lx):
+        if which == "ctx":
+            let v = self.slider_value(0, lx)
+            if v != self.ctx_index:
+                self.ctx_index = v
+                call2(self.on_ctx, self, v)
+        elif which == "think":
+            let v = self.slider_value(1, lx)
+            if v != self.think_index:
+                self.think_index = v
+                call2(self.on_think, self, v)
+        self.dirty()
+    override func on_drag(self, px, py):
+        if self.grab != "":
+            self.set_slider(self.grab, px - self.abs_x())
+    override func on_mouse_up(self, px, py, button, inside):
+        self.grab = ""
     func button_at(self, px, py):
         let ax = self.abs_x()
         let ay = self.abs_y()
@@ -176,6 +241,26 @@ export class ChatView extends gui.Widget:
                 return c[4]
         return ""
     override func on_mouse_down(self, px, py, button):
+        let lx = px - self.abs_x()
+        let ly = py - self.abs_y()
+        if self.menu:
+            let h = self.menu_hit(lx, ly)
+            if h[0] == "model":
+                if h[1] < len(self.model_items):
+                    self.menu = false
+                    call2(self.on_model, self, self.model_items[h[1]][0])
+            elif h[0] == "ctx" or h[0] == "think":
+                if h[0] == "ctx" or self.think_enabled:
+                    self.grab = h[0]
+                    self.set_slider(h[0], lx)
+            elif h[0] == "":
+                self.menu = false
+            self.dirty()
+            return nil
+        if ly >= 0 and ly < TOP and lx < self.w - 160:
+            self.menu = true
+            self.dirty()
+            return nil
         let b = self.button_at(px, py)
         if b == "new":
             call1(self.on_new, self)
@@ -188,6 +273,49 @@ export class ChatView extends gui.Widget:
         if self.app != nil:
             self.app.set_focus(self.composer)
         self.dirty()
+    func draw_menu(self, c, ax, ay, ink, dim, bubble, line, accent):
+        let r = self.menu_rect()
+        let x0 = ax + r[0]
+        let y0 = ay + r[1]
+        c.set_alpha(90)
+        c.fill_round_rect(x0 + 3, y0 + 4, r[2], r[3], 12, 0x000000)
+        c.set_alpha(255)
+        c.fill_round_rect(x0, y0, r[2], r[3], 12, 0x2b2b2b if bubble < 0x808080 else 0xffffff)
+        c.round_rect(x0, y0, r[2], r[3], 12, line)
+        c.text(x0 + 16, y0 + 12, "Model", dim)
+        let rows = imin(len(self.model_items), 6)
+        for i in range(rows):
+            let k = self.menu_scroll + i
+            if k >= len(self.model_items):
+                break
+            let m = self.model_items[k]
+            let y = y0 + 30 + i * 28
+            if m[0] == self.model_key:
+                c.fill_round_rect(x0 + 6, y, r[2] - 12, 26, 8, line)
+            c.text(x0 + 16, y + 4, m[1], ink if m[3] else dim)
+            c.text(x0 + 16, y + 15, m[2], dim)
+            if m[0] == self.model_key:
+                c.text(x0 + r[2] - 24, y + 9, "*", accent)
+        if len(self.model_items) > rows:
+            c.text(x0 + r[2] - 70, y0 + 12, "scroll for more", dim)
+        for i in range(2):
+            let t = self.slider_track(i)
+            let labels = self.ctx_labels if i == 0 else self.think_labels
+            let idx = self.ctx_index if i == 0 else self.think_index
+            let on = i == 0 or self.think_enabled
+            c.text(x0 + 16, ay + t[1] - 24, "Context" if i == 0 else "Thinking", ink if on else dim)
+            if len(labels) > 0:
+                let lab = labels[idx] if on else "not for this model"
+                c.text(x0 + r[2] - 16 - c.text_width(lab), ay + t[1] - 24, lab, accent if on else dim)
+            c.fill_round_rect(ax + t[0], ay + t[1] - 2, t[2], 4, 2, line)
+            let n = len(labels)
+            if n >= 2 and on:
+                for k in range(n):
+                    c.fill_circle(ax + t[0] + t[2] * k // (n - 1), ay + t[1], 2, dim)
+                let hx = ax + t[0] + t[2] * idx // (n - 1)
+                c.fill_circle(hx, ay + t[1], 7, accent)
+                c.fill_circle(hx, ay + t[1], 3, 0xffffff)
+
     # ---- drawing ----
     func draw_text_lines(self, c, x, y, lines, col):
         for i in range(len(lines)):
@@ -205,7 +333,11 @@ export class ChatView extends gui.Widget:
         c.fill_rect(ax, ay, self.w, self.h, page)
         # top bar
         c.fill_rect(ax, ay + TOP - 1, self.w, 1, line)
+        let tw = c.text_width(self.title) + 34
+        if self.menu:
+            c.fill_round_rect(ax + 6, ay + 4, tw, 22, 6, bubble)
         c.text(ax + 12, ay + 11, self.title, ink)
+        c.text(ax + 12 + tw - 28, ay + 11, "v", dim)
         let nlab = "New chat"
         let slab = "Settings"
         if self.hot == "new":
@@ -271,3 +403,5 @@ export class ChatView extends gui.Widget:
         c.line(ax + r[0] + 9, ay + r[1] + 15, ax + r[0] + 15, ay + r[1] + 9, 0xffffff)
         c.line(ax + r[0] + 21, ay + r[1] + 15, ax + r[0] + 15, ay + r[1] + 9, 0xffffff)
         c.text(cx, ay + self.h - 22, self.notice, dim)
+        if self.menu:
+            self.draw_menu(c, ax, ay, ink, dim, bubble, line, accent)
