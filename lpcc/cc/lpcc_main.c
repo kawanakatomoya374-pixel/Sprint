@@ -6,7 +6,7 @@
 
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 
-extern int lpcc_opt, lpcc_san;
+extern int lpcc_opt, lpcc_san, lpcc_vec;
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
     int obj = 0;
@@ -15,6 +15,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "-c")) obj = 1;
         else if (!strncmp(argv[i], "-fsanitize=", 11)) lpcc_san = 1;
+        else if (!strcmp(argv[i], "-mavx2") || !strcmp(argv[i], "-march=native")) lpcc_vec = 1;
         else if (!strcmp(argv[i], "-O0")) lpcc_opt = 0;
         else if (!strcmp(argv[i], "-O") || !strcmp(argv[i], "-O1") || !strcmp(argv[i], "-O2") || !strcmp(argv[i], "-O3") || !strcmp(argv[i], "-Os")) lpcc_opt = 1;
         else if (!strncmp(argv[i], "-I", 2)) {

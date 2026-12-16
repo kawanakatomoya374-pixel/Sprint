@@ -3508,6 +3508,98 @@ static void local_decl(void) {
 }
 
 static void skip_pragma_op(void);
+extern int lpcc_vec, lpcc_opt;
+/* ---- simple-loop auto-vectorisation (-mavx2):  for (int i = 0; i < n; i++) x[i] = y[i] op z[i];   (float/int arrays or pointers, op + - *)
+   Emitted as a prelude in front of the ordinary scalar loop: 8 elements per step while they fit, a run-time check that x does not partially
+   overlap y or z, then the scalar loop finishes the rest (and does everything when the check fails). */
+typedef struct { int itok, ntok, xt, yt, zt, op; Type *et; } VecLoop;
+static Type *vec_elem(int t) {
+    if (toks[t].k != T_ID || !toks[t].u.id->sym) return 0;
+    Sym *sy = toks[t].u.id->sym;
+    if (sy->kind != SK_LOCAL && sy->kind != SK_GLOBAL && sy->kind != SK_REG) return 0;
+    Type *ty = sy->ty;
+    if (ty->k != K_PTR && ty->k != K_ARR) return 0;
+    ty = ty->b;
+    return (ty->k == K_FLOAT || ty->k == K_INT) ? ty : 0;
+}
+static int vec_match(int p, VecLoop *v) {
+#define VP(i, c) (toks[p + (i)].k == T_P && toks[p + (i)].u.p == (c))
+    if (!(toks[p].k == T_ID && toks[p].u.id->kw == KW_INT && toks[p + 1].k == T_ID)) return 0;
+    Id *iv = toks[p + 1].u.id;
+    if (!VP(2, P1('=')) || toks[p + 3].k != T_NUM || toks[p + 3].u.v != 0 || !VP(4, P1(';'))) return 0;
+    if (toks[p + 5].k != T_ID || toks[p + 5].u.id != iv || !VP(6, P1('<'))) return 0;
+    if (!(toks[p + 7].k == T_NUM || (toks[p + 7].k == T_ID && toks[p + 7].u.id->sym && toks[p + 7].u.id->sym->ty->k == K_INT && toks[p + 7].u.id != iv))) return 0;
+    if (!VP(8, P1(';')) || toks[p + 9].k != T_ID || toks[p + 9].u.id != iv || !VP(10, P2('+', '+')) || !VP(11, P1(')'))) return 0;
+    int q = p + 12, br = 0;
+    if (toks[q].k == T_P && toks[q].u.p == P1('{')) { br = 1; q++; }
+    int at[3] = {q, q + 5, q + 10};
+    for (int k = 0; k < 3; k++) {
+        int a = at[k];
+        if (toks[a].k != T_ID || toks[a].u.id == iv || toks[a + 2].k != T_ID || toks[a + 2].u.id != iv) return 0;
+        if (!(toks[a + 1].k == T_P && toks[a + 1].u.p == P1('[') && toks[a + 3].k == T_P && toks[a + 3].u.p == P1(']'))) return 0;
+    }
+    if (!(toks[q + 4].k == T_P && toks[q + 4].u.p == P1('='))) return 0;
+    int op = toks[q + 9].k == T_P ? toks[q + 9].u.p : 0;
+    if (op != P1('+') && op != P1('-') && op != P1('*')) return 0;
+    if (!(toks[q + 14].k == T_P && toks[q + 14].u.p == P1(';'))) return 0;
+    if (br && !(toks[q + 15].k == T_P && toks[q + 15].u.p == P1('}'))) return 0;
+    Type *ex = vec_elem(q), *ey = vec_elem(q + 5), *ez = vec_elem(q + 10);
+    if (!ex || !ey || !ez || ex->k != ey->k || ex->k != ez->k || ex->un != ey->un || ex->un != ez->un) return 0;
+    v->itok = p + 1; v->ntok = p + 7; v->xt = q; v->yt = q + 5; v->zt = q + 10; v->op = op; v->et = ex;
+#undef VP
+    return 1;
+}
+static void asm_seq(const char *t) {
+    char buf[128];
+    while (*t) {
+        int n = 0;
+        while (*t && *t != ';' && n < 120) buf[n++] = *t++;
+        buf[n] = 0;
+        if (*t == ';') t++;
+        asm_insn(buf);
+    }
+}
+static void vec_operand(int t, int reg) {
+    int sv = tp;
+    tp = t;
+    ld(primary());
+    tp = sv;
+    if (reg != RAX) i_mov_rr(reg, RAX);
+}
+static void vec_emit(const VecLoop *v) {
+    Sym *si = toks[v->itok].u.id->sym;
+    int lscalar = nl(), lloop = nl(), lend = nl(), ly = nl(), lz = nl();
+    vec_operand(v->xt, RSI); vec_operand(v->yt, RDI); vec_operand(v->zt, RDX); vec_operand(v->ntok, RCX);
+    /* x must equal y / z exactly or lie at least 32 bytes away from it; otherwise the scalar loop runs everything */
+    asm_seq("mov rax, rsi; sub rax, rdi");
+    i_jcc(4, ly);
+    asm_seq("add rax, 31; cmp rax, 62");
+    i_jcc(6, lscalar);
+    lab(ly);
+    asm_seq("mov rax, rsi; sub rax, rdx");
+    i_jcc(4, lz);
+    asm_seq("add rax, 31; cmp rax, 62");
+    i_jcc(6, lscalar);
+    lab(lz);
+    asm_seq("xor eax, eax");
+    lab(lloop);
+    asm_seq("lea r8, [rax + 8]; cmp r8, rcx");
+    i_jcc(15, lend);
+    int fl = v->et->k == K_FLOAT;
+    const char *nm = v->op == P1('+') ? (fl ? "vaddps" : "vpaddd") : v->op == P1('-') ? (fl ? "vsubps" : "vpsubd") : (fl ? "vmulps" : "vpmulld");
+    char ins[96];
+    asm_seq(fl ? "vmovups ymm0, [rdi + rax*4]" : "vmovdqu ymm0, [rdi + rax*4]");
+    snprintf(ins, sizeof ins, "%s ymm0, ymm0, [rdx + rax*4]", nm);
+    asm_seq(ins);
+    asm_seq(fl ? "vmovups [rsi + rax*4], ymm0" : "vmovdqu [rsi + rax*4], ymm0");
+    asm_seq("mov rax, r8");
+    i_jmp(lloop);
+    lab(lend);
+    if (si->kind == SK_REG) i_mov_rr(si->reg, RAX); else i_st(RBP, si->off, RAX, 4);
+    asm_seq("vzeroupper");
+    lab(lscalar);
+}
+
 static void statement(void) {
     skip_pragma_op();
     Tok *t = &toks[tp];
@@ -3574,8 +3666,10 @@ static void statement(void) {
             tp++;
             expect(P1('('));
             push_scope();
+            VecLoop vl;
+            int vec = lpcc_vec && lpcc_opt && !lpcc_san && vec_match(tp, &vl);
             if (!is_p(P1(';'))) {
-                if (is_type_start()) local_decl();
+                if (is_type_start()) { local_decl(); if (vec) vec_emit(&vl); }
                 else { ld(expr()); expect(P1(';')); }
             } else tp++;
             int ltest = nl(), lstep = nl(), lend = nl();
@@ -3721,6 +3815,8 @@ static void statement(void) {
 
 /* ---------------------------------------------------------------- top level */
 /* ---- register variables: the scalar locals that are used most (and never have their address taken) live in rbx / r12-r15 */
+
+int lpcc_vec;
 int lpcc_opt = 1;                       /* 0: no register variables (-O0), 1: everything (-O1, the default) */
 static int fn_serial, fn_noregs, reg_used;
 static int reg_slot[16];

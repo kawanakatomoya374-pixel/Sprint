@@ -16,7 +16,7 @@
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
-extern int lpcc_opt, lpcc_san;
+extern int lpcc_opt, lpcc_san, lpcc_vec;
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 extern int (*lpcc_read_hook)(const char *path);
 
@@ -62,7 +62,8 @@ static int lp_compile(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (pid == 0) {
         close(fds[0]);
         hook_vm = vm;
-        lpcc_opt = optl < 0 ? 1 : (int)optl;
+        lpcc_opt = optl < 0 || optl >= 2 ? 1 : (int)optl;
+        lpcc_vec = optl >= 2;                /* level 2: vectorise simple loops with AVX2 */
         lpcc_san = optl < 0;                 /* a negative level turns the sanitizer on */
         lpcc_read_hook = allowed;
         unsigned char *out = NULL;

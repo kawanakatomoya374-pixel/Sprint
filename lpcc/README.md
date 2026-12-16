@@ -64,3 +64,11 @@ LPCC uses less memory and CPU than TCC for small programs (no libc to link, no c
 
 `lpcc.live_start(src, name, dirs)` runs a program in a child process and returns a handle; `lpcc.live_reload(h, src, name, dirs)` compiles a new version and, only if it compiles, replaces the child (a compile error leaves the running version alone); `lpcc.live_wait(h)` is -1 while it runs, else the exit status; `lpcc.live_stop(h)`. All need `--allow-asm`.
 The state that has to survive a reload lives in `void *live_state(size_t n)` (built-in libc): a block of a shared memfd mapped at a fixed address, zeroed the first time and kept across versions, so it must not contain pointers into the program's code. This is a process swap, not a function-level patch: the old process is stopped (SIGTERM) and the new one starts in about a millisecond. `lpcc/tools/lpcc_live.sp prog.c` watches the file and reloads it when it changes.
+
+## Auto-vectorisation (`-mavx2`, opt-in)
+
+`for (int i = 0; i < n; i++) x[i] = y[i] op z[i];` (float / int / unsigned arrays or pointers, `op` = `+ - *`, optional braces) gets an AVX2 prelude
+in front of the ordinary scalar loop: 8 elements per step, then the scalar loop finishes the tail. A run-time check lets the vector path run only if
+`x` equals `y`/`z` or is at least 32 bytes away from them (otherwise scalar semantics are kept exactly). The output needs a CPU with AVX2, hence the
+flag (`-mavx2` / `-march=native`; Sprint module level 2). Only this one loop shape is recognised; everything else compiles as before.
+Measured (4096-element float multiply + int add, 200 000 rounds): LPCC 3.76 s, LPCC `-mavx2` 0.27 s, gcc -O2 (no vectoriser) 0.63 s.

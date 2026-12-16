@@ -24,6 +24,9 @@ while i < len(a):
     elif a[i].starts_with("-O"):
         level = 1
         i += 1
+    elif a[i] == "-mavx2" or a[i] == "-march=native":
+        level = 2
+        i += 1
     elif a[i].starts_with("-fsanitize="):
         level = -1
         i += 1
@@ -34,7 +37,7 @@ while i < len(a):
         src = a[i]
         i += 1
 if src == nil:
-    print("usage: lpcc prog.c [-o out] [-c] [-Idir] [-O0|-O1] [-fsanitize=undefined]")
+    print("usage: lpcc prog.c [-o out] [-c] [-Idir] [-O0|-O1] [-mavx2] [-fsanitize=undefined]")
     sys.exit(2)
 try:
     let r = lpcc.compile(fs.read_file(src), src, objmode, dirs.join(":"), level)
