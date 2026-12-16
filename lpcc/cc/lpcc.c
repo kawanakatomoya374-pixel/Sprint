@@ -71,6 +71,7 @@ struct Id {
     i64 loff;
     int lstatic;
     int chunk;              /* 1 + index of the built-in library function of this name */
+    int fn_serial, cnt, noreg;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     Id *next;
 };
 static Id **idtab;
@@ -550,8 +551,9 @@ static int imax(int a, int b) { return a > b ? a : b; }
 static int imin(int a, int b) { return a < b ? a : b; }
 
 /* ---------------------------------------------------------------- symbols and parser state */
-enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA };
-struct Sym { int kind; Type *ty; int off, szoff; i64 val; Id *label; Sym *prev; Id *id; };
+enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG };
+struct Sym { int kind; Type *ty; int off, szoff, reg; i64 val; Id *label; Sym *prev; Id *id; };
+static int reg_free;          /* callee-saved registers (rbx r12-r15) that can hold a local variable right now */
 static VEC(Sym *) symstack;
 static VEC(int) scope_mark;
 static VEC(int) scope_vla;
@@ -559,7 +561,7 @@ static void push_scope(void) { VPUSH(scope_mark, symstack.n); VPUSH(scope_vla, 0
 static void pop_scope(void) {
     int m = scope_mark.a[--scope_mark.n];
     scope_vla.n--;
-    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; }
+    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; if (s->kind == SK_REG) reg_free |= 1 << s->reg; }
 }
 static Sym *declare(Id *id, int kind, Type *ty) {
     Sym *s = xalloc(sizeof(Sym));
@@ -697,8 +699,9 @@ static void i_st(int base, i64 disp, int r, int size) {
     else rm_mem(1, 0x89, r, base, disp);
 }
 static void i_lea(int r, int base, i64 disp) { rm_mem(1, 0x8D, r, base, disp); }
-static void i_push(int r) { if (r >= 8) B(0x41); B(0x50 + (r & 7)); }
-static void i_pop(int r) { if (r >= 8) B(0x41); B(0x58 + (r & 7)); }
+static int sdepth;          /* 8-byte slots pushed on top of the frame right now (the stack is 16-byte aligned at depth 0, so calls know whether they must pad) */
+static void i_push(int r) { if (r >= 8) B(0x41); B(0x50 + (r & 7)); sdepth++; }
+static void i_pop(int r) { if (r >= 8) B(0x41); B(0x58 + (r & 7)); sdepth--; }
 enum { A_ADD, A_OR, A_AND, A_SUB, A_XOR, A_CMP };
 static const int ALU_OPS[] = {0x01, 0x09, 0x21, 0x29, 0x31, 0x39};
 static const int ALU_EXT[] = {0, 1, 4, 5, 6, 7};
@@ -1334,7 +1337,7 @@ static int is_vla_dim(void) {
         else if (t->k == T_P && (t->u.p == P1(']') || t->u.p == P1(')'))) depth--;
         else if (t->k == T_ID && t->u.id->kw != KW_SIZEOF) {
             Sym *sy = t->u.id->sym;
-            if (sy && (sy->kind == SK_LOCAL || sy->kind == SK_GLOBAL || sy->kind == SK_VLA)) return 1;
+            if (sy && (sy->kind == SK_LOCAL || sy->kind == SK_GLOBAL || sy->kind == SK_VLA || sy->kind == SK_REG)) return 1;
         }
         k++;
     }
@@ -1399,8 +1402,8 @@ static Type *type_name(void) {
 }
 
 /* ---------------------------------------------------------------- code generation helpers */
-typedef struct { Type *ty; int lv; Id *label; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea) */
-static V mkv(Type *t, int lv) { V v = {t, lv, NULL}; return v; }
+typedef struct { Type *ty; int lv; Id *label; int reg; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea), 4 register variable */
+static V mkv(Type *t, int lv) { V v = {t, lv, NULL, 0}; return v; }
 
 static int frame, vla_last;
 static int lit_start, lit_end = -1, sop_start, last_lea_start, last_lea_end = -1, last_lea_off;
@@ -1543,6 +1546,7 @@ static V ld(V v) {
     if (t->k == K_FUNC) return mkv(ptr_to(t), 0);
     if (t->k == K_STRUCT) return v;
     if (!v.lv) return v;
+    if (v.lv == 4) { i_mov_rr(RAX, v.reg); return mkv(t, 0); }
     if (v.lv == 3 && cpos() == last_lea_end) {
         clen = last_lea_start;
         load_ty(t, RAX, RBP, last_lea_off);
@@ -1611,6 +1615,7 @@ static int is_assign_op(int p) {
     return 0;
 }
 static V binop_regs(int op, V a, V b);
+static int simple_operand(int prec, V *out);
 
 static V assign(void) {
     V l = ternary();
@@ -1620,6 +1625,18 @@ static V assign(void) {
         if (!l.lv) err("the left side of an assignment must be an lvalue");
         int op = t->u.p;
         if (l.ty->k == K_ARR || l.ty->k == K_FUNC) err("cannot assign to an array or function");
+        if (l.lv == 4) {
+            int reg = l.reg;
+            if (op == P1('=')) { V r = ld(assign()); conv(r.ty, l.ty); i_mov_rr(reg, RAX); return mkv(l.ty, 0); }
+            i_mov_rr(RAX, reg);
+            V r, sb;
+            if (simple_operand(0, &sb)) r = sb;
+            else { i_push(RAX); r = ld(assign()); i_mov_rr(RCX, RAX); i_pop(RAX); }
+            V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
+            conv(res.ty, l.ty);
+            i_mov_rr(reg, RAX);
+            return mkv(l.ty, 0);
+        }
         if (l.lv == 2) {
             Type *bt = l.ty;
             i_push(RAX);
@@ -1740,6 +1757,12 @@ static int simple_operand(int prec, V *out) {
     }
     if (t->k == T_ID) {
         Sym *sy = t->u.id->sym;
+        if (sy && sy->kind == SK_REG) {
+            tp++;
+            i_mov_rr(RCX, sy->reg);
+            *out = mkv(sy->ty, 0);
+            return 1;
+        }
         if (sy && sy->kind == SK_LOCAL && sy->ty->k != K_ARR && sy->ty->k != K_STRUCT && sy->ty->k != K_FUNC) {
             tp++;
             load_ty(sy->ty, RCX, RBP, sy->off);
@@ -1956,6 +1979,22 @@ static V cast_expr(void) {
 static V incdec(V a, int plus, int post) {
     if (!a.lv) err("++ and -- need an lvalue");
     int step = a.ty->k == K_PTR ? a.ty->b->sz : 1;
+    if (a.lv == 4) {
+        int reg = a.reg;
+        if (a.ty->sz == 8) {
+            if (post) i_mov_rr(RAX, reg);
+            i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
+            if (!post) i_mov_rr(RAX, reg);
+        } else {
+            i_mov_rr(RAX, reg);
+            if (post) i_mov_rr(RDX, RAX);
+            i_alu_ri(plus ? A_ADD : A_SUB, RAX, step);
+            i_ext(a.ty->sz * 8, a.ty->un, RAX);
+            i_mov_rr(reg, RAX);
+            if (post) i_mov_rr(RAX, RDX);
+        }
+        return mkv(a.ty, 0);
+    }
     i_mov_rr(RDX, RAX);
     if (a.lv == 2) {
         Type *bt = a.ty;
@@ -2016,7 +2055,7 @@ static V unary(void) {
         if (v == P1('&')) {
             tp++;
             V a = cast_expr();
-            if (!a.lv || a.lv == 2) err("cannot take the address of a value");
+            if (!a.lv || a.lv == 2 || a.lv == 4) err("cannot take the address of a value");
             return mkv(ptr_to(a.ty), 0);
         }
         if (v == P2('+', '+') || v == P2('-', '-')) {
@@ -2159,7 +2198,7 @@ static Plan abi_plan(Type **types, int n, int ni0) {
 static V call(V fv) {
     Type *ft;
     Id *direct = NULL;
-    int T = 0;
+    int T = 0, d_entry = sdepth;
     if (fv.ty->k == K_FUNC) {
         ft = fv.ty;
         direct = fv.label;
@@ -2186,6 +2225,7 @@ static V call(V fv) {
             if (at->k == K_STRUCT) {
                 int m = (at->sz + 7) / 8;
                 if (m > 0) {
+                    sdepth += m;
                     i_alu_ri(A_SUB, RSP, 8 * m);
                     i_mov_rr(RSI, RAX);
                     i_mov_rr(RDI, RSP);
@@ -2226,9 +2266,8 @@ static V call(V fv) {
     if (!direct) i_ld(R10, RSP, 8 * (T - 1), LD_Q);
     if (hid) i_lea(RDI, RBP, rtmp);
     i_mov_rr(R11, RSP);
-    i_st(RBP, -8, R11, 8);
-    i_alu_ri(A_AND, RSP, -16);
-    if (plan.ns % 2 == 1) i_alu_ri(A_SUB, RSP, 8);
+    int pad = (sdepth + plan.ns) & 1;       /* the stack is 16-byte aligned at depth 0 */
+    if (pad) i_alu_ri(A_SUB, RSP, 8);
     for (int q = n - 1; q >= 0; q--) {
         Item *it = &plan.items[q];
         if (it->mem) {
@@ -2238,8 +2277,8 @@ static V call(V fv) {
     }
     i_mov_ri(RAX, plan.nx);
     if (direct) i_call_sym(direct); else i_call_r(R10);
-    i_ld(RSP, RBP, -8, LD_Q);
-    i_alu_ri(A_ADD, RSP, 8 * T);
+    i_alu_ri(A_ADD, RSP, 8 * (T + plan.ns + pad));
+    sdepth = d_entry;
     if (rt->c == 1) { if (rt->sz == 4) norm(rt); else conv(&tLONG, rt); }
     else if (rt->c == 2) from_x(RAX, 0, rt->k == K_DOUBLE);
     else if (rt->k == K_STRUCT) {
@@ -2427,6 +2466,7 @@ static V primary(void) {
             last_lea_off = s->off;
             return mkv(s->ty, 3);
         }
+        case SK_REG: { V v = mkv(s->ty, 4); v.reg = s->reg; return v; }
         case SK_GLOBAL: i_mov_sym(RAX, s->label); return mkv(s->ty, 1);
         case SK_VLA: i_ld(RAX, RBP, s->off, LD_Q); vla_last = s->szoff; return mkv(s->ty, 1);
         case SK_FUNC: { i_mov_sym(RAX, s->label); V v = mkv(s->ty, 1); v.label = s->label; return v; }
@@ -3009,6 +3049,7 @@ static void inline_asm(void) {
     }
     for (int i = nsaved - 1; i >= 0; i--) i_pop(saved[i]);
     i_alu_ri(A_ADD, RSP, 8 * nops);
+    sdepth -= nops;
     free(tmpl.s); free(text.s);
     for (int c = 0; c < nclob; c++) free(clob[c].s);
 }
@@ -3029,6 +3070,7 @@ static int goto_label(Id *name) {
 
 static void statement(void);
 static void local_decl(void);
+static int try_reg(Id *name, Type *ty);
 static void block_items(void) {
     push_scope();
     while (!is_p(P1('}'))) {
@@ -3086,6 +3128,20 @@ static void local_decl(void) {
                 tp++;
                 ty = arr_of(ty->b, init_count());
                 tp--;
+            }
+            int rg = (ty->c == 1 || ty->k == K_PTR) ? try_reg(d.name, ty) : -1;
+            if (rg >= 0) {
+                Sym *rs = declare(d.name, SK_REG, ty);
+                rs->reg = rg;
+                if (accept(P1('='))) {
+                    int br = accept(P1('{'));
+                    V v = ld(assign());
+                    conv(v.ty, ty);
+                    i_mov_rr(rg, RAX);
+                    if (br) { accept(P1(',')); expect(P1('}')); }
+                }
+                if (!accept(P1(','))) break;
+                continue;
             }
             int off = alloc(imax(ty->sz, 1), ty->al);
             Sym *s = declare(d.name, SK_LOCAL, ty);
@@ -3302,9 +3358,58 @@ static void statement(void) {
 }
 
 /* ---------------------------------------------------------------- top level */
+/* ---- register variables: the scalar locals that are used most (and never have their address taken) live in rbx / r12-r15 */
+static int fn_serial, fn_noregs, reg_used;
+static int reg_slot[16];
+static void prescan_function(void) {      /* tp is at the '{' of the body */
+    fn_serial++;
+    fn_noregs = 0;
+    int depth = 0;
+    for (int k = tp; toks[k].k != T_EOF; k++) {
+        Tok *t = &toks[k];
+        if (t->k == T_P) {
+            if (t->u.p == P1('{')) depth++;
+            else if (t->u.p == P1('}') && --depth == 0) break;
+        } else if (t->k == T_ID) {
+            Id *id = t->u.id;
+            if (id->fn_serial != fn_serial) { id->fn_serial = fn_serial; id->cnt = 0; id->noreg = 0; }
+            id->cnt++;
+            if (k > 0 && toks[k - 1].k == T_P && toks[k - 1].u.p == P1('&')) id->noreg = 1;
+            if (id->kw == KW_ASM || !strcmp(id->s, "setjmp") || !strcmp(id->s, "_setjmp") || !strcmp(id->s, "longjmp") || !strcmp(id->s, "vfork")) fn_noregs = 1;
+        }
+    }
+    reg_free = (1 << RBX) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15);
+    reg_used = 0;
+}
+static int try_reg(Id *name, Type *ty) {
+    if (fn_noregs || !name || !(ty->c == 1 || ty->k == K_PTR)) return -1;
+    if (name->fn_serial != fn_serial || name->noreg || name->cnt < 3) return -1;
+    static const int order[] = {RBX, 12, 13, 14, 15};
+    for (int i = 0; i < 5; i++) {
+        int r = order[i];
+        if (reg_free & (1 << r)) {
+            reg_free &= ~(1 << r);
+            if (!(reg_used & (1 << r))) { reg_used |= 1 << r; reg_slot[r] = alloc(8, 8); }
+            return r;
+        }
+    }
+    return -1;
+}
+/* make room for n bytes at position at: the code after it moves, and so do the jumps and labels that point there */
+static void insert_code(int at, const u8 *b, int n) {
+    for (int i = 0; i < n; i++) B(0);
+    memmove(code + at + n, code + at, (size_t)(clen - n - at));
+    memcpy(code + at, b, (size_t)n);
+    for (int i = 0; i < fixl.n; i += 2) if (fixl.a[i] >= at) fixl.a[i] += n;
+    for (int i = 0; i < fixs.n; i++) if (fixs.a[i].pos >= at) fixs.a[i].pos += n;
+    for (int i = 0; i < labpos.n; i++) if (labpos.a[i] >= at) labpos.a[i] += n;
+}
+
 static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
+    sdepth = 0;
+    prescan_function();
     gotos.n = 0;
     frame = 8;
     push_scope();
@@ -3312,6 +3417,7 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     def_label(flab, 1, cpos());
     if (storage == KW_STATIC) flab->lstatic = 1;
     i_push(RBP);
+    sdepth = 0;
     i_mov_rr(RBP, RSP);
     B(0x48); B(0x81); B(0xEC);
     int patch = clen;
@@ -3329,6 +3435,21 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     for (int i = 0; i < ft->np; i++) {
         Item *it = &plan.items[i];
         int off;
+        Type *pty = ft->params[i];
+        int rg = (!it->mem && it->nregs == 1 && it->rkind[0] == 0) || (it->mem && it->m == 1 && pty->k != K_STRUCT && pty->c != 2) ? try_reg(pnames[i], pty) : -1;
+        if (rg >= 0 && pty->k != K_STRUCT && pty->c != 2) {
+            if (it->mem) load_ty(pty, rg, RBP, 16 + 8 * it->soff);
+            else {
+                i_mov_rr(rg, ARG_REGS[it->rno[0]]);
+                if (pty->k == K_CHAR) i_ext(8, pty->un, rg);
+                else if (pty->k == K_SHORT) i_ext(16, pty->un, rg);
+                else if (pty->k == K_INT) i_ext(32, pty->un, rg);
+            }
+            Sym *s = declare(pnames[i], SK_REG, pty);
+            s->reg = rg;
+            continue;
+        }
+        if (rg >= 0) reg_free |= 1 << rg;
         if (it->mem) off = 16 + 8 * it->soff;
         else {
             off = alloc(8 * it->m, 8);
@@ -3343,13 +3464,24 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     expect(P1('{'));
     block_items();
     pop_scope();
+    if (sdepth != 0) err("internal error: unbalanced stack in %s", name->s);
     if (name == ID_main) i_zero_eax();
     lab(fn.lret);
+    for (int r = 0; r < 16; r++) if (reg_used & (1 << r)) i_ld(r, RBP, reg_slot[r], LD_Q);
     i_mov_rr(RSP, RBP);
     i_pop(RBP);
     i_ret();
     int fsz = align_up(frame, 16);
     put32(code, patch, fsz);
+    if (reg_used) {                       /* save the registers that hold variables, right after the frame is made */
+        int st = clen;
+        for (int r = 0; r < 16; r++) if (reg_used & (1 << r)) i_st(RBP, reg_slot[r], r, 8);
+        u8 tmp[64];
+        int n = clen - st;
+        memcpy(tmp, code + st, (size_t)n);
+        clen = st;
+        insert_code(patch + 4, tmp, n);
+    }
     cur_fn = NULL;
     end_function();
 }
