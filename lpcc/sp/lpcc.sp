@@ -311,6 +311,7 @@ func cps(a):
     return r
 let pp_headers = {}
 let lsyms = {}
+let cur_file = ""
 let inc_read = nil
 let inc_dirs = [""]
 let inc_depth = 0
@@ -322,6 +323,107 @@ func line_of(toks, i):
         j += 1
     return j
 
+func tok_text(t):
+    if t.k == "str":
+        let r = "\""
+        for c in t.v:
+            if c == 34 or c == 92:
+                r = r .. "\\"
+            r = r .. str.from_codepoint(c)
+        return r .. "\""
+    if t.k == "num" or t.k == "flt":
+        return to_string(t.v)
+    return t.v
+
+# #param: the tokens of an argument as one string literal
+func stringify(arg, line):
+    let s = ""
+    let k = 0
+    while k < len(arg):
+        if k > 0 and arg[k].sp:
+            s = s .. " "
+        s = s .. tok_text(arg[k])
+        k += 1
+    return tok("str", str.to_bytes(s), line, false, false)
+
+# the tokens of parameter h (the variable arguments for h == len(params)), unexpanded
+func arg_tokens(m, args, h, line):
+    let np = len(m.params)
+    if h < np:
+        return args[h] if h < len(args) else []
+    let r = []
+    let k = np
+    while k < len(args):
+        if k > np:
+            r.append(tok("p", ",", line, false, false))
+        for a in args[k]:
+            r.append(a)
+        k += 1
+    return r
+
+func param_index(m, name):
+    if m.params == nil:
+        return -1
+    let h = m.params.index_of(name)
+    if h < 0 and m.va and name == "__VA_ARGS__":
+        return len(m.params)
+    return h
+
+func is_pp(t, v):
+    return t.k == "p" and t.v == v
+
+# the replacement list of a macro with # and ## applied and the parameters replaced (arguments are expanded unless they are operands of # or ##)
+func subst(m, args, t, hide):
+    let body = []
+    let mb = m.body
+    let n = len(mb)
+    let k = 0
+    while k < n:
+        let b = mb[k]
+        if m.params != nil and is_pp(b, "#") and k + 1 < n and mb[k + 1].k == "id" and param_index(m, mb[k + 1].v) >= 0:
+            body.append(stringify(arg_tokens(m, args, param_index(m, mb[k + 1].v), t.l), t.l))
+            k += 2
+            continue
+        if is_pp(b, "##") and len(body) > 0 and k + 1 < n:
+            let r = mb[k + 1]
+            let h = param_index(m, r.v) if r.k == "id" else -1
+            let rt = arg_tokens(m, args, h, t.l) if h >= 0 else [copy_tok(r, t)]
+            let left = body.pop()
+            if len(rt) == 0:
+                if not (is_pp(left, ",") and h == len(m.params)):
+                    body.append(left)
+                k += 2
+                continue
+            if is_pp(left, ",") and h == len(m.params):
+                body.append(left)
+                for x in rt:
+                    body.append(x)
+                k += 2
+                continue
+            let pasted = lex(tok_text(left) .. tok_text(rt[0]))
+            for q in range(len(pasted) - 1):
+                body.append(copy_tok(pasted[q], t))
+            for q in range(1, len(rt)):
+                body.append(rt[q])
+            k += 2
+            continue
+        let h = param_index(m, b.v) if b.k == "id" else -1
+        if h >= 0:
+            let raw = arg_tokens(m, args, h, t.l)
+            if k + 1 < n and is_pp(mb[k + 1], "##"):
+                if len(raw) == 0:
+                    k += 2
+                    continue
+                for x in raw:
+                    body.append(x)
+            else:
+                for x in expand(raw, hide):
+                    body.append(x)
+        else:
+            body.append(copy_tok(b, t))
+        k += 1
+    return body
+
 # expand the macros in a token list; hide holds the names that are being expanded (so that a macro does not expand itself)
 func expand(toks, hide):
     let out = []
@@ -331,8 +433,15 @@ func expand(toks, hide):
         if t.k == "id" and is_macro(t.v) and not hide.contains(t.v):
             let m = macros[t.v]
             if m.params == nil:
-                let body = [copy_tok(b, t) for b in m.body]
-                for e in expand(body, hide + [t.v]):
+                if m.special == 1:
+                    out.append({k: "num", v: t.l, l: t.l, bol: false, sp: t.sp, un: false, lg: false})
+                    i += 1
+                    continue
+                if m.special == 2:
+                    out.append({k: "str", v: str.to_bytes(cur_file), l: t.l, bol: false, sp: t.sp})
+                    i += 1
+                    continue
+                for e in expand(subst(m, [], t, hide), hide + [t.v]):
                     out.append(e)
                 i += 1
                 continue
@@ -358,25 +467,7 @@ func expand(toks, hide):
                     args = []
                 if len(args) < len(m.params) or (len(args) > len(m.params) and not m.va):
                     fail("macro " .. t.v .. " got the wrong number of arguments", t.l)
-                let body = []
-                for b in m.body:
-                    let hit = -1
-                    if b.k == "id":
-                        hit = m.params.index_of(b.v)
-                    if hit >= 0 and hit < len(args):
-                        for a in expand(args[hit], hide):
-                            body.append(a)
-                    elif b.k == "id" and b.v == "__VA_ARGS__" and m.va:
-                        let first = true
-                        for k in range(len(m.params), len(args)):
-                            if not first:
-                                body.append(tok("p", ",", t.l, false, false))
-                            first = false
-                            for a in expand(args[k], hide):
-                                body.append(a)
-                    else:
-                        body.append(copy_tok(b, t))
-                for e in expand(body, hide + [t.v]):
+                for e in expand(subst(m, args, t, hide), hide + [t.v]):
                     out.append(e)
                 i = j + 1
                 continue
@@ -579,7 +670,7 @@ export func preprocess(toks):
                     if len(rest) == 0:
                         fail("#define needs a name", t.l)
                     let nm = rest[0].v
-                    let m = {params: nil, body: [], va: false}
+                    let m = {params: nil, body: [], va: false, special: 0}
                     let k = 1
                     if len(rest) > 1 and rest[1].k == "p" and rest[1].v == "(" and not rest[1].sp:
                         m.params = []
@@ -1773,7 +1864,17 @@ func cast_expr():
         let ty = type_name()
         expect(")")
         if is_p("{"):
-            err("compound literals are not supported")
+            # compound literal: an unnamed object in the frame
+            if ty.k == "arr" and ty.n < 0:
+                ty = arr(ty.b, init_count())
+            let off = alloc(imax(ty.sz, 1), ty.al)
+            i_lea(RDI, RBP, off)
+            i_zero_eax()
+            i_mov_ri(RCX, ty.sz)
+            i_rep("stosb")
+            init_local(ty, off)
+            i_lea(RAX, RBP, off)
+            return postfix({ty: ty, lv: true})
         let v = ld(cast_expr())
         if ty.k == "void":
             return {ty: T_VOID, lv: false}
@@ -1862,8 +1963,8 @@ func incdec(a, plus, post):
         i_mov_rr(RAX, R8)
     return {ty: a.ty, lv: false}
 
-func postfix():
-    let v = primary()
+func postfix(v0 = nil):
+    let v = primary() if v0 == nil else v0
     while true:
         if is_p("["):
             tp += 1
@@ -2208,6 +2309,69 @@ func primary():
     err("unexpected '" .. to_string(t.v) .. "'")
 
 # ===================================================================== initializers
+# the number of elements of an initializer list of an array whose size is not written (tp is at the '{' or the string); tp is left unchanged
+func init_count():
+    let save = tp
+    let n = 0
+    if toks[tp].k == "str":
+        while toks[tp].k == "str":
+            n += len(toks[tp].v)
+            tp += 1
+        tp = save
+        return n + 1
+    expect("{")
+    let depth = 0
+    let i = 0
+    let mx = 0
+    let any = false
+    while not (is_p("}") and depth == 0):
+        if toks[tp].k == "eof":
+            err("missing '}'")
+        if is_p("{") or is_p("(") or is_p("["):
+            if depth == 0 and is_p("[") and toks[tp + 1].k == "num" and toks[tp + 2].k == "p" and toks[tp + 2].v == "]":
+                i = toks[tp + 1].v
+                tp += 3
+                any = true
+                continue
+            depth += 1
+            any = true
+        elif is_p("}") or is_p(")") or is_p("]"):
+            depth -= 1
+        elif is_p(",") and depth == 0:
+            i += 1
+            if i > mx:
+                mx = i
+            any = false
+        elif depth == 0:
+            any = true
+        tp += 1
+    if any:
+        i += 1
+        if i > mx:
+            mx = i
+    tp = save
+    return mx
+
+# one designator ('[index]' or '.member') and what follows it ('=' value, or more designators); returns nothing, calls fn(type, offset)
+func desig_target(ty, base):
+    if is_p("["):
+        if ty.k != "arr":
+            err("array designator for a non-array")
+        tp += 1
+        let i = const_int()
+        expect("]")
+        return [ty.b, base + i * ty.b.sz, i]
+    expect(".")
+    if ty.k != "struct":
+        err("member designator for a non-struct")
+    let name = ident()
+    let k = 0
+    while k < len(ty.mem) and ty.mem[k].name != name:
+        k += 1
+    if k >= len(ty.mem):
+        err("no member '" .. name .. "'")
+    return [ty.mem[k].ty, base + ty.mem[k].off, k]
+
 # local: store the value of an initializer expression or list into the object at [rbp+off] (ty); the object is zeroed first by the caller
 func init_local(ty, off):
     if ty.k == "arr":
@@ -2226,9 +2390,20 @@ func init_local(ty, off):
         expect("{")
         let i = 0
         while not is_p("}"):
-            if ty.n >= 0 and i >= ty.n:
-                err("too many initializers")
-            init_local(ty.b, off + i * ty.b.sz)
+            if is_p("["):
+                let d = desig_target(ty, off)
+                i = d[2]
+                if ty.n >= 0 and i >= ty.n:
+                    err("designator out of range")
+                if is_p("[") or is_p("."):
+                    init_desig_local(d[0], d[1])
+                else:
+                    expect("=")
+                    init_local(d[0], d[1])
+            else:
+                if ty.n >= 0 and i >= ty.n:
+                    err("too many initializers")
+                init_local(ty.b, off + i * ty.b.sz)
             i += 1
             if not accept(","):
                 break
@@ -2246,10 +2421,19 @@ func init_local(ty, off):
         expect("{")
         let i = 0
         while not is_p("}"):
-            if i >= len(ty.mem):
-                err("too many initializers")
-            let m = ty.mem[i]
-            init_local(m.ty, off + m.off)
+            if is_p("."):
+                let d = desig_target(ty, off)
+                i = d[2]
+                if is_p("[") or is_p("."):
+                    init_desig_local(d[0], d[1])
+                else:
+                    expect("=")
+                    init_local(d[0], d[1])
+            else:
+                if i >= len(ty.mem):
+                    err("too many initializers")
+                let m = ty.mem[i]
+                init_local(m.ty, off + m.off)
             i += 1
             if ty.union or not accept(","):
                 accept(",")
@@ -2263,14 +2447,49 @@ func init_local(ty, off):
         return 1
     let v = ld(assign())
     conv(v.ty, ty)
+    if ty.k == "struct":
+        err("bad initializer")
     i_st(RBP, off, RAX, ty.sz)
     return 1
+
+# designators that continue: .a.b = v / [i].x = v
+func init_desig_local(ty, off):
+    let d = desig_target(ty, off)
+    if is_p("[") or is_p("."):
+        init_desig_local(d[0], d[1])
+    else:
+        expect("=")
+        init_local(d[0], d[1])
 
 func imin(a, b):
     return a if a < b else b
 
-# global: emit the data of an initializer for an object of type ty into the data section; returns the number of bytes
-func init_data(ty):
+# ---- global data: the initializer is written at its place in dbytes (which grows as needed), so designators may come in any order
+func dext(n):
+    while len(dbytes) < n:
+        dbytes.append(0)
+
+func dput(pos, v, size):
+    dext(pos + size)
+    if v < 0 and size < 8:
+        v += 1 << (size * 8)
+    for i in range(size):
+        dbytes[pos + i] = (v >> (8 * i)) & 255
+
+func init_data_top(ty):
+    let start = len(dbytes)
+    init_data(ty, start)
+    dext(start + imax(ty.sz, 1))
+
+func init_desig_data(ty, pos):
+    let d = desig_target(ty, pos)
+    if is_p("[") or is_p("."):
+        init_desig_data(d[0], d[1])
+    else:
+        expect("=")
+        init_data(d[0], d[1])
+
+func init_data(ty, pos):
     if ty.k == "arr":
         if toks[tp].k == "str" and ty.b.k == "char":
             let bytes = []
@@ -2281,52 +2500,67 @@ func init_data(ty):
             bytes.append(0)
             let n = ty.n if ty.n >= 0 else len(bytes)
             for i in range(n):
-                dbytes.append(bytes[i] if i < len(bytes) else 0)
-            return n
+                dput(pos + i, bytes[i] if i < len(bytes) else 0, 1)
+            if ty.n < 0:
+                ty.n = n
+                ty.sz = n
+            return nil
         expect("{")
         let i = 0
-        let size = 0
+        let mx = 0
         while not is_p("}"):
-            size += init_data(ty.b)
+            if is_p("["):
+                let d = desig_target(ty, pos)
+                i = d[2]
+                if is_p("[") or is_p("."):
+                    init_desig_data(d[0], d[1])
+                else:
+                    expect("=")
+                    init_data(d[0], d[1])
+            else:
+                if ty.n >= 0 and i >= ty.n:
+                    err("too many initializers")
+                init_data(ty.b, pos + i * ty.b.sz)
             i += 1
+            if i > mx:
+                mx = i
             if not accept(","):
                 break
         expect("}")
-        let n = ty.n if ty.n >= 0 else i
-        if i < n:
-            dzero((n - i) * ty.b.sz)
-            size += (n - i) * ty.b.sz
         if ty.n < 0:
-            ty.n = n
-            ty.sz = n * ty.b.sz
-        return size
+            ty.n = mx
+            ty.sz = mx * ty.b.sz
+        dext(pos + ty.sz)
+        return nil
     if ty.k == "struct":
         expect("{")
-        let off = 0
         let i = 0
         while not is_p("}"):
-            if i >= len(ty.mem):
-                err("too many initializers")
-            let m = ty.mem[i]
-            if m.off > off:
-                dzero(m.off - off)
-                off = m.off
-            off += init_data(m.ty)
+            if is_p("."):
+                let d = desig_target(ty, pos)
+                i = d[2]
+                if is_p("[") or is_p("."):
+                    init_desig_data(d[0], d[1])
+                else:
+                    expect("=")
+                    init_data(d[0], d[1])
+            else:
+                if i >= len(ty.mem):
+                    err("too many initializers")
+                let m = ty.mem[i]
+                init_data(m.ty, pos + m.off)
             i += 1
-            if ty.union:
+            if ty.union or not accept(","):
                 accept(",")
                 break
-            if not accept(","):
-                break
         expect("}")
-        if ty.sz > off:
-            dzero(ty.sz - off)
-        return ty.sz
+        dext(pos + ty.sz)
+        return nil
     if accept("{"):
-        let n = init_data(ty)
+        init_data(ty, pos)
         accept(",")
         expect("}")
-        return n
+        return nil
     if is_flt(ty):
         let neg = accept("-")
         let ft = toks[tp]
@@ -2341,16 +2575,17 @@ func init_data(ty):
         if neg:
             fv = -fv
         if ty.k == "double":
-            dint(f64_bits(fv), 8)
+            dput(pos, f64_bits(fv), 8)
         else:
-            dint(f32_bits(fv), 4)
-        return ty.sz
+            dput(pos, f32_bits(fv), 4)
+        return nil
     let v = const_expr()
     if type(v) == "table":
-        dptr(v.lbl, v.off)
-        return 8
-    dint(v, ty.sz)
-    return ty.sz
+        dfix.append([pos, v.lbl, v.off])
+        dext(pos + 8)
+        return nil
+    dput(pos, v, ty.sz)
+    return nil
 
 # ===================================================================== statements
 func block_items():
@@ -2385,41 +2620,17 @@ func local_decl():
             lsyms[label] = true
             declare(d.name, {kind: "global", label: label, ty: d.ty})
             if accept("="):
-                init_data(d.ty)
+                init_data_top(d.ty)
             else:
                 dzero(imax(d.ty.sz, 1))
         else:
             let ty = d.ty
             let init_here = is_p("=")
             if init_here and ty.k == "arr" and ty.n < 0:
-                # the size comes from the initializer: count it first by a dry run
-                let save = tp
+                # the size comes from the initializer
                 tp += 1
-                let n = 0
-                if toks[tp].k == "str":
-                    let cnt = 1
-                    let k = tp
-                    while toks[k].k == "str":
-                        cnt += len(toks[k].v)
-                        k += 1
-                    n = cnt
-                else:
-                    expect("{")
-                    let depth = 0
-                    while not (is_p("}") and depth == 0):
-                        if is_p("{") or is_p("("):
-                            depth += 1
-                        elif is_p("}") or is_p(")"):
-                            depth -= 1
-                        elif is_p(",") and depth == 0:
-                            n += 1
-                        tp += 1
-                    if toks[tp - 1].k == "p" and toks[tp - 1].v != ",":
-                        n += 1
-                    elif tp > save + 2 and not (toks[tp - 1].k == "p" and toks[tp - 1].v == ","):
-                        n += 1
-                tp = save
-                ty = arr(ty.b, n)
+                ty = arr(ty.b, init_count())
+                tp -= 1
             let off = alloc(imax(ty.sz, 1), ty.al)
             declare(d.name, {kind: "local", off: off, ty: ty})
             if accept("="):
@@ -2753,7 +2964,7 @@ func external_decl():
                     lsyms[label] = true
                 declare(d.name, {kind: "global", label: label, ty: ty})
                 if accept("="):
-                    init_data(ty)
+                    init_data_top(ty)
                     declare(d.name, {kind: "global", label: label, ty: ty})
                 else:
                     if ty.k == "arr" and ty.n < 0:
@@ -2996,7 +3207,7 @@ func reset():
     cur_fn = nil
     nstr = 0
     cx_mode = false
-    macros = {}
+    macros = {__LINE__: {params: nil, body: [], va: false, special: 1}, __FILE__: {params: nil, body: [], va: false, special: 2}}
     lsyms = {}
 
 func compile_unit(src):
@@ -3286,6 +3497,7 @@ export func compile(src, name = "a.c", opts = {}):
     inc_read = opts.read if has(opts, "read") else nil
     inc_dirs = opts.dirs if has(opts, "dirs") else [""]
     inc_depth = 0
+    cur_file = name
     let obj = has(opts, "obj") and opts.obj
     if not obj:
         entry_code()
