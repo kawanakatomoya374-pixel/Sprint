@@ -638,8 +638,10 @@ static int imax(int a, int b) { return a > b ? a : b; }
 static int imin(int a, int b) { return a < b ? a : b; }
 
 /* ---------------------------------------------------------------- symbols and parser state */
-enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG };
+enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG, SK_XREG };
 struct Sym { int kind; Type *ty; int off, szoff, reg; i64 val; Id *label; Sym *prev; Id *id; };
+static int xreg_slot[16], xreg_used;
+static int xreg_free;         /* xmm14 and xmm15 that can hold a float local right now */
 static int reg_free;          /* callee-saved registers (rbx r12-r15) that can hold a local variable right now */
 static VEC(Sym *) symstack;
 static VEC(int) scope_mark;
@@ -649,7 +651,7 @@ static Sym *sym_free;                 /* symbols of closed scopes, reused by the
 static void pop_scope(void) {
     int m = scope_mark.a[--scope_mark.n];
     scope_vla.n--;
-    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; if (s->kind == SK_REG) reg_free |= 1 << s->reg; s->prev = sym_free; sym_free = s; }
+    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; if (s->kind == SK_REG) reg_free |= 1 << s->reg; else if (s->kind == SK_XREG) xreg_free |= 1 << s->reg; s->prev = sym_free; sym_free = s; }
 }
 static Sym *declare(Id *id, int kind, Type *ty) {
     Sym *s;
@@ -1622,7 +1624,7 @@ static Type *type_name(void) {
 }
 
 /* ---------------------------------------------------------------- code generation helpers */
-typedef struct { Type *ty; int lv; Id *label; int reg; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea), 4 register variable, 5 float value in an xmm register */
+typedef struct { Type *ty; int lv; Id *label; int reg; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea), 4 register variable, 5 float value in an xmm register, 6 float register variable (xmm14/xmm15) */
 static V mkv(Type *t, int lv) { V v = {t, lv, NULL, 0}; return v; }
 
 static int frame, vla_last;
@@ -1775,6 +1777,7 @@ static V ld(V v) {
     if (t->k == K_STRUCT) return v;
     if (!v.lv) return v;
     if (v.lv == 5) { from_x(RAX, v.reg, t->k == K_DOUBLE); return mkv(t, 0); }       /* value kept in an xmm register by the floating point fast path */
+    if (v.lv == 6) { from_x(RAX, v.reg, t->k == K_DOUBLE); return mkv(t, 0); }
     if (v.lv == 4) { ldr_pos = clen; i_mov_rr(RAX, v.reg); ldr_end = clen; ldr_reg = v.reg; return mkv(t, 0); }
     if (v.lv == 3 && cpos() == last_lea_end) {
         clen = last_lea_start;
@@ -1815,7 +1818,7 @@ static int fx_ok(Type *t) { return t->c == 2 || (t->c == 1 && t->k != K_PTR && !
 /* loads a floating or integer value into xmm x as type want (float or double) */
 static void fx_leaf(V v, int x, Type *want) {
     Type *t = v.ty;
-    if (v.lv == 5) { if (v.reg != x) sse(0, 0x28, x, v.reg, 0); }
+    if (v.lv == 5 || v.lv == 6) { if (v.reg != x) sse(0, 0x28, x, v.reg, 0); }
     else if (t->c == 1) {
         v = ld(v);
         sse(want->k == K_DOUBLE ? 0xF2 : 0xF3, 0x2A, x, RAX, 1);
@@ -1941,6 +1944,29 @@ static V assign(void) {
         if (!l.lv) err("the left side of an assignment must be an lvalue");
         int op = t->u.p;
         if (l.ty->k == K_ARR || l.ty->k == K_FUNC) err("cannot assign to an array or function");
+        if (l.lv == 6) {
+            int R = l.reg, dbl = l.ty->k == K_DOUBLE;
+            int stmt_lhs = tp - 2 == stmt_tok;
+            V r0 = assign();
+            if (fx_ok(r0.ty) && (op == P1('=') || fx_basic(op))) {
+                if (op == P1('=')) fx_leaf(r0, R, l.ty);
+                else {
+                    int y = XB + xdepth;
+                    if ((r0.lv == 5 || r0.lv == 6) && r0.ty->k == l.ty->k) y = r0.reg; else fx_leaf(r0, y, l.ty);
+                    fx_op(l.ty, base_op(op), R, y);
+                }
+                if (!(stmt_lhs && (is_p(P1(';')) || tp == discard_at))) from_x(RAX, R, dbl);
+                return mkv(l.ty, 0);
+            }
+            V r = ld(r0);
+            if (op == P1('=')) { conv(r.ty, l.ty); to_x(R, RAX, dbl); return mkv(l.ty, 0); }
+            i_mov_rr(RCX, RAX);
+            from_x(RAX, R, dbl);
+            V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
+            conv(res.ty, l.ty);
+            to_x(R, RAX, dbl);
+            return mkv(l.ty, 0);
+        }
         if (l.lv == 4) {
             int reg = l.reg;
             if (op == P1('=')) {
@@ -2419,7 +2445,7 @@ static V binary(int minp) {
             l = mkv(&tINT, 0);
             continue;
         }
-        if (!lpcc_san && l.ty->c == 2 && xdepth < 6 && (op == P1('+') || op == P1('-') || op == P1('*') || op == P1('/')) && rhs_clean()) {
+        if (!lpcc_san && l.ty->c == 2 && xdepth < 4 && (op == P1('+') || op == P1('-') || op == P1('*') || op == P1('/')) && rhs_clean()) {
             int xl = XB + xdepth;
             Type *lt = l.ty;
             fx_leaf(l, xl, lt);
@@ -2429,8 +2455,9 @@ static V binary(int minp) {
             if (fx_ok(r.ty)) {
                 Type *ct = (lt->k == K_DOUBLE || (r.ty->c == 2 && r.ty->k == K_DOUBLE)) ? &tDOUBLE : &tFLOAT;
                 if (ct->k != lt->k) sse(0xF3, 0x5A, xl, xl, 0);                         /* left float -> double */
-                fx_leaf(r, xl + 1, ct);
-                sse(ct->k == K_DOUBLE ? 0xF2 : 0xF3, op == P1('+') ? 0x58 : op == P1('-') ? 0x5C : op == P1('*') ? 0x59 : 0x5E, xl, xl + 1, 0);
+                int yr = xl + 1;
+                if ((r.lv == 5 || r.lv == 6) && r.ty->k == ct->k) yr = r.reg; else fx_leaf(r, yr, ct);
+                fx_op(ct, op, xl, yr);
                 l = mkv(ct, 5); l.reg = xl;
                 continue;
             }
@@ -2691,6 +2718,15 @@ static V cast_expr(void) {
 static V incdec(V a, int plus, int post) {
     if (!a.lv) err("++ and -- need an lvalue");
     int step = a.ty->k == K_PTR ? a.ty->b->sz : 1;
+    if (a.lv == 6) {
+        int R = a.reg, dbl = a.ty->k == K_DOUBLE;
+        if (post) from_x(RAX, R, dbl);
+        i_mov_ri(RCX, dbl ? f64_bits(1.0) : f32_bits(1.0));
+        to_x(0, RCX, dbl);
+        fx_op(a.ty, plus ? P1('+') : P1('-'), R, 0);
+        if (!post) from_x(RAX, R, dbl);
+        return mkv(a.ty, 0);
+    }
     if (a.lv == 4) {
         int reg = a.reg;
         int unused = post && tp - 2 == stmt_tok && (is_p(P1(';')) || tp == discard_at);
@@ -2793,7 +2829,7 @@ static V unary(void) {
         if (v == P1('&')) {
             tp++;
             V a = cast_expr();
-            if (!a.lv || a.lv == 2 || a.lv == 4) err("cannot take the address of a value");
+            if (!a.lv || a.lv == 2 || a.lv == 4 || a.lv >= 5) err("cannot take the address of a value");
             return mkv(ptr_to(a.ty), 0);
         }
         if (v == P2('+', '+') || v == P2('-', '-')) {
@@ -3111,7 +3147,10 @@ static V call(V fv) {
         }
     }
     if (!(ft->proto && !ft->va)) i_mov_ri(RAX, plan.nx);
+    int xlive = xreg_used & ~xreg_free & ((1 << 14) | (1 << 15));
+    for (int r = 14; r <= 15; r++) if (xlive & (1 << r)) { B(0xF2); rm_mem(0, 0x0F11, r, RBP, xreg_slot[r]); }       /* the call clobbers every xmm register */
     if (direct) i_call_sym(direct); else i_call_r(R10);
+    for (int r = 14; r <= 15; r++) if (xlive & (1 << r)) { B(0xF2); rm_mem(0, 0x0F10, r, RBP, xreg_slot[r]); }
     if (T + plan.ns + pad) i_alu_ri(A_ADD, RSP, 8 * (T + plan.ns + pad));
     sdepth = d_entry;
     if (rt->c == 1) { if (rt->sz == 4) norm(rt); else conv(&tLONG, rt); }
@@ -3311,6 +3350,7 @@ static V primary(void) {
             return mkv(s->ty, 3);
         }
         case SK_REG: { V v = mkv(s->ty, 4); v.reg = s->reg; return v; }
+        case SK_XREG: { V v = mkv(s->ty, 6); v.reg = s->reg; return v; }
         case SK_GLOBAL: i_mov_sym(RAX, s->label); return mkv(s->ty, 1);
         case SK_VLA: i_ld(RAX, RBP, s->off, LD_Q); vla_last = s->szoff; return mkv(s->ty, 1);
         case SK_FUNC: { i_mov_sym(RAX, s->label); V v = mkv(s->ty, 1); v.label = s->label; return v; }
@@ -4026,6 +4066,7 @@ static int goto_label(Id *name) {
 static void statement(void);
 static void local_decl(void);
 static int try_reg(Id *name, Type *ty, int min);
+static int try_xreg(Id *name, Type *ty, int min);
 static void block_items(void) {
     push_scope();
     while (!is_p(P1('}'))) {
@@ -4103,6 +4144,18 @@ static void local_decl(void) {
                 tp++;
                 ty = arr_of(ty->b, init_count());
                 tp--;
+            }
+            int xg = ty->c == 2 ? try_xreg(d.name, ty, 4) : -1;
+            if (xg >= 0) {
+                Sym *rs = declare(d.name, SK_XREG, ty);
+                rs->reg = xg;
+                if (accept(P1('='))) {
+                    V v = ld(assign());
+                    conv(v.ty, ty);
+                    to_x(xg, RAX, ty->k == K_DOUBLE);
+                }
+                if (!accept(P1(','))) break;
+                continue;
             }
             int rg = (ty->c == 1 || ty->k == K_PTR) ? try_reg(d.name, ty, 3) : -1;
             if (rg >= 0) {
@@ -4541,6 +4594,18 @@ static void prescan_function(void) {      /* tp is at the '{' of the body */
     }
     reg_free = (1 << RBX) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15);
     reg_used = 0;
+    xreg_free = (1 << 14) | (1 << 15);
+    xreg_used = 0;
+}
+static int try_xreg(Id *name, Type *ty, int min) {
+    if (fn_noregs || !name || ty->c != 2) return -1;
+    if (name->fn_serial != fn_serial || name->noreg || !name->hot || name->cnt < min) return -1;
+    for (int r = 15; r >= 14; r--) if (xreg_free & (1 << r)) {
+        xreg_free &= ~(1 << r);
+        if (!(xreg_used & (1 << r))) { xreg_used |= 1 << r; xreg_slot[r] = alloc(8, 8); }
+        return r;
+    }
+    return -1;
 }
 static int try_reg(Id *name, Type *ty, int min) {
     if (fn_noregs || !name || !(ty->c == 1 || ty->k == K_PTR)) return -1;
