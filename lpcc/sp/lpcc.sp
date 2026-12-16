@@ -17,6 +17,7 @@
 import str
 import time
 import typed
+import lpcclex
 
 let toks = []
 let tp = 0
@@ -146,7 +147,8 @@ func dec_wrap(v, cs, i):
         hi -= 4294967296
     return [(hi << 32) | lo, i]
 
-export func lex(src):
+# the lexer is native (lpcc/c/lpcclex.c); this Sprint version is the reference it is tested against
+export func lex_sp(src):
     let cs = str.to_bytes(src)
     let n = len(cs)
     cs.append(0)
@@ -319,6 +321,9 @@ export func lex(src):
         sp = false
     out.append(tok("eof", "", line, true, false))
     return out
+
+export func lex(src):
+    return lpcclex.lex(src)
 
 func utf8_bytes(c):
     if c < 128:
