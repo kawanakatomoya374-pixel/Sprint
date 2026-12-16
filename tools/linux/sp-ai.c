@@ -3,7 +3,7 @@
  *   sp-ai --verify FILE [SHA256]                the SHA-256 of a file (printed); exit 0 when it is SHA256, 9 when not
  * It makes the model fit the memory the machine really has, then runs llama-completion (the AVX2 build when the CPU has AVX2 + FMA + F16C + BMI2, the SSE4.2 build otherwise):
  *   - the context is the wanted one (8192 by default, 65536 at most), cut down to what the model was trained for and to what the free memory can hold;
- *   - the key/value cache is 8-bit (q8_0) while it is small and 4-bit (q4_0) when the context is big or the memory is short (flash attention is on: it is needed for a quantized V cache);
+ *   - the key/value cache is 6-bit (q5_1, K and V) while it fits, then V alone 4-bit (q5_1/q4_0), then both 4-bit (q4_0) when the context is big or the memory is short (flash attention is on: it is needed for a quantized V cache);
  *   - the weights are memory-mapped (no copy), never locked; the batch is small when the memory is short; the threads are the CPUs;
  *   - the prompt cache file keeps the evaluated conversation, so the next turn only reads what is new.
  * The answer goes to OUT_FILE, a line "[sp-ai] ..." with the choices goes to OUT_FILE.log. Exit codes: 0 ok, 2 model unreadable, 3 not enough memory even for 512 tokens. */
@@ -126,13 +126,13 @@ int main(int argc, char **argv) {
     /* right-size the window: the KV cache is allocated for the whole -c, so only ask for what this prompt and answer can use
        (prompt bytes/2 is a safe token bound for text; +64 for the template); the slider value stays the upper limit */
     { struct stat ps; if (!stat(prompt, &ps)) { int64_t need = (int64_t)ps.st_size / 2 + npred + 64; need = (need + 511) & ~511LL; if (need < 1024) need = 1024; if (need < ctx) ctx = need; } }
-    const char *kv = "q8_0", *vv = "q8_0"; double bpe = 34.0 / 32.0;
+    const char *kv = "q5_1", *vv = "q5_1"; double bpe = 24.0 / 32.0;      /* tiers measured by perplexity (tools/linux/eval/README): q5_1/q5_1 +0.03 %, q5_1/q4_0 +1.0 %, q4_0/q4_0 +4.3 % against f16 (q8_0/q8_0 +0.07 % at 8.5 bits) */
     if (known) {
         int64_t head_kv = d.n_head_kv > 0 ? d.n_head_kv : (d.n_head > 0 ? d.n_head : 8);
         int64_t klen = d.key_len > 0 ? d.key_len : (d.n_head > 0 ? d.n_embd / d.n_head : 128), vlen = d.val_len > 0 ? d.val_len : klen;
         double per_tok = (double)d.n_layer * (double)head_kv * (double)(klen + vlen);              /* elements per token (K and V) */
-        /* K is the precision-critical half: q8_0 for K and V while it fits, then V alone drops to q4_0, only then both */
-        if ((double)ctx * per_tok * bpe > (double)budget || ctx > 16384) { vv = "q4_0"; bpe = (34.0 + 18.0) / 64.0; }
+        /* K is the precision-critical half: q5_1 for both (6 bits, no measurable loss) while it fits, then V alone drops to q4_0, only then both */
+        if ((double)ctx * per_tok * bpe > (double)budget || ctx > 16384) { vv = "q4_0"; bpe = (24.0 + 18.0) / 64.0; }
         if ((double)ctx * per_tok * bpe > (double)budget || ctx > 32768) { kv = "q4_0"; bpe = 18.0 / 32.0; }
         int64_t fit = (int64_t)((double)budget / (per_tok * bpe)); fit &= ~255LL;
         if (ctx > fit) ctx = fit;

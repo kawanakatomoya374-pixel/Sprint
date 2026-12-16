@@ -1,0 +1,21 @@
+Measurements behind the AI Chat settings (all numbers from this repository's own runs)
+
+1. KV-cache precision (llama-perplexity, Ternary-Bonsai-1.7B TQ2_0, 5 chunks of 2048 tokens of SPEC.md/README.md, flash attention on):
+     K / V          bits    perplexity   vs f16
+     f16 / f16      16      22.979       -
+     q8_0 / q8_0    8.5     22.995       +0.07 %
+     q8_0 / q5_1    7.3     22.982       +0.01 %
+     q8_0 / q4_0    6.5     23.003       +0.11 %
+     q5_1 / q5_1    6.0     22.985       +0.03 %   <- sp-ai default (was q8_0 / q8_0)
+     q5_1 / q4_0    5.3     23.219       +1.0  %   <- second tier
+     q5_0 / q4_0    5.0     23.247       +1.2  %
+     q4_1 / q4_0    4.8     23.572       +2.6  %
+     q4_0 / q4_0    4.5     23.974       +4.3  %   <- last resort
+     q4_0 / q8_0    6.5     23.678       +3.0  %   (K is the sensitive half; V is not)
+
+2. Conversation compaction (compact_run.py, gpt-oss-20b via Groq, 72-message conversation with 12 planted facts; facts still present in the result):
+     free-form summary (120 words)          7 / 12
+     structured memory note                10 / 12
+     structured note, merged step by step   11 / 12
+     digest of the user's own lines (no model, 1.7 KB for 10 KB)   12 / 12   <- always kept by AI Chat; the note is added for online models
+   (single runs, a model's answer varies: read the order of magnitude, not the last digit)
