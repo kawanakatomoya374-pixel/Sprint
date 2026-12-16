@@ -795,7 +795,10 @@ static void i_mov_ri(int r, i64 imm) {
 }
 static void i_mov_rr(int d, int s) { rr(1, 0x89, s, d); }
 enum { LD_Q, LD_D, LD_SD, LD_BZ, LD_BS, LD_WZ, LD_WS };
+static int sld_end = -1, sld_pos, sld_reg, sld_base, sld_kind, sld_idx, sld_sc;      /* a sign-extending load just emitted (so a zero extension can replace it) */
+static i64 sld_disp;
 static void i_ld(int r, int base, i64 disp, int kind) {
+    sld_pos = clen; sld_reg = r; sld_base = base; sld_disp = disp; sld_kind = kind; sld_idx = m_idx; sld_sc = m_sc;
     switch (kind) {
     case LD_Q: rm_mem(1, 0x8B, r, base, disp); break;
     case LD_D: rm_mem(0, 0x8B, r, base, disp); break;
@@ -805,6 +808,7 @@ static void i_ld(int r, int base, i64 disp, int kind) {
     case LD_WZ: rm_mem(0, 0x0FB7, r, base, disp); break;
     default: rm_mem(1, 0x0FBF, r, base, disp); break;
     }
+    sld_end = (kind == LD_BS || kind == LD_WS || kind == LD_SD) ? clen : -1;
 }
 static void i_st(int base, i64 disp, int r, int size) {
     if (size == 1) { rexop(0, r, base, r >= 4); B(0x88); modrm_tail(r, base, disp); }
@@ -858,6 +862,9 @@ static void i_alu_ri(int op, int r, i64 imm) {
 }
 static void i_imul(int d, int s) { rr(1, 0x0FAF, d, s); }
 static void i_imul_ri(int d, int s, i64 imm) { rr(1, 0x69, d, s); B4(imm); }
+static void i_imul_ri32(int d, int s, i64 imm) { rr(0, 0x69, d, s); B4(imm); }      /* 32-bit: the upper half of the result is zero */
+static void i_imul32(int d, int s) { rr(0, 0x0FAF, d, s); }
+static int mul32;
 enum { S_SHL = 4, S_SHR = 5, S_SAR = 7 };
 static void i_shift_imm(int kind, int r, int n) { rexop(1, 0, r, 0); B(0xC1); B(0xC0 | (kind << 3) | (r & 7)); B(n); }
 static void i_shift(int kind) { B(0x48); B(0xD3); B(0xC0 | (kind << 3)); }
@@ -886,6 +893,14 @@ static void i_ret(void) { B(0xC3); }
 enum { REP_MOVSB, REP_STOSB };
 static void i_rep(int kind) { B(0xF3); B(kind == REP_MOVSB ? 0xA4 : 0xAA); }
 static void i_ext(int bits, int un, int r) {
+    if (un && sld_end == cpos() && sld_reg == r && last_lab != cpos() && ((bits == 8 && sld_kind == LD_BS && code[sld_pos + 1] == 0x0F && code[sld_pos + 2] == 0xBE) || (bits == 16 && sld_kind == LD_WS && code[sld_pos + 1] == 0x0F && code[sld_pos + 2] == 0xBF) || (bits == 32 && sld_kind == LD_SD && code[sld_pos + 1] == 0x63))) {
+        int k = bits == 8 ? LD_BZ : bits == 16 ? LD_WZ : LD_D, mi = m_idx, ms = m_sc;
+        clen = sld_pos; sld_end = -1;
+        m_idx = sld_idx; m_sc = sld_sc;
+        i_ld(r, sld_base, sld_disp, k);
+        m_idx = mi; m_sc = ms;
+        return;
+    }
     if (bits == 8) rr(!un, un ? 0x0FB6 : 0x0FBE, r, r);
     else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, r, r);
     else if (movi_end == cpos() && movi_reg == r && last_lab != cpos()) return;   /* a small constant is already extended */
@@ -1788,9 +1803,9 @@ static V ld(V v) {
         if (ad_end == cpos()) {
             clen = ad_start; ad_end = -1;
             m_idx = ad_idx; m_sc = ad_sc;
-            load_ty(t, RAX, ad_base, ad_disp);
+            if (ad_post) { i_alu_ri(A_ADD, ad_base, ad_post); load_ty(t, RAX, ad_base, ad_disp - ad_post); }     /* advance first: the load stays the last instruction */
+            else load_ty(t, RAX, ad_base, ad_disp);
             m_idx = -1;
-            if (ad_post) i_alu_ri(A_ADD, ad_base, ad_post);
             return mkv(t, 0);
         }
         if (ldr_end == cpos()) {
@@ -2642,14 +2657,19 @@ static V binop_regs(int op, V a, V b) {
     switch (op) {
     case P1('+'): i_alu(A_ADD, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('-'): i_alu(A_SUB, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
-    case P1('*'):
+    case P1('*'): {
+        int m32 = ct->sz == 4 && ct->un && !lpcc_san;      /* unsigned 32-bit: the 32-bit imul already zero extends */
+        mul32 = m32;
         if (movi_end == cpos() && movi_reg == RCX && last_lab != cpos()) {
             clen -= 5;
-            if (ldr_end == cpos() && last_lab != cpos()) { clen = ldr_pos; ldr_end = -2; i_imul_ri(RAX, ldr_reg, movi_val); }   /* imul rax, reg, imm */
-            else i_imul_ri(RAX, RAX, movi_val);
+            if (ldr_end == cpos() && last_lab != cpos()) { clen = ldr_pos; ldr_end = -2; if (m32) i_imul_ri32(RAX, ldr_reg, movi_val); else i_imul_ri(RAX, ldr_reg, movi_val); }   /* imul rax, reg, imm */
+            else if (m32) i_imul_ri32(RAX, RAX, movi_val); else i_imul_ri(RAX, RAX, movi_val);
         }
-        else if (sop_end == cpos() && sop_kind == 2 && last_lab != cpos()) { clen = sop_pos; sop_end = -1; i_imul(RAX, sop_r); }
-        else i_imul(RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
+        else if (sop_end == cpos() && sop_kind == 2 && last_lab != cpos()) { clen = sop_pos; sop_end = -1; if (m32) i_imul32(RAX, sop_r); else i_imul(RAX, sop_r); }
+        else if (m32) i_imul32(RAX, RCX); else i_imul(RAX, RCX);
+        if (lpcc_san && !ct->un) san_overflow(ct);
+        break;
+    }
     case P1('/'): case P1('%'):
         if (lpcc_san) { i_alu_ri(A_CMP, RCX, 0); san_ok(CC_NE, UB_DIV0); }
         if (ct->sz == 4) {                  /* 32-bit division is much cheaper than 64-bit */
@@ -2666,6 +2686,7 @@ static V binop_regs(int op, V a, V b) {
     default: err("unknown operator");
     }
     /* signed int + - * may not overflow (UB), and the bit/div operators keep a normalized value normalized */
+    if (op == P1('*') && mul32) { mul32 = 0; return mkv(ct, 0); }
     if (!(ct->sz == 4 && (!ct->un && (op == P1('+') || op == P1('-') || op == P1('*'))) && !lpcc_san)
         && !(op == P1('&') || op == P1('|') || op == P1('^') || ((op == P1('/') || op == P1('%')) && ct->sz == 8)))
         norm(ct);
@@ -4472,6 +4493,36 @@ static void statement(void) {
             i_jmp(lend);
             lab(ltest);
             i_ld(RAX, RBP, slot, LD_Q);
+            {   /* dense cases: a jump table */
+                int n = sw->cases.n, anyr = 0;
+                i64 mn = 0, mx = 0;
+                for (int i = 0; i < n; i++) {
+                    if (sw->cases.a[i].range) anyr = 1;
+                    if (i == 0 || sw->cases.a[i].val < mn) mn = sw->cases.a[i].val;
+                    if (i == 0 || sw->cases.a[i].val > mx) mx = sw->cases.a[i].val;
+                }
+                if (!anyr && n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && lpcc_opt >= 1) {
+                    int span = (int)(mx - mn + 1), ltab = nl(), ldef = sw->dflt >= 0 ? sw->dflt : lend;
+                    i_mov_rr(RCX, RAX);
+                    if (mn) i_alu_ri(A_SUB, RCX, mn);
+                    i_alu_ri(A_CMP, RCX, span - 1);
+                    i_jcc(CC_A, ldef);
+                    B(0x48); B(0x8D); B(0x15); VPUSH(fixl, cpos()); VPUSH(fixl, ltab); B4(0);       /* lea rdx, [rip + table] */
+                    B(0x48); B(0x8D); B(0x14); B(0x8A);                                              /* lea rdx, [rdx + rcx*4] */
+                    B(0x48); B(0x63); B(0x0A);                                                       /* movsxd rcx, [rdx] */
+                    B(0x48); B(0x8D); B(0x52); B(0x04);                                              /* lea rdx, [rdx + 4] */
+                    B(0x48); B(0x01); B(0xD1);                                                       /* add rcx, rdx */
+                    B(0xFF); B(0xE1);                                                                /* jmp rcx */
+                    lab(ltab);
+                    for (int v = 0; v < span; v++) {
+                        int target = ldef;
+                        for (int i = 0; i < n; i++) if (sw->cases.a[i].val == mn + v) { target = sw->cases.a[i].lab; break; }
+                        VPUSH(fixl, cpos()); VPUSH(fixl, target); B4(0);
+                    }
+                    lab(lend);
+                    return;
+                }
+            }
             for (int i = 0; i < sw->cases.n; i++) {
                 if (sw->cases.a[i].range) {
                     i_mov_rr(RCX, RAX);
