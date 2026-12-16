@@ -488,10 +488,10 @@ export class Wallpaper extends gui.Widget:
     override func draw_self(self, c, ax, ay):
         c.gradient_rect(ax, ay, self.w, self.h, self.top, self.bottom, 1)
         # soft light pools: big translucent discs of the lighter colour, stacked so that their edges fade
-        for k in range(6):
-            c.set_alpha(10)
-            c.fill_circle(self.w * 3 // 4, self.h // 3, 40 + k * 28, 0xffffff)
-            c.fill_circle(self.w // 5, self.h * 4 // 5, 30 + k * 22, self.bottom)
+        for k in range(16):
+            c.set_alpha(3)
+            c.fill_circle(self.w * 3 // 4, self.h // 3, 30 + k * 14, 0xffffff)
+            c.fill_circle(self.w // 5, self.h * 4 // 5, 20 + k * 12, self.bottom)
         c.set_alpha(255)
 
 # a text console: scrollback, an input line and history; runs `shell.run(line)` on Enter
