@@ -706,18 +706,24 @@ static void rr(int w, int op, int reg, int rm) {
     B(op & 255);
     B(0xC0 | ((reg & 7) << 3) | (rm & 7));
 }
+static int m_idx = -1, m_sc = 1;        /* when set, the memory operand is [base + m_idx*m_sc + disp] */
 static void modrm_tail(int reg, int base, i64 disp) {
     int mod;
     if (disp == 0 && (base & 7) != 5) mod = 0;
     else if (disp >= -128 && disp <= 127) mod = 1;
     else mod = 2;
-    B((mod << 6) | ((reg & 7) << 3) | (base & 7));
-    if ((base & 7) == 4) B(0x24);
+    if (m_idx >= 0) {
+        B((mod << 6) | ((reg & 7) << 3) | 4);
+        B(((m_sc == 8 ? 3 : m_sc == 4 ? 2 : m_sc == 2 ? 1 : 0) << 6) | ((m_idx & 7) << 3) | (base & 7));
+    } else {
+        B((mod << 6) | ((reg & 7) << 3) | (base & 7));
+        if ((base & 7) == 4) B(0x24);
+    }
     if (mod == 1) B((int)(disp & 255));
     else if (mod == 2) B4(disp);
 }
 static void rm_mem(int w, int op, int reg, int base, i64 disp) {
-    int rv = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (base >= 8 ? 1 : 0);
+    int rv = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (base >= 8 ? 1 : 0) | (m_idx >= 8 ? 2 : 0);
     if (rv) B(0x40 | rv);
     if (op > 255) B(op >> 8);
     B(op & 255);
@@ -772,6 +778,8 @@ static const int ALU_EXT[] = {0, 1, 4, 5, 6, 7};
 static void i_alu_ri(int op, int r, i64 imm);
 static void load_ty(Type *t, int dst, int base, i64 disp);
 static int ldr_pos = -1, ldr_end = -2, ldr_reg;
+static int ad_end = -1, ad_start, ad_base, ad_idx, ad_sc;      /* rax = [ad_base + ad_idx*ad_sc + ad_disp] was just computed (code from ad_start) */
+static i64 ad_disp;
 static Type *sop_ty;
 static int sop_off;
 static int sop_end = -1, sop_kind, sop_r;   /* tail `mov rcx, imm|reg` of a simple operand */
@@ -1668,6 +1676,20 @@ static V ld(V v) {
         load_ty(t, RAX, RBP, last_lea_off);
         return mkv(t, 0);
     }
+    if (v.lv == 1 && !lpcc_san && last_lab != cpos()) {         /* the address was just computed from registers: load from it directly */
+        if (ad_end == cpos()) {
+            clen = ad_start; ad_end = -1;
+            m_idx = ad_idx; m_sc = ad_sc;
+            load_ty(t, RAX, ad_base, ad_disp);
+            m_idx = -1;
+            return mkv(t, 0);
+        }
+        if (ldr_end == cpos()) {
+            clen = ldr_pos; ldr_end = -2;
+            load_ty(t, RAX, ldr_reg, 0);
+            return mkv(t, 0);
+        }
+    }
     san_nonnull(RAX);
     load_ty(t, RAX, RAX, 0);
     if (v.lv == 2) {
@@ -1881,6 +1903,38 @@ static V assign(void) {
     return l;
 }
 
+/* a condition: jump to lf when it is false, fall through when true. A plain && chain or || chain jumps directly instead of making a 0/1 value. */
+static void cond_jf(int lf) {
+    int pd = 0, nand = 0, nor = 0, other = 0;
+    for (int k = tp; toks[k].k != T_EOF; k++) {
+        Tok *t = &toks[k];
+        if (t->k != T_P) continue;
+        int p = t->u.p;
+        if (p == P1('(') || p == P1('[') || p == P1('{')) pd++;
+        else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (pd == 0) break; pd--; }
+        else if (pd == 0) {
+            if (p == P1(';')) break;
+            if (p == P2('&', '&')) nand++;
+            else if (p == P2('|', '|')) nor++;
+            else if (p == P1(',') || p == P1('?') || is_assign_op(p)) other++;
+        }
+    }
+    if (other || (nand && nor) || (!nand && !nor)) { ld(expr()); i_jz(lf); return; }
+    if (nand) {
+        for (int i = 0; i <= nand; i++) {
+            ld(binary(3));
+            i_jz(lf);
+            if (i < nand) tp++;                     /* && */
+        }
+    } else {
+        int lt = nl();
+        for (int i = 0; i <= nor; i++) {
+            ld(binary(2));
+            if (i < nor) { i_jnz(lt); tp++; } else i_jz(lf);
+        }
+        lab(lt);
+    }
+}
 static V ternary(void) {
     V c = binary(1);
     if (is_p(P1('?'))) {
@@ -1931,7 +1985,46 @@ static int is_end_tok(int p) {
 static void fix_operands(Type *a, Type *b, Type *ct);
 
 /* the right operand of a binary operator when it is a constant or a plain local variable and nothing binds tighter after it: it goes straight into rcx */
+/* ( constant expression ) or - number: the index after it, or 0 */
+static int const_group(void) {
+    Tok *t = &toks[tp];
+    if (t->k != T_P) return 0;
+    if (t->u.p == P1('-')) return toks[tp + 1].k == T_NUM ? tp + 2 : 0;
+    if (t->u.p != P1('(')) return 0;
+    int pd = 0;
+    for (int k = tp; toks[k].k != T_EOF; k++) {
+        Tok *x = &toks[k];
+        if (x->k == T_NUM) continue;
+        if (x->k == T_ID) { if (x->u.id->sym && x->u.id->sym->kind == SK_CONST) continue; return 0; }
+        if (x->k != T_P) return 0;
+        switch (x->u.p) {
+        case P1('('): pd++; break;
+        case P1(')'): if (--pd == 0) return k + 1; break;
+        case P1('+'): case P1('-'): case P1('*'): case P1('/'): case P1('%'): case P1('&'): case P1('|'): case P1('^'): case P1('~'): case P2('<', '<'): case P2('>', '>'): break;
+        default: return 0;
+        }
+    }
+    return 0;
+}
 static int simple_operand(int prec, V *out) {
+    int ge = const_group();
+    if (ge) {
+        Tok *n2 = &toks[ge];
+        if (n2->k != T_P) return 0;
+        if (!is_end_tok(n2->u.p)) { int np = prec_of(n2); if (!np || np > prec) return 0; }
+        Tok sv = toks[ge];
+        toks[ge].k = T_EOF;                 /* the constant expression stops at the group's end */
+        i64 v = cx_num(const_expr());
+        toks[ge] = sv;
+        if (tp != ge) return 0;
+        sop_lit = 0;
+        sop_start = clen; sop_pos = clen;
+        i_mov_ri(RCX, v);
+        sop_end = clen; sop_kind = (v >= 0 && v <= 0x7fffffff) ? 1 : 0; sop_imm = v;
+        sop_lit = 1; sop_val = v;
+        *out = mkv(v >= -2147483648LL && v <= 2147483647LL ? &tINT : &tLONG, 0);
+        return 1;
+    }
     Tok *t = &toks[tp], *nx = &toks[tp + 1];
     if (nx->k != T_P) return 0;
     if (!is_end_tok(nx->u.p)) {
@@ -2251,7 +2344,18 @@ static V incdec(V a, int plus, int post) {
         }
         return mkv(a.ty, 0);
     }
-    if (post && tp - 2 == stmt_tok && (is_p(P1(';')) || tp == discard_at) && (a.lv == 1 || a.lv == 3) && a.ty->c == 1 && (a.ty->sz == 4 || a.ty->sz == 8) && step <= 127) {
+    int chain_stmt = 0;                 /* the whole statement is  name(.name | ->name | [expr])*  ++;  so the old value is not needed */
+    if (post && (a.lv == 1 || a.lv == 3) && (is_p(P1(';')) || tp == discard_at) && stmt_tok >= 0 && stmt_tok < tp - 1) {
+        int bd = 0, okc = 1;
+        for (int k = stmt_tok; k < tp - 1 && okc; k++) {
+            Tok *x = &toks[k];
+            if (x->k == T_P && x->u.p == P1('[')) bd++;
+            else if (x->k == T_P && x->u.p == P1(']')) bd--;
+            else if (bd == 0 && !((x->k == T_ID && !x->u.id->kw) || (x->k == T_P && (x->u.p == P1('.') || x->u.p == P2('-', '>'))))) okc = 0;
+        }
+        chain_stmt = okc && bd == 0;
+    }
+    if (post && (tp - 2 == stmt_tok || chain_stmt) && (is_p(P1(';')) || tp == discard_at) && (a.lv == 1 || a.lv == 3) && a.ty->c == 1 && (a.ty->sz == 4 || a.ty->sz == 8) && step <= 127) {
         int d = plus ? 0 : 5, w = a.ty->sz == 8;      /* statement  x++;  on memory: add/sub [x], step */
         if (a.lv == 3 && cpos() == last_lea_end) { clen = last_lea_start; rm_mem(w, 0x83, d, RBP, last_lea_off); }
         else { if (w) B(0x48); B(0x83); B((d << 3)); }
@@ -2354,12 +2458,23 @@ static V unary(void) {
 }
 
 static void i_lea_sib(int d, int base, int idx, int scale) {     /* lea d, [base + idx*scale] */
+    ad_start = clen; ad_base = base; ad_idx = idx; ad_sc = scale; ad_disp = 0;
     B(0x48 | (d >= 8 ? 4 : 0) | (idx >= 8 ? 2 : 0) | (base >= 8 ? 1 : 0));
     B(0x8D);
     int ss = scale == 8 ? 3 : scale == 4 ? 2 : scale == 2 ? 1 : 0, z = (base & 7) == 5;
     B((z ? 0x40 : 0) | ((d & 7) << 3) | 4);
     B((ss << 6) | ((idx & 7) << 3) | (base & 7));
     if (z) B(0);
+    ad_end = clen;
+}
+static void addr_add(i64 off) {         /* rax += off after an address: member offset */
+    if (off <= 0) return;
+    int rec = ad_end == cpos() && last_lab != cpos();
+    int rl = ldr_end == cpos() && last_lab != cpos();
+    int rs = ldr_pos, rg = ldr_reg;
+    i_alu_ri(A_ADD, RAX, off);
+    if (rec) { ad_disp += off; ad_end = cpos(); }
+    else if (rl) { ad_start = rs; ad_base = rg; ad_idx = -1; ad_sc = 1; ad_disp = off; ad_end = cpos(); }
 }
 static V postfix(V *v0) {
     V v = v0 ? *v0 : primary();
@@ -2408,7 +2523,7 @@ static V postfix(V *v0) {
             int off;
             Member *m = find_member_opt(v.ty, name, &off);
             if (!m) err("no member '%s'", name->s);
-            if (off > 0) i_alu_ri(A_ADD, RAX, off);
+            addr_add(off);
             v = mkv(m->ty, m->bf ? 2 : 1);
         } else if (pv == P2('-', '>')) {
             tp++;
@@ -2418,7 +2533,7 @@ static V postfix(V *v0) {
             int off;
             Member *m = find_member_opt(a.ty->b, name, &off);
             if (!m) err("no member '%s'", name->s);
-            if (off > 0) i_alu_ri(A_ADD, RAX, off);
+            addr_add(off);
             v = mkv(m->ty, m->bf ? 2 : 1);
         } else if (pv == P2('+', '+') || pv == P2('-', '-')) {
             tp++;
@@ -3665,10 +3780,9 @@ static void statement(void) {
         case KW_IF: {
             tp++;
             expect(P1('('));
-            ld(expr());
-            expect(P1(')'));
             int lelse = nl();
-            i_jz(lelse);
+            cond_jf(lelse);
+            expect(P1(')'));
             statement();
             if (is_kw(KW_ELSE)) {
                 tp++;
@@ -3685,9 +3799,8 @@ static void statement(void) {
             int ltop = nl(), lend = nl();
             lab(ltop);
             expect(P1('('));
-            ld(expr());
+            cond_jf(lend);
             expect(P1(')'));
-            i_jz(lend);
             VPUSH(brk_l, lend); VPUSH(cnt_l, ltop);
             statement();
             brk_l.n--; cnt_l.n--;
@@ -3725,7 +3838,7 @@ static void statement(void) {
             } else tp++;
             int ltest = nl(), lstep = nl(), lend = nl();
             lab(ltest);
-            if (!is_p(P1(';'))) { ld(expr()); i_jz(lend); }
+            if (!is_p(P1(';'))) cond_jf(lend);
             expect(P1(';'));
             int upd = tp, has_upd = !is_p(P1(')'));
             {
