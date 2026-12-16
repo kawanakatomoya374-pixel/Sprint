@@ -35,6 +35,12 @@ for f in lpcc/tests/asm/*.c; do
     b=$(basename "$f" .c)
     if lpcc_run "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
 done
+# lpcc.run (the Sprint module only): compile and run in one step, with and without --allow-asm
+if [ -z "$LPCC_NATIVE" ]; then
+    out=$("$SP" run --allow-asm lpcc/tests/run_mod.sp 2>&1)
+    if [ "$out" = "42 7 ok" ]; then pass=$((pass+1)); else echo "FAIL lpcc.run: $out"; fail=$((fail+1)); fi
+    if "$SP" run lpcc/tests/run_mod.sp 2>&1 | grep -q "needs --allow-asm"; then pass=$((pass+1)); else echo "FAIL lpcc.run without --allow-asm was not refused"; fail=$((fail+1)); fi
+fi
 rm -rf "$T"
 echo "lpcc: $pass passed, $fail failed"
 [ "$fail" = 0 ]

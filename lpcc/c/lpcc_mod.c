@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <sys/wait.h>
+#include <sys/syscall.h>
 #include "lib/lib_int.h"
 
 #ifndef PATH_MAX
@@ -112,4 +113,57 @@ static int lp_compile(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
-const NativeDesc lib_lpcc_fns[] = {{"compile", 2, 4, lp_compile}, {NULL, 0, 0, NULL}};
+/* lpcc.run(source, name, dirs, capture): compiles and runs the program without writing a file (the image goes through a memfd and is exec'ed
+ * in a child process). It needs the same grant as running machine code (--allow-asm). Returns the exit status, or a table {code, out} when capture is true. */
+static int lp_run(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (!(vm->caps & CAP_ASM) || vm->deterministic) return vm_set_error(vm, E_VALUE, "lpcc.run needs --allow-asm (running machine code)");
+    if (need_str(vm, argv[0], "source") || need_str(vm, argv[1], "name")) return 1;
+    SpValue a[4] = {argv[0], argv[1], v_nil(), argc > 2 ? argv[2] : v_nil()};
+    SpValue t;
+    if (lp_compile(vm, 4, a, &t)) return 1;
+    SpValue elf;
+    if (!table_get_str(AS_TABLE(t), "elf", 3, &elf)) return vm_set_error(vm, E_VALUE, "lpcc.run: no image");
+    int capture = argc > 3 && argv[3].type == T_BOOL && argv[3].as.b;
+    size_t n = (size_t)typed_len(elf);
+    int mfd = (int)syscall(SYS_memfd_create, "lpcc", 0);
+    if (mfd < 0) return vm_set_error(vm, E_VALUE, "lpcc.run: memfd_create failed");
+    if (wr_all(mfd, typed_u8_data(elf), n)) { close(mfd); return vm_set_error(vm, E_VALUE, "lpcc.run: cannot write the image"); }
+    int pp[2] = {-1, -1};
+    if (capture && pipe(pp)) { close(mfd); return vm_set_error(vm, E_VALUE, "lpcc.run: pipe failed"); }
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) { close(mfd); return vm_set_error(vm, E_VALUE, "lpcc.run: fork failed"); }
+    if (pid == 0) {
+        if (capture) { dup2(pp[1], 1); dup2(pp[1], 2); close(pp[0]); close(pp[1]); }
+        char name_[] = "lpcc-program"; char *av[2] = {name_, NULL};
+        char *ev[1] = {NULL};
+        fexecve(mfd, av, ev);
+        _exit(127);
+    }
+    close(mfd);
+    char *outb = NULL;
+    size_t outn = 0, cap = 0;
+    if (capture) {
+        close(pp[1]);
+        for (;;) {
+            if (outn + 4096 > cap) { cap = cap ? cap * 2 : 8192; outb = realloc(outb, cap); if (!outb) return vm_set_error(vm, E_VALUE, "lpcc.run: out of memory"); }
+            ssize_t k = read(pp[0], outb + outn, 4096);
+            if (k <= 0) break;
+            outn += (size_t)k;
+        }
+        close(pp[0]);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    if (!capture) { *ret = v_int(code); return 0; }
+    STable *rt = vm_new_table(vm, 2);
+    table_set_str(vm, rt, "code", 4, v_int(code));
+    SString *so = vm_new_string(vm, outb ? outb : "", outn);
+    free(outb);
+    table_set_str(vm, rt, "out", 3, v_obj(T_STRING, so));
+    *ret = v_obj(T_TABLE, rt);
+    return 0;
+}
+
+const NativeDesc lib_lpcc_fns[] = {{"compile", 2, 5, lp_compile}, {"run", 2, 4, lp_run}, {NULL, 0, 0, NULL}};
