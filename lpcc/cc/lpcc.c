@@ -1951,7 +1951,10 @@ static V binop_regs(int op, V a, V b) {
     case P1('^'): i_alu(A_XOR, RAX, RCX); break;
     default: err("unknown operator");
     }
-    norm(ct);
+    /* signed int + - * may not overflow (UB), and the bit/div operators keep a normalized value normalized */
+    if (!(ct->sz == 4 && (!ct->un && (op == P1('+') || op == P1('-') || op == P1('*'))))
+        && !(op == P1('&') || op == P1('|') || op == P1('^') || op == P1('/') || op == P1('%')))
+        norm(ct);
     return mkv(ct, 0);
 }
 
