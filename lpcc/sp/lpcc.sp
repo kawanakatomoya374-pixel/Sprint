@@ -102,6 +102,10 @@ func lex_escape(cs, i, line):
     return [c, i + 1]
 
 # character classes by byte: 1 identifier start, 2 digit, 4 hex digit, 8 white space (not newline)
+let ID_SP = {}
+let ID_NSP = {}
+let P_SP = {}
+let P_NSP = {}
 let CL = []
 for i in range(256):
     let f = 0
@@ -167,7 +171,18 @@ export func lex(src):
             i += 1
             while (CL[cs[i]] & 3) != 0:
                 i += 1
-            out.append({k: "id", v: src.slice(s, i), l: line, bol: bol, sp: sp})
+            let nm = src.slice(s, i)
+            if bol:
+                out.append({k: "id", v: nm, l: line, bol: true, sp: sp})
+            else:
+                # tokens that do not start a line are shared (no line number: error messages look back to the start of the line)
+                let tab = ID_SP if sp else ID_NSP
+                if has(tab, nm):
+                    out.append(tab[nm])
+                else:
+                    let nt = {k: "id", v: nm, bol: false, sp: sp}
+                    tab[nm] = nt
+                    out.append(nt)
         elif (cl & 2) != 0 or (c == 46 and (CL[cs[i + 1]] & 2) != 0):
             let v = 0
             let un = false
@@ -286,7 +301,16 @@ export func lex(src):
             else:
                 p = src.slice(i, i + 1)
             i += len(p)
-            out.append({k: "p", v: p, l: line, bol: bol, sp: sp})
+            if bol:
+                out.append({k: "p", v: p, l: line, bol: true, sp: sp})
+            else:
+                let tab = P_SP if sp else P_NSP
+                if has(tab, p):
+                    out.append(tab[p])
+                else:
+                    let nt = {k: "p", v: p, bol: false, sp: sp}
+                    tab[p] = nt
+                    out.append(nt)
         bol = false
         sp = false
     out.append(tok("eof", "", line, true, false))
@@ -434,16 +458,17 @@ func expand(toks, hide):
         let t = toks[i]
         if t.k == "id" and is_macro(t.v) and not hide.contains(t.v):
             let m = macros[t.v]
+            let tt = {l: t.l if has(t, "l") else line_at(toks, i), sp: t.sp}
             if m.params == nil:
                 if m.special == 1:
-                    out.append({k: "num", v: t.l, l: t.l, bol: false, sp: t.sp, un: false, lg: false})
+                    out.append({k: "num", v: tt.l, l: tt.l, bol: false, sp: t.sp, un: false, lg: false})
                     i += 1
                     continue
                 if m.special == 2:
-                    out.append({k: "str", v: str.to_bytes(cur_file), l: t.l, bol: false, sp: t.sp})
+                    out.append({k: "str", v: str.to_bytes(cur_file), l: tt.l, bol: false, sp: t.sp})
                     i += 1
                     continue
-                for e in expand(subst(m, [], t, hide), hide + [t.v]):
+                for e in expand(subst(m, [], tt, hide), hide + [t.v]):
                     out.append(e)
                 i += 1
                 continue
@@ -468,8 +493,8 @@ func expand(toks, hide):
                 if len(m.params) == 0 and len(args) == 1 and len(args[0]) == 0:
                     args = []
                 if len(args) < len(m.params) or (len(args) > len(m.params) and not m.va):
-                    fail("macro " .. t.v .. " got the wrong number of arguments", t.l)
-                for e in expand(subst(m, args, t, hide), hide + [t.v]):
+                    fail("macro " .. t.v .. " got the wrong number of arguments", tt.l)
+                for e in expand(subst(m, args, tt, hide), hide + [t.v]):
                     out.append(e)
                 i = j + 1
                 continue
@@ -771,8 +796,16 @@ func align_up(n, a):
 
 # ===================================================================== compiler state
 
+# the line of toks[i]: tokens that start a line (or were made by a macro) know it, the others take the one before
+func line_at(list_, i):
+    if i >= len(list_):
+        i = len(list_) - 1
+    while i > 0 and not has(list_[i], "l"):
+        i -= 1
+    return list_[i].l if has(list_[i], "l") else 0
+
 func err(msg):
-    fail(msg, toks[tp].l if tp < len(toks) else 0)
+    fail(msg, line_at(toks, tp))
 
 func peek():
     return toks[tp]
@@ -859,7 +892,7 @@ func cx_primary():
         let n = pp_next()
         let s = find(n.v)
         if s == nil or s.kind == "local":
-            fail("not a constant address", n.l)
+            fail("not a constant address", line_at(toks, tp))
         return {lbl: s.label, off: 0}
     if t.k == "id" and t.v == "sizeof":
         pp_sync_out()
@@ -875,13 +908,13 @@ func cx_primary():
     if t.k == "id":
         let s = find(t.v)
         if s == nil:
-            fail("'" .. t.v .. "' is not a constant", t.l)
+            fail("'" .. t.v .. "' is not a constant", line_at(toks, tp))
         if s.kind == "const":
             return s.val
         if s.kind == "global" or s.kind == "func":
             return {lbl: s.label, off: 0}
-        fail("'" .. t.v .. "' is not a constant", t.l)
-    fail("not a constant expression", t.l)
+        fail("'" .. t.v .. "' is not a constant", line_at(toks, tp))
+    fail("not a constant expression", line_at(toks, tp))
 
 func cx_primary_cast(ty):
     let v = cx_unary_after()
