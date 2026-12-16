@@ -8,12 +8,6 @@ long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)bu
 long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
 //@ strlen : 
 size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; }
-//@ putchar : write
-int putchar(int c) { char ch = c; write(1, &ch, 1); return c; }
-//@ puts : write strlen putchar
-int puts(const char *s) { write(1, s, strlen(s)); putchar(10); return 0; }
-//@ getchar : read
-int getchar(void) { char c; if (read(0, &c, 1) != 1) return -1; return (unsigned char)c; }
 //@ memcpy : 
 void *memcpy(void *d, const void *s, size_t n) { char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
 //@ memmove : 
@@ -345,14 +339,6 @@ int printf(const char *fmt, ...) {
     va_start(ap, fmt);
     return vprintf(fmt, ap);
 }
-//@ __stdin : 
-FILE __stdin = {0};
-//@ __stdout : 
-FILE __stdout = {1};
-//@ __stderr : 
-FILE __stderr = {2};
-//@ vfprintf : __vfmt __oflush
-int vfprintf(FILE *f, const char *fmt, va_list ap) { __ofd = f->fd; int r = __vfmt(fmt, ap); __oflush(); __ofd = 1; return r; }
 //@ fprintf : vfprintf
 int fprintf(FILE *f, const char *fmt, ...) {
     va_list ap;
@@ -379,28 +365,6 @@ int sprintf(char *buf, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     return vsnprintf(buf, 1000000000, fmt, ap);
-}
-//@ fputs : write strlen
-int fputs(const char *s, FILE *f) { write(f->fd, s, strlen(s)); return 0; }
-//@ fputc : write
-int fputc(int c, FILE *f) { char ch = c; write(f->fd, &ch, 1); return c; }
-//@ putc : fputc
-int putc(int c, FILE *f) { return fputc(c, f); }
-//@ fwrite : write
-size_t fwrite(const void *p, size_t sz, size_t n, FILE *f) { write(f->fd, p, sz * n); return n; }
-//@ fflush : 
-int fflush(FILE *f) { return 0; }
-//@ fgetc : read
-int fgetc(FILE *f) { char c; if (read(f->fd, &c, 1) != 1) return -1; return (unsigned char)c; }
-//@ getc : fgetc
-int getc(FILE *f) { return fgetc(f); }
-//@ fgets : fgetc
-char *fgets(char *buf, int n, FILE *f) {
-    int i = 0;
-    while (i + 1 < n) { int c = fgetc(f); if (c < 0) break; buf[i++] = c; if (c == '\n') break; }
-    if (i == 0) return 0;
-    buf[i] = 0;
-    return buf;
 }
 //@ strncpy : 
 char *strncpy(char *d, const char *s, size_t n) { size_t i = 0; while (i < n && s[i]) { d[i] = s[i]; i++; } while (i < n) d[i++] = 0; return d; }
@@ -667,9 +631,10 @@ void *bsearch(const void *key, const void *base, size_t n, size_t sz, int (*cmp)
 //@ _Exit : 
 void _Exit(int c) { __syscall(231, c, 0, 0); for (;;) ; }
 //@ atexit : 
+void (*__flushhook)(void);
 static void (*__atx[32])(void);
 static int __natx;
-void __fini(int c) { while (__natx > 0) __atx[--__natx](); __syscall(231, c, 0, 0); for (;;) ; }
+void __fini(int c) { while (__natx > 0) __atx[--__natx](); if (__flushhook) __flushhook(); __syscall(231, c, 0, 0); for (;;) ; }
 int atexit(void (*f)(void)) { if (__natx >= 32) return -1; __atx[__natx++] = f; return 0; }
 //@ at_quick_exit : 
 static void (*__aqx[32])(void);
@@ -1415,3 +1380,371 @@ char *asctime(const struct tm *tm) { static char b[32]; strftime(b, sizeof b, "%
 //@ ctime : asctime gmtime
 struct tm; struct tm *gmtime(const long *); char *asctime(const struct tm *);
 char *ctime(const long *t) { return asctime(gmtime(t)); }
+//@ __stdin : 
+FILE __stdin = {0, 0};
+//@ __stdout : 
+FILE __stdout = {1, 32};
+//@ __stderr : 
+FILE __stderr = {2, 32};
+//@ __fio : write read malloc lseek memcpy
+/* FILE flags: 1 eof, 2 error, 4 reading, 8 writing, 16 append, 32 unbuffered output, 64 heap FILE, 128 line/unbuffered input */
+static FILE *__open[64];
+static int __nopen;
+static int __wflush(FILE *f) {
+    if (f->wlen > 0) {
+        long off = 0;
+        while (off < f->wlen) { long r = write(f->fd, f->buf + off, f->wlen - off); if (r <= 0) { f->flags |= 2; f->wlen = 0; return -1; } off += r; }
+    }
+    f->wlen = 0; return 0;
+}
+static void __flushall(void) { for (int i = 0; i < __nopen; i++) if (__open[i]) __wflush(__open[i]); }
+static int __rfill(FILE *f) {
+    if (!f->buf) { f->buf = malloc(4096); if (!f->buf) { f->flags |= 2; return -1; } }
+    if (f->flags & 8) { if (__wflush(f)) return -1; f->flags &= ~8; }
+    f->flags |= 4;
+    long n = read(f->fd, f->buf, (f->flags & 128) ? 1 : 4096);
+    if (n < 0) { f->flags |= 2; return -1; }
+    if (n == 0) { f->flags |= 1; return -1; }
+    f->rpos = 0; f->rlen = (int)n; return 0;
+}
+static int __rdrop(FILE *f) {   /* forget buffered input: put the OS offset where the program thinks it is */
+    if ((f->flags & 4) && f->rlen > f->rpos) lseek(f->fd, f->rpos - f->rlen, 1);
+    f->rpos = f->rlen = 0; f->ug = 0; f->flags &= ~4; return 0;
+}
+//@ fgetc : __fio
+int fgetc(FILE *f) {
+    if (f->ug) { int c = f->ug - 1; f->ug = 0; return c; }
+    if (f->rpos >= f->rlen || !(f->flags & 4)) { if (f->rpos >= f->rlen || !(f->flags & 4)) { f->rpos = f->rlen = 0; if (__rfill(f)) return -1; } }
+    return (unsigned char)f->buf[f->rpos++];
+}
+//@ getc : fgetc
+int getc(FILE *f) { return fgetc(f); }
+//@ getchar : fgetc __stdin
+int getchar(void) { return fgetc(&__stdin); }
+//@ ungetc : __fio
+int ungetc(int c, FILE *f) { if (c == -1 || f->ug) return -1; f->ug = c + 1; f->flags &= ~1; return c; }
+//@ fgets : fgetc
+char *fgets(char *buf, int n, FILE *f) {
+    int i = 0;
+    while (i + 1 < n) { int c = fgetc(f); if (c < 0) break; buf[i++] = c; if (c == '\n') break; }
+    if (i == 0) return 0;
+    buf[i] = 0;
+    return buf;
+}
+//@ fread : fgetc
+size_t fread(void *p, size_t sz, size_t n, FILE *f) {
+    size_t total = sz * n, got = 0; char *d = p;
+    if (!total) return 0;
+    while (got < total) {
+        if (f->ug) { d[got++] = f->ug - 1; f->ug = 0; continue; }
+        if (f->rpos >= f->rlen || !(f->flags & 4)) { int c = fgetc(f); if (c < 0) break; d[got++] = c; continue; }
+        size_t k = f->rlen - f->rpos; if (k > total - got) k = total - got;
+        memcpy(d + got, f->buf + f->rpos, k); f->rpos += k; got += k;
+    }
+    return got / sz;
+}
+//@ __wr : __fio memcpy
+static long __fwr(FILE *f, const char *p, size_t n) {
+    if (f->flags & 32) { size_t off = 0; while (off < n) { long r = write(f->fd, p + off, n - off); if (r <= 0) { f->flags |= 2; return off; } off += r; } return n; }
+    if (f->flags & 4) __rdrop(f);
+    if (!f->buf) { f->buf = malloc(4096); if (!f->buf) { f->flags |= 2; return 0; } }
+    f->flags |= 8;
+    if (f->flags & 16) lseek(f->fd, 0, 2);
+    if (n >= 4096) { if (__wflush(f)) return 0; size_t off = 0; while (off < n) { long r = write(f->fd, p + off, n - off); if (r <= 0) { f->flags |= 2; return off; } off += r; } return n; }
+    if (f->wlen + (long)n > 4096 && __wflush(f)) return 0;
+    memcpy(f->buf + f->wlen, p, n); f->wlen += (int)n;
+    return n;
+}
+//@ fwrite : __wr
+size_t fwrite(const void *p, size_t sz, size_t n, FILE *f) { if (!sz || !n) return 0; return __fwr(f, p, sz * n) / sz; }
+//@ fputs : __wr strlen
+int fputs(const char *s, FILE *f) { return __fwr(f, s, strlen(s)) == (long)strlen(s) ? 0 : -1; }
+//@ fputc : __wr
+int fputc(int c, FILE *f) { char ch = c; return __fwr(f, &ch, 1) == 1 ? (unsigned char)c : -1; }
+//@ putc : fputc
+int putc(int c, FILE *f) { return fputc(c, f); }
+//@ putchar : fputc __stdout
+int putchar(int c) { return fputc(c, &__stdout); }
+//@ puts : fputs fputc __stdout
+int puts(const char *s) { fputs(s, &__stdout); return fputc('\n', &__stdout) < 0 ? -1 : 0; }
+//@ fflush : __fio
+int fflush(FILE *f) { if (!f) { __flushall(); return 0; } return __wflush(f); }
+//@ vfprintf : __vfmt __oflush __wr vsnprintf malloc free
+int vfprintf(FILE *f, const char *fmt, va_list ap) {
+    if (f->flags & 32) { __ofd = f->fd; int r = __vfmt(fmt, ap); __oflush(); __ofd = 1; return r; }
+    long ap2[3]; ap2[0] = ((long *)ap)[0]; ap2[1] = ((long *)ap)[1]; ap2[2] = ((long *)ap)[2];
+    char small[512];
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    if (n < (int)sizeof small) { if (n > 0) __fwr(f, small, n); return n; }
+    char *big = malloc(n + 1); if (!big) return -1;
+    vsnprintf(big, n + 1, fmt, ap2); __fwr(f, big, n); free(big); return n;
+}
+//@ fopen : __fio malloc strlen memset atexit
+FILE *fopen(const char *path, const char *mode) {
+    int fl = 0, rd = 0, wr = 0, plus = 0, app = 0;
+    for (const char *m = mode; *m; m++) { if (*m == '+') plus = 1; }
+    if (mode[0] == 'r') { rd = 1; fl = plus ? 2 : 0; }
+    else if (mode[0] == 'w') { wr = 1; fl = (plus ? 2 : 1) | 64 | 512; }
+    else if (mode[0] == 'a') { wr = 1; app = 1; fl = (plus ? 2 : 1) | 64 | 1024; }
+    else { *__errno_location() = 22; return 0; }
+    for (const char *m = mode; *m; m++) if (*m == 'x') fl |= 128;
+    int fd = (int)__syscall(2, (long)path, fl, 0666);
+    if (fd < 0) { *__errno_location() = (int)-fd; return 0; }
+    FILE *f = malloc(sizeof(FILE)); if (!f) return 0;
+    memset(f, 0, sizeof *f); f->fd = fd; f->flags = 64 | (app ? 16 : 0);
+    for (int i = 0; i < 64; i++) if (!__open[i]) { __open[i] = f; if (i >= __nopen) __nopen = i + 1; break; }
+    __flushhook = __flushall;
+    return f;
+}
+//@ fdopen : fopen memset
+FILE *fdopen(int fd, const char *mode) {
+    FILE *f = malloc(sizeof(FILE)); if (!f) return 0;
+    memset(f, 0, sizeof *f); f->fd = fd; f->flags = 64 | (mode[0] == 'a' ? 16 : 0);
+    for (int i = 0; i < 64; i++) if (!__open[i]) { __open[i] = f; if (i >= __nopen) __nopen = i + 1; break; }
+    __flushhook = __flushall;
+    return f;
+}
+//@ fclose : fopen free
+int fclose(FILE *f) {
+    int r = __wflush(f);
+    if (f->fd > 2 || (f->flags & 64)) { if (__syscall(3, f->fd, 0, 0) < 0) r = -1; }
+    for (int i = 0; i < __nopen; i++) if (__open[i] == f) __open[i] = 0;
+    if (f->buf) free(f->buf);
+    if (f->flags & 64) free(f);
+    return r;
+}
+//@ freopen : fclose fopen
+FILE *freopen(const char *path, const char *mode, FILE *f) {
+    FILE *n = fopen(path, mode); if (!n) { fclose(f); return 0; }
+    __wflush(f); __syscall(33, n->fd, f->fd, 0);   /* dup2 onto the old descriptor */
+    __syscall(3, n->fd, 0, 0); n->fd = f->fd;
+    f->flags = (f->flags & 32 ? 0 : 0) | (n->flags & ~64) | (f->flags & 64); f->ug = 0; f->rpos = f->rlen = f->wlen = 0;
+    for (int i = 0; i < __nopen; i++) if (__open[i] == n) __open[i] = 0;
+    free(n); return f;
+}
+//@ fseek : __fio
+int fseek(FILE *f, long off, int whence) {
+    if (__wflush(f)) return -1;
+    if (whence == 1 && (f->flags & 4)) off -= f->rlen - f->rpos + (f->ug ? 1 : 0);
+    f->rpos = f->rlen = 0; f->ug = 0; f->flags &= ~(1 | 4 | 8);
+    long r = lseek(f->fd, off, whence);
+    return r < 0 ? -1 : 0;
+}
+//@ ftell : __fio
+long ftell(FILE *f) {
+    long r = lseek(f->fd, 0, 1);
+    if (r < 0) return -1;
+    if (f->flags & 8) return r + f->wlen;
+    if (f->flags & 4) r -= f->rlen - f->rpos;
+    if (f->ug) r--;
+    return r;
+}
+//@ rewind : fseek
+void rewind(FILE *f) { fseek(f, 0, 0); f->flags &= ~2; }
+//@ fgetpos : ftell
+int fgetpos(FILE *f, long *pos) { long r = ftell(f); if (r < 0) return -1; *pos = r; return 0; }
+//@ fsetpos : fseek
+int fsetpos(FILE *f, const long *pos) { return fseek(f, *pos, 0); }
+//@ feof : 
+int feof(FILE *f) { return (f->flags & 1) != 0; }
+//@ ferror : 
+int ferror(FILE *f) { return (f->flags & 2) != 0; }
+//@ clearerr : 
+void clearerr(FILE *f) { f->flags &= ~3; }
+//@ fileno : 
+int fileno(FILE *f) { return f->fd; }
+//@ setvbuf : 
+int setvbuf(FILE *f, char *buf, int mode, size_t size) { if (mode == 2) f->flags |= 32 | 128; return 0; }
+//@ setbuf : setvbuf
+int setvbuf(FILE *, char *, int, size_t);
+void setbuf(FILE *f, char *buf) { setvbuf(f, buf, buf ? 0 : 2, 4096); }
+//@ remove : 
+int remove(const char *p) { long r = __syscall(87, (long)p, 0, 0); if (r < 0) r = __syscall(84, (long)p, 0, 0); if (r < 0) { *__errno_location() = (int)-r; return -1; } return 0; }
+//@ rename : 
+int rename(const char *a, const char *b) { long r = __syscall(82, (long)a, (long)b, 0); if (r < 0) { *__errno_location() = (int)-r; return -1; } return 0; }
+//@ perror : fprintf __stderr strerror
+char *strerror(int);
+void perror(const char *s) { if (s && *s) fprintf(&__stderr, "%s: %s\n", s, strerror(*__errno_location())); else fprintf(&__stderr, "%s\n", strerror(*__errno_location())); }
+//@ tmpnam : 
+char *tmpnam(char *s) { static char b[32]; static int n; char *p = s ? s : b; int v = n++ + (int)(__syscall(39, 0, 0, 0) & 0xffff) * 1000; char t[12]; int k = 0; do { t[k++] = '0' + v % 10; v /= 10; } while (v); const char *pre = "/tmp/lpcc_"; int i = 0; while (*pre) p[i++] = *pre++; while (k) p[i++] = t[--k]; p[i] = 0; return p; }
+//@ tmpfile : fopen tmpnam remove
+FILE *fopen(const char *, const char *); char *tmpnam(char *); int remove(const char *);
+FILE *tmpfile(void) { char n[32]; tmpnam(n); FILE *f = fopen(n, "w+"); if (f) remove(n); return f; }
+//@ getdelim : fgetc realloc
+void *realloc(void *, size_t);
+ssize_t getdelim(char **line, size_t *cap, int delim, FILE *f) {
+    if (!*line || !*cap) { *cap = 120; *line = malloc(*cap); if (!*line) return -1; }
+    size_t n = 0;
+    for (;;) {
+        int c = fgetc(f);
+        if (c < 0) { if (n == 0) return -1; break; }
+        if (n + 2 > *cap) { *cap *= 2; char *t = realloc(*line, *cap); if (!t) return -1; *line = t; }
+        (*line)[n++] = c;
+        if (c == delim) break;
+    }
+    (*line)[n] = 0; return n;
+}
+//@ getline : getdelim
+ssize_t getdelim(char **, size_t *, int, FILE *);
+ssize_t getline(char **line, size_t *cap, FILE *f) { return getdelim(line, cap, '\n', f); }
+//@ open : 
+int open(const char *path, int flags, ...) {
+    va_list ap; va_start(ap, flags); int mode = va_arg(ap, int);
+    long r = __syscall(2, (long)path, flags, mode);
+    if (r < 0) { *__errno_location() = (int)-r; return -1; } return (int)r;
+}
+//@ close : 
+int close(int fd) { return (int)__syscall(3, fd, 0, 0); }
+//@ lseek : 
+long lseek(int fd, long off, int wh) { return __syscall(8, fd, off, wh); }
+//@ unlink : 
+int unlink(const char *p) { return (int)__syscall(87, (long)p, 0, 0); }
+//@ access : 
+int access(const char *p, int m) { return (int)__syscall(21, (long)p, m, 0); }
+//@ getpid : 
+int getpid(void) { return (int)__syscall(39, 0, 0, 0); }
+//@ isatty : 
+int isatty(int fd) { char t[64]; return __syscall(16, fd, 0x5401, (long)t) == 0; }
+//@ dup : 
+int dup(int fd) { return (int)__syscall(32, fd, 0, 0); }
+//@ dup2 : 
+int dup2(int a, int b) { return (int)__syscall(33, a, b, 0); }
+//@ getcwd : 
+char *getcwd(char *b, size_t n) { return __syscall(79, (long)b, n, 0) < 0 ? 0 : b; }
+//@ chdir : 
+int chdir(const char *p) { return (int)__syscall(80, (long)p, 0, 0); }
+//@ __vscan : strtod strtoull isspace isdigit isalpha fgetc ungetc
+/* src: kind 0 = string (p), 1 = FILE */
+struct __sc { const char *p; FILE *f; int kind; int nread; int pk; };
+static int __sg(struct __sc *s) {
+    int c;
+    if (s->pk >= 0) { c = s->pk; s->pk = -1; s->nread++; return c; }
+    if (s->kind == 0) { if (!*s->p) return -1; c = (unsigned char)*s->p++; }
+    else { c = fgetc(s->f); if (c < 0) return -1; }
+    s->nread++; return c;
+}
+static void __su(struct __sc *s, int c) {
+    if (c < 0) return;
+    s->nread--; if (s->kind == 0) s->p--; else ungetc(c, s->f);
+}
+static int __vscan(struct __sc *s, const char *fmt, va_list ap) {
+    int done = 0;
+    s->pk = -1;
+    while (*fmt) {
+        if (isspace((unsigned char)*fmt)) { int c; while ((c = __sg(s)) >= 0 && isspace(c)) ; __su(s, c); fmt++; continue; }
+        if (*fmt != '%') { int c = __sg(s); if (c != (unsigned char)*fmt) { __su(s, c); return done ? done : (c < 0 ? -1 : 0); } fmt++; continue; }
+        fmt++;
+        int supp = 0, width = 0, lng = 0, hh = 0, c;
+        if (*fmt == '*') { supp = 1; fmt++; }
+        while (isdigit(*fmt)) { width = width * 10 + *fmt - '0'; fmt++; }
+        for (;;) {
+            if (*fmt == 'l') lng++; else if (*fmt == 'h') hh++; else if (*fmt == 'z' || *fmt == 'j' || *fmt == 't') lng = 2; else if (*fmt == 'L') lng = 2; else break;
+            fmt++;
+        }
+        char cv = *fmt++;
+        if (!cv) break;
+        if (cv == '%') { c = __sg(s); if (c != '%') { __su(s, c); return done; } continue; }
+        if (cv == 'n') { if (!supp) { int *q = va_arg(ap, int *); *q = s->nread; } continue; }
+        if (cv != 'c' && cv != '[') { while ((c = __sg(s)) >= 0 && isspace(c)) ; __su(s, c); }
+        if (width == 0) width = 1 << 30;
+        char buf[400]; int n = 0;
+        if (cv == 'c') {
+            if (width == 1 << 30) width = 1;
+            char *q = supp ? 0 : va_arg(ap, char *); int k = 0;
+            while (k < width && (c = __sg(s)) >= 0) { if (q) q[k] = c; k++; }
+            if (k < width) { if (k == 0) return done ? done : -1; }
+            if (!supp) done++;
+            continue;
+        }
+        if (cv == 's' || cv == '[') {
+            int neg = 0, set[256];
+            for (int i = 0; i < 256; i++) set[i] = 0;
+            if (cv == '[') {
+                if (*fmt == '^') { neg = 1; fmt++; }
+                if (*fmt == ']') { set[']'] = 1; fmt++; }
+                while (*fmt && *fmt != ']') {
+                    if (fmt[1] == '-' && fmt[2] && fmt[2] != ']') { for (int ch = (unsigned char)fmt[0]; ch <= (unsigned char)fmt[2]; ch++) set[ch] = 1; fmt += 3; }
+                    else set[(unsigned char)*fmt++] = 1;
+                }
+                if (*fmt == ']') fmt++;
+            }
+            char *q = supp ? 0 : va_arg(ap, char *); int k = 0;
+            while (k < width && (c = __sg(s)) >= 0) {
+                int ok = cv == 's' ? !isspace(c) : (set[c] != neg);
+                if (!ok) { __su(s, c); break; }
+                if (q) q[k] = c; k++;
+            }
+            if (k == 0) return done ? done : (s->pk < 0 && s->kind == 0 && !*s->p ? -1 : 0);
+            if (q) q[k] = 0;
+            if (!supp) done++;
+            continue;
+        }
+        if (cv == 'f' || cv == 'e' || cv == 'g' || cv == 'E' || cv == 'G' || cv == 'a' || cv == 'A') {
+            int state = 0;
+            c = __sg(s);
+            if (c == '+' || c == '-') { buf[n++] = c; width--; c = __sg(s); }
+            int digits = 0, dot = 0, ex = 0;
+            for (;;) {
+                if (c < 0 || n > 380 || width <= 0) break;
+                if (isdigit(c)) { digits = 1; }
+                else if (c == '.' && !dot && !ex) dot = 1;
+                else if ((c == 'e' || c == 'E') && digits && !ex) { ex = 1; buf[n++] = c; width--; c = __sg(s); if (c == '+' || c == '-') { buf[n++] = c; width--; c = __sg(s); } continue; }
+                else if (!digits && (c == 'i' || c == 'I' || c == 'n' || c == 'N' || c == 'a' || c == 'A' || c == 'f' || c == 'F' || c == 't' || c == 'y' || c == 'Y') ) digits = 2;
+                else if (digits == 2 && isalpha(c)) ;
+                else if ((digits == 0) && (c == 'x' || c == 'X')) ;
+                else break;
+                buf[n++] = c; width--; c = __sg(s);
+            }
+            __su(s, c);
+            buf[n] = 0;
+            if (!digits) return done ? done : (c < 0 && n == 0 ? -1 : 0);
+            char *e; double d = strtod(buf, &e);
+            if (!supp) { if (lng) *va_arg(ap, double *) = d; else *va_arg(ap, float *) = (float)d; done++; }
+            continue;
+        }
+        if (cv == 'd' || cv == 'i' || cv == 'u' || cv == 'x' || cv == 'X' || cv == 'o' || cv == 'p') {
+            int base = cv == 'd' || cv == 'u' ? 10 : cv == 'o' ? 8 : cv == 'i' ? 0 : 16;
+            c = __sg(s);
+            if (c == '+' || c == '-') { buf[n++] = c; width--; c = __sg(s); }
+            int digs = 0;
+            if (c == '0' && width > 1 && (base == 0 || base == 16)) {
+                buf[n++] = c; width--; c = __sg(s); digs = 1;
+                if ((c == 'x' || c == 'X') && width > 1 && (base == 0 || base == 16)) { buf[n++] = c; width--; c = __sg(s); base = 16; digs = 0; }
+                else if (base == 0) base = 8;
+            }
+            if (base == 0) base = 10;
+            while (c >= 0 && width > 0 && n < 390) {
+                int dv = isdigit(c) ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : 99;
+                if (dv >= base) break;
+                buf[n++] = c; width--; digs = 1; c = __sg(s);
+            }
+            __su(s, c);
+            buf[n] = 0;
+            if (!digs) return done ? done : (c < 0 ? -1 : 0);
+            char *e; unsigned long v = strtoull(buf, &e, base);
+            if (!supp) {
+                if (cv == 'p') *va_arg(ap, void **) = (void *)v;
+                else if (lng) *va_arg(ap, long *) = (long)v;
+                else if (hh == 1) *va_arg(ap, short *) = (short)v;
+                else if (hh >= 2) *va_arg(ap, char *) = (char)v;
+                else *va_arg(ap, int *) = (int)v;
+                done++;
+            }
+            continue;
+        }
+        return done;
+    }
+    return done;
+}
+//@ vsscanf : __vscan
+int vsscanf(const char *str, const char *fmt, va_list ap) { struct __sc s; s.p = str; s.f = 0; s.kind = 0; s.nread = 0; return __vscan(&s, fmt, ap); }
+//@ sscanf : vsscanf
+int sscanf(const char *str, const char *fmt, ...) { va_list ap; va_start(ap, fmt); return vsscanf(str, fmt, ap); }
+//@ vfscanf : __vscan
+int vfscanf(FILE *f, const char *fmt, va_list ap) { struct __sc s; s.p = 0; s.f = f; s.kind = 1; s.nread = 0; return __vscan(&s, fmt, ap); }
+//@ fscanf : vfscanf
+int fscanf(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); return vfscanf(f, fmt, ap); }
+//@ vscanf : vfscanf __stdin
+int vscanf(const char *fmt, va_list ap) { return vfscanf(&__stdin, fmt, ap); }
+//@ scanf : vscanf
+int scanf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); return vscanf(fmt, ap); }

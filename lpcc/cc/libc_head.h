@@ -55,7 +55,19 @@ void *realloc(void *p, size_t n);
 void *aligned_alloc(size_t al, size_t n);
 int posix_memalign(void **out, size_t al, size_t n);
 static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper);
-typedef struct { int fd; } FILE;
+typedef struct { int fd; int flags; int ug; int rpos; int rlen; int wlen; char *buf; } FILE;
+typedef long fpos_t;
+#define BUFSIZ 4096
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define FILENAME_MAX 4096
+#define FOPEN_MAX 16
+#define L_tmpnam 20
+#define TMP_MAX 238328
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
 #ifdef __LPCC_OBJ
 extern FILE *stdin, *stdout, *stderr;
 #else
@@ -76,9 +88,41 @@ int fputc(int c, FILE *f);
 int putc(int c, FILE *f);
 size_t fwrite(const void *p, size_t sz, size_t n, FILE *f);
 int fflush(FILE *f);
+int *__errno_location(void);
 int fgetc(FILE *f);
 int getc(FILE *f);
 char *fgets(char *buf, int n, FILE *f);
+FILE *fopen(const char *path, const char *mode);
+FILE *freopen(const char *path, const char *mode, FILE *f);
+FILE *fdopen(int fd, const char *mode);
+int fclose(FILE *f);
+size_t fread(void *p, size_t sz, size_t n, FILE *f);
+int fseek(FILE *f, long off, int whence);
+long ftell(FILE *f);
+void rewind(FILE *f);
+int fgetpos(FILE *f, fpos_t *pos);
+int fsetpos(FILE *f, const fpos_t *pos);
+int feof(FILE *f);
+int ferror(FILE *f);
+void clearerr(FILE *f);
+int fileno(FILE *f);
+int ungetc(int c, FILE *f);
+int setvbuf(FILE *f, char *buf, int mode, size_t size);
+void setbuf(FILE *f, char *buf);
+int remove(const char *path);
+int rename(const char *a, const char *b);
+void perror(const char *s);
+FILE *tmpfile(void);
+char *tmpnam(char *s);
+ssize_t getline(char **line, size_t *cap, FILE *f);
+ssize_t getdelim(char **line, size_t *cap, int delim, FILE *f);
+int putchar(int c);
+int sscanf(const char *s, const char *fmt, ...);
+int vsscanf(const char *s, const char *fmt, va_list ap);
+int fscanf(FILE *f, const char *fmt, ...);
+int vfscanf(FILE *f, const char *fmt, va_list ap);
+int scanf(const char *fmt, ...);
+int vscanf(const char *fmt, va_list ap);
 char *strncpy(char *d, const char *s, size_t n);
 char *strncat(char *d, const char *s, size_t n);
 char *strrchr(const char *s, int c);
@@ -682,3 +726,33 @@ time_t timegm(struct tm *tm);
 size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm);
 char *asctime(const struct tm *tm);
 char *ctime(const time_t *t);
+//# unistd.h
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#define F_OK 0
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
+long read(int fd, void *buf, size_t n);
+long write(int fd, const void *buf, size_t n);
+int close(int fd);
+long lseek(int fd, long off, int whence);
+int unlink(const char *path);
+int access(const char *path, int mode);
+int getpid(void);
+int isatty(int fd);
+int dup(int fd);
+int dup2(int a, int b);
+char *getcwd(char *buf, size_t n);
+int chdir(const char *path);
+//# fcntl.h
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR 2
+#define O_CREAT 64
+#define O_EXCL 128
+#define O_TRUNC 512
+#define O_APPEND 1024
+#define O_NONBLOCK 2048
+int open(const char *path, int flags, ...);
