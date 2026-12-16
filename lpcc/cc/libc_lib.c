@@ -1808,3 +1808,121 @@ int __a_cmpxchg(void *p, void *expected, long desired, int size) {
     switch (size) { case 1: *(char *)expected = (char)r; break; case 2: *(short *)expected = (short)r; break; case 4: *(int *)expected = (int)r; break; default: *(long *)expected = r; }
     return 0;
 }
+//@ __thr : __a_rmw malloc free memset
+long __clone(void *fn, void *stack_top, void *arg, int *tid);
+long __cas4(void *, long, long);
+struct __th { int tid; int pad; int (*fn)(void *); void *arg; int res; int done; char *stack; long ssz; void *tss[16]; };
+static struct __th *__thl[256];
+static struct __th __main_th;
+static int __futex(int *u, int op, int val, const void *ts) { return (int)__syscall6(202, (long)u, op, val, (long)ts, 0, 0); }
+static int __gettid(void) { return (int)__syscall(186, 0, 0, 0); }
+static struct __th *__self(void) {
+    int t = __gettid();
+    for (int i = 0; i < 256; i++) if (__thl[i] && __thl[i]->tid == t) return __thl[i];
+    if (!__main_th.tid) __main_th.tid = t;
+    return &__main_th;
+}
+static int __tstart(void *a) { struct __th *t = a; t->res = t->fn(t->arg); return t->res; }
+//@ thrd_create : __thr
+int thrd_create(unsigned long *out, int (*fn)(void *), void *arg) {
+    struct __th *t = malloc(sizeof *t); if (!t) return 3;
+    memset(t, 0, sizeof *t); t->fn = fn; t->arg = arg; t->tid = 1;
+    t->ssz = 1 << 20;
+    t->stack = (char *)__syscall6(9, 0, t->ssz, 3, 0x22, -1, 0);
+    if ((long)t->stack < 0 && (long)t->stack > -4096) { free(t); return 3; }
+    for (int i = 0; i < 256; i++) if (!__thl[i]) { __thl[i] = t; break; }
+    long r = __clone((void *)__tstart, t->stack + t->ssz, t, &t->tid);
+    if (r < 0) { free(t); return 2; }
+    *out = (unsigned long)t;
+    return 0;
+}
+//@ thrd_join : __thr
+int thrd_join(unsigned long th, int *res) {
+    struct __th *t = (struct __th *)th;
+    int v;
+    while ((v = *(volatile int *)&t->tid) != 0) __futex(&t->tid, 0, v, 0);
+    if (res) *res = t->res;
+    __syscall(11, (long)t->stack, t->ssz, 0);
+    for (int i = 0; i < 256; i++) if (__thl[i] == t) __thl[i] = 0;
+    free(t); return 0;
+}
+//@ thrd_detach : __thr
+int thrd_detach(unsigned long th) { return 0; }
+//@ thrd_current : __thr
+unsigned long thrd_current(void) { return (unsigned long)__self(); }
+//@ thrd_equal : 
+int thrd_equal(unsigned long a, unsigned long b) { return a == b; }
+//@ thrd_exit : __thr
+void thrd_exit(int res) { struct __th *t = __self(); t->res = res; __syscall(60, res, 0, 0); for (;;) ; }
+//@ thrd_yield : 
+void thrd_yield(void) { __syscall(24, 0, 0, 0); }
+//@ thrd_sleep : 
+int thrd_sleep(const struct timespec *d, struct timespec *rem) { return (int)__syscall(35, (long)d, (long)rem, 0); }
+//@ mtx_init : 
+int mtx_init(mtx_t *m, int type) { m->__s = 0; m->__t = type; m->__owner = 0; m->__cnt = 0; return 0; }
+//@ mtx_lock : __thr
+int mtx_lock(mtx_t *m) {
+    int me = __gettid();
+    if ((m->__t & 1) && m->__owner == me) { m->__cnt++; return 0; }
+    for (;;) {
+        long old = __cas4(&m->__s, 0, 1);
+        if (old == 0) break;
+        if (old == 1) __cas4(&m->__s, 1, 2);
+        __futex(&m->__s, 128, 2, 0);
+    }
+    m->__owner = me; m->__cnt = 1; return 0;
+}
+//@ mtx_trylock : __thr
+int mtx_trylock(mtx_t *m) {
+    int me = __gettid();
+    if ((m->__t & 1) && m->__owner == me) { m->__cnt++; return 0; }
+    if (__cas4(&m->__s, 0, 1) != 0) return 1;
+    m->__owner = me; m->__cnt = 1; return 0;
+}
+//@ mtx_timedlock : mtx_lock
+int mtx_lock(mtx_t *);
+int mtx_timedlock(mtx_t *m, const struct timespec *ts) { return mtx_lock(m); }
+//@ mtx_unlock : __thr
+int mtx_unlock(mtx_t *m) {
+    if (--m->__cnt > 0) return 0;
+    m->__owner = 0;
+    long old = __cas4(&m->__s, 1, 0);
+    if (old != 1) { *(volatile int *)&m->__s = 0; __cas4(&m->__s, 0, 0); __futex(&m->__s, 129, 1, 0); }
+    return 0;
+}
+//@ mtx_destroy : 
+void mtx_destroy(mtx_t *m) { }
+//@ cnd_init : 
+int cnd_init(cnd_t *c) { c->__seq = 0; return 0; }
+//@ cnd_destroy : 
+void cnd_destroy(cnd_t *c) { }
+//@ cnd_signal : __thr
+int cnd_signal(cnd_t *c) { __a_rmw(1, &c->__seq, 1, 4); __futex(&c->__seq, 129, 1, 0); return 0; }
+//@ cnd_broadcast : __thr
+int cnd_broadcast(cnd_t *c) { __a_rmw(1, &c->__seq, 1, 4); __futex(&c->__seq, 129, 0x7fffffff, 0); return 0; }
+//@ cnd_wait : mtx_lock mtx_unlock
+int mtx_lock(mtx_t *); int mtx_unlock(mtx_t *);
+int cnd_wait(cnd_t *c, mtx_t *m) {
+    int seq = *(volatile int *)&c->__seq;
+    mtx_unlock(m);
+    __syscall6(202, (long)&c->__seq, 128, seq, 0, 0, 0);
+    return mtx_lock(m);
+}
+//@ cnd_timedwait : cnd_wait
+int cnd_wait(cnd_t *, mtx_t *);
+int cnd_timedwait(cnd_t *c, mtx_t *m, const struct timespec *ts) { return cnd_wait(c, m); }
+//@ call_once : __thr
+void call_once(int *f, void (*fn)(void)) {
+    if (*(volatile int *)f == 2) return;
+    if (__cas4(f, 0, 1) == 0) { fn(); *(volatile int *)f = 2; __futex(f, 129, 0x7fffffff, 0); return; }
+    while (*(volatile int *)f != 2) __futex(f, 128, 1, 0);
+}
+//@ tss_create : 
+static int __tssn;
+int tss_create(int *k, void (*d)(void *)) { if (__tssn >= 16) return 2; *k = __tssn++; return 0; }
+//@ tss_delete : 
+void tss_delete(int k) { }
+//@ tss_get : __thr
+void *tss_get(int k) { return __self()->tss[k & 15]; }
+//@ tss_set : __thr
+int tss_set(int k, void *v) { __self()->tss[k & 15] = v; return 0; }

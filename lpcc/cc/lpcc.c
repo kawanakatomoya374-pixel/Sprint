@@ -4651,6 +4651,29 @@ static void entry_code(void) {
         def_label(lab_f(intern_s("__cas1")), 1, cpos()); for (size_t i = 0; i < sizeof c1; i++) B(c1[i]);
         def_label(lab_f(intern_s("__a_fence")), 1, cpos()); for (size_t i = 0; i < sizeof mf; i++) B(mf[i]);
     }
+    {   /* long __clone(fn, stack_top, arg, tid_ptr): starts a thread that runs fn(arg) and exits with its result */
+        static const u8 cl[] = {
+            0x48,0x83,0xEE,0x10,                 /* sub rsi, 16 */
+            0x48,0x89,0x3E,                      /* mov [rsi], rdi */
+            0x48,0x89,0x56,0x08,                 /* mov [rsi+8], rdx */
+            0x49,0x89,0xCA,                      /* mov r10, rcx */
+            0xBF,0x00,0x0F,0x35,0x00,            /* mov edi, 0x350F00 (VM FS FILES SIGHAND THREAD SYSVSEM PARENT_SETTID CHILD_CLEARTID) */
+            0x48,0x89,0xCA,                      /* mov rdx, rcx: ptid */
+            0x4D,0x31,0xC0,                      /* xor r8, r8 */
+            0xB8,0x38,0x00,0x00,0x00,            /* mov eax, 56 */
+            0x0F,0x05,                           /* syscall */
+            0x85,0xC0,                           /* test eax, eax */
+            0x74,0x01,                           /* jz child */
+            0xC3,                                /* ret */
+            0x31,0xED,                           /* child: xor ebp, ebp */
+            0x58,                                /* pop rax */
+            0x5F,                                /* pop rdi */
+            0xFF,0xD0,                           /* call rax */
+            0x89,0xC7,                           /* mov edi, eax */
+            0xB8,0x3C,0x00,0x00,0x00,            /* mov eax, 60 */
+            0x0F,0x05};                          /* syscall */
+        def_label(lab_f(intern_s("__clone")), 1, cpos()); for (size_t i = 0; i < sizeof cl; i++) B(cl[i]);
+    }
     def_label(lab_f(intern_s("__syscall6")), 1, cpos());       /* n, a, b, c, d, e, f: the system call number and six arguments */
     i_mov_rr(RAX, RDI);
     i_mov_rr(RDI, RSI);

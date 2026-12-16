@@ -234,6 +234,13 @@ struct tm { int tm_sec; int tm_min; int tm_hour; int tm_mday; int tm_mon; int tm
 typedef void (*sighandler_t)(int);
 typedef struct { unsigned long __bits[16]; } sigset_t;
 struct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; void (*sa_restorer)(void); };
+typedef unsigned long thrd_t;
+typedef int (*thrd_start_t)(void *);
+typedef struct { int __s; int __t; int __owner; int __cnt; } mtx_t;
+typedef struct { int __seq; } cnd_t;
+typedef int once_flag;
+typedef int tss_t;
+typedef void (*tss_dtor_t)(void *);
 //# errno.h
 int *__errno_location(void);
 #define errno (*__errno_location())
@@ -868,3 +875,41 @@ typedef struct { int __v; } atomic_flag;
 #define atomic_flag_test_and_set_explicit(f, o) atomic_flag_test_and_set(f)
 #define atomic_flag_clear(f) ((void)__a_rmw(0, (void *)&(f)->__v, 0, 4))
 #define atomic_flag_clear_explicit(f, o) atomic_flag_clear(f)
+//# threads.h
+#include <time.h>
+#define thrd_success 0
+#define thrd_busy 1
+#define thrd_error 2
+#define thrd_nomem 3
+#define thrd_timedout 4
+#define mtx_plain 0
+#define mtx_recursive 1
+#define mtx_timed 2
+#define ONCE_FLAG_INIT 0
+#define TSS_DTOR_ITERATIONS 4
+#define thread_local _Thread_local
+int thrd_create(thrd_t *t, thrd_start_t fn, void *arg);
+int thrd_join(thrd_t t, int *res);
+int thrd_detach(thrd_t t);
+thrd_t thrd_current(void);
+int thrd_equal(thrd_t a, thrd_t b);
+void thrd_exit(int res);
+void thrd_yield(void);
+int thrd_sleep(const struct timespec *d, struct timespec *rem);
+int mtx_init(mtx_t *m, int type);
+int mtx_lock(mtx_t *m);
+int mtx_trylock(mtx_t *m);
+int mtx_timedlock(mtx_t *m, const struct timespec *ts);
+int mtx_unlock(mtx_t *m);
+void mtx_destroy(mtx_t *m);
+int cnd_init(cnd_t *c);
+int cnd_signal(cnd_t *c);
+int cnd_broadcast(cnd_t *c);
+int cnd_wait(cnd_t *c, mtx_t *m);
+int cnd_timedwait(cnd_t *c, mtx_t *m, const struct timespec *ts);
+void cnd_destroy(cnd_t *c);
+void call_once(once_flag *f, void (*fn)(void));
+int tss_create(tss_t *k, tss_dtor_t d);
+void tss_delete(tss_t k);
+void *tss_get(tss_t k);
+int tss_set(tss_t k, void *v);
