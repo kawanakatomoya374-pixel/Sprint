@@ -207,6 +207,11 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 check-deps:
 	@if [ -d os/drivers ]; then python3 tools/check_deps.py os/drivers uio typed str math; fi
 
+# LPCC (the C compiler written in Sprint): compile the C programs of tests/lpcc and compare them with gcc
+.PHONY: lpcc-test
+lpcc-test: $(BUILD)/sprint
+	sh tests/lpcc/run.sh
+
 test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
 
