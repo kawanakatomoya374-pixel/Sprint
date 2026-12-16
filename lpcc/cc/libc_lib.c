@@ -144,7 +144,12 @@ static int __put_num(unsigned long v, int base, int width, int zero, int neg, in
     char buf[24];
     int n = 0, count = 0;
     if (v == 0) buf[n++] = '0';
-    while (v) { int d = v % base; buf[n++] = d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10; v /= base; }
+    if (base == 10) {
+        while (v) { unsigned long q = (v >> 32) == 0 ? (v * 0xCCCCCCCDUL) >> 35 : v / 10; buf[n++] = (char)('0' + (v - q * 10)); v = q; }
+    } else {
+        int sh = base == 16 ? 4 : 3, msk = base - 1;
+        while (v) { int d = (int)(v & msk); buf[n++] = d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10; v >>= sh; }
+    }
     if (neg) buf[n++] = '-';
     while (width > n) { __oc(zero ? '0' : ' '); width--; count++; }
     while (n) { __oc(buf[--n]); count++; }
@@ -256,7 +261,7 @@ static int __put_dbl(double v, int prec, int width, int zero, int conv) {
     for (i = 0; i < n; i++) { __oc(out[i]); count++; }
     return count;
 }
-//@ __vfmt : __put_num __put_dbl __oc strlen isdigit
+//@ __vfmt : __put_num __put_dbl __oc strlen
 static int __vfmt(const char *fmt, va_list ap) {
     int count = 0;
     while (*fmt) {
@@ -272,12 +277,12 @@ static int __vfmt(const char *fmt, va_list ap) {
             fmt++;
         }
         if (*fmt == '*') { width = va_arg(ap, int); fmt++; if (width < 0) { left = 1; width = -width; } }
-        while (isdigit(*fmt)) { width = width * 10 + (*fmt - '0'); fmt++; }
+        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
         int prec = -1;
         if (*fmt == '.') {
             fmt++; prec = 0;
             if (*fmt == '*') { prec = va_arg(ap, int); fmt++; }
-            while (isdigit(*fmt)) { prec = prec * 10 + (*fmt - '0'); fmt++; }
+            while (*fmt >= '0' && *fmt <= '9') { prec = prec * 10 + (*fmt - '0'); fmt++; }
         }
         while (*fmt == 'l' || *fmt == 'z' || *fmt == 'L' || *fmt == 'h' || *fmt == 'j' || *fmt == 't') { if (*fmt != 'h') lng = 1; fmt++; }
         char c = *fmt++;

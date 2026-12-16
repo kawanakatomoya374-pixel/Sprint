@@ -4,9 +4,9 @@
  * allocation yet). Anything outside the subset makes the builder give up before any code is emitted, and the one-pass
  * compiler takes over. Switch: LPCC_IR=1 (on by default; LPCC_IR=0 turns it off). */
 
-enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I };
+enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
-typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args; i64 imm; Id *sym; } IrIns;
+typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab; i64 imm; Id *sym; } IrIns;
 typedef struct { Id *id; Type *ty; int v; } IrVar;
 typedef struct { int kind, v; Type *ty; } IrE;      /* kind: 0 value in v, 1 variable (v is its register), 2 memory at address v, 3 no value */
 
@@ -16,6 +16,9 @@ static int ir_n, ir_cap, ir_nv, ir_lret, ir_nlv;
 static IrVar ir_lv[512];
 static int ir_brk[64], ir_cnt[64], ir_ld;
 static Type *ir_ret;
+typedef struct { i64 val[256]; int lab[256], n, dflt; } IrSw;
+static IrSw ir_sw[8];
+static int ir_nsw;
 static jmp_buf ir_jb;
 static const char *ir_name = "";
 
@@ -28,7 +31,7 @@ static int ir_subset_ok(int t) {
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
             switch (k->u.id->kw) {
-            case KW_FLOAT: case KW_GOTO: case KW_SWITCH: case KW_ASM: case KW_UNION: case KW_STATIC:
+            case KW_FLOAT: case KW_GOTO: case KW_ASM: case KW_UNION: case KW_STATIC:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: return 0;
             }
         }
@@ -749,8 +752,67 @@ static void ir_stmt(void) {
             ir_nlv = mark;
             return;
         }
+        case KW_SWITCH: {
+            tp++;
+            expect(P1('('));
+            IrE e = ir_expr();
+            expect(P1(')'));
+            if (e.kind == 3 || !ir_scalar(e.ty) || ir_isptr(e.ty) || ir_isfl(e.ty) || ir_nsw >= 8 || ir_ld >= 60) ir_bail();
+            Type *pt = promote(e.ty);
+            int v = ir_conv(ir_rv(e), e.ty, pt);
+            IrSw *sw = &ir_sw[ir_nsw++];
+            sw->n = 0; sw->dflt = -1;
+            int Lend = nl(), b0 = ir_n;
+            ir_brk[ir_ld] = Lend; ir_cnt[ir_ld] = ir_ld ? ir_cnt[ir_ld - 1] : -1; ir_ld++;
+            ir_stmt();
+            ir_ld--;
+            int bn;
+            IrIns *body = ir_cut(b0, &bn);
+            int w = ir_tw(pt), n = sw->n;
+            i64 mn = 0, mx = 0;
+            for (int i = 0; i < n; i++) { if (!i || sw->val[i] < mn) mn = sw->val[i]; if (!i || sw->val[i] > mx) mx = sw->val[i]; }
+            int ldef = sw->dflt >= 0 ? sw->dflt : Lend;
+            if (n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && (w == 64 || (mn >= -2147483647LL && mx <= 2147483647LL))) {
+                int span = (int)(mx - mn + 1);
+                IrIns *j = ir_new(IR_JTAB);
+                j->a = v; j->imm = mn; j->lab = ldef; j->w = (u8)w; j->sg = (u8)!pt->un; j->ntab = span;
+                j->tab = malloc(sizeof(int) * (size_t)span);
+                if (!j->tab) ir_bail();
+                for (int q = 0; q < span; q++) { j->tab[q] = ldef; for (int i = 0; i < n; i++) if (sw->val[i] == mn + q) { j->tab[q] = sw->lab[i]; break; } }
+            } else {
+                for (int i = 0; i < n; i++) { int c = ir_const(sw->val[i]); ir_cjmp(CC_E, v, c, sw->lab[i], w); }
+                ir_jmp(ldef);
+            }
+            ir_paste(body, bn);
+            ir_label(Lend);
+            ir_nsw--;
+            return;
+        }
+        case KW_CASE: {
+            tp++;
+            if (!ir_nsw) ir_bail();
+            i64 val = const_int();
+            if (is_p(P2('.', '.'))) ir_bail();
+            expect(P1(':'));
+            IrSw *sw = &ir_sw[ir_nsw - 1];
+            if (sw->n >= 256) ir_bail();
+            int l = nl();
+            sw->val[sw->n] = val; sw->lab[sw->n] = l; sw->n++;
+            ir_label(l);
+            return;
+        }
+        case KW_DEFAULT: {
+            tp++;
+            if (!ir_nsw) ir_bail();
+            expect(P1(':'));
+            IrSw *sw = &ir_sw[ir_nsw - 1];
+            if (sw->dflt >= 0) ir_bail();
+            sw->dflt = nl();
+            ir_label(sw->dflt);
+            return;
+        }
         case KW_BREAK: tp++; expect(P1(';')); if (!ir_ld) ir_bail(); ir_jmp(ir_brk[ir_ld - 1]); return;
-        case KW_CONTINUE: tp++; expect(P1(';')); if (!ir_ld) ir_bail(); ir_jmp(ir_cnt[ir_ld - 1]); return;
+        case KW_CONTINUE: tp++; expect(P1(';')); if (!ir_ld || ir_cnt[ir_ld - 1] < 0) ir_bail(); ir_jmp(ir_cnt[ir_ld - 1]); return;
         case KW_RETURN: {
             tp++;
             IrIns *i;
@@ -801,6 +863,7 @@ static void ir_uses(IrIns *i, int *u, int *n) {
     case IR_FBIN:
     case IR_BIN: case IR_SETCC: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
     case IR_CJMP: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
+    case IR_JTAB: u[(*n)++] = i->a; break;
     case IR_RET: if (i->a >= 0) u[(*n)++] = i->a; break;
     }
 }
@@ -1435,6 +1498,25 @@ static void ir_emit(IrIns *i, int lret, int last) {
         ir_fin(i->d, rd);
         break;
     }
+    case IR_JTAB: {
+        int ra = ir_src(i->a, RAX);
+        if (i->w == 64) i_mov_rr(RCX, ra);
+        else if (i->sg) rr(1, 0x63, RCX, ra);
+        else rr(0, 0x89, ra, RCX);
+        if (i->imm) i_alu_ri(A_SUB, RCX, i->imm);
+        i_alu_ri(A_CMP, RCX, i->ntab - 1);
+        i_jcc(CC_A, i->lab);
+        int ltab = nl();
+        B(0x48); B(0x8D); B(0x15); VPUSH(fixl, cpos()); VPUSH(fixl, ltab); B4(0);
+        B(0x48); B(0x8D); B(0x14); B(0x8A);
+        B(0x48); B(0x63); B(0x0A);
+        B(0x48); B(0x8D); B(0x52); B(0x04);
+        B(0x48); B(0x01); B(0xD1);
+        B(0xFF); B(0xE1);
+        lab(ltab);
+        for (int q = 0; q < i->ntab; q++) { VPUSH(fixl, cpos()); VPUSH(fixl, i->tab[q]); B4(0); }
+        break;
+    }
     case IR_FCONST: {
         int rd = ir_fdst(i->d);
         if (i->imm == 0) ir_fx(0, 0x57, rd, rd);
@@ -1536,11 +1618,11 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!ir_subset_ok(tp)) return 0;
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_name = name->s;
-    ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ld = 0; ir_ret = ft->ret; ir_csused = 0;
+    ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ld = 0; ir_nsw = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
-        for (int i = 0; i < ir_n; i++) free(ir_a[i].args);
+        for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); free(ir_a[i].tab); }
         ir_free();
         return 0;
     }
@@ -1592,7 +1674,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     i_pop(RBP);
     i_ret();
     put32(code, patch, align_up(sv * 8, 16));
-    for (int i = 0; i < ir_n; i++) free(ir_a[i].args);
+    for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); free(ir_a[i].tab); }
     ir_free();
     end_function();
     if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir: %s\n", name->s);
