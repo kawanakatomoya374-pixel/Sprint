@@ -75,7 +75,8 @@ static void ir_cjmp(int cc, int a, int b, int l, int w) { IrIns *i = ir_new(IR_C
 static int ir_setcc(int cc, int a, int b, int w) { int d = ir_vr(); IrIns *i = ir_new(IR_SETCC); i->d = d; i->a = a; i->b = b; i->cc = (u8)cc; i->w = (u8)w; return d; }
 
 static int ir_scalar(Type *t) { return (t->k == K_PTR) || t->k == K_DOUBLE || (t->c == 1 && !t->isb && t->k != K_VOID); }
-static Type *ir_ty_ok(Type *t) { if (!ir_scalar(t)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir type k=%d isb=%d sz=%d\n", t->k, t->isb, t->sz); ir_bail(); } return t; }
+static Type *ir_ty_ok_at(Type *t, int src) { if (!ir_scalar(t)) { ir_bail_at(src); } return t; }
+#define ir_ty_ok(t) ir_ty_ok_at((t), __LINE__)
 static int ir_isptr(Type *t) { return t->k == K_PTR; }
 
 /* A value of a 32-bit type has undefined upper bits (32-bit instructions are used); char and short values are kept extended to 64 bits. */
@@ -329,7 +330,7 @@ static IrE ir_ident(void) {
         if (t->b->k == K_STRUCT && t->b->sz <= 0) ir_bail();
         return ir_val(d, ptr_to(t->b));
     }
-    ir_ty_ok(t);
+    if (t->k != K_STRUCT || t->sz <= 0) ir_ty_ok(t);
     IrE e = {2, d, t};
     return e;
 }
