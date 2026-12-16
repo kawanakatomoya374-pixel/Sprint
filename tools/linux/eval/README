@@ -19,3 +19,12 @@ Measurements behind the AI Chat settings (all numbers from this repository's own
      structured note, merged step by step   11 / 12
      digest of the user's own lines (no model, 1.7 KB for 10 KB)   12 / 12   <- always kept by AI Chat; the note is added for online models
    (single runs, a model's answer varies: read the order of magnitude, not the last digit)
+
+3. Thinking by prompt for a model without a thinking mode (think_local.py: Ternary-Bonsai-1.7B TQ2_0 on llama.cpp, KV q5_1, 24 word problems with several
+   calculation steps, answer = last "Answer: N" line; Off = AI Chat's normal system prompt, Low..High = "write your reasoning between <think> and </think> first"):
+                          Off      Low      Medium   High     (reply length, Off -> Medium)
+     problem set A (20)   12/20    -        16/20    20/20    163 -> 1158 characters
+     problem set B (24)   17/24    23/24    20/24    22/24    169 -> 1210 characters
+   so +20..35 points of correct answers for 4-7 times as much output (single runs, small sets: read the size of the effect, not the digits).
+   Groq's non-thinking models (qwen3.8-27b, allam-2-7b) answered 429 (rate limit) during the run, so larger models were not measured; the first, flawed runs
+   (output cut at 200 tokens, errors counted as wrong answers) are not used.
