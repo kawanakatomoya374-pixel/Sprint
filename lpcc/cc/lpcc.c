@@ -712,6 +712,7 @@ enum { A_ADD, A_OR, A_AND, A_SUB, A_XOR, A_CMP };
 static const int ALU_OPS[] = {0x01, 0x09, 0x21, 0x29, 0x31, 0x39};
 static const int ALU_EXT[] = {0, 1, 4, 5, 6, 7};
 static void i_alu_ri(int op, int r, i64 imm);
+static int ldr_pos = -1, ldr_end = -2, ldr_reg;
 static int sop_end = -1, sop_kind, sop_r;   /* tail `mov rcx, imm|reg` of a simple operand */
 static i64 sop_imm;
 static int sop_pos;
@@ -719,6 +720,12 @@ static void i_alu(int op, int d, int s) {
     if (d == RAX && s == RCX && sop_end == clen && sop_kind) {
         sop_end = -1;
         clen = sop_pos;
+        if (op == A_CMP && ldr_end == sop_pos) {      /* mov rax, reg; cmp rax, x  ->  cmp reg, x */
+            clen = ldr_pos; ldr_end = -2;
+            if (sop_kind == 1) { i_alu_ri(op, ldr_reg, sop_imm); return; }
+            rr(1, ALU_OPS[op], sop_r, ldr_reg);
+            return;
+        }
         if (sop_kind == 1) { i_alu_ri(op, RAX, sop_imm); return; }
         s = sop_r;
     }
@@ -1564,7 +1571,7 @@ static V ld(V v) {
     if (t->k == K_FUNC) return mkv(ptr_to(t), 0);
     if (t->k == K_STRUCT) return v;
     if (!v.lv) return v;
-    if (v.lv == 4) { i_mov_rr(RAX, v.reg); return mkv(t, 0); }
+    if (v.lv == 4) { ldr_pos = clen; i_mov_rr(RAX, v.reg); ldr_end = clen; ldr_reg = v.reg; return mkv(t, 0); }
     if (v.lv == 3 && cpos() == last_lea_end) {
         clen = last_lea_start;
         load_ty(t, RAX, RBP, last_lea_off);
