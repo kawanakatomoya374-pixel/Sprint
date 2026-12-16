@@ -1720,6 +1720,23 @@ static V assign(void) {
             bf_store(bt);
             return mkv((bt->sz <= 4 && (!bt->un || bt->bw < 32)) ? &tINT : bt, 0);
         }
+        if (l.lv == 3 && cpos() == last_lea_end && l.ty->k != K_STRUCT && l.ty->k != K_ARR) {
+            int off = last_lea_off;       /* a plain local: address it from rbp directly */
+            clen = last_lea_start;
+            int sz = l.ty->sz == 1 ? 1 : l.ty->sz == 2 ? 2 : l.ty->sz == 4 ? 4 : 8;
+            if (op == P1('=')) {
+                V r = ld(assign());
+                conv(r.ty, l.ty);
+            } else {
+                V r = ld(assign());
+                i_mov_rr(RCX, RAX);
+                load_ty(l.ty, RAX, RBP, off);
+                V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
+                conv(res.ty, l.ty);
+            }
+            i_st(RBP, off, RAX, sz);
+            return mkv(l.ty, 0);
+        }
         if (op == P1('=')) {
             i_push(RAX);
             V r = ld(assign());
