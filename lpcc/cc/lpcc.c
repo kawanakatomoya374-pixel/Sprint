@@ -1633,6 +1633,8 @@ static int is_assign_op(int p) {
     return 0;
 }
 static V binop_regs(int op, V a, V b);
+static int xr;
+static int rhs_clean(void);
 static int simple_operand(int prec, V *out);
 
 static V assign(void) {
@@ -1649,6 +1651,13 @@ static V assign(void) {
             i_mov_rr(RAX, reg);
             V r, sb;
             if (simple_operand(0, &sb)) r = sb;
+            else if (xr < 3 && rhs_clean()) {
+                int xreg = 8 + xr;
+                i_mov_rr(xreg, RAX); xr++;
+                r = ld(assign());
+                xr--;
+                i_mov_rr(RCX, RAX); i_mov_rr(RAX, xreg);
+            }
             else { i_push(RAX); r = ld(assign()); i_mov_rr(RCX, RAX); i_pop(RAX); }
             V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
             conv(res.ty, l.ty);
@@ -1795,6 +1804,22 @@ static int simple_operand(int prec, V *out) {
     return 0;
 }
 
+/* the operand about to be parsed has no call, assignment or ++/--: r8-r10 survive it */
+static int rhs_clean(void) {
+    int d = 0;
+    for (int i = tp; i < tp + 48; i++) {
+        Tok *t = &toks[i];
+        if (t->k == T_EOF) return 0;
+        if (t->k != T_P) continue;
+        int p = t->u.p;
+        if (p == P1('(') || p == P2('+', '+') || p == P2('-', '-') || is_assign_op(p)) return 0;
+        if (p == P1('[')) d++;
+        else if (p == P1(']')) { if (d == 0) return 1; d--; }
+        else if (p == P1(')') || p == P1('}') || p == P1(';') || p == P1(',')) { if (d == 0) return 1; }
+    }
+    return 0;
+}
+
 static V binary(int minp) {
     V l = cast_expr();
     for (;;) {
@@ -1849,6 +1874,17 @@ static V binary(int minp) {
                 }
             }
             l = binop_regs(op, a, sb);
+            continue;
+        }
+        int xreg = xr < 3 && rhs_clean() ? 8 + xr : -1;
+        if (xreg >= 0) {
+            i_mov_rr(xreg, RAX);
+            xr++;
+            V b = ld(binary(prec + 1));
+            xr--;
+            i_mov_rr(RCX, RAX);
+            i_mov_rr(RAX, xreg);
+            l = binop_regs(op, a, b);
             continue;
         }
         i_push(RAX);
