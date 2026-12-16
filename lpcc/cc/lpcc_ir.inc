@@ -110,6 +110,17 @@ static int ir_conv(int v, Type *from, Type *to) {
 static int ir_rv(IrE e) {
     if (e.kind == 3) ir_bail();
     if (e.kind == 0 || e.kind == 1) return e.v;
+    if (e.kind == 4) {
+        Type *bt = e.ty;
+        int d = ir_vr();
+        IrIns *i = ir_new(IR_LOAD);
+        i->d = d; i->a = e.v;
+        i->k = (u8)(bt->sz == 8 ? LD_Q : bt->sz == 4 ? LD_D : bt->sz == 2 ? LD_WZ : LD_BZ);
+        int c1 = ir_const(64 - bt->bs - bt->bw);
+        int x = ir_bin(B_SHL, d, c1, 64);
+        int c2 = ir_const(64 - bt->bw);
+        return ir_bin(bt->un ? B_SHR : B_SAR, x, c2, 64);
+    }
     Type *t = e.ty;
     if (!ir_scalar(t)) ir_bail();
     if (ir_isfl(t)) { int fd = ir_vrf(); IrIns *fi = ir_new(IR_FLOAD); fi->d = fd; fi->a = e.v; return fd; }
@@ -245,7 +256,27 @@ static IrE ir_binop(int p, IrE l, IrE r) {
     }
 }
 
+static int ir_bf_store(int addr, Type *bt, int v) {      /* stores the low bw bits of v into the field; returns the stored value */
+    i64 mask = bt->bw >= 64 ? -1 : (1LL << bt->bw) - 1;
+    int old = ir_vr();
+    IrIns *l = ir_new(IR_LOAD);
+    l->d = old; l->a = addr;
+    l->k = (u8)(bt->sz == 8 ? LD_Q : bt->sz == 4 ? LD_D : bt->sz == 2 ? LD_WZ : LD_BZ);
+    int keep = ir_bin(B_AND, old, ir_const(~(mask << bt->bs)), 64);
+    int nv = ir_bin(B_AND, v, ir_const(mask), 64);
+    if (bt->bs) nv = ir_bin(B_SHL, nv, ir_const(bt->bs), 64);
+    int comb = ir_bin(B_OR, keep, nv, 64);
+    IrIns *st = ir_new(IR_STORE);
+    st->a = addr; st->b = comb; st->w = (u8)bt->sz;
+    int r = ir_bin(B_SHL, v, ir_const(64 - bt->bw), 64);
+    return ir_bin(bt->un ? B_SHR : B_SAR, r, ir_const(64 - bt->bw), 64);
+}
 static IrE ir_store(IrE lhs, IrE rhs) {         /* lhs = rhs */
+    if (lhs.kind == 4) {
+        if (!ir_scalar(rhs.ty) || ir_isfl(rhs.ty) || ir_isptr(rhs.ty)) ir_bail();
+        int v = ir_conv(ir_rv(rhs), rhs.ty, lhs.ty);
+        return ir_val(ir_bf_store(lhs.v, lhs.ty, v), lhs.ty);
+    }
     if (lhs.kind == 2 && lhs.ty->k == K_STRUCT) {
         if (rhs.kind != 2 || rhs.ty != lhs.ty || lhs.ty->sz > 256) ir_bail();
         IrIns *c = ir_new(IR_COPY);
@@ -374,7 +405,7 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
 }
 
 static IrE ir_incdec(IrE lv, int delta, int post) {
-    if (lv.kind != 1 && lv.kind != 2) ir_bail();
+    if (lv.kind != 1 && lv.kind != 2 && lv.kind != 4) ir_bail();
     Type *t = lv.ty;
     if (ir_isfl(t)) ir_bail();
     int step = ir_isptr(t) ? ir_elem(t)->sz : 1;
@@ -383,6 +414,7 @@ static IrE ir_incdec(IrE lv, int delta, int post) {
     if (post) { copy = ir_vr(); ir_mov(copy, old); }
     int nv = ir_norm(ir_bin(B_ADD, old, ir_const(delta * step), ir_tw(t)), t);
     if (lv.kind == 1) ir_mov(lv.v, nv);
+    else if (lv.kind == 4) nv = ir_bf_store(lv.v, t, nv);
     else { IrIns *i = ir_new(IR_STORE); i->a = lv.v; i->b = nv; i->w = (u8)(t->k == K_PTR ? 8 : t->sz); }
     return post ? ir_val(copy, t) : ir_val(nv, t);
 }
@@ -413,10 +445,10 @@ static IrE ir_postfix(IrE e) {
             else { if (e.kind != 2 || e.ty->k != K_STRUCT) ir_bail(); st = e.ty; base = e.v; }
             int off = 0;
             Member *m = find_member_opt(st, mn, &off);
-            if (!m || m->bf || m->ty->k == K_FUNC) ir_bail();
+            if (!m || m->ty->k == K_FUNC || (m->bf && m->ty->bw <= 0)) ir_bail();
             int addr = off ? ir_bin(B_ADD, base, ir_const(off), 64) : base;
             if (m->ty->k == K_ARR) { e = ir_val(addr, ptr_to(m->ty->b)); }
-            else { IrE mm = {2, addr, m->ty}; e = mm; }
+            else { IrE mm = {m->bf ? 4 : 2, addr, m->ty}; e = mm; }
         } else if (is_p(P2('+', '+'))) { tp++; e = ir_incdec(e, 1, 1); }
         else if (is_p(P2('-', '-'))) { tp++; e = ir_incdec(e, -1, 1); }
         else return e;
@@ -611,7 +643,7 @@ static IrE ir_assign(void) {
     int op = ir_assign_op(p);
     if (!op) return l;
     tp++;
-    if (l.kind != 1 && l.kind != 2) ir_bail();
+    if (l.kind != 1 && l.kind != 2 && l.kind != 4) ir_bail();
     IrE r = ir_assign();
     IrE cur = l;
     if (l.kind == 2) cur = l;
