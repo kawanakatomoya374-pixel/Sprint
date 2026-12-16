@@ -18,5 +18,6 @@ fs.write_bytes("prog", r.elf)
 * ABI: System V x86-64 (integer and xmm argument registers, stack arguments, 16-byte aligned calls, struct classification for by-value arguments and results, `va_list` with register save area). Objects therefore link with code made by gcc.
 * Preprocessor: `#define` (with parameters), `#undef`, `#if` / `#ifdef` / `#elif` / `#else` / `#endif`, `#include "file"`; `<...>` headers are the built-in ones.
 * Speed: no assembler, no AST, a table driven byte lexer, built-in libc functions compiled only when the program names them. A 3000 line program compiles in about 0.4 s (gcc -O0: 1.8 s), a small one in a few milliseconds.
-* Not yet: bit-fields, designated initializers, compound literals, `#` / `##`, VLAs, complex numbers, `-O` optimisation (code is TCC-like, one register machine on the stack).
-* The built-in libc (executable mode only) is a small subset: exit write read strlen puts putchar getchar mem* str* atoi malloc (brk) free calloc printf / vprintf (`%d %u %x %c %s %p %f %g`, width, precision for floats).
+* Also: bit-fields, anonymous struct / union members, designated initializers (any order, nested), compound literals, `#` / `##` / `__LINE__` / `__FILE__`, variable length arrays (one dimension), `va_arg` of structs.
+* Not supported: complex numbers, long double precision, multi-dimensional VLAs, `-O` optimisation (code is TCC-like, a stack machine).
+* The built-in libc (executable mode only) is a small subset: exit write read strlen puts putchar getchar mem* str* atoi malloc (brk) free calloc printf / vprintf (`%d %u %x %c %s %p %f %e %g`, width, precision for floats; no `-` flag).

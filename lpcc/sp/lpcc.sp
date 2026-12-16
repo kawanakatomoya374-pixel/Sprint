@@ -6,12 +6,13 @@
 #   fs.write_bytes("prog", r.elf)           # chmod +x, then run
 #   r.code_size, r.front_ms, r.link_ms       # statistics
 #
-# Supported: char short int long (long long = long) with signed / unsigned, float and double (long double = double), pointers, arrays, struct / union (also by value as
-# argument and result, System V classification), enum, typedef, function pointers, variadic functions (System V va_list), all statements (if for while do switch goto
-# break continue return), all operators, ?: , casts, sizeof, string and character literals, initializer lists, global data, the preprocessor (#define with and
-# without parameters, #undef, #if / #ifdef / #elif / #else / #endif, #include "file" through opts.read, <...> headers are the built-in ones).
+# Supported: char short int long (long long = long) with signed / unsigned, float and double (long double = double), pointers, arrays (also variable length
+# ones in a function), struct / union (also by value as argument and result, System V classification, anonymous members, bit-fields), enum, typedef, function
+# pointers, variadic functions (System V va_list), all statements, all operators, ?: , casts, sizeof, compound literals, designated initializers, string and
+# character literals, initializer lists, global data, the preprocessor (#define with and without parameters, # and ##, __LINE__, __FILE__, #undef, #if / #ifdef /
+# #elif / #else / #endif, #include "file" through opts.read; <...> headers are the built-in ones).
 # Output: a static Linux executable (opts.obj = false; with a small built-in libc) or a relocatable ELF object (opts.obj = true) that gcc / ld can link.
-# Not supported yet: bit-fields, designated initializers, compound literals, # and ## in macros, complex / long double precision, VLAs.
+# Not supported: complex numbers, long double precision, multi-dimensional VLAs, goto / continue out of a block that declares a VLA (the stack is reclaimed at the block end).
 # A small C library (stdio / string / stdlib subset) is built in: it is compiled together with the program, the system is reached through raw syscalls.
 import str
 import time
@@ -1720,12 +1721,12 @@ func expr():
         v = assign()
     return v
 
-const ASSIGN_OPS = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+const ASSIGN_OPS = {"=": 1, "+=": 1, "-=": 1, "*=": 1, "/=": 1, "%=": 1, "&=": 1, "|=": 1, "^=": 1, "<<=": 1, ">>=": 1}
 
 func assign():
     let l = ternary()
     let t = toks[tp]
-    if t.k == "p" and ASSIGN_OPS.contains(t.v):
+    if t.k == "p" and (t.v in ASSIGN_OPS):
         tp += 1
         if not l.lv:
             err("the left side of an assignment must be an lvalue")
@@ -2094,7 +2095,11 @@ func incdec(a, plus, post):
 func postfix(v0 = nil):
     let v = primary() if v0 == nil else v0
     while true:
-        if is_p("["):
+        let pt = toks[tp]
+        if pt.k != "p":
+            break
+        let pv = pt.v
+        if pv == "[":
             tp += 1
             let a = ld(v)
             if a.ty.k != "ptr":
@@ -2108,10 +2113,10 @@ func postfix(v0 = nil):
             i_pop(RCX)
             i_alu("add", RAX, RCX)
             v = {ty: a.ty.b, lv: true}
-        elif is_p("("):
+        elif pv == "(":
             tp += 1
             v = call(v)
-        elif is_p("."):
+        elif pv == ".":
             tp += 1
             let name = ident()
             if v.ty.k != "struct":
@@ -2120,7 +2125,7 @@ func postfix(v0 = nil):
             if m.off > 0:
                 i_alu_ri("add", RAX, m.off)
             v = {ty: m.ty, lv: 2 if m.bf else true}
-        elif is_p("->"):
+        elif pv == "->":
             tp += 1
             let name = ident()
             let a = ld(v)
@@ -2130,10 +2135,9 @@ func postfix(v0 = nil):
             if m.off > 0:
                 i_alu_ri("add", RAX, m.off)
             v = {ty: m.ty, lv: 2 if m.bf else true}
-        elif is_p("++") or is_p("--"):
-            let plus = is_p("++")
+        elif pv == "++" or pv == "--":
             tp += 1
-            v = incdec(v, plus, true)
+            v = incdec(v, pv == "++", true)
         else:
             break
     return v
