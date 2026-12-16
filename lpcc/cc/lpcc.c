@@ -4683,7 +4683,9 @@ static void insert_code(int at, const u8 *b, int n) {
     for (int i = fn_lab0; i < labpos.n; i++) if (labpos.a[i] >= at) labpos.a[i] += n;
 }
 
+#include "lpcc_ir.inc"
 static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
+    if (getenv("LPCC_IR_STAT") && is_p('{')) { ir_stat_all++; ir_stat_ok += ir_subset_ok(tp); fprintf(stderr, "ir-subset %s: %d/%d\n", name->s, ir_stat_ok, ir_stat_all); }
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
