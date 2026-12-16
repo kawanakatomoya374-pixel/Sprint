@@ -20,8 +20,9 @@ for f in lpcc/tests/*.c; do
     else
         pass=$((pass+1))
     fi
-    # the same program as a relocatable object, linked by gcc against the system libc
-    if command -v gcc >/dev/null 2>&1; then
+    # the same program as a relocatable object, linked by gcc against the system libc (skipped for programs marked LPCC_NOOBJ: they need LPCC's own library)
+    if grep -q LPCC_NOOBJ "$f"; then :
+    elif command -v gcc >/dev/null 2>&1; then
         if lpcc_run "$f" -c -o "$T/$b.o" 2> "$T/$b.err" && gcc -o "$T/$b.ol" "$T/$b.o" -lm 2>> "$T/$b.err"; then
             "$T/$b.ol" > "$T/$b.out.ol" 2>&1; rc3=$?
             if [ "$rc3" = "$rc2" ] && cmp -s "$T/$b.out.ol" "$T/$b.out.gcc"; then pass=$((pass+1)); else echo "FAIL $b as object (rc $rc3 vs $rc2)"; diff "$T/$b.out.ol" "$T/$b.out.gcc" | head -5; fail=$((fail+1)); fi

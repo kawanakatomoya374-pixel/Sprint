@@ -1782,3 +1782,29 @@ int sigaddset(sigset_t *s, int n) { s->__bits[(n - 1) / 64] |= 1UL << ((n - 1) %
 int sigdelset(sigset_t *s, int n) { s->__bits[(n - 1) / 64] &= ~(1UL << ((n - 1) % 64)); return 0; }
 //@ sigismember : 
 int sigismember(const sigset_t *s, int n) { return (s->__bits[(n - 1) / 64] >> ((n - 1) % 64)) & 1; }
+//@ __a_load : 
+long __a_load(const void *p, int size) {
+    switch (size) { case 1: return *(volatile unsigned char *)p; case 2: return *(volatile unsigned short *)p; case 4: return *(volatile unsigned int *)p; default: return *(volatile long *)p; }
+}
+//@ __a_rmw : __a_load
+long __cas1(void *, long, long); long __cas2(void *, long, long); long __cas4(void *, long, long); long __cas8(void *, long, long);
+static long __acas(void *p, long e, long d, int size) { switch (size) { case 1: return __cas1(p, e, d); case 2: return __cas2(p, e, d); case 4: return __cas4(p, e, d); default: return __cas8(p, e, d); } }
+long __a_rmw(int op, void *p, long v, int size) {
+    long mask = size == 8 ? -1L : (1L << (size * 8)) - 1, old = __a_load(p, size);
+    for (;;) {
+        long nw;
+        switch (op) { case 0: nw = v; break; case 1: nw = old + v; break; case 2: nw = old - v; break; case 3: nw = old | v; break; case 4: nw = old ^ v; break; default: nw = old & v; }
+        long r = __acas(p, old, nw & mask, size);
+        if (r == old) return old;
+        old = r;
+    }
+}
+//@ __a_cmpxchg : __a_rmw
+long __cas1(void *, long, long); long __cas2(void *, long, long); long __cas4(void *, long, long); long __cas8(void *, long, long);
+int __a_cmpxchg(void *p, void *expected, long desired, int size) {
+    long mask = size == 8 ? -1L : (1L << (size * 8)) - 1, e = __a_load(expected, size), r;
+    switch (size) { case 1: r = __cas1(p, e, desired & mask); break; case 2: r = __cas2(p, e, desired & mask); break; case 4: r = __cas4(p, e, desired & mask); break; default: r = __cas8(p, e, desired); }
+    if (r == e) return 1;
+    switch (size) { case 1: *(char *)expected = (char)r; break; case 2: *(short *)expected = (short)r; break; case 4: *(int *)expected = (int)r; break; default: *(long *)expected = r; }
+    return 0;
+}

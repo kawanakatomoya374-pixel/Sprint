@@ -896,6 +896,7 @@ static void from_x(int r, int x, int dbl) { sse(0x66, 0x7E, x, r, dbl); }
 typedef struct { i64 v; Id *lbl; } CV;
 static int cx_mode;
 static Type *type_name(void);
+static Type *typeof_expr_type(void);
 static int type_start_at(int i);
 static int is_type_start(void);
 static Type *expr_type_unary(void);
@@ -1275,10 +1276,11 @@ static Id *new_str(const u8 *s, int n) {
     return l;
 }
 
+static int is_typeof_id(Id *id) { return id->len >= 6 && (!strcmp(id->s, "typeof") || !strcmp(id->s, "__typeof__") || !strcmp(id->s, "__typeof")); }
 static int type_start_at(int i) {
     Tok *t = &toks[i];
     if (t->k != T_ID) return 0;
-    if (is_type_kw(t->u.id->kw)) return 1;
+    if (is_type_kw(t->u.id->kw) || is_typeof_id(t->u.id)) return 1;
     return t->u.id->sym && t->u.id->sym->kind == SK_TYPEDEF;
 }
 static int is_type_start(void) { return type_start_at(tp); }
@@ -1312,7 +1314,11 @@ static Type *declspec(int *storage) {
         Id *id = t->u.id;
         switch (id->kw) {
         case KW_STATIC: case KW_EXTERN: case KW_TYPEDEF: *storage = id->kw; tp++; continue;
-        case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_INLINE: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ATOMIC:
+        case KW_ATOMIC:
+            tp++;
+            if (is_p(P1('(')) && !seen) { tp++; base = type_name(); expect(P1(')')); seen = 1; }     /* _Atomic(T): atomic operations go through <stdatomic.h> */
+            continue;
+        case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_INLINE: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL:
             tp++; continue;
         case KW_ALIGNAS: {
             tp++;
@@ -1337,6 +1343,12 @@ static Type *declspec(int *storage) {
         case KW_ENUM: tp++; base = enum_spec(); seen = 1; continue;
         }
         if (!seen && id->sym && id->sym->kind == SK_TYPEDEF) { base = id->sym->ty; seen = 1; tp++; continue; }
+        if (!seen && is_typeof_id(id)) {
+            tp++; expect(P1('('));
+            if (type_start_at(tp)) base = type_name();
+            else base = typeof_expr_type();
+            expect(P1(')')); seen = 1; continue;
+        }
         break;
     }
     if (!seen) err("expected a type");
@@ -1815,6 +1827,13 @@ static V expr(void) {
         v = assign();
     }
     return v;
+}
+
+static Type *typeof_expr_type(void) {
+    int c = clen, fl = fixl.n, fs = fixs.n;
+    V v = expr();
+    snapshot_restore(c, fl, fs);
+    return v.ty;
 }
 
 static int base_op(int p) {          /* "+=" -> '+', "<<=" -> "<<" */
@@ -4619,6 +4638,18 @@ static void entry_code(void) {
         for (size_t i = 0; i < sizeof lj; i++) B(lj[i]);
         def_label(lab_f(intern_s("__sigreturn")), 1, cpos());
         for (size_t i = 0; i < sizeof sr; i++) B(sr[i]);
+    }
+    {   /* compare-and-swap primitives for <stdatomic.h>: long __casN(void *p, long expected, long desired) returns the old value */
+        static const u8 c8[] = {0x48,0x89,0xF0, 0xF0,0x48,0x0F,0xB1,0x17, 0xC3};
+        static const u8 c4[] = {0x89,0xF0, 0xF0,0x0F,0xB1,0x17, 0xC3};
+        static const u8 c2[] = {0x89,0xF0, 0x66,0xF0,0x0F,0xB1,0x17, 0x0F,0xB7,0xC0, 0xC3};
+        static const u8 c1[] = {0x89,0xF0, 0xF0,0x0F,0xB0,0x17, 0x0F,0xB6,0xC0, 0xC3};
+        static const u8 mf[] = {0x0F,0xAE,0xF0, 0xC3};
+        def_label(lab_f(intern_s("__cas8")), 1, cpos()); for (size_t i = 0; i < sizeof c8; i++) B(c8[i]);
+        def_label(lab_f(intern_s("__cas4")), 1, cpos()); for (size_t i = 0; i < sizeof c4; i++) B(c4[i]);
+        def_label(lab_f(intern_s("__cas2")), 1, cpos()); for (size_t i = 0; i < sizeof c2; i++) B(c2[i]);
+        def_label(lab_f(intern_s("__cas1")), 1, cpos()); for (size_t i = 0; i < sizeof c1; i++) B(c1[i]);
+        def_label(lab_f(intern_s("__a_fence")), 1, cpos()); for (size_t i = 0; i < sizeof mf; i++) B(mf[i]);
     }
     def_label(lab_f(intern_s("__syscall6")), 1, cpos());       /* n, a, b, c, d, e, f: the system call number and six arguments */
     i_mov_rr(RAX, RDI);

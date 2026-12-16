@@ -805,3 +805,66 @@ int sigdelset(sigset_t *s, int sig);
 int sigismember(const sigset_t *s, int sig);
 int kill(int pid, int sig);
 unsigned int alarm(unsigned int sec);
+//# stdatomic.h
+typedef enum { memory_order_relaxed, memory_order_consume, memory_order_acquire, memory_order_release, memory_order_acq_rel, memory_order_seq_cst } memory_order;
+long __a_load(const void *p, int size);
+long __a_rmw(int op, void *p, long v, int size);
+int __a_cmpxchg(void *p, void *expected, long desired, int size);
+void __a_fence(void);
+#define ATOMIC_VAR_INIT(v) (v)
+#define ATOMIC_BOOL_LOCK_FREE 2
+#define ATOMIC_CHAR_LOCK_FREE 2
+#define ATOMIC_SHORT_LOCK_FREE 2
+#define ATOMIC_INT_LOCK_FREE 2
+#define ATOMIC_LONG_LOCK_FREE 2
+#define ATOMIC_LLONG_LOCK_FREE 2
+#define ATOMIC_POINTER_LOCK_FREE 2
+typedef _Atomic _Bool atomic_bool;
+typedef _Atomic char atomic_char;
+typedef _Atomic signed char atomic_schar;
+typedef _Atomic unsigned char atomic_uchar;
+typedef _Atomic short atomic_short;
+typedef _Atomic unsigned short atomic_ushort;
+typedef _Atomic int atomic_int;
+typedef _Atomic unsigned int atomic_uint;
+typedef _Atomic long atomic_long;
+typedef _Atomic unsigned long atomic_ulong;
+typedef _Atomic long long atomic_llong;
+typedef _Atomic unsigned long long atomic_ullong;
+typedef _Atomic long atomic_intptr_t;
+typedef _Atomic unsigned long atomic_uintptr_t;
+typedef _Atomic unsigned long atomic_size_t;
+typedef _Atomic long atomic_ptrdiff_t;
+typedef _Atomic long atomic_intmax_t;
+typedef _Atomic unsigned long atomic_uintmax_t;
+typedef struct { int __v; } atomic_flag;
+#define ATOMIC_FLAG_INIT { 0 }
+#define atomic_init(p, v) (*(p) = (v))
+#define atomic_load(p) ((typeof(*(p)))__a_load((const void *)(p), sizeof(*(p))))
+#define atomic_load_explicit(p, o) atomic_load(p)
+#define atomic_store(p, v) ((void)__a_rmw(0, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_store_explicit(p, v, o) atomic_store(p, v)
+#define atomic_exchange(p, v) ((typeof(*(p)))__a_rmw(0, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_exchange_explicit(p, v, o) atomic_exchange(p, v)
+#define atomic_fetch_add(p, v) ((typeof(*(p)))__a_rmw(1, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_fetch_sub(p, v) ((typeof(*(p)))__a_rmw(2, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_fetch_or(p, v) ((typeof(*(p)))__a_rmw(3, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_fetch_xor(p, v) ((typeof(*(p)))__a_rmw(4, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_fetch_and(p, v) ((typeof(*(p)))__a_rmw(5, (void *)(p), (long)(v), sizeof(*(p))))
+#define atomic_fetch_add_explicit(p, v, o) atomic_fetch_add(p, v)
+#define atomic_fetch_sub_explicit(p, v, o) atomic_fetch_sub(p, v)
+#define atomic_fetch_or_explicit(p, v, o) atomic_fetch_or(p, v)
+#define atomic_fetch_xor_explicit(p, v, o) atomic_fetch_xor(p, v)
+#define atomic_fetch_and_explicit(p, v, o) atomic_fetch_and(p, v)
+#define atomic_compare_exchange_strong(p, e, d) __a_cmpxchg((void *)(p), (void *)(e), (long)(d), sizeof(*(p)))
+#define atomic_compare_exchange_weak(p, e, d) atomic_compare_exchange_strong(p, e, d)
+#define atomic_compare_exchange_strong_explicit(p, e, d, s, f) atomic_compare_exchange_strong(p, e, d)
+#define atomic_compare_exchange_weak_explicit(p, e, d, s, f) atomic_compare_exchange_strong(p, e, d)
+#define atomic_is_lock_free(p) 1
+#define atomic_thread_fence(o) __a_fence()
+#define atomic_signal_fence(o) ((void)0)
+#define kill_dependency(x) (x)
+#define atomic_flag_test_and_set(f) ((int)__a_rmw(0, (void *)&(f)->__v, 1, 4))
+#define atomic_flag_test_and_set_explicit(f, o) atomic_flag_test_and_set(f)
+#define atomic_flag_clear(f) ((void)__a_rmw(0, (void *)&(f)->__v, 0, 4))
+#define atomic_flag_clear_explicit(f, o) atomic_flag_clear(f)

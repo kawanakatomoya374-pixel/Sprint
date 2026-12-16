@@ -1,3 +1,4 @@
+/* LPCC_NOOBJ: uses the LPCC built-in <stdatomic.h> */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
