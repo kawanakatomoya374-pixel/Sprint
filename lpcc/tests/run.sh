@@ -5,7 +5,7 @@ SP=${SPRINT:-build/sprint}
 T=${TMPDIR:-/tmp}/lpcc-test.$$
 mkdir -p "$T"
 pass=0; fail=0
-# LPCC_NATIVE=build/lpcc tests the native compiler, otherwise the Sprint version runs
+# LPCC_NATIVE=build/lpcc tests the command line binary, otherwise the Sprint module runs (lpcc/tools/lpcc.sp)
 lpcc_run() { if [ -n "$LPCC_NATIVE" ]; then "$LPCC_NATIVE" "$@"; else "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$@"; fi; }
 for f in lpcc/tests/*.c; do
     b=$(basename "$f" .c)
@@ -32,9 +32,8 @@ for f in lpcc/tests/*.c; do
 done
 # inline assembly (Intel syntax, so gcc cannot be the reference): compare with the stored expected output
 for f in lpcc/tests/asm/*.c; do
-    [ -n "$LPCC_NATIVE" ] && continue
     b=$(basename "$f" .c)
-    if "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc_asm.sp "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
+    if lpcc_run "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
 done
 rm -rf "$T"
 echo "lpcc: $pass passed, $fail failed"

@@ -18,6 +18,13 @@ typedef uint8_t u8;
 #define VEC(T) struct { T *a; int n, cap; }
 #define VPUSH(v, x) do { if ((v).n == (v).cap) { (v).cap = (v).cap ? (v).cap * 2 : 16; (v).a = realloc((v).a, (size_t)(v).cap * sizeof(*(v).a)); if (!(v).a) abort(); } (v).a[(v).n++] = (x); } while (0)
 
+static char *xstrdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = malloc(n);
+    if (!p) abort();
+    return memcpy(p, s, n);
+}
+
 static void *xalloc(size_t n) {
     static char *cur;
     static size_t left;
@@ -964,7 +971,9 @@ static i64 pp_eval(Tok *rest, int n, int line) {
     return v.v;
 }
 
+int (*lpcc_read_hook)(const char *path);     /* the Sprint module checks its sandbox here */
 static char *read_file(const char *path, size_t *len) {
+    if (lpcc_read_hook && !lpcc_read_hook(path)) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
@@ -1064,9 +1073,9 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         TokVec it = {0};
                         lex(text, tl, &it);
                         free(text);
-                        char *ndir = strdup(full);
+                        char *ndir = xstrdup(full);
                         char *sl = strrchr(ndir, '/');
-                        if (sl) *sl = 0; else { free(ndir); ndir = strdup(""); }
+                        if (sl) *sl = 0; else { free(ndir); ndir = xstrdup(""); }
                         inc_depth++;
                         pp_file(it.a, it.n, ndir);
                         inc_depth--;
@@ -2650,6 +2659,360 @@ static void init_data(Type *ty, int pos) {
     dput(pos, v.v, ty->sz);
 }
 
+
+/* ---------------------------------------------------------------- inline assembly: a small Intel-syntax x86-64 assembler */
+typedef struct { int kind, reg, size; int base, index, scale; i64 disp; } AOp;   /* kind: 1 register, 2 immediate, 3 memory */
+static const char *const R64N[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
+static const char *const R32N[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"};
+static const char *const R16N[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"};
+static const char *const R8N[] = {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"};
+static int asm_line;
+static void aerr(const char *what, const char *tx) { fail(asm_line, "asm: %s: %s", what, tx); }
+static int reg_lookup(const char *w, int *size) {
+    for (int i = 0; i < 16; i++) {
+        if (!strcmp(w, R64N[i])) { *size = 8; return i; }
+        if (!strcmp(w, R32N[i])) { *size = 4; return i; }
+        if (!strcmp(w, R16N[i])) { *size = 2; return i; }
+        if (!strcmp(w, R8N[i])) { *size = 1; return i; }
+    }
+    return -1;
+}
+static const char *askip(const char *p) { while (*p == ' ' || *p == '\t') p++; return p; }
+static const char *a_number(const char *p, i64 *v) {
+    char *e;
+    *v = (i64)strtoull(p, &e, 0);
+    return e;
+}
+static int a_word(const char **pp, char *buf, int cap) {
+    const char *p = askip(*pp);
+    int n = 0;
+    while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_') { if (n < cap - 1) buf[n++] = (char)((*p >= 'A' && *p <= 'Z') ? *p + 32 : *p); p++; }
+    buf[n] = 0;
+    *pp = p;
+    return n;
+}
+static void a_operand(const char **pp, AOp *o, int *szhint) {
+    const char *p = askip(*pp);
+    char w[32];
+    memset(o, 0, sizeof *o);
+    o->base = o->index = -1; o->scale = 1;
+    *szhint = 0;
+    for (;;) {                          /* size keywords: byte / word / dword / qword [ptr] */
+        const char *q = p;
+        if (!a_word(&q, w, sizeof w)) break;
+        int sz = !strcmp(w, "byte") ? 1 : !strcmp(w, "word") ? 2 : !strcmp(w, "dword") ? 4 : !strcmp(w, "qword") ? 8 : 0;
+        if (!sz) break;
+        *szhint = sz;
+        p = askip(q);
+        q = p;
+        if (a_word(&q, w, sizeof w) && !strcmp(w, "ptr")) p = askip(q);
+    }
+    if (*p == '[') {
+        p++;
+        o->kind = 3;
+        int sign = 1;
+        for (;;) {
+            p = askip(p);
+            if (*p == ']') { p++; break; }
+            if (*p == '+') { sign = 1; p++; continue; }
+            if (*p == '-') { sign = -1; p++; continue; }
+            if ((*p >= '0' && *p <= '9')) { i64 v; p = a_number(p, &v); p = askip(p); if (*p == '*') { /* scale first: 4*rax */ p++; p = askip(p); const char *q = p; int sz; a_word(&q, w, sizeof w); int r = reg_lookup(w, &sz); if (r < 0) aerr("bad index", w); o->index = r; o->scale = (int)v; p = q; } else o->disp += sign * v; sign = 1; continue; }
+            const char *q = p;
+            if (!a_word(&q, w, sizeof w)) aerr("bad address", p);
+            int sz, r = reg_lookup(w, &sz);
+            if (r < 0) aerr("unknown register in address", w);
+            p = askip(q);
+            if (*p == '*') { p++; i64 v; p = a_number(askip(p), &v); o->index = r; o->scale = (int)v; }
+            else if (o->base < 0) o->base = r; else if (o->index < 0) o->index = r; else aerr("too many registers in address", p);
+            sign = 1;
+        }
+        *pp = p;
+        return;
+    }
+    if ((*p >= '0' && *p <= '9') || *p == '-' || *p == '+') {
+        i64 v; int neg = 0;
+        if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+        p = a_number(p, &v);
+        o->kind = 2; o->disp = neg ? -v : v;
+        *pp = p;
+        return;
+    }
+    const char *q = p;
+    if (!a_word(&q, w, sizeof w)) aerr("bad operand", p);
+    int sz, r = reg_lookup(w, &sz);
+    if (r < 0) aerr("unknown register", w);
+    o->kind = 1; o->reg = r; o->size = sz;
+    *pp = q;
+}
+static void a_rex(int w, int reg, int rm, int idx, int force) {
+    int v = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (idx >= 8 ? 2 : 0) | (rm >= 8 ? 1 : 0);
+    if (v || force) B(0x40 | v);
+}
+/* prefixes + opcode + modrm (+ sib, disp) for  op reg, rm   (rm a register or memory operand) */
+static void a_modrm(int size, int op, int reg, const AOp *rm, int byte_regs) {
+    int force = byte_regs && ((size == 1 && reg >= 4 && reg < 8 && 0) || 0);
+    (void)force;
+    if (size == 2) B(0x66);
+    int rmr = rm->kind == 1 ? rm->reg : rm->base;
+    int need_rex_byte = 0;
+    if (size == 1 && ((rm->kind == 1 && rm->reg >= 4 && rm->reg < 8) || (reg >= 4 && reg < 8 && byte_regs))) need_rex_byte = 1;
+    a_rex(size == 8, reg, rmr < 0 ? 0 : rmr, rm->kind == 3 ? rm->index : 0, need_rex_byte);
+    if (op > 255) B(op >> 8);
+    B(op & 255);
+    if (rm->kind == 1) { B(0xC0 | ((reg & 7) << 3) | (rm->reg & 7)); return; }
+    i64 d = rm->disp;
+    if (rm->base < 0 && rm->index < 0) { B(((reg & 7) << 3) | 4); B(0x25); B4(d); return; }
+    if (rm->index >= 0 || (rm->base & 7) == 4 || rm->base < 0) {
+        int mod = rm->base < 0 ? 0 : (d == 0 && (rm->base & 7) != 5) ? 0 : (d >= -128 && d <= 127) ? 1 : 2;
+        B((mod << 6) | ((reg & 7) << 3) | 4);
+        int ss = rm->scale == 8 ? 3 : rm->scale == 4 ? 2 : rm->scale == 2 ? 1 : 0;
+        B((ss << 6) | (((rm->index < 0 ? 4 : rm->index) & 7) << 3) | ((rm->base < 0 ? 5 : rm->base) & 7));
+        if (rm->base < 0) B4(d); else if (mod == 1) B((int)(d & 255)); else if (mod == 2) B4(d);
+        return;
+    }
+    modrm_tail(reg, rm->base, d);
+}
+static int cc_of(const char *s) {
+    static const char *const nm[] = {"o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"};
+    static const char *const al[] = {"", "", "c", "nb", "z", "nz", "na", "nbe", "", "", "pe", "po", "nge", "nl", "ng", "nle"};
+    for (int i = 0; i < 16; i++) if (!strcmp(s, nm[i]) || (*al[i] && !strcmp(s, al[i]))) return i;
+    return -1;
+}
+static void asm_insn(const char *line) {
+    const char *p = askip(line);
+    char m[32];
+    if (!a_word(&p, m, sizeof m)) return;
+    AOp o[3];
+    int hint[3] = {0}, n = 0;
+    p = askip(p);
+    while (*p && n < 3) {
+        a_operand(&p, &o[n], &hint[n]);
+        n++;
+        p = askip(p);
+        if (*p == ',') p++; else break;
+    }
+    p = askip(p);
+    if (*p && *p != '#') aerr("junk after operands", p);
+    /* no-operand instructions */
+    struct { const char *nm; int op, len; } fixed[] = {{"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
+        {"lfence", 0x0FAEE8, 3}, {"sfence", 0x0FAEF8, 3}, {"cqo", 0x4899, 2}, {"cdq", 0x99, 1}, {"cdqe", 0x4898, 2}, {"int3", 0xCC, 1}, {"hlt", 0xF4, 1}, {"leave", 0xC9, 1}, {"ud2", 0x0F0B, 2}, {"cld", 0xFC, 1}, {"std", 0xFD, 1}};
+    if (n == 0) {
+        for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) if (!strcmp(m, fixed[i].nm)) { for (int k = fixed[i].len - 1; k >= 0; k--) B((fixed[i].op >> (8 * k)) & 255); return; }
+        aerr("unknown instruction", m);
+    }
+    int size = 0;                                   /* the operand size: from a register, else from the keyword */
+    for (int i = 0; i < n; i++) if (o[i].kind == 1) { size = o[i].size; break; }
+    if (!size) for (int i = 0; i < n; i++) if (hint[i]) size = hint[i];
+    static const char *const alu[] = {"add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"};
+    for (int k = 0; k < 8; k++) if (!strcmp(m, alu[k])) {
+        if (n != 2) aerr("two operands expected", m);
+        if (o[0].kind == 3 && !size) aerr("operand size unknown", m);
+        if (o[1].kind == 2) {
+            if (!size) size = 8;
+            if (size == 1) { a_modrm(1, 0x80, k, &o[0], 0); B((int)(o[1].disp & 255)); }
+            else if (o[1].disp >= -128 && o[1].disp <= 127) { a_modrm(size, 0x83, k, &o[0], 0); B((int)(o[1].disp & 255)); }
+            else { a_modrm(size, 0x81, k, &o[0], 0); if (size == 2) { B((int)(o[1].disp & 255)); B((int)((o[1].disp >> 8) & 255)); } else B4(o[1].disp); }
+        } else if (o[1].kind == 1) a_modrm(size, k * 8 + (size == 1 ? 0 : 1), o[1].reg, &o[0], 1);
+        else if (o[0].kind == 1) a_modrm(size, k * 8 + (size == 1 ? 2 : 3), o[0].reg, &o[1], 1);
+        else aerr("bad operands", m);
+        return;
+    }
+    if (!strcmp(m, "mov")) {
+        if (n != 2) aerr("two operands expected", m);
+        if (o[1].kind == 2 && o[0].kind == 1) {
+            int sz = o[0].size, r = o[0].reg;
+            if (sz == 8 && (o[1].disp < -2147483648LL || o[1].disp > 4294967295LL)) { B(0x48 | (r >= 8)); B(0xB8 + (r & 7)); B4(o[1].disp); B4(o[1].disp >> 32); }
+            else if (sz == 8 && o[1].disp < 0) { a_modrm(8, 0xC7, 0, &o[0], 0); B4(o[1].disp); }
+            else if (sz == 1) { a_rex(0, 0, r, 0, r >= 4 && r < 8); B(0xB0 + (r & 7)); B((int)(o[1].disp & 255)); }
+            else { if (sz == 2) B(0x66); a_rex(0, 0, r, 0, 0); B(0xB8 + (r & 7)); if (sz == 2) { B((int)(o[1].disp & 255)); B((int)((o[1].disp >> 8) & 255)); } else B4(o[1].disp); }
+        } else if (o[1].kind == 2) {
+            if (!size) aerr("operand size unknown", m);
+            a_modrm(size, size == 1 ? 0xC6 : 0xC7, 0, &o[0], 0);
+            if (size == 1) B((int)(o[1].disp & 255)); else if (size == 2) { B((int)(o[1].disp & 255)); B((int)((o[1].disp >> 8) & 255)); } else B4(o[1].disp);
+        } else if (o[1].kind == 1) a_modrm(size, size == 1 ? 0x88 : 0x89, o[1].reg, &o[0], 1);
+        else if (o[0].kind == 1) a_modrm(size, size == 1 ? 0x8A : 0x8B, o[0].reg, &o[1], 1);
+        else aerr("bad operands", m);
+        return;
+    }
+    if (!strcmp(m, "test")) {
+        if (n != 2) aerr("two operands expected", m);
+        if (o[1].kind == 2) { a_modrm(size, size == 1 ? 0xF6 : 0xF7, 0, &o[0], 0); if (size == 1) B((int)(o[1].disp & 255)); else B4(o[1].disp); }
+        else a_modrm(size, size == 1 ? 0x84 : 0x85, o[1].reg, &o[0], 1);
+        return;
+    }
+    if (!strcmp(m, "xchg")) { a_modrm(size, size == 1 ? 0x86 : 0x87, o[1].kind == 1 ? o[1].reg : o[0].reg, o[1].kind == 1 ? &o[0] : &o[1], 1); return; }
+    if (!strcmp(m, "lea")) { a_modrm(8, 0x8D, o[0].reg, &o[1], 0); return; }
+    if (!strcmp(m, "imul")) {
+        if (n == 1) { a_modrm(size, size == 1 ? 0xF6 : 0xF7, 5, &o[0], 0); return; }
+        if (n == 2) { a_modrm(size, 0x0FAF, o[0].reg, &o[1], 0); return; }
+        if (o[2].disp >= -128 && o[2].disp <= 127) { a_modrm(size, 0x6B, o[0].reg, &o[1], 0); B((int)(o[2].disp & 255)); }
+        else { a_modrm(size, 0x69, o[0].reg, &o[1], 0); B4(o[2].disp); }
+        return;
+    }
+    static const struct { const char *nm; int ext; } grp[] = {{"not", 2}, {"neg", 3}, {"mul", 4}, {"div", 6}, {"idiv", 7}};
+    for (size_t k = 0; k < sizeof grp / sizeof *grp; k++) if (!strcmp(m, grp[k].nm)) { a_modrm(size, size == 1 ? 0xF6 : 0xF7, grp[k].ext, &o[0], 0); return; }
+    if (!strcmp(m, "inc") || !strcmp(m, "dec")) { a_modrm(size, size == 1 ? 0xFE : 0xFF, m[0] == 'd' ? 1 : 0, &o[0], 0); return; }
+    static const struct { const char *nm; int ext; } sh[] = {{"rol", 0}, {"ror", 1}, {"shl", 4}, {"sal", 4}, {"shr", 5}, {"sar", 7}};
+    for (size_t k = 0; k < sizeof sh / sizeof *sh; k++) if (!strcmp(m, sh[k].nm)) {
+        if (n == 1) a_modrm(size, size == 1 ? 0xD0 : 0xD1, sh[k].ext, &o[0], 0);
+        else if (o[1].kind == 2) { a_modrm(size, size == 1 ? 0xC0 : 0xC1, sh[k].ext, &o[0], 0); B((int)(o[1].disp & 255)); }
+        else a_modrm(size, size == 1 ? 0xD2 : 0xD3, sh[k].ext, &o[0], 0);   /* by cl */
+        return;
+    }
+    if (!strcmp(m, "push") || !strcmp(m, "pop")) {
+        int pu = m[1] == 'u';
+        if (o[0].kind == 1) { if (o[0].reg >= 8) B(0x41); B((pu ? 0x50 : 0x58) + (o[0].reg & 7)); }
+        else if (o[0].kind == 2 && pu) { B(0x68); B4(o[0].disp); }
+        else { a_modrm(4, pu ? 0xFF : 0x8F, pu ? 6 : 0, &o[0], 0); }
+        return;
+    }
+    if (!strcmp(m, "movzx") || !strcmp(m, "movsx")) {
+        int src = o[1].kind == 1 ? o[1].size : hint[1] ? hint[1] : 1;
+        int zx = m[3] == 'z';
+        a_modrm(o[0].size, (zx ? 0x0FB6 : 0x0FBE) + (src == 2), o[0].reg, &o[1], 1);
+        return;
+    }
+    if (!strcmp(m, "movsxd")) { a_modrm(8, 0x63, o[0].reg, &o[1], 0); return; }
+    if (!strcmp(m, "bswap")) { a_rex(o[0].size == 8, 0, o[0].reg, 0, 0); B(0x0F); B(0xC8 + (o[0].reg & 7)); return; }
+    if (!strncmp(m, "set", 3) && cc_of(m + 3) >= 0) { a_modrm(1, 0x0F90 + cc_of(m + 3), 0, &o[0], 0); return; }
+    if (!strncmp(m, "cmov", 4) && cc_of(m + 4) >= 0) { a_modrm(size, 0x0F40 + cc_of(m + 4), o[0].reg, &o[1], 0); return; }
+    if (!strcmp(m, "jmp") || !strcmp(m, "call")) { a_modrm(4, 0xFF, m[0] == 'j' ? 4 : 2, &o[0], 0); return; }
+    aerr("unknown instruction", m);
+}
+static void asm_assemble(const char *text, int line) {
+    asm_line = line;
+    char buf[512];
+    const char *p = text;
+    while (*p) {
+        int n = 0;
+        while (*p && *p != '\n' && *p != ';') { if (n < (int)sizeof buf - 1) buf[n++] = *p; p++; }
+        buf[n] = 0;
+        if (*p) p++;
+        asm_insn(buf);
+    }
+}
+
+/* asm [volatile] ("template" : outputs : inputs : clobbers);  Intel syntax; %0 %1 or %[name] name the operands */
+typedef struct { Id *name; char con[16]; int out, reg, off, mem, hasimm; i64 imm; Type *ty; } AsmOp;
+static void asm_string(Str *b) {
+    if (toks[tp].k != T_STR) err("a string literal is expected");
+    while (toks[tp].k == T_STR) { sadd(b, (const char *)toks[tp].u.s, toks[tp].n); tp++; }
+}
+static const char *regname_sz(int r, int sz) { return sz >= 8 ? R64N[r] : sz == 4 ? R32N[r] : sz == 2 ? R16N[r] : R8N[r]; }
+static void inline_asm(void) {
+    tp++;
+    while (is_kw(KW_VOLATILE) || is_kw(KW_INLINE)) tp++;
+    expect(P1('('));
+    Str tmpl = {0};
+    asm_string(&tmpl);
+    AsmOp ops[32];
+    int nops = 0, nout = 0;
+    Str clob[16];
+    int nclob = 0;
+    for (int sect = 1; accept(P1(':')); sect++) {
+        while (!is_p(P1(':')) && !is_p(P1(')'))) {
+            if (sect == 3) { memset(&clob[nclob], 0, sizeof(Str)); asm_string(&clob[nclob++]); }
+            else {
+                if (nops >= 32) err("too many asm operands");
+                AsmOp *o = &ops[nops];
+                memset(o, 0, sizeof *o);
+                o->reg = -1;
+                if (accept(P1('['))) { o->name = ident(); expect(P1(']')); }
+                Str con = {0};
+                asm_string(&con);
+                snprintf(o->con, sizeof o->con, "%.15s", con.s);
+                free(con.s);
+                expect(P1('('));
+                o->out = sect == 1;
+                if (sect == 1) {
+                    V v = assign();
+                    if (!v.lv || v.lv == 2) err("an asm output must be a plain lvalue");
+                    i_push(RAX);
+                    o->ty = v.ty;
+                    nout++;
+                } else if (strchr(o->con, 'i') && !strchr(o->con, 'r') && !strchr(o->con, 'g')) {
+                    o->hasimm = 1; o->imm = const_int(); o->ty = &tLONG;
+                } else {
+                    V v = ld(assign());
+                    i_push(RAX);
+                    o->ty = v.ty;
+                }
+                expect(P1(')'));
+                nops++;
+            }
+            if (!accept(P1(','))) break;
+        }
+    }
+    expect(P1(')'));
+    expect(P1(';'));
+    /* registers: fixed ones first, then a pool without the fixed and clobbered ones */
+    int used[16] = {0};
+    used[11] = used[4] = used[5] = 1;
+    for (int c = 0; c < nclob; c++) for (int r = 0; r < 16; r++) if (!strcmp(clob[c].s, R64N[r])) used[r] = 1;
+    for (int i = 0; i < nops; i++) {
+        AsmOp *o = &ops[i];
+        o->mem = strchr(o->con, 'm') && !strchr(o->con, 'r') && !strchr(o->con, 'g');
+        for (char *c = o->con; *c; c++) {
+            int r = *c == 'a' ? 0 : *c == 'c' ? 1 : *c == 'd' ? 2 : *c == 'S' ? 6 : *c == 'D' ? 7 : -1;
+            if (r >= 0) { o->reg = r; used[r] = 1; }
+        }
+    }
+    static const int pool[] = {8, 9, 10, 6, 7, 1, 2, 0};
+    for (int i = 0; i < nops; i++) {
+        AsmOp *o = &ops[i];
+        if (o->reg >= 0 || o->hasimm || (o->con[0] >= '0' && o->con[0] <= '9')) continue;
+        int pick = -1;
+        for (int k = 0; k < 8 && pick < 0; k++) if (!used[pool[k]]) pick = pool[k];
+        if (pick < 0) err("asm: out of registers");
+        o->reg = pick; used[pick] = 1;
+    }
+    for (int i = 0; i < nops; i++) if (ops[i].con[0] >= '0' && ops[i].con[0] <= '9') ops[i].reg = ops[ops[i].con[0] - '0'].reg;
+    int saved[5], nsaved = 0;
+    for (int c = 0; c < nclob; c++) {
+        static const int cs[] = {3, 12, 13, 14, 15};
+        for (int k = 0; k < 5; k++) if (!strcmp(clob[c].s, R64N[cs[k]])) saved[nsaved++] = cs[k];
+    }
+    for (int i = 0; i < nops; i++) ops[i].off = 8 * (nops - 1 - i);
+    for (int i = 0; i < nsaved; i++) i_push(saved[i]);
+    int sh = 8 * nsaved;
+    for (int i = 0; i < nops; i++) {
+        AsmOp *o = &ops[i];
+        if (o->hasimm) continue;
+        if (o->out && !o->mem) {
+            if (strchr(o->con, '+') || !strchr(o->con, '=')) { i_ld(R11, RSP, o->off + sh, LD_Q); load_ty(o->ty, o->reg, R11, 0); }
+        } else i_ld(o->reg, RSP, o->off + sh, LD_Q);
+    }
+    Str text = {0};
+    for (int k = 0; k < tmpl.n;) {
+        char ch = tmpl.s[k];
+        if (ch == '%') {
+            if (tmpl.s[k + 1] == '%') { sadd(&text, "%", 1); k += 2; continue; }
+            int idx = -1;
+            if (tmpl.s[k + 1] == '[') {
+                char *e = strchr(tmpl.s + k, ']');
+                Id *nm = intern(tmpl.s + k + 2, (int)(e - (tmpl.s + k + 2)));
+                for (int q = 0; q < nops; q++) if (ops[q].name == nm) idx = q;
+                k = (int)(e - tmpl.s) + 1;
+            } else { idx = tmpl.s[k + 1] - '0'; k += 2; }
+            if (idx < 0 || idx >= nops) err("asm: bad operand reference");
+            AsmOp *o = &ops[idx];
+            char tmp[64];
+            if (o->hasimm) sadd(&text, tmp, snprintf(tmp, sizeof tmp, "%lld", (long long)o->imm));
+            else if (o->mem) sadd(&text, tmp, snprintf(tmp, sizeof tmp, "[%s]", R64N[o->reg]));
+            else sadd(&text, regname_sz(o->reg, o->ty->k == K_PTR ? 8 : o->ty->sz), (int)strlen(regname_sz(o->reg, o->ty->k == K_PTR ? 8 : o->ty->sz)));
+        } else { sadd(&text, &ch, 1); k++; }
+    }
+    asm_assemble(text.s ? text.s : "", cur_line());
+    for (int i = 0; i < nops; i++) {
+        AsmOp *o = &ops[i];
+        if (o->out && !o->mem) { i_ld(R11, RSP, o->off + sh, LD_Q); i_st(R11, 0, o->reg, o->ty->k == K_PTR ? 8 : o->ty->sz); }
+    }
+    for (int i = nsaved - 1; i >= 0; i--) i_pop(saved[i]);
+    i_alu_ri(A_ADD, RSP, 8 * nops);
+    free(tmpl.s); free(text.s);
+    for (int c = 0; c < nclob; c++) free(clob[c].s);
+}
+
 /* ---------------------------------------------------------------- statements */
 typedef struct { i64 val; int lab; } Case;
 typedef struct { VEC(Case) cases; int dflt; } Switch;
@@ -2753,7 +3116,7 @@ static void statement(void) {
     if (t->k == T_ID) {
         int kw = t->u.id->kw;
         switch (kw) {
-        case KW_ASM: err("inline asm is not supported by the native lpcc (use lpcc/tools/lpcc_asm.sp)"); return;
+        case KW_ASM: inline_asm(); return;
         case KW_IF: {
             tp++;
             expect(P1('('));
@@ -3306,7 +3669,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     /* the user's file */
     TokVec raw = {0};
     lex(src, n, &raw);
-    char *dir = strdup(name);
+    char *dir = xstrdup(name);
     char *sl = strrchr(dir, '/');
     if (sl) *sl = 0; else dir[0] = 0;
     preprocess(&raw, dir);
@@ -3332,26 +3695,22 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     return 0;
 }
 
-int main(int argc, char **argv) {
-    const char *in = NULL, *out = "a.out";
-    int obj = 0;
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
-        else if (!strcmp(argv[i], "-c")) obj = 1;
-        else if (!strncmp(argv[i], "-I", 2)) { const char *d = argv[i][2] ? argv[i] + 2 : (i + 1 < argc ? argv[++i] : ""); VPUSH(inc_dirs, d); }
-        else if (argv[i][0] == '-') { fprintf(stderr, "lpcc: unknown option %s\n", argv[i]); return 2; }
-        else in = argv[i];
-    }
-    if (!in) { fprintf(stderr, "usage: lpcc prog.c [-o out] [-c] [-Idir]\n"); return 2; }
-    size_t n;
-    char *src = read_file(in, &n);
-    if (!src) { fprintf(stderr, "lpcc: cannot read %s\n", in); return 1; }
+/* for the Sprint module: one compilation (the caller runs it in a child process, the state is static) */
+int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap) {
     Result res;
-    if (compile(src, n, in, obj, &res)) { fprintf(stderr, "lpcc: %s: %s\n", in, err_msg); return 1; }
-    FILE *f = fopen(out, "wb");
-    if (!f) { fprintf(stderr, "lpcc: cannot write %s\n", out); return 1; }
-    fwrite(res.data, 1, res.n, f);
-    fclose(f);
-    if (!obj) chmod(out, 0755);
+    if (dirs) {
+        const char *p = dirs;
+        while (*p) {
+            const char *e = strchr(p, ':');
+            size_t l = e ? (size_t)(e - p) : strlen(p);
+            char *d = malloc(l + 1);
+            memcpy(d, p, l);
+            d[l] = 0;
+            VPUSH(inc_dirs, d);
+            p += l + (e ? 1 : 0);
+        }
+    }
+    if (compile(src, n, name, obj, &res)) { snprintf(errbuf, errcap, "%s", err_msg); return 1; }
+    *out = res.data; *outn = res.n; *code_size = res.code_size;
     return 0;
 }

@@ -16,7 +16,7 @@ BUILD    ?= build
 HOSTCC   ?= $(CC)          # builds the code generator: a cross build (CC=aarch64-linux-gnu-gcc) sets HOSTCC=cc
 .DEFAULT_GOAL := all
 GEN      := $(BUILD)/gen
-STDSRC   := $(wildcard stdlib/*.sp) $(wildcard sprintssl/sp/*.sp) $(wildcard lpcc/sp/*.sp)
+STDSRC   := $(wildcard stdlib/*.sp) $(wildcard sprintssl/sp/*.sp)
 # gui is kept as ordered parts (stdlib/gui/NN_*.sp) and embedded as one module
 GUIPARTS := $(sort $(wildcard stdlib/gui/*.sp))
 
@@ -94,7 +94,7 @@ RUNTIME_SRC := src/runtime/value.c src/runtime/table.c src/runtime/format.c \
                src/runtime/sha256.c src/runtime/verify.c src/runtime/embed.c \
                src/runtime/trace_ir.c src/runtime/jit/regalloc.c src/runtime/jit/snapshot.c \
                src/runtime/jit.c src/runtime/jit_trace.c src/runtime/jit_pure.c src/runtime/jit_pure_a64.c
-LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c) $(wildcard lpcc/c/*.c)
+LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c) lpcc/c/lpcc_mod.c lpcc/cc/lpcc.c
 LIBSRC := $(FRONT_SRC) $(RUNTIME_SRC) $(LIB_SRC) $(GEN)/bundled.c
 CLISRC := cli/main.c cli/tool_fmt.c cli/tool_lint.c cli/repl.c
 ALLSRC := $(LIBSRC) $(CLISRC)
@@ -154,6 +154,10 @@ $(BUILD)/sprint-san: $(DBG_OBJ)
 VMEXTRA ?= -fcf-protection=none
 $(BUILD)/rel/src/runtime/vm.o: CFLAGS_REL += -fstrict-overflow $(VMEXTRA)
 
+# the native C compiler is a self-contained file with its own style: the strict interpreter warnings do not apply to it
+$(BUILD)/rel/lpcc/cc/lpcc.o: CFLAGS_REL += -w
+$(BUILD)/dbg/lpcc/cc/lpcc.o: CFLAGS_DBG += -w
+
 $(BUILD)/rel/%.o: %.c src/sp.h src/sprint.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_REL) -MMD -c -o $@ $<
@@ -207,12 +211,12 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 check-deps:
 	@if [ -d os/drivers ]; then python3 tools/check_deps.py os/drivers uio typed str math; fi
 
-# LPCC: the native compiler (lpcc/cc/lpcc.c, as fast as TCC) and the Sprint reference version (lpcc/sp/lpcc.sp)
-$(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/prelude.inc
+# LPCC, the C compiler (lpcc/cc/lpcc.c, as fast as TCC): the command line build/lpcc, and the Sprint module `lpcc` (lpcc/c/lpcc_mod.c)
+$(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)
-	$(CC) -O2 -o $@ lpcc/cc/lpcc.c
+	$(CC) -O2 -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
 
-# compile the C programs of lpcc/tests with both versions and compare them with gcc
+# compile the C programs of lpcc/tests (with build/lpcc and through the Sprint module) and compare them with gcc
 .PHONY: lpcc-test
 lpcc-test: $(BUILD)/sprint $(BUILD)/lpcc
 	sh lpcc/tests/run.sh
