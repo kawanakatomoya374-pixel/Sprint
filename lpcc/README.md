@@ -29,6 +29,6 @@ small built-in assembler: mov add sub and or xor cmp test lea imul mul div idiv 
 |---|---|---|---|
 | compile time | 17 ms | 17 ms | 1900 ms |
 | generated program (fib(36) + 1e8 loop) | 0.15-0.19 s | 0.30 s | 0.34 s |
-| code size | 530 KB | 404 KB | 555 KB |
+| code size | 493 KB | 404 KB | 555 KB |
 
 Code generation optimizations (no -O2, single pass): register variables (rbx, r12-r15) for hot int/pointer locals and parameters, direct `cmp/add/sub reg, imm|reg` operands, call arguments moved straight into argument registers, 16-byte call alignment tracked at compile time (no stack save/restore), `mov eax, n` only for variadic/unprototyped callees, jump-to-next elimination, constant folding and strength reduction.

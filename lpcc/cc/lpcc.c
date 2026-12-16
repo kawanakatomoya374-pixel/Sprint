@@ -1639,8 +1639,10 @@ static int is_assign_op(int p) {
     }
     return 0;
 }
+static int discard_at = -1, stmt_tok = -1;
 static V binop_regs(int op, V a, V b);
 static int xr;
+static int is_end_tok(int p);
 static int rhs_clean(void);
 static int simple_operand(int prec, V *out);
 
@@ -1655,6 +1657,34 @@ static V assign(void) {
         if (l.lv == 4) {
             int reg = l.reg;
             if (op == P1('=')) { V r = ld(assign()); conv(r.ty, l.ty); i_mov_rr(reg, RAX); return mkv(l.ty, 0); }
+            int bop = base_op(op);
+            if ((bop == P1('+') || bop == P1('-') || bop == P1('&') || bop == P1('|') || bop == P1('^'))
+                && l.ty->c == 1 && l.ty->k != K_PTR && (l.ty->sz == 4 || l.ty->sz == 8)) {
+                V sb2;
+                int imm_ok = 0, was_stmt = tp - 2 == stmt_tok;
+                if (toks[tp].k == T_NUM && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p) && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff) imm_ok = 1;
+                if (imm_ok) {
+                    i64 iv = toks[tp].u.v; tp++;
+                    i_alu_ri(bop == P1('+') ? A_ADD : bop == P1('-') ? A_SUB : bop == P1('&') ? A_AND : bop == P1('|') ? A_OR : A_XOR, reg, iv);
+                    if (l.ty->sz == 4) i_ext(32, l.ty->un, reg);
+                    if (!(was_stmt && (is_p(P1(';')) || tp == discard_at))) i_mov_rr(RAX, reg);
+                    return mkv(l.ty, 0);
+                }
+                (void)sb2;
+                V r2 = ld(assign());
+                if (r2.ty->c == 1 && r2.ty->k != K_PTR) {
+                    i_alu(bop == P1('+') ? A_ADD : bop == P1('-') ? A_SUB : bop == P1('&') ? A_AND : bop == P1('|') ? A_OR : A_XOR, reg, RAX);
+                    if (l.ty->sz == 4) i_ext(32, l.ty->un, reg);
+                    if (!(was_stmt && (is_p(P1(';')) || tp == discard_at))) i_mov_rr(RAX, reg);
+                    return mkv(l.ty, 0);
+                }
+                i_mov_rr(RCX, RAX);
+                i_mov_rr(RAX, reg);
+                V res = binop_regs(bop, mkv(l.ty, 0), r2);
+                conv(res.ty, l.ty);
+                i_mov_rr(reg, RAX);
+                return mkv(l.ty, 0);
+            }
             i_mov_rr(RAX, reg);
             V r, sb;
             if (simple_operand(0, &sb)) r = sb;
@@ -2044,7 +2074,6 @@ static V cast_expr(void) {
     return unary();
 }
 
-static int discard_at = -1, stmt_tok = -1;
 static V incdec(V a, int plus, int post) {
     if (!a.lv) err("++ and -- need an lvalue");
     int step = a.ty->k == K_PTR ? a.ty->b->sz : 1;
