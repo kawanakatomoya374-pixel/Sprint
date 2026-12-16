@@ -1293,3 +1293,125 @@ long long llrint(double); long long llrintl(long double a) { return llrint((doub
 int ilogb(double); int ilogbl(long double a) { return ilogb((double)a); }
 //@ nanl : nan
 double nan(const char*); long double nanl(const char *s) { return (long double)nan(s); }
+//@ time : 
+long time(long *t) { struct { long s, n; } ts; __syscall(228, 0, (long)&ts, 0); if (t) *t = ts.s; return ts.s; }
+//@ clock_gettime : 
+int clock_gettime(int id, void *ts) { return (int)__syscall(228, id, (long)ts, 0); }
+//@ timespec_get : clock_gettime
+int clock_gettime(int, void *);
+int timespec_get(void *ts, int base) { return base == 1 && clock_gettime(0, ts) == 0 ? base : 0; }
+//@ clock : clock_gettime
+int clock_gettime(int, void *);
+long clock(void) { struct { long s, n; } ts; if (clock_gettime(2, &ts)) return -1; return ts.s * 1000000 + ts.n / 1000; }
+//@ difftime : 
+double difftime(long a, long b) { return (double)(a - b); }
+//@ nanosleep : 
+int nanosleep(const void *req, void *rem) { return (int)__syscall(35, (long)req, (long)rem, 0); }
+//@ gmtime_r : 
+struct tm *gmtime_r(const long *tp, struct tm *o) {
+    long t = *tp, days = t / 86400, rem = t % 86400;
+    if (rem < 0) { rem += 86400; days--; }
+    o->tm_hour = (int)(rem / 3600); o->tm_min = (int)(rem % 3600 / 60); o->tm_sec = (int)(rem % 60);
+    long w = (days + 4) % 7; if (w < 0) w += 7; o->tm_wday = (int)w;
+    long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
+    long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int d = (int)(doy - (153 * mp + 2) / 5 + 1), m = (int)(mp < 10 ? mp + 3 : mp - 9);
+    if (m <= 2) y++;
+    o->tm_year = (int)(y - 1900); o->tm_mon = m - 1; o->tm_mday = d;
+    int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    static const int cum[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    o->tm_yday = cum[m - 1] + d - 1 + (leap && m > 2);
+    o->tm_isdst = 0; o->tm_gmtoff = 0; o->tm_zone = "UTC";
+    return o;
+}
+//@ gmtime : gmtime_r
+struct tm; struct tm *gmtime_r(const long *, struct tm *);
+struct tm *gmtime(const long *t) { static struct tm r; return gmtime_r(t, &r); }
+//@ localtime_r : gmtime_r
+struct tm; struct tm *gmtime_r(const long *, struct tm *);
+struct tm *localtime_r(const long *t, struct tm *o) { return gmtime_r(t, o); }
+//@ localtime : gmtime
+struct tm; struct tm *gmtime(const long *);
+struct tm *localtime(const long *t) { return gmtime(t); }
+//@ timegm : gmtime_r
+struct tm *gmtime_r(const long *, struct tm *);
+long timegm(struct tm *tm) {
+    long y = tm->tm_year + 1900L, m = tm->tm_mon;
+    y += m / 12; m %= 12; if (m < 0) { m += 12; y--; }
+    long mm = m + 1; if (mm <= 2) y--;
+    long era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400, doy = (153 * (mm > 2 ? mm - 3 : mm + 9) + 2) / 5 + tm->tm_mday - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long days = era * 146097 + doe - 719468;
+    long r = ((days * 24 + tm->tm_hour) * 60 + tm->tm_min) * 60 + tm->tm_sec;
+    gmtime_r(&r, tm); return r;
+}
+//@ mktime : timegm
+long timegm(struct tm *);
+long mktime(struct tm *tm) { return timegm(tm); }
+//@ strftime : strlen
+static const char *__wd[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+static const char *__mn[12] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+static size_t __sfmt(char *s, size_t max, size_t n, const char *fmt, const struct tm *tm);
+static size_t __sput(char *s, size_t max, size_t n, const char *x) { while (*x) { if (n + 1 < max) s[n] = *x; n++; x++; } return n; }
+static size_t __snum(char *s, size_t max, size_t n, int v, int w, char pad) {
+    char b[16]; int k = 0; if (v < 0) { n = __sput(s, max, n, "-"); v = -v; }
+    do { b[k++] = '0' + v % 10; v /= 10; } while (v);
+    while (k < w) b[k++] = pad;
+    while (k) { if (n + 1 < max) s[n] = b[k - 1]; n++; k--; }
+    return n;
+}
+static size_t __sfmt(char *s, size_t max, size_t n, const char *fmt, const struct tm *tm) {
+    for (; *fmt; fmt++) {
+        if (*fmt != '%') { if (n + 1 < max) s[n] = *fmt; n++; continue; }
+        char c = *++fmt;
+        if (c == 'E' || c == 'O') c = *++fmt;
+        switch (c) {
+        case 'a': n = __sput(s, max, n, __wd[tm->tm_wday % 7] ), n -= strlen(__wd[tm->tm_wday % 7]) - 3; break;
+        case 'A': n = __sput(s, max, n, __wd[tm->tm_wday % 7]); break;
+        case 'b': case 'h': n = __sput(s, max, n, __mn[tm->tm_mon % 12]); n -= strlen(__mn[tm->tm_mon % 12]) - 3; break;
+        case 'B': n = __sput(s, max, n, __mn[tm->tm_mon % 12]); break;
+        case 'c': n = __sfmt(s, max, n, "%a %b %e %H:%M:%S %Y", tm); break;
+        case 'C': n = __snum(s, max, n, (tm->tm_year + 1900) / 100, 2, '0'); break;
+        case 'd': n = __snum(s, max, n, tm->tm_mday, 2, '0'); break;
+        case 'D': n = __sfmt(s, max, n, "%m/%d/%y", tm); break;
+        case 'e': n = __snum(s, max, n, tm->tm_mday, 2, ' '); break;
+        case 'F': n = __sfmt(s, max, n, "%Y-%m-%d", tm); break;
+        case 'H': n = __snum(s, max, n, tm->tm_hour, 2, '0'); break;
+        case 'I': n = __snum(s, max, n, tm->tm_hour % 12 ? tm->tm_hour % 12 : 12, 2, '0'); break;
+        case 'j': n = __snum(s, max, n, tm->tm_yday + 1, 3, '0'); break;
+        case 'm': n = __snum(s, max, n, tm->tm_mon + 1, 2, '0'); break;
+        case 'M': n = __snum(s, max, n, tm->tm_min, 2, '0'); break;
+        case 'n': n = __sput(s, max, n, "\n"); break;
+        case 'p': n = __sput(s, max, n, tm->tm_hour >= 12 ? "PM" : "AM"); break;
+        case 'r': n = __sfmt(s, max, n, "%I:%M:%S %p", tm); break;
+        case 'R': n = __sfmt(s, max, n, "%H:%M", tm); break;
+        case 's': n = __snum(s, max, n, 0, 1, '0'); break;
+        case 'S': n = __snum(s, max, n, tm->tm_sec, 2, '0'); break;
+        case 't': n = __sput(s, max, n, "\t"); break;
+        case 'T': case 'X': n = __sfmt(s, max, n, "%H:%M:%S", tm); break;
+        case 'u': n = __snum(s, max, n, tm->tm_wday ? tm->tm_wday : 7, 1, '0'); break;
+        case 'w': n = __snum(s, max, n, tm->tm_wday, 1, '0'); break;
+        case 'x': n = __sfmt(s, max, n, "%m/%d/%y", tm); break;
+        case 'U': n = __snum(s, max, n, (tm->tm_yday + 7 - tm->tm_wday) / 7, 2, '0'); break;
+        case 'W': n = __snum(s, max, n, (tm->tm_yday + 7 - (tm->tm_wday + 6) % 7) / 7, 2, '0'); break;
+        case 'y': n = __snum(s, max, n, (tm->tm_year + 1900) % 100, 2, '0'); break;
+        case 'Y': n = __snum(s, max, n, tm->tm_year + 1900, 1, '0'); break;
+        case 'z': n = __sput(s, max, n, "+0000"); break;
+        case 'Z': n = __sput(s, max, n, "UTC"); break;
+        case '%': n = __sput(s, max, n, "%"); break;
+        default: { char b[3] = {'%', c, 0}; n = __sput(s, max, n, b); }
+        }
+    }
+    return n;
+}
+size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm) {
+    if (!max) return 0;
+    size_t n = __sfmt(s, max, 0, fmt, tm);
+    if (n >= max) { s[0] = 0; return 0; }
+    s[n] = 0; return n;
+}
+//@ asctime : strftime
+struct tm; size_t strftime(char *, size_t, const char *, const struct tm *);
+char *asctime(const struct tm *tm) { static char b[32]; strftime(b, sizeof b, "%a %b %e %H:%M:%S %Y\n", tm); return b; }
+//@ ctime : asctime gmtime
+struct tm; struct tm *gmtime(const long *); char *asctime(const struct tm *);
+char *ctime(const long *t) { return asctime(gmtime(t)); }

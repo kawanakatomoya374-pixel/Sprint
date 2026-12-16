@@ -186,6 +186,7 @@ typedef _Bool atomic_bool;
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 
+struct tm { int tm_sec; int tm_min; int tm_hour; int tm_mday; int tm_mon; int tm_year; int tm_wday; int tm_yday; int tm_isdst; long tm_gmtoff; const char *tm_zone; };
 //# errno.h
 int *__errno_location(void);
 #define errno (*__errno_location())
@@ -656,3 +657,28 @@ long lrintl(long double x);
 long long llrintl(long double x);
 int ilogbl(long double x);
 long double nanl(const char *s);
+//# time.h
+typedef long time_t;
+typedef long clock_t;
+typedef int clockid_t;
+#define CLOCKS_PER_SEC 1000000
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define TIME_UTC 1
+struct timespec { time_t tv_sec; long tv_nsec; };
+time_t time(time_t *t);
+clock_t clock(void);
+double difftime(time_t a, time_t b);
+int clock_gettime(clockid_t id, struct timespec *ts);
+int timespec_get(struct timespec *ts, int base);
+int nanosleep(const struct timespec *req, struct timespec *rem);
+struct tm *gmtime(const time_t *t);
+struct tm *gmtime_r(const time_t *t, struct tm *out);
+struct tm *localtime(const time_t *t);
+struct tm *localtime_r(const time_t *t, struct tm *out);
+time_t mktime(struct tm *tm);
+time_t timegm(struct tm *tm);
+size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm);
+char *asctime(const struct tm *tm);
+char *ctime(const time_t *t);
