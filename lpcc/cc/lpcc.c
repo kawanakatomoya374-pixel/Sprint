@@ -5179,6 +5179,7 @@ static void reset_macros(void) {
 }
 
 static int compile(const char *src, size_t n, const char *name, int obj, Result *res) {
+    ir_inl_reset();
     if (setjmp(err_jmp)) return 1;
     init_ids();
     cur_file = name;

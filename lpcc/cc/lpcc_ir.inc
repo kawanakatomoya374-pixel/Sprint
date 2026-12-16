@@ -2,7 +2,7 @@
  * S1/S2: the body of a function that fits a small subset (integer/pointer scalars, calls, if/loops) is turned into
  * virtual-register code first and emitted afterwards; every virtual register lives in a frame slot for now (no register
  * allocation yet). Anything outside the subset makes the builder give up before any code is emitted, and the one-pass
- * compiler takes over. Switch: LPCC_IR=1 (off by default until the allocator is in). */
+ * compiler takes over. Switch: LPCC_IR=1 (on by default; LPCC_IR=0 turns it off). */
 
 enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
@@ -273,6 +273,26 @@ static IrE ir_ident(void) {
     return e;
 }
 
+/* small straight-line functions are kept so that later calls can paste them in */
+typedef struct { Id *label; IrIns *a; int n, nv, np; u8 *fl; Type *ret; } IrInl;
+static IrInl ir_inl[64];
+static int ir_ninl;
+static void ir_inl_reset(void) { for (int i = 0; i < ir_ninl; i++) { free(ir_inl[i].a); free(ir_inl[i].fl); } ir_ninl = 0; }
+static void ir_inl_save(Id *label, Type *ft) {
+    if (ir_ninl >= 64 || ir_n > 40 || ft->va) return;
+    for (int i = 0; i < ir_n; i++) {
+        int op = ir_a[i].op;
+        if (op == IR_CALL || op == IR_LABEL || op == IR_JMP || op == IR_CJMP) return;
+        if (op == IR_RET && i != ir_n - 1) return;
+    }
+    IrInl *t = &ir_inl[ir_ninl];
+    t->a = malloc(sizeof(IrIns) * (size_t)(ir_n ? ir_n : 1)); t->fl = malloc((size_t)(ir_nv ? ir_nv : 1));
+    if (!t->a || !t->fl) { free(t->a); free(t->fl); return; }
+    memcpy(t->a, ir_a, sizeof(IrIns) * (size_t)ir_n);
+    memcpy(t->fl, ir_fl, (size_t)ir_nv);
+    t->n = ir_n; t->nv = ir_nv; t->np = ft->np; t->label = label; t->ret = ft->ret;
+    ir_ninl++;
+}
 static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is next */
     Sym *s = fid->sym;
     if (!s || s->kind != SK_FUNC) ir_bail();
@@ -297,6 +317,27 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
     }
     expect(P1(')'));
     if (n < ft->np) { free(args); ir_bail(); }
+    for (int q = 0; q < ir_ninl; q++) {
+        IrInl *t = &ir_inl[q];
+        if (t->label != s->label || ft->va || n != t->np) continue;
+        int base = ir_nv;
+        for (int v = 0; v < t->nv; v++) { if (t->fl[v]) ir_vrf(); else ir_vr(); }
+        for (int k = 0; k < n; k++) ir_mov(base + k, args[k]);
+        free(args);
+        int res = -1;
+        for (int k = 0; k < t->n; k++) {
+            IrIns x = t->a[k];
+            if (x.op == IR_RET) { if (x.a >= 0) { res = t->fl[x.a] ? ir_vrf() : ir_vr(); ir_mov(res, x.a + base); } break; }
+            if (x.d >= 0) x.d += base;
+            if (x.a >= 0) x.a += base;
+            if (x.b >= 0) x.b += base;
+            if (x.c >= 0) x.c += base;
+            IrIns *d = ir_new(0);
+            *d = x;
+        }
+        if (ft->ret->k == K_VOID || res < 0) { IrE e = {3, -1, &tVOID}; return e; }
+        return ir_val(res, ft->ret);
+    }
     IrIns *i = ir_new(IR_CALL);
     i->sym = s->label; i->args = args; i->nargs = n; i->k = (u8)ft->va;
     if (ft->ret->k == K_VOID) { IrE e = {3, -1, &tVOID}; return e; }
@@ -1489,7 +1530,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
 /* Try the IR path for the function whose '{' is the current token. Returns 1 when the function was compiled. */
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("LPCC_IR"); on = e && *e == '1'; }
+    if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0'); }
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 6) return 0;
     if (ft->ret->k != K_VOID && !ir_scalar(ft->ret)) return 0;
     if (!ir_subset_ok(tp)) return 0;
@@ -1517,6 +1558,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     tp++;                                   /* the '{' */
     ir_block();
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
+    ir_inl_save(lab_f(name), ft);
     ir_opt();
     ir_alloc();
     ir_err_jb = NULL;
