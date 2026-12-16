@@ -717,8 +717,6 @@ static void sB(int x) {
     if (slen == scap) { scap = scap ? scap * 2 : 4096; sbytes = realloc(sbytes, (size_t)scap); }
     sbytes[slen++] = (u8)x;
 }
-typedef struct { int pos; Id *lab; int kind; i64 off; } Fix;       /* kind 0 call (rel32), 2 lea rip-relative; for data: absolute 64-bit + off */
-static VEC(Fix) fixs, dfix;
 static VEC(int) fixl;           /* pairs: position, label */
 static VEC(int) labpos;
 static VEC(Id *) deflabels;     /* every label with a definition (for the object file) */
@@ -740,6 +738,9 @@ static void def_label(Id *id, int type, i64 off) {
 
 enum { RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7, R8 = 8, R9 = 9, R10 = 10, R11 = 11 };
 
+typedef struct { int pos; Id *lab; int kind; i64 off; } Fix;       /* kind 0 call (rel32), 2 lea rip-relative; for data: absolute 64-bit + off */
+static VEC(Fix) fixs, dfix;
+static Id *m_sym;                       /* when set, the memory operand is [rip + m_sym + disp] */
 static int m_idx = -1, m_sc = 1;        /* when set, the memory operand is [base + m_idx*m_sc + disp] */
 static void rexop(int w, int reg, int rm, int force) {
     int v = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (rm >= 8 ? 1 : 0) | (m_idx >= 8 ? 2 : 0);
@@ -754,6 +755,7 @@ static void rr(int w, int op, int reg, int rm) {
 }
 static void modrm_tail(int reg, int base, i64 disp) {
     int mod;
+    if (m_sym) { B(((reg & 7) << 3) | 5); Fix f = {cpos(), m_sym, 3, disp}; VPUSH(fixs, f); B4(0); return; }
     if (disp == 0 && (base & 7) != 5) mod = 0;
     else if (disp >= -128 && disp <= 127) mod = 1;
     else mod = 2;
@@ -5014,7 +5016,7 @@ static u8 *link_exe(size_t *outn) {
     for (int i = 0; i < fixs.n; i++) {
         Fix *f = &fixs.a[i];
         if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
-        put32(code, f->pos, sym_addr(f->lab, code_base, data_base, str_base) - (code_base + f->pos + 4));
+        put32(code, f->pos, sym_addr(f->lab, code_base, data_base, str_base) + (f->kind == 3 ? f->off : 0) - (code_base + f->pos + 4));
     }
     for (int i = 0; i < dfix.n; i++) {
         Fix *f = &dfix.a[i];
@@ -5089,7 +5091,7 @@ static u8 *link_obj(size_t *outn) {
         Id *l = f->lab;
         if (l->ltype) {
             if (l->ltype == 1) put32(code, f->pos, l->loff - (f->pos + 4));
-            else { Rel r = {f->pos, 2, 2, (l->ltype == 2 ? l->loff : str_off + l->loff) - 4}; VPUSH(rt, r); }
+            else { Rel r = {f->pos, 2, 2, (l->ltype == 2 ? l->loff : str_off + l->loff) - 4 + (f->kind == 3 ? f->off : 0)}; VPUSH(rt, r); }
         } else {
             int idx = -1;
             for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;

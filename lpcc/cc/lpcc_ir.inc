@@ -1344,6 +1344,10 @@ static void ir_opt(void) {
                 x->lab = (int)ad->imm + 1; x->a = -1; ad->d = -1; ad->op = IR_JMP; ad->lab = -1; uses[t] = 0;
                 continue;
             }
+            if (ad->op == IR_ADDRSYM && !x->lab && x->c < 0 && !x->sym && ad->sym->ltype == 2) {
+                x->sym = ad->sym; x->a = -1; ad->d = -1; ad->op = IR_JMP; ad->lab = -1; uses[t] = 0;
+                continue;
+            }
             if (x->c >= 0 || x->lab) continue;
             if (ad->op != IR_BIN || ad->k != B_ADD || ad->w != 64) continue;
             if (defs[ad->b] == 1 && di[ad->b] >= 0 && ir_a[di[ad->b]].op == IR_CONST && ir_fits(ir_a[di[ad->b]].imm)) {
@@ -1613,6 +1617,7 @@ static void ir_fto(int x, int v) {
 static int ir_fdst(int v) { return ir_loc[v] >= 0 ? ir_loc[v] : 0; }
 static void ir_ffin(int v, int x) { if (ir_loc[v] < 0) { B(0xF2); rm_mem(0, 0x0F11, x, RBP, ir_slot(v)); } }
 static int ir_base(IrIns *i, int scratch, i64 *disp) {
+    if (i->sym && i->op != IR_ADDRSYM) return RAX;
     if (i->lab) { *disp += ir_slots[i->lab - 1].off; return RBP; }
     return ir_src(i->a, scratch);
 }
@@ -1824,8 +1829,8 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), rd = ir_fdst(i->d);
         if (i->c >= 0) { m_idx = ir_src(i->c, RDX); m_sc = 1 << i->cc; }
-        B(0xF2); rm_mem(0, 0x0F10, rd, ra, dp);
-        m_idx = -1; m_sc = 1;
+        m_sym = i->sym; B(0xF2); rm_mem(0, 0x0F10, rd, ra, dp);
+        m_idx = -1; m_sc = 1; m_sym = 0;
         ir_ffin(i->d, rd);
         break;
     }
@@ -1833,8 +1838,8 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), xb = ir_fsrc(i->b, 0);
         if (i->c >= 0) { m_idx = ir_src(i->c, RDX); m_sc = 1 << i->cc; }
-        B(0xF2); rm_mem(0, 0x0F11, xb, ra, dp);
-        m_idx = -1; m_sc = 1;
+        m_sym = i->sym; B(0xF2); rm_mem(0, 0x0F11, xb, ra, dp);
+        m_idx = -1; m_sc = 1; m_sym = 0;
         break;
     }
     case IR_I2F: {
@@ -1856,8 +1861,8 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), rd = ir_dst(i->d);
         if (i->c >= 0) { m_idx = ir_src(i->c, RDX); m_sc = 1 << i->cc; }
-        i_ld(rd, ra, dp, i->k);
-        m_idx = -1; m_sc = 1;
+        m_sym = i->sym; i_ld(rd, ra, dp, i->k);
+        m_idx = -1; m_sc = 1; m_sym = 0;
         ir_fin(i->d, rd);
         break;
     }
@@ -1865,8 +1870,8 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), rb = ir_src(i->b, RCX);
         if (i->c >= 0) { m_idx = ir_src(i->c, RDX); m_sc = 1 << i->cc; }
-        i_st(ra, dp, rb, i->w);
-        m_idx = -1; m_sc = 1;
+        m_sym = i->sym; i_st(ra, dp, rb, i->w);
+        m_idx = -1; m_sc = 1; m_sym = 0;
         break;
     }
     case IR_ADDRSLOT: { int rd = ir_dst(i->d); i_lea(rd, RBP, ir_slots[i->imm].off); ir_fin(i->d, rd); break; }

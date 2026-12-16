@@ -140,20 +140,25 @@ static void __oc(int c) {
     __ob[__on++] = c;
 }
 //@ __put_num : __oc
+static void __ow(const char *p, long n) {
+    if (__so && __sn + n < __sc) { char *d = __so + __sn; for (long i = 0; i < n; i++) d[i] = p[i]; __sn += n; return; }
+    for (long i = 0; i < n; i++) __oc(p[i]);
+}
 static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper) {
     char buf[24];
-    int n = 0, count = 0;
-    if (v == 0) buf[n++] = '0';
+    int n = 24, count = 0;
+    if (v == 0) buf[--n] = '0';
     if (base == 10) {
-        while (v) { unsigned long q = (v >> 32) == 0 ? (v * 0xCCCCCCCDUL) >> 35 : v / 10; buf[n++] = (char)('0' + (v - q * 10)); v = q; }
+        while (v) { unsigned long q = (v >> 32) == 0 ? (v * 0xCCCCCCCDUL) >> 35 : v / 10; buf[--n] = (char)('0' + (v - q * 10)); v = q; }
     } else {
         int sh = base == 16 ? 4 : 3, msk = base - 1;
-        while (v) { int d = (int)(v & msk); buf[n++] = d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10; v >>= sh; }
+        while (v) { int d = (int)(v & msk); buf[--n] = d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10; v >>= sh; }
     }
-    if (neg) buf[n++] = '-';
-    while (width > n) { __oc(zero ? '0' : ' '); width--; count++; }
-    while (n) { __oc(buf[--n]); count++; }
-    return count;
+    if (neg) buf[--n] = '-';
+    int len = 24 - n;
+    while (width > len) { __oc(zero ? '0' : ' '); width--; count++; }
+    __ow(buf + n, len);
+    return count + len;
 }
 //@ __put_dbl : __oc
 /* exact binary -> decimal: digs gets the decimal digits of |v|, *pt the number of digits before the point (may be <= 0) */
