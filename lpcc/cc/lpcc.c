@@ -2043,7 +2043,11 @@ static V binop_regs(int op, V a, V b) {
     case P1('-'): i_alu(A_SUB, RAX, RCX); break;
     case P1('*'): i_imul(RAX, RCX); break;
     case P1('/'): case P1('%'):
-        if (ct->un) { rr(0, 0x31, RDX, RDX); i_unary(U_DIV, RCX); }
+        if (ct->sz == 4) {                  /* 32-bit division is much cheaper than 64-bit */
+            if (ct->un) rr(0, 0x31, RDX, RDX); else B(0x99);
+            B(0xF7); B(0xC0 | ((ct->un ? U_DIV : U_IDIV) << 3) | RCX);
+        }
+        else if (ct->un) { rr(0, 0x31, RDX, RDX); i_unary(U_DIV, RCX); }
         else { i_cqo(); i_unary(U_IDIV, RCX); }
         if (op == P1('%')) i_mov_rr(RAX, RDX);
         break;
@@ -2054,7 +2058,7 @@ static V binop_regs(int op, V a, V b) {
     }
     /* signed int + - * may not overflow (UB), and the bit/div operators keep a normalized value normalized */
     if (!(ct->sz == 4 && (!ct->un && (op == P1('+') || op == P1('-') || op == P1('*'))))
-        && !(op == P1('&') || op == P1('|') || op == P1('^') || op == P1('/') || op == P1('%')))
+        && !(op == P1('&') || op == P1('|') || op == P1('^') || ((op == P1('/') || op == P1('%')) && ct->sz == 8)))
         norm(ct);
     return mkv(ct, 0);
 }
