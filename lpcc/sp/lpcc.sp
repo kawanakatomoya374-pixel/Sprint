@@ -1065,28 +1065,66 @@ func struct_spec(is_union):
     if accept("{"):
         if st.done:
             err("redefinition of struct " .. to_string(tag))
-        let off = 0
+        let off = 0              # union: the size so far
+        let bo = 0               # struct: the bit offset of the next member
         let al = 1
         while not is_p("}"):
             let ds = declspec()
-            while true:
+            if is_p(";"):
+                # an anonymous struct / union member (C11)
+                if ds[0].k != "struct":
+                    err("a member needs a name")
+                let a2 = ds[0].al
+                if is_union:
+                    st.mem.append({name: nil, ty: ds[0], off: 0, bf: false})
+                    off = imax(off, ds[0].sz)
+                else:
+                    bo = align_up((bo + 7) // 8, a2) * 8
+                    st.mem.append({name: nil, ty: ds[0], off: bo // 8, bf: false})
+                    bo += ds[0].sz * 8
+                al = imax(al, a2)
+            while not is_p(";"):
                 let d = declarator(ds[0])
-                if d.name == nil:
+                let w = -1
+                if accept(":"):
+                    w = const_int()
+                if d.name == nil and w < 0:
                     err("a member needs a name")
                 let a = d.ty.al
-                if is_union:
-                    st.mem.append({name: d.name, ty: d.ty, off: 0})
-                    off = imax(off, d.ty.sz)
+                let ut = d.ty
+                if w >= 0:
+                    let u = ut.sz * 8
+                    if w > u:
+                        err("bit-field wider than its type")
+                    if is_union:
+                        if d.name != nil:
+                            st.mem.append({name: d.name, ty: {k: ut.k, sz: ut.sz, un: ut.un, al: ut.al, bw: w, bs: 0}, off: 0, bf: true})
+                        off = imax(off, ut.sz)
+                    elif w == 0:
+                        bo = align_up(bo, u)
+                    else:
+                        if bo // u != (bo + w - 1) // u:
+                            bo = align_up(bo, u)
+                        let uoff = (bo // u) * ut.sz
+                        if d.name != nil:
+                            st.mem.append({name: d.name, ty: {k: ut.k, sz: ut.sz, un: ut.un, al: ut.al, bw: w, bs: bo - uoff * 8}, off: uoff, bf: true})
+                        bo += w
+                    if w > 0:
+                        al = imax(al, a)
                 else:
-                    off = align_up(off, a)
-                    st.mem.append({name: d.name, ty: d.ty, off: off})
-                    off += d.ty.sz
-                al = imax(al, a)
-                if accept(":"):
-                    err("bit-fields are not supported")
+                    if is_union:
+                        st.mem.append({name: d.name, ty: d.ty, off: 0, bf: false})
+                        off = imax(off, d.ty.sz)
+                    else:
+                        bo = align_up((bo + 7) // 8, a) * 8
+                        st.mem.append({name: d.name, ty: d.ty, off: bo // 8, bf: false})
+                        bo += d.ty.sz * 8
+                    al = imax(al, a)
                 if not accept(","):
                     break
             expect(";")
+        if not is_union:
+            off = (bo + 7) // 8
         expect("}")
         st.sz = align_up(off, al)
         st.al = al
@@ -1591,6 +1629,23 @@ func norm(t):
     if t.sz == 4 and is_int(t):
         i_ext(32, t.un, RAX)
 
+# store rax into the bit-field of type t whose unit is at [rdx]; leaves the stored (truncated) value in rax
+func bf_store(t):
+    let mask = (1 << t.bw) - 1
+    i_mov_rr(RCX, RAX)
+    i_mov_ri(R8, mask)
+    i_alu("and", RAX, R8)
+    if t.bs > 0:
+        i_shift_imm("shl", RAX, t.bs)
+    i_ld(R9, RDX, 0, {1: "bz", 2: "wz", 4: "d", 8: "q"}[t.sz])
+    i_mov_ri(R10, ~(mask << t.bs))
+    i_alu("and", R9, R10)
+    i_alu("or", R9, RAX)
+    i_st(RDX, 0, R9, t.sz)
+    i_mov_rr(RAX, RCX)
+    i_shift_imm("shl", RAX, 64 - t.bw)
+    i_shift_imm("shr" if t.un else "sar", RAX, 64 - t.bw)
+
 # rvalue of an expression: loads an lvalue, decays arrays and functions
 func ld(v):
     let t = v.ty
@@ -1603,17 +1658,31 @@ func ld(v):
     if not v.lv:
         return v
     load_ty(t)
+    if v.lv == 2:
+        i_shift_imm("shl", RAX, 64 - t.bs - t.bw)
+        i_shift_imm("shr" if t.un else "sar", RAX, 64 - t.bw)
+        return {ty: T_INT if (t.sz <= 4 and (not t.un or t.bw < 32)) else t, lv: false}
     return {ty: t, lv: false}
 
 func alloc(size, al):
     frame = align_up(frame + size, al)
     return -frame
 
-func find_member(st, name):
+func find_member_opt(st, name):
     for m in st.mem:
         if m.name == name:
             return m
-    err("no member '" .. name .. "'")
+        if m.name == nil and m.ty.k == "struct":
+            let r = find_member_opt(m.ty, name)
+            if r != nil:
+                return {name: name, ty: r.ty, off: m.off + r.off, bf: r.bf}
+    return nil
+
+func find_member(st, name):
+    let m = find_member_opt(st, name)
+    if m == nil:
+        err("no member '" .. name .. "'")
+    return m
 
 # ===================================================================== expressions
 func expr():
@@ -1635,6 +1704,23 @@ func assign():
         let op = t.v
         if l.ty.k == "arr" or l.ty.k == "func":
             err("cannot assign to an array or function")
+        if l.lv == 2:
+            let bt = l.ty
+            i_push(RAX)
+            if op != "=":
+                let cur = ld(l)
+                i_push(RAX)
+                let r2 = ld(assign())
+                i_mov_rr(RCX, RAX)
+                i_pop(RAX)
+                let res2 = binop_regs(op.slice(0, len(op) - 1), cur, r2)
+                conv(res2.ty, bt)
+            else:
+                let r3 = ld(assign())
+                conv(r3.ty, bt)
+            i_pop(RDX)
+            bf_store(bt)
+            return {ty: T_INT if (bt.sz <= 4 and (not bt.un or bt.bw < 32)) else bt, lv: false}
         if op == "=":
             i_push(RAX)
             let r = ld(assign())
@@ -1921,7 +2007,7 @@ func unary():
         if v == "&":
             tp += 1
             let a = cast_expr()
-            if not a.lv:
+            if not a.lv or a.lv == 2:
                 err("cannot take the address of a value")
             return {ty: ptr(a.ty), lv: false}
         if v == "++" or v == "--":
@@ -1946,6 +2032,16 @@ func incdec(a, plus, post):
         err("++ and -- need an lvalue")
     let step = a.ty.b.sz if a.ty.k == "ptr" else 1
     i_mov_rr(RDX, RAX)
+    if a.lv == 2:
+        let bt = a.ty
+        ld(a)
+        if post:
+            i_mov_rr(RSI, RAX)
+        i_alu_ri("add" if plus else "sub", RAX, 1)
+        bf_store(bt)
+        if post:
+            i_mov_rr(RAX, RSI)
+        return {ty: T_INT, lv: false}
     load_ty(a.ty)
     if post:
         i_mov_rr(R8, RAX)
@@ -1991,7 +2087,7 @@ func postfix(v0 = nil):
             let m = find_member(v.ty, name)
             if m.off > 0:
                 i_alu_ri("add", RAX, m.off)
-            v = {ty: m.ty, lv: true}
+            v = {ty: m.ty, lv: 2 if m.bf else true}
         elif is_p("->"):
             tp += 1
             let name = ident()
@@ -2001,7 +2097,7 @@ func postfix(v0 = nil):
             let m = find_member(a.ty.b, name)
             if m.off > 0:
                 i_alu_ri("add", RAX, m.off)
-            v = {ty: m.ty, lv: true}
+            v = {ty: m.ty, lv: 2 if m.bf else true}
         elif is_p("++") or is_p("--"):
             let plus = is_p("++")
             tp += 1
