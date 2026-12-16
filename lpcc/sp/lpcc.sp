@@ -341,6 +341,9 @@ let cbase = 0
 let cchunks = []
 let cstarts = []
 let vla_last = 0
+let last_lea_start = 0
+let last_lea_end = -1
+let last_lea_off = 0
 let cur_file = ""
 let inc_read = nil
 let inc_dirs = [""]
@@ -762,27 +765,27 @@ export func preprocess(toks):
 
 # ===================================================================== types
 func mk(k, sz, un):
-    return {k: k, sz: sz, un: un, al: sz}
-const T_VOID = {k: "void", sz: 1, un: false, al: 1}
-const T_CHAR = {k: "char", sz: 1, un: false, al: 1}
-const T_UCHAR = {k: "char", sz: 1, un: true, al: 1}
-const T_SHORT = {k: "short", sz: 2, un: false, al: 2}
-const T_USHORT = {k: "short", sz: 2, un: true, al: 2}
-const T_INT = {k: "int", sz: 4, un: false, al: 4}
-const T_UINT = {k: "int", sz: 4, un: true, al: 4}
-const T_LONG = {k: "long", sz: 8, un: false, al: 8}
-const T_ULONG = {k: "long", sz: 8, un: true, al: 8}
-const T_FLOAT = {k: "float", sz: 4, un: false, al: 4}
-const T_DOUBLE = {k: "double", sz: 8, un: false, al: 8}
+    return {k: k, c: 1, sz: sz, un: un, al: sz}
+const T_VOID = {k: "void", c: 0, sz: 1, un: false, al: 1}
+const T_CHAR = {k: "char", c: 1, sz: 1, un: false, al: 1}
+const T_UCHAR = {k: "char", c: 1, sz: 1, un: true, al: 1}
+const T_SHORT = {k: "short", c: 1, sz: 2, un: false, al: 2}
+const T_USHORT = {k: "short", c: 1, sz: 2, un: true, al: 2}
+const T_INT = {k: "int", c: 1, sz: 4, un: false, al: 4}
+const T_UINT = {k: "int", c: 1, sz: 4, un: true, al: 4}
+const T_LONG = {k: "long", c: 1, sz: 8, un: false, al: 8}
+const T_ULONG = {k: "long", c: 1, sz: 8, un: true, al: 8}
+const T_FLOAT = {k: "float", c: 2, sz: 4, un: false, al: 4}
+const T_DOUBLE = {k: "double", c: 2, sz: 8, un: false, al: 8}
 func is_flt(t):
-    return t.k == "float" or t.k == "double"
+    return t.c == 2
 
 func ptr(t):
-    return {k: "ptr", sz: 8, un: true, al: 8, b: t}
+    return {k: "ptr", c: 0, sz: 8, un: true, al: 8, b: t}
 func arr(t, n):
-    return {k: "arr", sz: (t.sz * n if n >= 0 else 0), al: t.al, b: t, n: n, un: false}
+    return {k: "arr", c: 0, sz: (t.sz * n if n >= 0 else 0), al: t.al, b: t, n: n, un: false}
 func is_int(t):
-    return t.k == "char" or t.k == "short" or t.k == "int" or t.k == "long"
+    return t.c == 1
 func is_scalar(t):
     return is_int(t) or is_flt(t) or t.k == "ptr"
 func promote(t):
@@ -1098,7 +1101,7 @@ func struct_spec(is_union):
     if tag != nil and has(tags, tag):
         st = tags[tag]
     else:
-        st = {k: "struct", sz: 0, al: 1, un: false, mem: [], tag: tag, done: false, union: is_union}
+        st = {k: "struct", c: 0, sz: 0, al: 1, un: false, mem: [], tag: tag, done: false, union: is_union}
         if tag != nil:
             tags[tag] = st
     if accept("{"):
@@ -1137,7 +1140,7 @@ func struct_spec(is_union):
                         err("bit-field wider than its type")
                     if is_union:
                         if d.name != nil:
-                            st.mem.append({name: d.name, ty: {k: ut.k, sz: ut.sz, un: ut.un, al: ut.al, bw: w, bs: 0}, off: 0, bf: true})
+                            st.mem.append({name: d.name, ty: {k: ut.k, c: 1, sz: ut.sz, un: ut.un, al: ut.al, bw: w, bs: 0}, off: 0, bf: true})
                         off = imax(off, ut.sz)
                     elif w == 0:
                         bo = align_up(bo, u)
@@ -1146,7 +1149,7 @@ func struct_spec(is_union):
                             bo = align_up(bo, u)
                         let uoff = (bo // u) * ut.sz
                         if d.name != nil:
-                            st.mem.append({name: d.name, ty: {k: ut.k, sz: ut.sz, un: ut.un, al: ut.al, bw: w, bs: bo - uoff * 8}, off: uoff, bf: true})
+                            st.mem.append({name: d.name, ty: {k: ut.k, c: 1, sz: ut.sz, un: ut.un, al: ut.al, bw: w, bs: bo - uoff * 8}, off: uoff, bf: true})
                         bo += w
                     if w > 0:
                         al = imax(al, a)
@@ -1266,7 +1269,7 @@ func decl_suffix(ty):
         return ty
     if is_p("("):
         tp += 1
-        let ft = {k: "func", sz: 1, al: 1, un: false, ret: ty, params: [], pnames: [], va: false, proto: false}
+        let ft = {k: "func", c: 0, sz: 1, al: 1, un: false, ret: ty, params: [], pnames: [], va: false, proto: false}
         if is_id("void") and peek2().k == "p" and peek2().v == ")":
             tp += 1
             ft.proto = true
@@ -1354,7 +1357,9 @@ func rexop(w, reg, rm, force):
 
 # op reg, rm (both registers)
 func rr(w, op, reg, rm):
-    rexop(w, reg, rm, false)
+    let rv = (8 if w else 0) | (4 if reg >= 8 else 0) | (1 if rm >= 8 else 0)
+    if rv != 0:
+        code.append(0x40 | rv)
     if op > 255:
         code.append(op >> 8)
     code.append(op & 255)
@@ -1362,7 +1367,9 @@ func rr(w, op, reg, rm):
 
 # op reg, [base + disp]
 func rm_mem(w, op, reg, base, disp):
-    rexop(w, reg, base, false)
+    let rv = (8 if w else 0) | (4 if reg >= 8 else 0) | (1 if base >= 8 else 0)
+    if rv != 0:
+        code.append(0x40 | rv)
     if op > 255:
         code.append(op >> 8)
     code.append(op & 255)
@@ -1652,15 +1659,15 @@ func from_x(r, x, dbl):
     sse(0x66, 0x7E, x, r, dbl)
 
 # ===================================================================== code generation helpers
-func load_ty(t):
+func load_ty(t, dst = RAX, base = RAX, disp = 0):
     if t.k == "char":
-        i_ld(RAX, RAX, 0, "bz" if t.un else "bs")
+        i_ld(dst, base, disp, "bz" if t.un else "bs")
     elif t.k == "short":
-        i_ld(RAX, RAX, 0, "wz" if t.un else "ws")
+        i_ld(dst, base, disp, "wz" if t.un else "ws")
     elif t.k == "int":
-        i_ld(RAX, RAX, 0, "d" if t.un else "sd")
+        i_ld(dst, base, disp, "d" if t.un else "sd")
     else:
-        i_ld(RAX, RAX, 0, "q")
+        i_ld(dst, base, disp, "q")
 
 func store_ty(t, r):
     if t.sz == 1:
@@ -1751,6 +1758,12 @@ func ld(v):
         return v
     if not v.lv:
         return v
+    if v.lv == 3 and cpos() == last_lea_end:
+        # a local variable that was just addressed with a lea: load it directly instead
+        while len(code) > last_lea_start:
+            code.pop()
+        load_ty(t, RAX, RBP, last_lea_off)
+        return {ty: t, lv: false}
     load_ty(t)
     if v.lv == 2:
         i_shift_imm("shl", RAX, 64 - t.bs - t.bw)
@@ -1905,12 +1918,41 @@ func binary(minp):
             l = {ty: T_INT, lv: false}
             continue
         let a = ld(l)
+        let sb = simple_operand(prec)
+        if sb != nil:
+            l = binop_regs(op, a, sb)
+            continue
         i_push(RAX)
         let b = ld(binary(prec + 1))
         i_mov_rr(RCX, RAX)
         i_pop(RAX)
         l = binop_regs(op, a, b)
     return l
+
+const END_TOK = {")": 1, ";": 1, ",": 1, "]": 1, "}": 1, ":": 1, "?": 1}
+
+# the right operand of a binary operator when it is a constant or a plain local variable and nothing binds tighter after it: it goes straight into rcx
+func simple_operand(prec):
+    let t = toks[tp]
+    let nx = toks[tp + 1]
+    if nx.k != "p":
+        return nil
+    if not (nx.v in END_TOK):
+        if not (nx.v in BIN_PREC) or BIN_PREC[nx.v] > prec:
+            return nil
+    if t.k == "num":
+        tp += 1
+        i_mov_ri(RCX, t.v)
+        if t.lg:
+            return {ty: T_ULONG if t.un else T_LONG, lv: false}
+        return {ty: T_UINT if t.un else T_INT, lv: false}
+    if t.k == "id":
+        let sy = find(t.v)
+        if sy != nil and sy.kind == "local" and sy.ty.k != "arr" and sy.ty.k != "struct" and sy.ty.k != "func":
+            tp += 1
+            load_ty(sy.ty, RCX, RBP, sy.off)
+            return {ty: sy.ty, lv: false}
+    return nil
 
 # left in rax, right in rcx, both rvalues; returns the result descriptor
 func binop_regs(op, a, b):
@@ -2499,8 +2541,11 @@ func primary():
         if s == nil:
             err("'" .. name .. "' is not declared")
         if s.kind == "local":
+            last_lea_start = len(code)
             i_lea(RAX, RBP, s.off)
-            return {ty: s.ty, lv: true}
+            last_lea_end = cpos()
+            last_lea_off = s.off
+            return {ty: s.ty, lv: 3}
         if s.kind == "global":
             i_mov_sym(RAX, s.label)
             return {ty: s.ty, lv: true}
