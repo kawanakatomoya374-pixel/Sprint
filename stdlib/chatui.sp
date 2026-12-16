@@ -24,6 +24,18 @@ func call2(f, a, b):
     if f != nil:
         f(a, b)
 
+# colour helpers: a blend of two 0xRRGGBB colours, and a vertical gradient
+func mix(a, b, t, n):
+    if n <= 0:
+        return a
+    let r = ((a >> 16) & 255) + ((((b >> 16) & 255) - ((a >> 16) & 255)) * t) // n
+    let g = ((a >> 8) & 255) + ((((b >> 8) & 255) - ((a >> 8) & 255)) * t) // n
+    let bl = (a & 255) + (((b & 255) - (a & 255)) * t) // n
+    return (r << 16) | (g << 8) | bl
+func vgrad(c, x, y, w, h, a, b):
+    for i in range(h):
+        c.fill_rect(x, y + i, w, 1, mix(a, b, i, h - 1))
+
 # the input box: Enter sends, Shift+Enter makes a new line
 class Composer extends gui.TextArea:
     let owner = nil
@@ -340,6 +352,28 @@ export class ChatView extends gui.Widget:
                 c.fill_circle(hx, ay + t[1], 3, 0xffffff)
 
     # ---- drawing ----
+    # an assistant message: ``` blocks in a dark box, # headings in the accent colour, - bullets
+    func draw_md_lines(self, c, x, y, lines, col, accent, wpx):
+        let code = false
+        for i in range(len(lines)):
+            let ln = lines[i]
+            let ty = y + i * LH + (LH - 8) // 2 - (2 if ln.char_count() != len(ln) else 0)
+            if ln.starts_with("```"):
+                code = not code
+                c.fill_round_rect(x - 6, y + i * LH + 1, wpx, LH - 2, 4, 0x15191f)
+                c.text(x, ty, ln.slice(3, len(ln)) if len(ln) > 3 else "code", 0x6c7a89)
+            elif code:
+                c.fill_rect(x - 6, y + i * LH, wpx, LH, 0x15191f)
+                c.text(x, ty, ln, 0xa9dc9c)
+            elif ln.starts_with("# ") or ln.starts_with("## ") or ln.starts_with("### "):
+                let h = ln.slice(ln.find(" ") + 1, len(ln))
+                c.text(x, ty, h, accent)
+                c.text(x + 1, ty, h, accent)
+            elif ln.starts_with("- ") or ln.starts_with("* "):
+                c.fill_circle(x + 4, y + i * LH + LH // 2, 2, accent)
+                c.text(x + 14, ty, ln.slice(2, len(ln)), col)
+            else:
+                c.text(x, ty, ln, col)
     func draw_text_lines(self, c, x, y, lines, col):
         for i in range(len(lines)):
             c.text(x, y + i * LH + (LH - 8) // 2 - (2 if lines[i].char_count() != len(lines[i]) else 0), lines[i], col)
@@ -355,11 +389,13 @@ export class ChatView extends gui.Widget:
         let accent = 0xd97757
         c.fill_rect(ax, ay, self.w, self.h, page)
         # top bar
-        c.fill_rect(ax, ay + TOP - 1, self.w, 1, line)
+        vgrad(c, ax, ay, self.w, TOP - 1, mix(page, accent, 1, 10), page)
+        c.fill_rect(ax, ay + TOP - 1, self.w, 1, mix(line, accent, 1, 2))
         let tw = c.text_width(self.title) + 34
         if self.menu:
             c.fill_round_rect(ax + 6, ay + 4, tw, 22, 6, bubble)
         c.text(ax + 12, ay + 11, self.title, ink)
+        c.text(ax + 13, ay + 11, self.title, ink)
         c.text(ax + 12 + tw - 28, ay + 11, "v", dim)
         let nlab = "New chat"
         let slab = "Settings"
@@ -382,18 +418,25 @@ export class ChatView extends gui.Widget:
         if len(self.msgs) == 0 and not self.busy:
             # the empty screen: a greeting and a few things to try
             let g = "How can I help you today?"
-            c.fill_circle(ax + self.w // 2, ay + TOP + area_h // 3 - 28, 16, accent)
-            c.text(ax + self.w // 2 - 3, ay + TOP + area_h // 3 - 32, "S", 0xffffff)
+            let lx = ax + self.w // 2
+            let ly = ay + TOP + area_h // 3 - 34
+            c.fill_circle(lx, ly, 30, mix(page, accent, 1, 6))
+            c.fill_circle(lx, ly, 23, mix(page, accent, 1, 3))
+            c.fill_circle(lx, ly, 16, accent)
+            c.text(lx - 3, ly - 4, "S", 0xffffff)
+            c.text(lx - 2, ly - 4, "S", 0xffffff)
             c.text(ax + (self.w - gfx.text_advance(g, 2)) // 2, ay + TOP + area_h // 3, g, ink, 2)
             let y = ay + TOP + area_h // 3 + 40
             for s in self.suggestions:
-                let tw = c.text_width(s) + 28
+                let tw = c.text_width(s) + 38
                 tw = imin(tw, cw)
                 let x = ax + (self.w - tw) // 2
                 let hot = self.hot == s
-                c.fill_round_rect(x, y, tw, 26, 13, bubble if not hot else line)
-                c.round_rect(x, y, tw, 26, 13, line)
-                c.text(x + 14, y + 9, s, ink)
+                c.fill_round_rect(x + 1, y + 2, tw, 26, 13, mix(page, 0x000000, 1, 4))
+                c.fill_round_rect(x, y, tw, 26, 13, bubble if not hot else mix(bubble, accent, 1, 4))
+                c.round_rect(x, y, tw, 26, 13, mix(line, accent, 1, 3) if hot else line)
+                c.fill_circle(x + 12, y + 13, 3, accent)
+                c.text(x + 22, y + 9, s, ink)
                 self.chips.append([x - ax, y - ay, tw, 26, s])
                 y += 34
         else:
@@ -406,17 +449,27 @@ export class ChatView extends gui.Widget:
                     if role == "user":
                         let bw = l[2]
                         let bx = cx + cw - bw
-                        c.fill_round_rect(bx, y, bw, l[1], 14, bubble)
-                        self.draw_text_lines(c, bx + 14, y + 8, l[0], ink)
+                        c.fill_round_rect(bx + 1, y + 2, bw, l[1], 14, mix(page, 0x000000, 1, 3))
+                        c.fill_round_rect(bx, y, bw, l[1], 14, mix(0x9a4f38, accent, 1, 4) if dark else accent)
+                        self.draw_text_lines(c, bx + 14, y + 8, l[0], 0xffffff)
                     else:
-                        c.fill_circle(cx + AV // 2, y + AV // 2, AV // 2, accent)
-                        c.text(cx + AV // 2 - 3, y + AV // 2 - 4, "S", 0xffffff)
+                        c.fill_circle(cx + AV // 2, y + AV // 2 + 1, AV // 2 + 2, mix(page, accent, 1, 3))
+                        c.fill_circle(cx + AV // 2, y + AV // 2 + 1, AV // 2, accent)
+                        c.text(cx + AV // 2 - 3, y + AV // 2 - 3, "S", 0xffffff)
+                        let card = mix(page, 0xffffff, 1, 28) if dark else mix(page, 0x000000, 1, 24)
                         if i < len(self.msgs):
-                            self.draw_text_lines(c, cx + AV + 12, y + (AV - LH) // 2 + 1, l[0], ink)
+                            c.fill_round_rect(cx + AV + 6, y - 6, cw - AV - 6, l[1] + 12, 12, card)
+                            c.fill_rect(cx + AV + 6, y - 2, 3, l[1] + 4, accent)
+                            self.draw_md_lines(c, cx + AV + 16, y + (AV - LH) // 2 + 1 if len(l[0]) == 1 else y, l[0], ink, accent, cw - AV - 24)
                         else:
-                            c.text(cx + AV + 12, y + AV // 2 - 4, "Thinking" .. ".".repeat(self.dots) .. (" " .. self.live_head if self.live_head != "" else ""), dim)
+                            c.fill_round_rect(cx + AV + 6, y - 6, cw - AV - 6, l[1] + 12, 12, card)
+                            for d in range(3):
+                                let on = d == self.dots % 3
+                                c.fill_circle(cx + AV + 20 + d * 12, y + AV // 2, 4 if on else 3, accent if on else dim)
+                            c.text(cx + AV + 62, y + AV // 2 - 4, "Thinking" .. (" " .. self.live_head if self.live_head != "" else ""), dim)
                             if len(l) > 3 and len(l[3]) > 0:
-                                self.draw_text_lines(c, cx + AV + 12, y + AV + 6, l[3], dim)
+                                c.fill_rect(cx + AV + 16, y + AV + 4, 2, len(l[3]) * LH + 4, mix(dim, accent, 1, 2))
+                                self.draw_text_lines(c, cx + AV + 26, y + AV + 6, l[3], dim)
                 y += l[1] + 14
             c.clear_clip()
             if self.max_scroll > 0:
@@ -425,8 +478,9 @@ export class ChatView extends gui.Widget:
                 c.fill_round_rect(ax + self.w - 8, ty, 4, th, 2, line)
         # the input box
         let by = ay + self.h - self.bottom_h() + 8
+        c.fill_round_rect(cx + 1, by + 2, cw, self.comp_h(), 18, mix(page, 0x000000, 1, 3))
         c.fill_round_rect(cx, by, cw, self.comp_h(), 18, bubble)
-        c.round_rect(cx, by, cw, self.comp_h(), 18, line)
+        c.round_rect(cx, by, cw, self.comp_h(), 18, mix(line, accent, 1, 2) if self.composer.text.trim() != "" else line)
         let r = self.send_rect()
         let has = self.composer.text.trim() != "" and not self.busy
         c.fill_circle(ax + r[0] + 15, ay + r[1] + 15, 15, (accent if self.hot != "send" else 0xe58a6c) if has else line)
