@@ -405,3 +405,19 @@ void __ub_fail(int kind, int line) {
     fprintf(&__stderr, "lpcc: runtime error: %s (line %d)\n", m, line);
     abort();
 }
+//@ live_state : __syscall6 calloc
+/* A block of memory that survives a reload (hot reload, lpcc.live_*): the host passes a memfd as file 3 and the block is mapped at a fixed address.
+   Without a host it is plain zeroed memory. The block must not hold pointers into the program's code. */
+void *live_state(size_t n) {
+    n = (n + 4095) & ~4095UL;
+    long r = __syscall(77, 3, n, 0);                       /* ftruncate(3, n): fails when there is no host */
+    if (r == 0) {
+        long m = __syscall6(9, 0x20000000, n, 3, 0x11, 3, 0);   /* mmap(0x20000000, n, PROT_READ|PROT_WRITE, MAP_SHARED|MAP_FIXED, 3, 0) */
+        if (m == 0x20000000) return (void *)m;
+    }
+    return calloc(1, n);
+}
+//@ usleep : 
+int usleep(unsigned int us) { long ts[2]; ts[0] = us / 1000000; ts[1] = (long)(us % 1000000) * 1000; __syscall(35, (long)ts, 0, 0); return 0; }
+//@ sleep : usleep
+unsigned int sleep(unsigned int s) { usleep(s * 1000000u); return 0; }

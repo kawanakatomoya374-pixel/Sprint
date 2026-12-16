@@ -167,4 +167,97 @@ static int lp_run(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
-const NativeDesc lib_lpcc_fns[] = {{"compile", 2, 5, lp_compile}, {"run", 2, 4, lp_run}, {NULL, 0, 0, NULL}};
+/* hot reload: a program runs in a child process; lpcc.live_reload compiles a new version and, only if that works, replaces the child. The state the
+ * program keeps with live_state() lives in a memfd shared by all versions (file 3 of the child), so it survives the swap. */
+#include <signal.h>
+typedef struct { pid_t pid; int state_fd; int used; } Live;
+static Live lives[8];
+
+static int live_spawn(VM *vm, SpValue tbl, Live *lv) {
+    SpValue elf;
+    if (!table_get_str(AS_TABLE(tbl), "elf", 3, &elf)) return vm_set_error(vm, E_VALUE, "lpcc.live: no image");
+    int mfd = (int)syscall(SYS_memfd_create, "lpcc", 0);
+    if (mfd < 0 || wr_all(mfd, typed_u8_data(elf), (size_t)typed_len(elf))) { if (mfd >= 0) close(mfd); return vm_set_error(vm, E_VALUE, "lpcc.live: cannot write the image"); }
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) { close(mfd); return vm_set_error(vm, E_VALUE, "lpcc.live: fork failed"); }
+    if (pid == 0) {
+        if (lv->state_fd != 3) dup2(lv->state_fd, 3);
+        char name_[] = "lpcc-program";
+        char *av[2] = {name_, NULL};
+        char *ev[1] = {NULL};
+        fexecve(mfd, av, ev);
+        _exit(127);
+    }
+    close(mfd);
+    lv->pid = pid;
+    return 0;
+}
+static int live_check(VM *vm) {
+    if (!(vm->caps & CAP_ASM) || vm->deterministic) return vm_set_error(vm, E_VALUE, "lpcc.live needs --allow-asm (running machine code)");
+    return 0;
+}
+static int live_get(VM *vm, SpValue v, Live **out) {
+    int64_t h;
+    if (need_int(vm, v, "handle", &h)) return 1;
+    if (h < 0 || h >= 8 || !lives[h].used) return vm_set_error(vm, E_VALUE, "lpcc.live: bad handle");
+    *out = &lives[h];
+    return 0;
+}
+static void live_kill(Live *lv) {
+    if (lv->pid > 0) { kill(lv->pid, SIGTERM); int st; waitpid(lv->pid, &st, 0); lv->pid = 0; }
+}
+/* lpcc.live_start(source, name, dirs) -> handle */
+static int lp_live_start(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (live_check(vm)) return 1;
+    int h = 0;
+    while (h < 8 && lives[h].used) h++;
+    if (h == 8) return vm_set_error(vm, E_VALUE, "lpcc.live: too many programs");
+    SpValue a[4] = {argv[0], argv[1], v_nil(), argc > 2 ? argv[2] : v_nil()}, t;
+    if (lp_compile(vm, 4, a, &t)) return 1;
+    int sfd = (int)syscall(SYS_memfd_create, "lpcc-state", 0);
+    if (sfd < 0) return vm_set_error(vm, E_VALUE, "lpcc.live: memfd_create failed");
+    lives[h].state_fd = sfd;
+    if (live_spawn(vm, t, &lives[h])) { close(sfd); return 1; }
+    lives[h].used = 1;
+    *ret = v_int(h);
+    return 0;
+}
+/* lpcc.live_reload(handle, source, name, dirs): a compile error leaves the running version alone */
+static int lp_live_reload(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (live_check(vm)) return 1;
+    Live *lv;
+    if (live_get(vm, argv[0], &lv)) return 1;
+    SpValue a[4] = {argv[1], argv[2], v_nil(), argc > 3 ? argv[3] : v_nil()}, t;
+    if (lp_compile(vm, 4, a, &t)) return 1;
+    live_kill(lv);
+    if (live_spawn(vm, t, lv)) return 1;
+    *ret = v_nil();
+    return 0;
+}
+/* lpcc.live_wait(handle): -1 while the program runs, else its exit status */
+static int lp_live_wait(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    Live *lv;
+    if (live_get(vm, argv[0], &lv)) return 1;
+    int st;
+    if (lv->pid <= 0) { *ret = v_int(0); return 0; }
+    pid_t r = waitpid(lv->pid, &st, WNOHANG);
+    if (r == 0) { *ret = v_int(-1); return 0; }
+    lv->pid = 0;
+    *ret = v_int(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0));
+    return 0;
+}
+static int lp_live_stop(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    Live *lv;
+    if (live_get(vm, argv[0], &lv)) return 1;
+    live_kill(lv);
+    close(lv->state_fd);
+    lv->used = 0;
+    *ret = v_nil();
+    return 0;
+}
+
+const NativeDesc lib_lpcc_fns[] = {{"compile", 2, 5, lp_compile}, {"run", 2, 4, lp_run}, {"live_start", 2, 3, lp_live_start}, {"live_reload", 3, 4, lp_live_reload},
+                                   {"live_wait", 1, 1, lp_live_wait}, {"live_stop", 1, 1, lp_live_stop}, {NULL, 0, 0, NULL}};

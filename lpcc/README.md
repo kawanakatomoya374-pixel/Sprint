@@ -58,3 +58,8 @@ LPCC uses less memory and CPU than TCC for small programs (no libc to link, no c
 
 `build/lpcc prog.c -fsanitize=undefined -o prog` (Sprint module: level `-1`, `lpcc.compile(src, name, false, dirs, -1)`) inserts checks: signed `+ - *` overflow, division and modulo by zero, shift counts outside the type width, null pointer loads and stores, and indexes outside an array of known size. A failing check prints `lpcc: runtime error: ... (line N)` and aborts. It turns register variables off and is for executables only (ignored with `-c`). Not checked: `++`/`--`, pointer arithmetic overflow, out-of-bounds through plain pointers, use after free.
 `lpcc.run(source, name, dirs, capture)` compiles and runs a program in one step, with no file written (the image goes through a memfd): returns the exit status, or `{code, out}` with `capture = true`. It runs machine code, so it needs `--allow-asm`.
+
+## Hot reload (live coding)
+
+`lpcc.live_start(src, name, dirs)` runs a program in a child process and returns a handle; `lpcc.live_reload(h, src, name, dirs)` compiles a new version and, only if it compiles, replaces the child (a compile error leaves the running version alone); `lpcc.live_wait(h)` is -1 while it runs, else the exit status; `lpcc.live_stop(h)`. All need `--allow-asm`.
+The state that has to survive a reload lives in `void *live_state(size_t n)` (built-in libc): a block of a shared memfd mapped at a fixed address, zeroed the first time and kept across versions, so it must not contain pointers into the program's code. This is a process swap, not a function-level patch: the old process is stopped (SIGTERM) and the new one starts in about a millisecond. `lpcc/tools/lpcc_live.sp prog.c` watches the file and reloads it when it changes.

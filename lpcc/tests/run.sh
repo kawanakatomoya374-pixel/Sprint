@@ -46,6 +46,8 @@ if [ -z "$LPCC_NATIVE" ]; then
     out=$("$SP" run --allow-asm lpcc/tests/run_mod.sp 2>&1)
     if [ "$out" = "42 7 ok" ]; then pass=$((pass+1)); else echo "FAIL lpcc.run: $out"; fail=$((fail+1)); fi
     if "$SP" run lpcc/tests/run_mod.sp 2>&1 | grep -q "needs --allow-asm"; then pass=$((pass+1)); else echo "FAIL lpcc.run without --allow-asm was not refused"; fail=$((fail+1)); fi
+    out=$("$SP" run --allow-asm lpcc/tests/live_mod.sp 2>&1 | tr '\n' '|')
+    if [ "$out" = "v1 tick 1|v1 tick 2|v1 tick 3|kept v1 running after a compile error: true|v2 tick 103|running: true|stopped|" ]; then pass=$((pass+1)); else echo "FAIL hot reload: $out"; fail=$((fail+1)); fi
 fi
 rm -rf "$T"
 echo "lpcc: $pass passed, $fail failed"

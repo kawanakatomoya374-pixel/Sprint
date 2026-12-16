@@ -3891,6 +3891,16 @@ static void entry_code(void) {
     i_mov_rr(RDX, RCX);
     i_syscall();
     i_ret();
+    def_label(lab_f(intern_s("__syscall6")), 1, cpos());       /* n, a, b, c, d, e, f: the system call number and six arguments */
+    i_mov_rr(RAX, RDI);
+    i_mov_rr(RDI, RSI);
+    i_mov_rr(RSI, RDX);
+    i_mov_rr(RDX, RCX);
+    i_mov_rr(R10, R8);
+    i_mov_rr(R8, R9);
+    i_ld(R9, RSP, 8, LD_Q);
+    i_syscall();
+    i_ret();
 }
 
 typedef VEC(u8) Bytes;

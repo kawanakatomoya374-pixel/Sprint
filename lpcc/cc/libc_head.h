@@ -14,6 +14,10 @@ typedef int bool;
 #define LONG_MAX 9223372036854775807
 #define CHAR_BIT 8
 long __syscall(long n, long a, long b, long c);
+long __syscall6(long n, long a, long b, long c, long d, long e, long f);
+void *live_state(size_t n);
+int usleep(unsigned int us);
+unsigned int sleep(unsigned int s);
 void exit(int c);
 long write(int fd, const void *buf, size_t n);
 long read(int fd, void *buf, size_t n);
