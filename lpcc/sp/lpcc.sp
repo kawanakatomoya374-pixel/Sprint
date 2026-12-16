@@ -1908,10 +1908,79 @@ func postfix():
 
 const ARG_REGS = [7, 6, 2, 1, 8, 9]
 
+# ---- System V argument classification: which register or stack slot each argument takes
+# the class of every eightbyte of a struct: 1 integer, 2 sse (nil: passed in memory, larger than 16 bytes)
+func leaf_cls(ty, base, cls):
+    if ty.k == "struct":
+        for m in ty.mem:
+            leaf_cls(m.ty, base + m.off, cls)
+    elif ty.k == "arr":
+        for i in range(ty.n):
+            leaf_cls(ty.b, base + i * ty.b.sz, cls)
+    else:
+        let j = base // 8
+        let c = 2 if is_flt(ty) else 1
+        if j < len(cls) and (cls[j] == 0 or (cls[j] == 2 and c == 1)):
+            cls[j] = c
+
+func struct_classes(ty):
+    if ty.sz > 16:
+        return nil
+    let cls = []
+    for i in range((ty.sz + 7) // 8):
+        cls.append(0)
+    leaf_cls(ty, 0, cls)
+    return cls
+
+func abi_plan(types, ni0):
+    let items = []
+    let ni = ni0
+    let nx = 0
+    let ns = 0
+    for t in types:
+        let it = {t: t, regs: [], m: 1, mem: false}
+        if t.k == "struct":
+            it.m = (t.sz + 7) // 8
+            let cls = struct_classes(t)
+            if cls == nil:
+                it.mem = true
+            else:
+                let need_x = 0
+                for c in cls:
+                    if c == 2:
+                        need_x += 1
+                if ni + (len(cls) - need_x) <= 6 and nx + need_x <= 8:
+                    for c in cls:
+                        if c == 2:
+                            it.regs.append([1, nx])
+                            nx += 1
+                        else:
+                            it.regs.append([0, ni])
+                            ni += 1
+                else:
+                    it.mem = true
+        elif is_flt(t):
+            if nx < 8:
+                it.regs.append([1, nx])
+                nx += 1
+            else:
+                it.mem = true
+        elif ni < 6:
+            it.regs.append([0, ni])
+            ni += 1
+        else:
+            it.mem = true
+        if it.mem:
+            it.soff = ns
+            ns += it.m
+        items.append(it)
+    return {items: items, ni: ni, nx: nx, ns: ns}
+
 func call(fv):
     # fv: the callee (a function designator, or a pointer value); the '(' is read
     let ft = nil
     let direct = nil
+    let T = 0
     if fv.ty.k == "func":
         ft = fv.ty
         direct = fv.label
@@ -1921,69 +1990,107 @@ func call(fv):
             err("called object is not a function")
         ft = p.ty.b
         i_push(RAX)
+        T = 1
     let n = 0
-    let cls = []
+    let atys = []
+    let bases = []
     if not is_p(")"):
         while true:
             let a = ld(assign())
-            if a.ty.k == "struct":
-                err("struct values cannot be passed by value")
             let at = a.ty
-            if n < len(ft.params):
-                if is_int(ft.params[n]) or is_flt(ft.params[n]):
-                    conv(a.ty, ft.params[n])
-                    at = ft.params[n]
-            elif at.k == "float":
-                conv(at, T_DOUBLE)          # default argument promotion
-                at = T_DOUBLE
-            cls.append(is_flt(at))
-            i_push(RAX)
+            if at.k == "struct":
+                let m = (at.sz + 7) // 8
+                if m > 0:
+                    i_alu_ri("sub", RSP, 8 * m)
+                    i_mov_rr(RSI, RAX)
+                    i_mov_rr(RDI, RSP)
+                    i_mov_ri(RCX, at.sz)
+                    i_rep("movsb")
+                bases.append(T)
+                T += m
+            else:
+                if n < len(ft.params):
+                    if is_int(ft.params[n]) or is_flt(ft.params[n]):
+                        conv(a.ty, ft.params[n])
+                        at = ft.params[n]
+                elif at.k == "float":
+                    conv(at, T_DOUBLE)          # default argument promotion
+                    at = T_DOUBLE
+                i_push(RAX)
+                bases.append(T)
+                T += 1
+            atys.append(at)
             n += 1
             if not accept(","):
                 break
     expect(")")
+    let rt = ft.ret
+    let hid = 0
+    let rtmp = 0
+    if rt.k == "struct":
+        rtmp = alloc(imax(rt.sz, 16), 8)
+        if rt.sz > 16:
+            hid = 1
     # System V: the first six integer arguments go to registers, the first eight floating ones to xmm0-7, the rest to the stack (in order)
-    let ni = 0
-    let nx = 0
-    let stk = []
+    let plan = abi_plan(atys, hid)
     for k in range(n):
-        let off = 8 * (n - 1 - k)
-        if cls[k]:
-            if nx < 8:
+        let it = plan.items[k]
+        let low = 8 * (T - bases[k] - it.m)
+        if it.mem:
+            continue
+        for j in range(len(it.regs)):
+            let r = it.regs[j]
+            if r[0] == 1:
                 code.append(0xF2)
-                rm_mem(false, 0x0F10, nx, RSP, off)
-                nx += 1
+                rm_mem(false, 0x0F10, r[1], RSP, low + 8 * j)
             else:
-                stk.append(k)
-        elif ni < 6:
-            i_ld(ARG_REGS[ni], RSP, off, "q")
-            ni += 1
-        else:
-            stk.append(k)
+                i_ld(ARG_REGS[r[1]], RSP, low + 8 * j, "q")
     if direct == nil:
-        i_ld(R10, RSP, 8 * n, "q")
+        i_ld(R10, RSP, 8 * (T - 1), "q")
+    if hid == 1:
+        i_lea(RDI, RBP, rtmp)
     i_mov_rr(R11, RSP)
     i_st(RBP, -8, R11, 8)
     i_alu_ri("and", RSP, -16)
-    if len(stk) % 2 == 1:
+    if plan.ns % 2 == 1:
         i_alu_ri("sub", RSP, 8)
-    let q = len(stk) - 1
+    let q = n - 1
     while q >= 0:
-        i_ld(RAX, R11, 8 * (n - 1 - stk[q]), "q")
-        i_push(RAX)
+        let it = plan.items[q]
+        if it.mem:
+            let low = 8 * (T - bases[q] - it.m)
+            let j = it.m - 1
+            while j >= 0:
+                i_ld(RAX, R11, low + 8 * j, "q")
+                i_push(RAX)
+                j -= 1
         q -= 1
-    i_mov_ri(RAX, nx)
+    i_mov_ri(RAX, plan.nx)
     if direct != nil:
         i_call_sym(direct)
     else:
         i_call_r(R10)
     i_ld(RSP, RBP, -8, "q")
-    i_alu_ri("add", RSP, 8 * n + (8 if direct == nil else 0))
-    let rt = ft.ret
+    i_alu_ri("add", RSP, 8 * T)
     if is_int(rt):
         norm(rt) if rt.sz == 4 else conv(T_LONG, rt)
     elif is_flt(rt):
         from_x(RAX, 0, rt.k == "double")
+    elif rt.k == "struct":
+        if rt.sz <= 16:
+            let ri = 0
+            let rx = 0
+            let cls = struct_classes(rt)
+            for j in range(len(cls)):
+                if cls[j] == 2:
+                    code.append(0xF2)
+                    rm_mem(false, 0x0F11, rx, RBP, rtmp + 8 * j)
+                    rx += 1
+                else:
+                    i_st(RBP, rtmp + 8 * j, RAX if ri == 0 else RDX, 8)
+                    ri += 1
+        i_lea(RAX, RBP, rtmp)
+        return {ty: rt, lv: true}
     return {ty: rt, lv: false}
 
 func primary():
@@ -2433,7 +2540,26 @@ func statement():
             if not is_p(";"):
                 let r = ld(expr())
                 if cur_fn.ret.k == "struct":
-                    err("returning a struct by value is not supported")
+                    let rs = cur_fn.ret
+                    if rs.sz > 16:
+                        i_mov_rr(RSI, RAX)
+                        i_ld(RDI, RBP, cur_fn.hret, "q")
+                        i_mov_ri(RCX, rs.sz)
+                        i_rep("movsb")
+                        i_ld(RAX, RBP, cur_fn.hret, "q")
+                    else:
+                        i_mov_rr(RCX, RAX)
+                        let ri = 0
+                        let rx = 0
+                        let cls = struct_classes(rs)
+                        for j in range(len(cls)):
+                            if cls[j] == 2:
+                                code.append(0xF2)
+                                rm_mem(false, 0x0F10, rx, RCX, 8 * j)
+                                rx += 1
+                            else:
+                                i_ld(RAX if ri == 0 else RDX, RCX, 8 * j, "q")
+                                ri += 1
                 conv(r.ty, cur_fn.ret)
                 if is_flt(cur_fn.ret):
                     to_x(0, RAX, cur_fn.ret.k == "double")
@@ -2533,22 +2659,11 @@ func function_body(name, ft, pnames, storage):
     b4(0)
     # [rbp-8] keeps the stack pointer across a call (calls realign it to 16 bytes)
     frame = 8
-    let ni = 0
-    let nx = 0
-    let ns = 0
-    for pt in ft.params:
-        if is_flt(pt):
-            if nx < 8:
-                nx += 1
-            else:
-                ns += 1
-        elif ni < 6:
-            ni += 1
-        else:
-            ns += 1
-    cur_fn.vgp = ni
-    cur_fn.vfp = nx
-    cur_fn.vst = ns
+    let hid = 1 if (ft.ret.k == "struct" and ft.ret.sz > 16) else 0
+    let plan = abi_plan(ft.params, hid)
+    cur_fn.vgp = plan.ni
+    cur_fn.vfp = plan.nx
+    cur_fn.vst = plan.ns
     if ft.va:
         # register save area (System V): six integer registers, then eight xmm registers of 16 bytes
         frame = 184
@@ -2557,30 +2672,25 @@ func function_body(name, ft, pnames, storage):
         for j in range(8):
             code.append(0xF2)
             rm_mem(false, 0x0F11, j, RBP, -136 + 16 * j)
-    ni = 0
-    nx = 0
-    ns = 0
+    if hid == 1:
+        cur_fn.hret = alloc(8, 8)
+        i_st(RBP, cur_fn.hret, RDI, 8)
     for i in range(len(ft.params)):
-        let pt = ft.params[i]
+        let it = plan.items[i]
         let off = 0
-        let inreg = false
-        if is_flt(pt):
-            if nx < 8:
-                off = alloc(8, 8)
-                code.append(0xF2)
-                rm_mem(false, 0x0F11, nx, RBP, off)
-                nx += 1
-                inreg = true
-        elif ni < 6:
-            off = alloc(8, 8)
-            i_st(RBP, off, ARG_REGS[ni], 8)
-            ni += 1
-            inreg = true
-        if not inreg:
-            off = 16 + 8 * ns
-            ns += 1
+        if it.mem:
+            off = 16 + 8 * it.soff
+        else:
+            off = alloc(8 * it.m, 8)
+            for j in range(len(it.regs)):
+                let r = it.regs[j]
+                if r[0] == 1:
+                    code.append(0xF2)
+                    rm_mem(false, 0x0F11, r[1], RBP, off + 8 * j)
+                else:
+                    i_st(RBP, off + 8 * j, ARG_REGS[r[1]], 8)
         if pnames[i] != nil:
-            declare(pnames[i], {kind: "local", off: off, ty: pt})
+            declare(pnames[i], {kind: "local", off: off, ty: ft.params[i]})
     brk_l = []
     cnt_l = []
     case_l = []
