@@ -311,6 +311,7 @@ func cps(a):
     return r
 let pp_headers = {}
 let lsyms = {}
+let vla_last = 0
 let cur_file = ""
 let inc_read = nil
 let inc_dirs = [""]
@@ -1184,18 +1185,45 @@ func declarator(base):
     let ty = decl_suffix(base)
     return {name: name, ty: ty}
 
+# does the array dimension at tp (up to the ']') name a variable?
+func is_vla_dim():
+    let k = tp
+    let depth = 0
+    while not (toks[k].k == "p" and toks[k].v == "]" and depth == 0):
+        let t = toks[k]
+        if t.k == "eof":
+            return false
+        if t.k == "p" and (t.v == "[" or t.v == "("):
+            depth += 1
+        elif t.k == "p" and (t.v == "]" or t.v == ")"):
+            depth -= 1
+        elif t.k == "id" and t.v != "sizeof":
+            let sy = find(t.v)
+            if sy != nil and (sy.kind == "local" or sy.kind == "global" or sy.kind == "vla"):
+                return true
+        k += 1
+    return false
+
+let vla_tp = 0
 func decl_suffix(ty):
     if is_p("["):
         let dims = []
         while accept("["):
             if is_p("]"):
                 dims.append(-1)
+            elif cur_fn != nil and is_vla_dim():
+                dims.append(-4)
+                vla_tp = tp
+                while not is_p("]"):
+                    tp += 1
             else:
                 dims.append(const_int())
             expect("]")
         let i = len(dims) - 1
         while i >= 0:
             ty = arr(ty, dims[i])
+            if dims[i] == -4:
+                ty.vtp = vla_tp
             i -= 1
         return ty
     if is_p("("):
@@ -2022,7 +2050,11 @@ func unary():
             ty = type_name()
             expect(")")
         else:
+            vla_last = 0
             ty = expr_type_unary()
+            if vla_last != 0 and ty.k == "arr":
+                i_ld(RAX, RBP, vla_last, "q")           # sizeof of a variable length array is known at run time
+                return {ty: T_ULONG, lv: false}
         i_mov_ri(RAX, ty.sz)
         return {ty: T_ULONG, lv: false}
     return postfix()
@@ -2356,9 +2388,17 @@ func primary():
             expect(",")
             let ty = type_name()
             expect(")")
-            if ty.k == "struct":
-                err("va_arg of a struct is not supported")
             let fp = is_flt(ty)
+            let vm = 1
+            let vlim = 0
+            if ty.k == "struct":
+                vm = (ty.sz + 7) // 8
+                let scl = struct_classes(ty)
+                if scl != nil:
+                    vlim = 56 - 8 * vm
+                    for c in scl:
+                        if c == 2:
+                            err("va_arg of a struct with floating point members is not supported")
             let lov = nl()
             let ldone = nl()
             i_mov_rr(RDX, RAX)
@@ -2366,16 +2406,16 @@ func primary():
             rexop(false, 0, RCX, false)
             code.append(0x81)
             code.append(0xF9)
-            b4(176 if fp else 48)
+            b4(176 if fp else (vlim if ty.k == "struct" else 48))
             i_jcc("ae", lov)
             i_ld(RAX, RDX, 16, "q")
             i_alu("add", RAX, RCX)
-            i_alu_ri("add", RCX, 16 if fp else 8)
+            i_alu_ri("add", RCX, 16 if fp else 8 * vm)
             i_st(RDX, 4 if fp else 0, RCX, 4)
             i_jmp(ldone)
             lab(lov)
             i_ld(RAX, RDX, 8, "q")
-            i_lea(RCX, RAX, 8)
+            i_lea(RCX, RAX, 8 * vm)
             i_st(RDX, 8, RCX, 8)
             lab(ldone)
             return {ty: ty, lv: true}
@@ -2394,6 +2434,10 @@ func primary():
             return {ty: s.ty, lv: true}
         if s.kind == "global":
             i_mov_sym(RAX, s.label)
+            return {ty: s.ty, lv: true}
+        if s.kind == "vla":
+            i_ld(RAX, RBP, s.off, "q")
+            vla_last = s.szoff
             return {ty: s.ty, lv: true}
         if s.kind == "func":
             i_mov_sym(RAX, s.label)
@@ -2691,6 +2735,9 @@ func block_items():
             err("missing '}'")
         statement()
     expect("}")
+    let sc = scopes[len(scopes) - 1]
+    if has(sc, "$vla"):
+        i_ld(RSP, RBP, sc["$vla"], "q")
     pop_scope()
 
 func local_decl():
@@ -2719,6 +2766,28 @@ func local_decl():
                 init_data_top(d.ty)
             else:
                 dzero(imax(d.ty.sz, 1))
+        elif d.ty.k == "arr" and d.ty.n == -4:
+            # variable length array: the space is taken from the stack here, the pointer and the size live in the frame
+            let sc = scopes[len(scopes) - 1]
+            if not has(sc, "$vla"):
+                let sv = alloc(8, 8)
+                i_st(RBP, sv, RSP, 8)
+                sc["$vla"] = sv
+            let after = tp
+            tp = d.ty.vtp
+            ld(expr())
+            tp = after
+            let esz = d.ty.b.sz
+            if esz != 1:
+                i_imul_ri(RAX, RAX, esz)
+            let szs = alloc(8, 8)
+            i_st(RBP, szs, RAX, 8)
+            i_alu_ri("add", RAX, 15)
+            i_alu_ri("and", RAX, -16)
+            i_alu("sub", RSP, RAX)
+            let ps = alloc(8, 8)
+            i_st(RBP, ps, RSP, 8)
+            declare(d.name, {kind: "vla", off: ps, szoff: szs, ty: arr(d.ty.b, 0)})
         else:
             let ty = d.ty
             let init_here = is_p("=")
@@ -3205,11 +3274,9 @@ static int __put_num(unsigned long v, int base, int width, int zero, int neg, in
     return count;
 }
 //@ __put_dbl : putchar
-static int __put_dbl(double v, int prec, int width, int zero, int trim) {
-    char out[80];
+static int __dbl_digits(char *out, double v, int prec, int trim) {
     char ib[24];
-    int n = 0, ni = 0, neg = 0, i, count = 0;
-    if (v < 0) { neg = 1; v = -v; }
+    int n = 0, ni = 0, i;
     if (prec > 17) prec = 17;
     double r = 0.5;
     for (i = 0; i < prec; i++) r /= 10;
@@ -3218,7 +3285,6 @@ static int __put_dbl(double v, int prec, int width, int zero, int trim) {
     double fp = v - (double)ip;
     if (ip == 0) ib[ni++] = '0';
     while (ip) { ib[ni++] = '0' + ip % 10; ip /= 10; }
-    if (neg) out[n++] = '-';
     while (ni) out[n++] = ib[--ni];
     if (prec > 0) {
         char fb[20];
@@ -3227,6 +3293,60 @@ static int __put_dbl(double v, int prec, int width, int zero, int trim) {
         if (trim) while (nf > 0 && fb[nf - 1] == '0') nf--;
         if (nf > 0) { out[n++] = '.'; for (i = 0; i < nf; i++) out[n++] = fb[i]; }
     }
+    return n;
+}
+static int __dbl_exp(char *out, double v, int prec, int trim, int upper) {
+    int n = 0, i, x = 0;
+    double t = v;
+    if (t != 0) { while (t >= 10) { t /= 10; x++; } while (t < 1) { t *= 10; x--; } }
+    double r = 0.5;
+    for (i = 0; i < prec; i++) r /= 10;
+    t += r;
+    if (t >= 10) { t /= 10; x++; }
+    int d = (int)t;
+    out[n++] = '0' + d;
+    t -= d;
+    if (prec > 0) {
+        char fb[20];
+        int nf = 0;
+        for (i = 0; i < prec && i < 17; i++) { t *= 10; d = (int)t; fb[nf++] = '0' + d; t -= d; }
+        if (trim) while (nf > 0 && fb[nf - 1] == '0') nf--;
+        if (nf > 0) { out[n++] = '.'; for (i = 0; i < nf; i++) out[n++] = fb[i]; }
+    }
+    out[n++] = upper ? 'E' : 'e';
+    out[n++] = x < 0 ? '-' : '+';
+    if (x < 0) x = -x;
+    if (x >= 100) out[n++] = '0' + x / 100;
+    out[n++] = '0' + (x / 10) % 10;
+    out[n++] = '0' + x % 10;
+    return n;
+}
+static int __put_dbl(double v, int prec, int width, int zero, int conv) {
+    char out[400];
+    int n = 0, i, count = 0, upper = 0;
+    if (conv == 'E' || conv == 'G' || conv == 'F') { upper = 1; conv += 32; }
+    if (prec < 0) prec = 6;
+    if (v < 0) { out[n++] = '-'; v = -v; }
+    if (v != v) { out[n++] = 'n'; out[n++] = 'a'; out[n++] = 'n'; zero = 0; }
+    else if (v > 1.7976931348623157e308) { out[n++] = 'i'; out[n++] = 'n'; out[n++] = 'f'; zero = 0; }
+    else if (conv == 'f') n += __dbl_digits(out + n, v, prec, 0);
+    else if (conv == 'e') n += __dbl_exp(out + n, v, prec, 0, upper);
+    else {
+        int x = 0;
+        double t = v;
+        if (prec == 0) prec = 1;
+        if (t != 0) { while (t >= 10) { t /= 10; x++; } while (t < 1) { t *= 10; x--; } }
+        double rr = t;
+        for (i = 1; i < prec; i++) rr *= 10;
+        rr = (double)(unsigned long)(rr + 0.5);
+        double lim = 1;
+        for (i = 0; i < prec; i++) lim *= 10;
+        if (rr >= lim) x++;
+        if (x < -4 || x >= prec) n += __dbl_exp(out + n, v, prec - 1, 1, upper);
+        else n += __dbl_digits(out + n, v, prec - 1 - x, 1);
+    }
+    int sign = out[0] == '-';
+    if (zero && sign) { putchar('-'); count++; width--; for (i = 0; i + 1 < n; i++) out[i] = out[i + 1]; n--; }
     while (width > n) { putchar(zero ? '0' : ' '); width--; count++; }
     for (i = 0; i < n; i++) { putchar(out[i]); count++; }
     return count;
@@ -3244,9 +3364,9 @@ int vprintf(const char *fmt, va_list ap) {
         if (*fmt == '.') { fmt++; prec = 0; while (isdigit(*fmt)) { prec = prec * 10 + (*fmt - '0'); fmt++; } }
         while (*fmt == 'l' || *fmt == 'z' || *fmt == 'L') { lng = 1; fmt++; }
         char c = *fmt++;
-        if (c == 'f' || c == 'g' || c == 'F') {
+        if (c == 'f' || c == 'g' || c == 'F' || c == 'e' || c == 'E' || c == 'G') {
             double d = va_arg(ap, double);
-            count += __put_dbl(d, prec < 0 ? 6 : prec, width, zero, c == 'g');
+            count += __put_dbl(d, prec, width, zero, c);
         } else if (c == 'd' || c == 'i') {
             long v = lng ? va_arg(ap, long) : va_arg(ap, int);
             count += __put_num(v < 0 ? -v : v, 10, width, zero, v < 0, 0);
