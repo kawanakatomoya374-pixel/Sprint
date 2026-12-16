@@ -6,10 +6,12 @@
 #   fs.write_bytes("prog", r.elf)           # chmod +x, then run
 #   r.code_size, r.front_ms, r.link_ms       # statistics
 #
-# Supported: char short int long (long long = long) with signed / unsigned, pointers, arrays, struct / union, enum, typedef, function pointers, variadic functions
-# (up to 6 register arguments), all statements (if for while do switch goto break continue return), all integer operators, ?: , casts, sizeof, string
-# and character literals, initializer lists, global data, the preprocessor (#define with and without parameters, #undef, #if / #ifdef / #elif / #else / #endif,
-# #include of the built-in headers). Not supported yet: floating point, bit-fields, struct values passed or returned by value, more than 6 call arguments.
+# Supported: char short int long (long long = long) with signed / unsigned, float and double (long double = double), pointers, arrays, struct / union (also by value as
+# argument and result, System V classification), enum, typedef, function pointers, variadic functions (System V va_list), all statements (if for while do switch goto
+# break continue return), all operators, ?: , casts, sizeof, string and character literals, initializer lists, global data, the preprocessor (#define with and
+# without parameters, #undef, #if / #ifdef / #elif / #else / #endif, #include "file" through opts.read, <...> headers are the built-in ones).
+# Output: a static Linux executable (opts.obj = false; with a small built-in libc) or a relocatable ELF object (opts.obj = true) that gcc / ld can link.
+# Not supported yet: bit-fields, designated initializers, compound literals, # and ## in macros, complex / long double precision, VLAs.
 # A small C library (stdio / string / stdlib subset) is built in: it is compiled together with the program, the system is reached through raw syscalls.
 import str
 import time
@@ -308,6 +310,7 @@ func cps(a):
         r = r .. str.from_codepoint(c)
     return r
 let pp_headers = {}
+let lsyms = {}
 let inc_read = nil
 let inc_dirs = [""]
 let inc_depth = 0
@@ -1344,12 +1347,12 @@ func i_call_r(r):
         code.append(0x41)
     code.append(0xFF)
     code.append(0xD0 | (r & 7))
-# mov r, address-of-symbol (a 32 bit absolute address: the image sits low in memory)
+# lea r, [rip + symbol]
 func i_mov_sym(r, name):
-    if r >= 8:
-        code.append(0x41)
-    code.append(0xB8 + (r & 7))
-    fixs.append([len(code), name, 1])
+    rexop(true, r, 0, false)
+    code.append(0x8D)
+    code.append(((r & 7) << 3) | 5)
+    fixs.append([len(code), name, 2])
     b4(0)
 
 # ----- data
@@ -1984,6 +1987,14 @@ func call(fv):
     if fv.ty.k == "func":
         ft = fv.ty
         direct = fv.label
+        # the designator was just loaded into rax (a lea, 7 bytes): a direct call does not need that
+        let nf = len(fixs)
+        if nf > 0 and fixs[nf - 1][0] == len(code) - 4 and fixs[nf - 1][1] == direct and fixs[nf - 1][2] == 2:
+            fixs.pop()
+            let k = 0
+            while k < 7:
+                code.pop()
+                k += 1
     else:
         let p = ld(fv)
         if p.ty.k != "ptr" or p.ty.b.k != "func":
@@ -2371,6 +2382,7 @@ func local_decl():
             nstr += 1
             let label = "g_" .. cur_fn.name .. "_" .. d.name .. "_" .. to_string(nstr)
             dlabel(label, imax(d.ty.al, 1))
+            lsyms[label] = true
             declare(d.name, {kind: "global", label: label, ty: d.ty})
             if accept("="):
                 init_data(d.ty)
@@ -2650,6 +2662,8 @@ func function_body(name, ft, pnames, storage):
     frame = 8
     push_scope()
     syms["f_" .. name] = ["t", len(code)]
+    if storage == "static":
+        lsyms["f_" .. name] = true
     i_push(RBP)
     i_mov_rr(RBP, RSP)
     code.append(0x48)                      # sub rsp, imm32 (the frame size is patched in below)
@@ -2735,6 +2749,8 @@ func external_decl():
                 declare(d.name, {kind: "global", label: label, ty: ty})
             else:
                 dlabel(label, imax(ty.al, 1))
+                if storage == "static":
+                    lsyms[label] = true
                 declare(d.name, {kind: "global", label: label, ty: ty})
                 if accept("="):
                     init_data(ty)
@@ -2981,6 +2997,7 @@ func reset():
     nstr = 0
     cx_mode = false
     macros = {}
+    lsyms = {}
 
 func compile_unit(src):
     toks = preprocess(lex(src))
@@ -3066,7 +3083,7 @@ func link():
             fail("undefined symbol '" .. f[1] .. "'")
         let ent = syms[f[1]]
         let ad = sym_addr(ent, code_base, data_base, str_base)
-        put32(code, f[0], (ad - (code_base + f[0] + 4)) if f[2] == 0 else ad)
+        put32(code, f[0], ad - (code_base + f[0] + 4))
     for f in dfix:
         if not has(syms, f[1]):
             fail("undefined symbol '" .. f[1] .. "'")
@@ -3092,6 +3109,163 @@ func link():
         elf.append(b)
     return elf
 
+# ---- relocatable object (ELF64 .o) for linking with other objects and libraries (System V ABI, position independent)
+func le8(v):
+    return le(v, 8)
+
+func pad_to(arr, n):
+    while len(arr) % n != 0:
+        arr.append(0)
+
+func append_all(dst, src_):
+    for b in src_:
+        dst.append(b)
+
+func link_obj():
+    let i = 0
+    while i < len(fixl):
+        let pos = fixl[i]
+        let target = labpos[fixl[i + 1]]
+        if target < 0:
+            fail("a label is used but never defined (goto?)")
+        put32(code, pos, target - (pos + 4))
+        i += 2
+    let str_off = align_up(len(dbytes), 16)
+    let data = []
+    append_all(data, dbytes)
+    pad_to(data, 16)
+    append_all(data, sbytes)
+    # symbols: 0 null, 1 .text, 2 .data, then locals, then globals (defined, undefined)
+    let strtab = [0]
+    let names = {}
+    let symrecs = []         # [name offset, info, shndx, value]
+    let symidx = {}
+    func addname(nm):
+        let o = len(strtab)
+        append_all(strtab, str.to_bytes(nm))
+        strtab.append(0)
+        return o
+    let order = []
+    for k in syms:
+        if k.starts_with("f_") or k.starts_with("g_"):
+            order.append(k)
+    order.sort()
+    let nloc = 3
+    for k in order:
+        if has(lsyms, k):
+            let ent = syms[k]
+            symidx[k] = 3 + len(symrecs)
+            symrecs.append([addname(k.slice(2, len(k))), 2 if ent[0] == "t" else 1, 1 if ent[0] == "t" else 2, ent[1]])
+    nloc = 3 + len(symrecs)
+    for k in order:
+        if not has(lsyms, k):
+            let ent = syms[k]
+            symidx[k] = 3 + len(symrecs)
+            symrecs.append([addname(k.slice(2, len(k))), 0x12 if ent[0] == "t" else 0x11, 1 if ent[0] == "t" else 2, ent[1]])
+    func undef(k):
+        if not has(symidx, k):
+            symidx[k] = 3 + len(symrecs)
+            symrecs.append([addname(k.slice(2, len(k))), 0x10, 0, 0])
+    let rt = []              # relocations of .text: [offset, symbol, type, addend]
+    for f in fixs:
+        let nm = f[1]
+        if has(syms, nm):
+            let ent = syms[nm]
+            if ent[0] == "t":
+                put32(code, f[0], ent[1] - (f[0] + 4))
+            else:
+                rt.append([f[0], 2, 2, (ent[1] if ent[0] == "d" else str_off + ent[1]) - 4])
+        else:
+            undef(nm)
+            if f[2] == 0:
+                rt.append([f[0], symidx[nm], 4, -4])
+            else:
+                code[f[0] - 2] = 0x8B               # lea -> mov r, [rip + got]
+                rt.append([f[0], symidx[nm], 42, -4])
+    let rd = []
+    for f in dfix:
+        let nm = f[1]
+        if has(syms, nm):
+            let ent = syms[nm]
+            if ent[0] == "t":
+                rd.append([f[0], 1, 1, ent[1] + f[2]])
+            else:
+                rd.append([f[0], 2, 1, (ent[1] if ent[0] == "d" else str_off + ent[1]) + f[2]])
+        else:
+            undef(nm)
+            rd.append([f[0], symidx[nm], 1, f[2]])
+    let symtab = []
+    for k in range(24):
+        symtab.append(0)
+    append_all(symtab, le(0, 4) + le(3, 1) + le(0, 1) + le(1, 2) + le8(0) + le8(0))
+    append_all(symtab, le(0, 4) + le(3, 1) + le(0, 1) + le(2, 2) + le8(0) + le8(0))
+    for r in symrecs:
+        append_all(symtab, le(r[0], 4) + le(r[1], 1) + le(0, 1) + le(r[2], 2) + le8(r[3]) + le8(0))
+    func relas(list_):
+        let o = []
+        for r in list_:
+            append_all(o, le8(r[0]) + le8((r[1] << 32) | r[2]) + le8(r[3]))
+        return o
+    let rela_t = relas(rt)
+    let rela_d = relas(rd)
+    let shstr = [0]
+    func shname(nm):
+        let o = len(shstr)
+        append_all(shstr, str.to_bytes(nm))
+        shstr.append(0)
+        return o
+    let n_text = shname(".text")
+    let n_data = shname(".data")
+    let n_note = shname(".note.GNU-stack")
+    let n_rt = shname(".rela.text")
+    let n_rd = shname(".rela.data")
+    let n_sym = shname(".symtab")
+    let n_str = shname(".strtab")
+    let n_shs = shname(".shstrtab")
+    # file layout
+    let out = []
+    for k in range(64):
+        out.append(0)
+    let offs = {}
+    let sizes = {}
+    func put_sec(nm, bytes, al):
+        pad_to(out, al)
+        offs[nm] = len(out)
+        sizes[nm] = len(bytes)
+        append_all(out, bytes)
+    put_sec("text", code, 16)
+    put_sec("data", data, 16)
+    put_sec("rt", rela_t, 8)
+    put_sec("rd", rela_d, 8)
+    put_sec("sym", symtab, 8)
+    put_sec("str", strtab, 1)
+    put_sec("shs", shstr, 1)
+    pad_to(out, 8)
+    let shoff = len(out)
+    func sh(name, ty, flags, nm, link, info, al, entsz):
+        let o = []
+        if nm == nil:
+            for k in range(64):
+                o.append(0)
+        else:
+            append_all(o, le(name, 4) + le(ty, 4) + le8(flags) + le8(0) + le8(offs[nm]) + le8(sizes[nm]) + le(link, 4) + le(info, 4) + le8(al) + le8(entsz))
+        append_all(out, o)
+    sh(0, 0, 0, nil, 0, 0, 0, 0)
+    sh(n_text, 1, 6, "text", 0, 0, 16, 0)
+    sh(n_data, 1, 3, "data", 0, 0, 16, 0)
+    # .note.GNU-stack: empty, no flags (the stack stays non-executable)
+    append_all(out, le(n_note, 4) + le(1, 4) + le8(0) + le8(0) + le8(len(out)) + le8(0) + le(0, 4) + le(0, 4) + le8(1) + le8(0))
+    sh(n_rt, 4, 0x40, "rt", 6, 1, 8, 24)
+    sh(n_rd, 4, 0x40, "rd", 6, 2, 8, 24)
+    sh(n_sym, 2, 0, "sym", 7, nloc, 8, 24)
+    sh(n_str, 3, 0, "str", 0, 0, 1, 0)
+    sh(n_shs, 3, 0, "shs", 0, 0, 1, 0)
+    let hdr = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    append_all(hdr, le(1, 2) + le(0x3e, 2) + le(1, 4) + le8(0) + le8(0) + le8(shoff) + le(0, 4) + le(64, 2) + le(0, 2) + le(0, 2) + le(64, 2) + le(9, 2) + le(8, 2))
+    for k in range(64):
+        out[k] = hdr[k]
+    return out
+
 func sym_addr(ent, code_base, data_base, str_base):
     if ent[0] == "t":
         return code_base + ent[1]
@@ -3112,16 +3286,19 @@ export func compile(src, name = "a.c", opts = {}):
     inc_read = opts.read if has(opts, "read") else nil
     inc_dirs = opts.dirs if has(opts, "dirs") else [""]
     inc_depth = 0
-    entry_code()
+    let obj = has(opts, "obj") and opts.obj
+    if not obj:
+        entry_code()
     compile_unit(PRELUDE_HEAD)
     let user = preprocess(lex(src))
-    compile_lib(user)
+    if not obj:
+        compile_lib(user)
     toks = user
     tp = 0
     while toks[tp].k != "eof":
         external_decl()
-    if not has(syms, "f_main"):
+    if not obj and not has(syms, "f_main"):
         fail("no main function")
     let t_front = time.monotonic()
-    let elf = link()
+    let elf = link_obj() if obj else link()
     return {elf: elf, size: len(elf), code_size: len(code), asm: "", front_ms: (t_front - t_start) * 1000, link_ms: (time.monotonic() - t_front) * 1000}

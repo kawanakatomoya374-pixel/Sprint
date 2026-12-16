@@ -1,0 +1,22 @@
+# LPCC
+
+LPCC (Low Power C Compiler) is a C89 / C99 (subset) compiler written in Sprint, built the way TinyCC is: one pass, no syntax tree, x86-64 machine code is written while the parser reads. Self-contained like SprintSSL: nothing outside this folder is needed except the Sprint interpreter (`stdlib` bundles `lpcc/sp/lpcc.sp` as the module `lpcc`).
+
+| Part | Where | What |
+|---|---|---|
+| `sp/lpcc.sp` | the compiler | lexer, preprocessor, parser + code generator, x86-64 encoder, ELF writers (executable and relocatable object), small built-in libc |
+| `tools/lpcc.sp` | command line | `sprint run --allow-read=. --allow-write=DIR lpcc/tools/lpcc.sp prog.c -o prog` (static executable), `... prog.c -c -o prog.o` (relocatable object for gcc / ld), `-Idir` include path |
+| `tests/` | `run.sh` | every `t_*.c` is compiled as an executable and as an object (linked with gcc) and must print the same and exit with the same code as gcc (`make lpcc-test`) |
+
+```
+import lpcc
+let r = lpcc.compile(source, "prog.c", {read: read_file_or_nil, dirs: [""], obj: false})
+fs.write_bytes("prog", r.elf)
+```
+
+* Types: char short int long (long long = long), signed / unsigned, float, double (long double = double), pointers, arrays, struct / union, enum, typedef, function pointers.
+* ABI: System V x86-64 (integer and xmm argument registers, stack arguments, 16-byte aligned calls, struct classification for by-value arguments and results, `va_list` with register save area). Objects therefore link with code made by gcc.
+* Preprocessor: `#define` (with parameters), `#undef`, `#if` / `#ifdef` / `#elif` / `#else` / `#endif`, `#include "file"`; `<...>` headers are the built-in ones.
+* Speed: no assembler, no AST, a table driven byte lexer, built-in libc functions compiled only when the program names them. A 3000 line program compiles in about 0.4 s (gcc -O0: 1.8 s), a small one in a few milliseconds.
+* Not yet: bit-fields, designated initializers, compound literals, `#` / `##`, VLAs, complex numbers, `-O` optimisation (code is TCC-like, one register machine on the stack).
+* The built-in libc (executable mode only) is a small subset: exit write read strlen puts putchar getchar mem* str* atoi malloc (brk) free calloc printf / vprintf (`%d %u %x %c %s %p %f %g`, width, precision for floats).

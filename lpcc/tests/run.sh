@@ -18,6 +18,15 @@ for f in lpcc/tests/*.c; do
     else
         pass=$((pass+1))
     fi
+    # the same program as a relocatable object, linked by gcc against the system libc
+    if command -v gcc >/dev/null 2>&1; then
+        if "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$f" -c -o "$T/$b.o" 2> "$T/$b.err" && gcc -o "$T/$b.ol" "$T/$b.o" 2>> "$T/$b.err"; then
+            "$T/$b.ol" > "$T/$b.out.ol" 2>&1; rc3=$?
+            if [ "$rc3" = "$rc2" ] && cmp -s "$T/$b.out.ol" "$T/$b.out.gcc"; then pass=$((pass+1)); else echo "FAIL $b as object (rc $rc3 vs $rc2)"; diff "$T/$b.out.ol" "$T/$b.out.gcc" | head -5; fail=$((fail+1)); fi
+        else
+            echo "FAIL $b as object: $(head -c 300 "$T/$b.err")"; fail=$((fail+1))
+        fi
+    fi
 done
 rm -rf "$T"
 echo "lpcc: $pass passed, $fail failed"
