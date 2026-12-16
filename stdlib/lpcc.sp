@@ -1,0 +1,2210 @@
+# lpcc: LPCC, the Low Power C Compiler. A C89 / C99 (subset) compiler written in Sprint, built the way TCC is: one pass, no syntax tree, code is
+# generated while the parser reads. The output is Intel-syntax x86-64 assembly that the Sprint assembler (asm.sp) turns into a static Linux ELF.
+#
+#   import lpcc
+#   let r = lpcc.compile(source, "prog.c")
+#   fs.write_bytes("prog", r.elf)           # chmod +x, then run
+#   r.asm                                    # the generated assembly
+#
+# Supported: char short int long (long long = long) with signed / unsigned, pointers, arrays, struct / union, enum, typedef, function pointers, variadic functions
+# (up to 6 register arguments), all statements (if for while do switch goto break continue return), all integer operators, ?: , casts, sizeof, string
+# and character literals, initializer lists, global data, the preprocessor (#define with and without parameters, #undef, #if / #ifdef / #elif / #else / #endif,
+# #include of the built-in headers). Not supported yet: floating point, bit-fields, struct values passed or returned by value, more than 6 call arguments.
+# A small C library (stdio / string / stdlib subset) is built in: it is compiled together with the program, the system is reached through raw syscalls.
+import str
+import asm
+
+let toks = []
+let tp = 0
+let out = []
+let text = []
+let data = []
+let lbl = 0
+let scopes = []
+let tags = {}
+let frame = 0
+let cur_fn = nil
+let brk_l = []
+let cnt_l = []
+let case_l = []
+let nstr = 0
+let cx_mode = false
+let TYPE_WORDS = ["void", "char", "short", "int", "long", "signed", "unsigned", "struct", "union", "enum", "const", "volatile", "static", "extern", "typedef", "register", "auto", "inline", "restrict", "_Bool", "float", "double"]
+
+func fail(msg, line = 0):
+    throw error("LpccError", ("line " .. to_string(line) .. ": " if line > 0 else "") .. msg)
+
+# ===================================================================== lexer
+func is_digit(c):
+    return c >= 48 and c <= 57
+func is_alpha(c):
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+func is_alnum(c):
+    return is_alpha(c) or is_digit(c)
+func is_hex(c):
+    return is_digit(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+func hex_val(c):
+    if is_digit(c):
+        return c - 48
+    if c >= 97:
+        return c - 87
+    return c - 55
+
+const PUNCT3 = ["<<=", ">>=", "..."]
+const PUNCT2 = ["->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "##"]
+
+func tok(k, v, line, bol, sp):
+    return {k: k, v: v, l: line, bol: bol, sp: sp}
+
+# one escape sequence of a string or character literal; i is the index after the backslash; returns [value, next index]
+func lex_escape(cs, i, line):
+    let c = cs[i]
+    if c == 110:
+        return [10, i + 1]
+    if c == 116:
+        return [9, i + 1]
+    if c == 114:
+        return [13, i + 1]
+    if c == 48 or (c >= 49 and c <= 55):
+        let v = 0
+        let n = 0
+        while i < len(cs) and n < 3 and cs[i] >= 48 and cs[i] <= 55:
+            v = v * 8 + (cs[i] - 48)
+            i += 1
+            n += 1
+        return [v & 255, i]
+    if c == 120:
+        let v = 0
+        i += 1
+        while i < len(cs) and is_hex(cs[i]):
+            v = v * 16 + hex_val(cs[i])
+            i += 1
+        return [v & 255, i]
+    if c == 97:
+        return [7, i + 1]
+    if c == 98:
+        return [8, i + 1]
+    if c == 102:
+        return [12, i + 1]
+    if c == 118:
+        return [11, i + 1]
+    if c == 101:
+        return [27, i + 1]
+    return [c, i + 1]
+
+func lex(src):
+    let cs = [c for c in src.codepoints()]
+    let n = len(cs)
+    let out = []
+    let i = 0
+    let line = 1
+    let bol = true
+    let sp = false
+    while i < n:
+        let c = cs[i]
+        if c == 10:
+            line += 1
+            bol = true
+            sp = false
+            i += 1
+            continue
+        if c == 32 or c == 9 or c == 13 or c == 12 or c == 11:
+            sp = true
+            i += 1
+            continue
+        if c == 92 and i + 1 < n and cs[i + 1] == 10:         # a backslash before a newline joins the lines
+            line += 1
+            i += 2
+            continue
+        if c == 47 and i + 1 < n and cs[i + 1] == 42:
+            i += 2
+            while i + 1 < n and not (cs[i] == 42 and cs[i + 1] == 47):
+                if cs[i] == 10:
+                    line += 1
+                i += 1
+            i += 2
+            sp = true
+            continue
+        if c == 47 and i + 1 < n and cs[i + 1] == 47:
+            while i < n and cs[i] != 10:
+                i += 1
+            continue
+        if is_alpha(c):
+            let s = i
+            while i < n and is_alnum(cs[i]):
+                i += 1
+            out.append(tok("id", cps(cs.slice(s, i)), line, bol, sp))
+        elif is_digit(c) or (c == 46 and i + 1 < n and is_digit(cs[i + 1])):
+            let v = 0
+            let un = false
+            let lg = false
+            if c == 48 and i + 1 < n and (cs[i + 1] == 120 or cs[i + 1] == 88):
+                i += 2
+                while i < n and is_hex(cs[i]):
+                    v = v * 16 + hex_val(cs[i])
+                    i += 1
+            elif c == 48:
+                while i < n and is_digit(cs[i]):
+                    v = v * 8 + (cs[i] - 48)
+                    i += 1
+            else:
+                while i < n and is_digit(cs[i]):
+                    v = v * 10 + (cs[i] - 48)
+                    i += 1
+                if i < n and (cs[i] == 46 or cs[i] == 101 or cs[i] == 69):
+                    fail("floating point constants are not supported", line)
+            while i < n and (cs[i] == 117 or cs[i] == 85 or cs[i] == 108 or cs[i] == 76):
+                if cs[i] == 117 or cs[i] == 85:
+                    un = true
+                else:
+                    lg = true
+                i += 1
+            let t = tok("num", v, line, bol, sp)
+            t.un = un
+            t.lg = lg or v > 2147483647
+            out.append(t)
+        elif c == 34:
+            let bytes = []
+            i += 1
+            while i < n and cs[i] != 34:
+                if cs[i] == 92:
+                    let e = lex_escape(cs, i + 1, line)
+                    bytes.append(e[0])
+                    i = e[1]
+                else:
+                    for b in utf8_bytes(cs[i]):
+                        bytes.append(b)
+                    i += 1
+            i += 1
+            out.append(tok("str", bytes, line, bol, sp))
+        elif c == 39:
+            i += 1
+            let v = 0
+            if cs[i] == 92:
+                let e = lex_escape(cs, i + 1, line)
+                v = e[0]
+                i = e[1]
+            else:
+                v = cs[i]
+                i += 1
+            if i >= n or cs[i] != 39:
+                fail("unterminated character constant", line)
+            i += 1
+            let t = tok("num", v, line, bol, sp)
+            t.un = false
+            t.lg = false
+            out.append(t)
+        else:
+            let p = nil
+            if i + 2 < n:
+                let s3 = cps(cs.slice(i, i + 3))
+                if PUNCT3.contains(s3):
+                    p = s3
+            if p == nil and i + 1 < n:
+                let s2 = cps(cs.slice(i, i + 2))
+                if PUNCT2.contains(s2):
+                    p = s2
+            if p == nil:
+                p = str.from_codepoint(c)
+            i += len(p) if len(p) > 0 else 1
+            out.append(tok("p", p, line, bol, sp))
+        bol = false
+        sp = false
+    out.append(tok("eof", "", line, true, false))
+    return out
+
+func utf8_bytes(c):
+    if c < 128:
+        return [c]
+    if c < 2048:
+        return [192 | (c >> 6), 128 | (c & 63)]
+    if c < 65536:
+        return [224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63)]
+    return [240 | (c >> 18), 128 | ((c >> 12) & 63), 128 | ((c >> 6) & 63), 128 | (c & 63)]
+
+# ===================================================================== preprocessor
+let macros = {}
+func is_macro(n):
+    return has(macros, n) and macros[n] != nil
+func cps(a):
+    let r = ""
+    for c in a:
+        r = r .. str.from_codepoint(c)
+    return r
+let pp_headers = {}
+
+func line_of(toks, i):
+    # the tokens of the directive that starts at toks[i] ('#'): up to the next token that begins a line
+    let j = i + 1
+    while j < len(toks) and not toks[j].bol:
+        j += 1
+    return j
+
+# expand the macros in a token list; hide holds the names that are being expanded (so that a macro does not expand itself)
+func expand(toks, hide):
+    let out = []
+    let i = 0
+    while i < len(toks):
+        let t = toks[i]
+        if t.k == "id" and is_macro(t.v) and not hide.contains(t.v):
+            let m = macros[t.v]
+            if m.params == nil:
+                let body = [copy_tok(b, t) for b in m.body]
+                for e in expand(body, hide + [t.v]):
+                    out.append(e)
+                i += 1
+                continue
+            # a function-like macro needs a '(' after its name
+            if i + 1 < len(toks) and toks[i + 1].k == "p" and toks[i + 1].v == "(":
+                let j = i + 2
+                let depth = 1
+                let args = [[]]
+                while j < len(toks) and depth > 0:
+                    let a = toks[j]
+                    if a.k == "p" and a.v == "(":
+                        depth += 1
+                    elif a.k == "p" and a.v == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    if a.k == "p" and a.v == "," and depth == 1:
+                        args.append([])
+                    else:
+                        args[len(args) - 1].append(a)
+                    j += 1
+                if len(m.params) == 0 and len(args) == 1 and len(args[0]) == 0:
+                    args = []
+                if len(args) < len(m.params) or (len(args) > len(m.params) and not m.va):
+                    fail("macro " .. t.v .. " got the wrong number of arguments", t.l)
+                let body = []
+                for b in m.body:
+                    let hit = -1
+                    if b.k == "id":
+                        hit = m.params.index_of(b.v)
+                    if hit >= 0 and hit < len(args):
+                        for a in expand(args[hit], hide):
+                            body.append(a)
+                    elif b.k == "id" and b.v == "__VA_ARGS__" and m.va:
+                        let first = true
+                        for k in range(len(m.params), len(args)):
+                            if not first:
+                                body.append(tok("p", ",", t.l, false, false))
+                            first = false
+                            for a in expand(args[k], hide):
+                                body.append(a)
+                    else:
+                        body.append(copy_tok(b, t))
+                for e in expand(body, hide + [t.v]):
+                    out.append(e)
+                i = j + 1
+                continue
+        out.append(t)
+        i += 1
+    return out
+
+func copy_tok(b, at):
+    let t = tok(b.k, b.v, at.l, false, b.sp)
+    if b.k == "num":
+        t.un = b.un
+        t.lg = b.lg
+    return t
+
+# value of a #if expression: integers, defined(X), ! ~ - + * / % << >> < > <= >= == != & ^ | && || ?:
+let pp_toks = []
+let pp_pos = 0
+func pp_peek():
+    return pp_toks[pp_pos] if pp_pos < len(pp_toks) else tok("eof", "", 0, false, false)
+func pp_next():
+    let t = pp_peek()
+    pp_pos += 1
+    return t
+func pp_is(v):
+    let t = pp_peek()
+    return t.k == "p" and t.v == v
+
+func c_div(a, b):
+    if b == 0:
+        fail("division by zero in a constant")
+    let q = abs_i(a) // abs_i(b)
+    return q if (a < 0) == (b < 0) else -q
+func c_mod(a, b):
+    return a - c_div(a, b) * b
+func abs_i(a):
+    return -a if a < 0 else a
+
+func pp_primary():
+    if cx_mode:
+        return cx_primary()
+    let t = pp_next()
+    if t.k == "num":
+        return t.v
+    if t.k == "p" and t.v == "(":
+        let v = pp_cond()
+        if pp_is(")"):
+            pp_pos += 1
+        return v
+    if t.k == "p" and t.v == "!":
+        return 1 if pp_primary() == 0 else 0
+    if t.k == "p" and t.v == "-":
+        return -pp_primary()
+    if t.k == "p" and t.v == "+":
+        return pp_primary()
+    if t.k == "p" and t.v == "~":
+        return -pp_primary() - 1
+    return 0           # an unknown identifier is 0
+
+const PP_LEVELS = [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", ">", "<=", ">="], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
+
+func pp_bin(level):
+    if level >= len(PP_LEVELS):
+        return pp_primary()
+    let l = pp_bin(level + 1)
+    while pp_peek().k == "p" and PP_LEVELS[level].contains(pp_peek().v):
+        let op = pp_next().v
+        let r = pp_bin(level + 1)
+        if op == "||":
+            l = 1 if (l != 0 or r != 0) else 0
+        elif op == "&&":
+            l = 1 if (l != 0 and r != 0) else 0
+        elif op == "|":
+            l = l | r
+        elif op == "^":
+            l = l ^ r
+        elif op == "&":
+            l = l & r
+        elif op == "==":
+            l = 1 if l == r else 0
+        elif op == "!=":
+            l = 1 if l != r else 0
+        elif op == "<":
+            l = 1 if l < r else 0
+        elif op == ">":
+            l = 1 if l > r else 0
+        elif op == "<=":
+            l = 1 if l <= r else 0
+        elif op == ">=":
+            l = 1 if l >= r else 0
+        elif op == "<<":
+            l = l << r
+        elif op == ">>":
+            l = l >> r
+        elif op == "+":
+            l = cx_add(l, r, 1)
+        elif op == "-":
+            l = cx_add(l, r, -1)
+        elif op == "*":
+            l = l * r
+        elif op == "/":
+            l = c_div(l, r)
+        else:
+            l = c_mod(l, r)
+    return l
+
+func cx_add(l, r, sg):
+    if type(l) == "table":
+        return {lbl: l.lbl, off: l.off + sg * cx_num(r)}
+    if type(r) == "table":
+        if sg < 0:
+            fail("not a constant expression")
+        return {lbl: r.lbl, off: r.off + l}
+    return l + sg * r
+
+func pp_cond():
+    let c = pp_bin(0)
+    if pp_is("?"):
+        pp_pos += 1
+        let a = pp_cond()
+        if pp_is(":"):
+            pp_pos += 1
+        let b = pp_cond()
+        return a if c != 0 else b
+    return c
+
+func pp_eval(toks, line):
+    # defined X / defined(X) first, then the macros, then evaluate
+    let pre = []
+    let i = 0
+    while i < len(toks):
+        let t = toks[i]
+        if t.k == "id" and t.v == "defined":
+            let name = nil
+            if i + 1 < len(toks) and toks[i + 1].k == "p" and toks[i + 1].v == "(":
+                name = toks[i + 2].v if i + 2 < len(toks) else ""
+                i += 4
+            else:
+                name = toks[i + 1].v if i + 1 < len(toks) else ""
+                i += 2
+            let r = tok("num", 1 if is_macro(name) else 0, line, false, false)
+            r.un = false
+            r.lg = false
+            pre.append(r)
+            continue
+        pre.append(t)
+        i += 1
+    pp_toks = expand(pre, [])
+    pp_pos = 0
+    return pp_cond()
+
+func preprocess(toks):
+    let out = []
+    let i = 0
+    # conditional stack: each entry [taken_already, active_now, parent_active]
+    let stack = []
+    let active = true
+    while i < len(toks):
+        let t = toks[i]
+        if t.k == "eof":
+            break
+        if t.bol and t.k == "p" and t.v == "#":
+            let j = line_of(toks, i)
+            let d = toks.slice(i + 1, j)
+            let name = d[0].v if len(d) > 0 else ""
+            let rest = d.slice(1, len(d)) if len(d) > 0 else []
+            if name == "if" or name == "ifdef" or name == "ifndef":
+                let v = false
+                if active:
+                    if name == "if":
+                        v = pp_eval(rest, t.l) != 0
+                    elif name == "ifdef":
+                        v = len(rest) > 0 and is_macro(rest[0].v)
+                    else:
+                        v = len(rest) > 0 and not is_macro(rest[0].v)
+                stack.append([v, active and v, active])
+                active = active and v
+            elif name == "elif":
+                if len(stack) == 0:
+                    fail("#elif without #if", t.l)
+                let top = stack[len(stack) - 1]
+                if top[0] or not top[2]:
+                    active = false
+                else:
+                    let v = pp_eval(rest, t.l) != 0
+                    top[0] = v
+                    active = v
+            elif name == "else":
+                if len(stack) == 0:
+                    fail("#else without #if", t.l)
+                let top = stack[len(stack) - 1]
+                active = top[2] and not top[0]
+                top[0] = true
+            elif name == "endif":
+                if len(stack) == 0:
+                    fail("#endif without #if", t.l)
+                let top = stack.pop()
+                active = top[2]
+            elif active:
+                if name == "define":
+                    if len(rest) == 0:
+                        fail("#define needs a name", t.l)
+                    let nm = rest[0].v
+                    let m = {params: nil, body: [], va: false}
+                    let k = 1
+                    if len(rest) > 1 and rest[1].k == "p" and rest[1].v == "(" and not rest[1].sp:
+                        m.params = []
+                        k = 2
+                        while k < len(rest) and not (rest[k].k == "p" and rest[k].v == ")"):
+                            if rest[k].k == "id":
+                                m.params.append(rest[k].v)
+                            elif rest[k].k == "p" and rest[k].v == "...":
+                                m.va = true
+                            k += 1
+                        k += 1
+                    m.body = rest.slice(k, len(rest))
+                    macros[nm] = m
+                elif name == "undef":
+                    if len(rest) > 0:
+                        macros[rest[0].v] = nil
+                elif name == "include":
+                    pass           # the built-in headers are always there
+                elif name == "error":
+                    fail("#error", t.l)
+                elif name == "pragma" or name == "line" or name == "":
+                    pass
+                else:
+                    fail("unknown directive #" .. name, t.l)
+            i = j
+            continue
+        if active:
+            out.append(t)
+        i += 1
+    if len(stack) > 0:
+        fail("unterminated #if")
+    let res = expand(out, [])
+    res.append(tok("eof", "", 0, true, false))
+    return res
+
+# ===================================================================== types
+func mk(k, sz, un):
+    return {k: k, sz: sz, un: un, al: sz}
+const T_VOID = {k: "void", sz: 1, un: false, al: 1}
+const T_CHAR = {k: "char", sz: 1, un: false, al: 1}
+const T_UCHAR = {k: "char", sz: 1, un: true, al: 1}
+const T_SHORT = {k: "short", sz: 2, un: false, al: 2}
+const T_USHORT = {k: "short", sz: 2, un: true, al: 2}
+const T_INT = {k: "int", sz: 4, un: false, al: 4}
+const T_UINT = {k: "int", sz: 4, un: true, al: 4}
+const T_LONG = {k: "long", sz: 8, un: false, al: 8}
+const T_ULONG = {k: "long", sz: 8, un: true, al: 8}
+
+func ptr(t):
+    return {k: "ptr", sz: 8, un: true, al: 8, b: t}
+func arr(t, n):
+    return {k: "arr", sz: (t.sz * n if n >= 0 else 0), al: t.al, b: t, n: n, un: false}
+func is_int(t):
+    return t.k == "char" or t.k == "short" or t.k == "int" or t.k == "long"
+func is_scalar(t):
+    return is_int(t) or t.k == "ptr"
+func promote(t):
+    return T_INT if is_int(t) and t.sz < 4 else t
+func arith(a, b):
+    a = promote(a)
+    b = promote(b)
+    if a.sz > b.sz:
+        return a
+    if b.sz > a.sz:
+        return b
+    return a if a.un else b
+func align_up(n, a):
+    return (n + a - 1) // a * a
+
+# ===================================================================== compiler state
+
+func err(msg):
+    fail(msg, toks[tp].l if tp < len(toks) else 0)
+
+func peek():
+    return toks[tp]
+func peek2():
+    return toks[tp + 1] if tp + 1 < len(toks) else toks[len(toks) - 1]
+func is_p(v):
+    let t = toks[tp]
+    return t.k == "p" and t.v == v
+func is_id(v):
+    let t = toks[tp]
+    return t.k == "id" and t.v == v
+func accept(v):
+    if is_p(v):
+        tp += 1
+        return true
+    return false
+func expect(v):
+    if not accept(v):
+        err("expected '" .. v .. "' but found '" .. to_string(toks[tp].v) .. "'")
+func ident():
+    let t = toks[tp]
+    if t.k != "id":
+        err("expected a name")
+    tp += 1
+    return t.v
+
+func so(o):
+    return ("+" .. to_string(o)) if o >= 0 else to_string(o)
+
+func e(s):
+    out.append("    " .. s)
+func lab(l):
+    out.append(l .. ":")
+func nl():
+    lbl += 1
+    return ".L" .. to_string(lbl)
+
+# ----- scopes
+func push_scope():
+    scopes.append({})
+func pop_scope():
+    scopes.pop()
+func declare(name, ent):
+    scopes[len(scopes) - 1][name] = ent
+func find(name):
+    let i = len(scopes) - 1
+    while i >= 0:
+        if has(scopes[i], name):
+            return scopes[i][name]
+        i -= 1
+    return nil
+
+# ===================================================================== constant expressions (also #if, with the same operator table)
+
+func is_type_start():
+    let t = toks[tp]
+    if t.k != "id":
+        return false
+    if TYPE_WORDS.contains(t.v):
+        return true
+    let s = find(t.v)
+    return s != nil and s.kind == "typedef"
+
+func cx_primary():
+    let t = pp_next()
+    if t.k == "num":
+        return t.v
+    if t.k == "str":
+        let l = new_str(t.v)
+        return {lbl: l, off: 0}
+    if t.k == "p" and t.v == "(":
+        pp_sync_out()
+        if is_type_start():
+            let ty = type_name()
+            expect(")")
+            pp_sync_in()
+            return cx_primary_cast(ty)
+        pp_sync_in()
+        let v = pp_cond()
+        if pp_is(")"):
+            pp_pos += 1
+        return v
+    if t.k == "p" and t.v == "!":
+        return 1 if cx_num(cx_primary()) == 0 else 0
+    if t.k == "p" and t.v == "-":
+        return -cx_num(cx_primary())
+    if t.k == "p" and t.v == "+":
+        return cx_primary()
+    if t.k == "p" and t.v == "~":
+        return -cx_num(cx_primary()) - 1
+    if t.k == "p" and t.v == "&":
+        let n = pp_next()
+        let s = find(n.v)
+        if s == nil or s.kind == "local":
+            fail("not a constant address", n.l)
+        return {lbl: s.label, off: 0}
+    if t.k == "id" and t.v == "sizeof":
+        pp_sync_out()
+        let ty = nil
+        if is_p("(") and (tp + 1 < len(toks)) and type_start_at(tp + 1):
+            tp += 1
+            ty = type_name()
+            expect(")")
+        else:
+            ty = expr_type_unary()
+        pp_sync_in()
+        return ty.sz
+    if t.k == "id":
+        let s = find(t.v)
+        if s == nil:
+            fail("'" .. t.v .. "' is not a constant", t.l)
+        if s.kind == "const":
+            return s.val
+        if s.kind == "global" or s.kind == "func":
+            return {lbl: s.label, off: 0}
+        fail("'" .. t.v .. "' is not a constant", t.l)
+    fail("not a constant expression", t.l)
+
+func cx_primary_cast(ty):
+    let v = cx_unary_after()
+    if type(v) == "table":
+        return v
+    # truncate to the size of the type
+    if is_int(ty) and ty.sz < 8:
+        let m = (1 << (ty.sz * 8))
+        v = v % m
+        if not ty.un and v >= m // 2:
+            v -= m
+    return v
+
+func cx_unary_after():
+    return cx_primary()
+
+func cx_num(v):
+    if type(v) == "table":
+        fail("not an integer constant")
+    return v
+
+func pp_sync_in():
+    pp_toks = toks
+    pp_pos = tp
+func pp_sync_out():
+    tp = pp_pos
+
+func const_expr():
+    # a constant expression read from the program's tokens
+    pp_sync_in()
+    cx_mode = true
+    let v = pp_cond()
+    cx_mode = false
+    pp_sync_out()
+    return v
+
+func const_int():
+    return cx_num(const_expr())
+
+func type_start_at(i):
+    let t = toks[i]
+    if t.k != "id":
+        return false
+    if TYPE_WORDS.contains(t.v):
+        return true
+    let s = find(t.v)
+    return s != nil and s.kind == "typedef"
+
+# the type of a unary expression, without generating code (sizeof expr)
+func expr_type_unary():
+    let save = out
+    out = []
+    let v = unary()
+    out = save
+    return v.ty
+
+# ===================================================================== declarations
+func new_str(bytes):
+    nstr += 1
+    let l = "Ls" .. to_string(nstr)
+    let parts = []
+    for b in bytes:
+        parts.append(to_string(b))
+    parts.append("0")
+    data.append(l .. ": db " .. parts.join(","))
+    return l
+
+# declspec: returns [type, storage]; storage is "", "static", "extern" or "typedef"
+func declspec():
+    let storage = ""
+    let sign = 0          # 1 signed, 2 unsigned
+    let size = ""         # "short", "long", "longlong"
+    let base = nil
+    let seen = false
+    while true:
+        let t = toks[tp]
+        if t.k != "id":
+            break
+        let v = t.v
+        if v == "static" or v == "extern" or v == "typedef":
+            storage = v
+            tp += 1
+        elif v == "const" or v == "volatile" or v == "register" or v == "auto" or v == "inline" or v == "restrict":
+            tp += 1
+        elif v == "signed":
+            sign = 1
+            seen = true
+            tp += 1
+        elif v == "unsigned":
+            sign = 2
+            seen = true
+            tp += 1
+        elif v == "short":
+            size = "short"
+            seen = true
+            tp += 1
+        elif v == "long":
+            size = "long" if size == "" else "longlong"
+            seen = true
+            tp += 1
+        elif v == "void":
+            base = T_VOID
+            seen = true
+            tp += 1
+        elif v == "char":
+            base = T_CHAR
+            seen = true
+            tp += 1
+        elif v == "int":
+            base = T_INT
+            seen = true
+            tp += 1
+        elif v == "_Bool":
+            base = T_UCHAR
+            seen = true
+            tp += 1
+        elif v == "float" or v == "double":
+            err("floating point is not supported")
+        elif v == "struct" or v == "union":
+            tp += 1
+            base = struct_spec(v == "union")
+            seen = true
+        elif v == "enum":
+            tp += 1
+            base = enum_spec()
+            seen = true
+        elif not seen:
+            let s = find(v)
+            if s != nil and s.kind == "typedef":
+                base = s.ty
+                seen = true
+                tp += 1
+            else:
+                break
+        else:
+            break
+    if not seen:
+        err("expected a type")
+    let ty = base
+    if size == "short":
+        ty = T_USHORT if sign == 2 else T_SHORT
+    elif size == "long" or size == "longlong":
+        ty = T_ULONG if sign == 2 else T_LONG
+    elif base == nil or base == T_INT or base == T_CHAR:
+        if base == T_CHAR:
+            ty = T_UCHAR if sign == 2 else T_CHAR
+        else:
+            ty = T_UINT if sign == 2 else T_INT
+    return [ty, storage]
+
+func struct_spec(is_union):
+    let tag = nil
+    if toks[tp].k == "id":
+        tag = toks[tp].v
+        tp += 1
+    let st = nil
+    if tag != nil and has(tags, tag):
+        st = tags[tag]
+    else:
+        st = {k: "struct", sz: 0, al: 1, un: false, mem: [], tag: tag, done: false, union: is_union}
+        if tag != nil:
+            tags[tag] = st
+    if accept("{"):
+        if st.done:
+            err("redefinition of struct " .. to_string(tag))
+        let off = 0
+        let al = 1
+        while not is_p("}"):
+            let ds = declspec()
+            while true:
+                let d = declarator(ds[0])
+                if d.name == nil:
+                    err("a member needs a name")
+                let a = d.ty.al
+                if is_union:
+                    st.mem.append({name: d.name, ty: d.ty, off: 0})
+                    off = imax(off, d.ty.sz)
+                else:
+                    off = align_up(off, a)
+                    st.mem.append({name: d.name, ty: d.ty, off: off})
+                    off += d.ty.sz
+                al = imax(al, a)
+                if accept(":"):
+                    err("bit-fields are not supported")
+                if not accept(","):
+                    break
+            expect(";")
+        expect("}")
+        st.sz = align_up(off, al)
+        st.al = al
+        st.done = true
+    return st
+
+func imax(a, b):
+    return a if a > b else b
+
+func enum_spec():
+    if toks[tp].k == "id" and not (peek2().k == "p" and peek2().v == "{") and false:
+        pass
+    if toks[tp].k == "id":
+        tp += 1
+    if accept("{"):
+        let v = 0
+        while not is_p("}"):
+            let name = ident()
+            if accept("="):
+                v = const_int()
+            declare(name, {kind: "const", val: v, ty: T_INT})
+            v += 1
+            if not accept(","):
+                break
+        expect("}")
+    return T_INT
+
+# a declarator: returns {name, ty}
+func declarator(base):
+    while is_p("*"):
+        tp += 1
+        base = ptr(base)
+        while is_id("const") or is_id("volatile") or is_id("restrict"):
+            tp += 1
+    # a parenthesised declarator: (*name) ...
+    if is_p("(") and (peek2().k == "p" and (peek2().v == "*" or peek2().v == "(")):
+        let save = tp
+        tp += 1
+        let depth = 1
+        while depth > 0:
+            if is_p("("):
+                depth += 1
+            elif is_p(")"):
+                depth -= 1
+            tp += 1
+        let ty = decl_suffix(base)
+        let endp = tp
+        tp = save + 1
+        let r = declarator(ty)
+        expect(")")
+        tp = endp
+        return r
+    let name = nil
+    if toks[tp].k == "id" and not TYPE_WORDS.contains(toks[tp].v):
+        name = toks[tp].v
+        tp += 1
+    let ty = decl_suffix(base)
+    return {name: name, ty: ty}
+
+func decl_suffix(ty):
+    if is_p("["):
+        let dims = []
+        while accept("["):
+            if is_p("]"):
+                dims.append(-1)
+            else:
+                dims.append(const_int())
+            expect("]")
+        let i = len(dims) - 1
+        while i >= 0:
+            ty = arr(ty, dims[i])
+            i -= 1
+        return ty
+    if is_p("("):
+        tp += 1
+        let ft = {k: "func", sz: 1, al: 1, un: false, ret: ty, params: [], pnames: [], va: false, proto: false}
+        if is_id("void") and peek2().k == "p" and peek2().v == ")":
+            tp += 1
+            ft.proto = true
+        elif not is_p(")"):
+            ft.proto = true
+            while true:
+                if accept("..."):
+                    ft.va = true
+                    break
+                let ds = declspec()
+                let d = declarator(ds[0])
+                let pt = d.ty
+                if pt.k == "arr":
+                    pt = ptr(pt.b)
+                elif pt.k == "func":
+                    pt = ptr(pt)
+                ft.params.append(pt)
+                ft.pnames.append(d.name)
+                if not accept(","):
+                    break
+        expect(")")
+        return ft
+    return ty
+
+func type_name():
+    let ds = declspec()
+    let d = declarator(ds[0])
+    return d.ty
+
+# ===================================================================== code generation helpers
+func load_ty(t):
+    if t.k == "char":
+        e("movzx eax, byte [rax]" if t.un else "movsx rax, byte [rax]")
+    elif t.k == "short":
+        e("movzx eax, word [rax]" if t.un else "movsx rax, word [rax]")
+    elif t.k == "int":
+        e("mov eax, [rax]" if t.un else "movsxd rax, dword [rax]")
+    else:
+        e("mov rax, [rax]")
+
+func store_ty(t, r):
+    if t.sz == 1:
+        e("mov [" .. r .. "], al")
+    elif t.sz == 2:
+        e("mov [" .. r .. "], ax")
+    elif t.sz == 4:
+        e("mov [" .. r .. "], eax")
+    else:
+        e("mov [" .. r .. "], rax")
+
+# value in rax converted from type a to type b
+func conv(a, b):
+    if not is_int(b):
+        return nil
+    if b.sz > a.sz and (a.sz < 8):
+        return nil
+    if b.sz == a.sz and b.un == a.un:
+        return nil
+    if b.sz == 1:
+        e("movzx eax, al" if b.un else "movsx rax, al")
+    elif b.sz == 2:
+        e("movzx eax, ax" if b.un else "movsx rax, ax")
+    elif b.sz == 4:
+        e("mov eax, eax" if b.un else "movsxd rax, eax")
+
+func norm(t):
+    if t.sz == 4 and is_int(t):
+        e("mov eax, eax" if t.un else "movsxd rax, eax")
+
+# rvalue of an expression: loads an lvalue, decays arrays and functions
+func ld(v):
+    let t = v.ty
+    if t.k == "arr":
+        return {ty: ptr(t.b), lv: false}
+    if t.k == "func":
+        return {ty: ptr(t), lv: false}
+    if t.k == "struct":
+        return v
+    if not v.lv:
+        return v
+    load_ty(t)
+    return {ty: t, lv: false}
+
+func alloc(size, al):
+    frame = align_up(frame + size, al)
+    return -frame
+
+func find_member(st, name):
+    for m in st.mem:
+        if m.name == name:
+            return m
+    err("no member '" .. name .. "'")
+
+# ===================================================================== expressions
+func expr():
+    let v = assign()
+    while accept(","):
+        ld(v)
+        v = assign()
+    return v
+
+const ASSIGN_OPS = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+
+func assign():
+    let l = ternary()
+    let t = toks[tp]
+    if t.k == "p" and ASSIGN_OPS.contains(t.v):
+        tp += 1
+        if not l.lv:
+            err("the left side of an assignment must be an lvalue")
+        let op = t.v
+        if l.ty.k == "arr" or l.ty.k == "func":
+            err("cannot assign to an array or function")
+        if op == "=":
+            e("push rax")
+            let r = ld(assign())
+            if l.ty.k == "struct":
+                e("mov rsi, rax")
+                e("pop rdi")
+                e("mov rcx, " .. to_string(l.ty.sz))
+                e("mov rdx, rdi")
+                e("rep movsb")
+                e("mov rax, rdx")
+                return {ty: l.ty, lv: true}
+            conv(r.ty, l.ty)
+            e("pop rdx")
+            store_ty(l.ty, "rdx")
+            return {ty: l.ty, lv: false}
+        # compound: address in rax
+        e("push rax")
+        load_ty(l.ty)
+        e("push rax")
+        let r = ld(assign())
+        e("mov rcx, rax")
+        e("pop rax")
+        binop_regs(op.slice(0, len(op) - 1), {ty: l.ty, lv: false}, r)
+        conv(promote(l.ty) if l.ty.k != "ptr" else l.ty, l.ty)
+        e("pop rdx")
+        store_ty(l.ty, "rdx")
+        return {ty: l.ty, lv: false}
+    return l
+
+func ternary():
+    let c = binary(0)
+    if is_p("?"):
+        tp += 1
+        ld(c)
+        let le = nl()
+        let lend = nl()
+        e("test rax, rax")
+        e("jz " .. le)
+        let a = ld(expr())
+        e("jmp " .. lend)
+        expect(":")
+        lab(le)
+        let b = ld(ternary())
+        lab(lend)
+        if is_int(a.ty) and is_int(b.ty):
+            return {ty: arith(a.ty, b.ty), lv: false}
+        return {ty: a.ty if a.ty.k == "ptr" else b.ty, lv: false}
+    return c
+
+const BIN_LEVELS = [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", ">", "<=", ">="], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
+
+func binary(level):
+    if level >= len(BIN_LEVELS):
+        return cast_expr()
+    let l = binary(level + 1)
+    while toks[tp].k == "p" and BIN_LEVELS[level].contains(toks[tp].v):
+        let op = toks[tp].v
+        tp += 1
+        if op == "&&" or op == "||":
+            ld(l)
+            let lend = nl()
+            let lshort = nl()
+            e("test rax, rax")
+            e(("jz " if op == "&&" else "jnz ") .. lshort)
+            ld(binary(level + 1))
+            e("test rax, rax")
+            e("setne al")
+            e("movzx eax, al")
+            e("jmp " .. lend)
+            lab(lshort)
+            e("mov eax, " .. ("0" if op == "&&" else "1"))
+            lab(lend)
+            l = {ty: T_INT, lv: false}
+            continue
+        let a = ld(l)
+        e("push rax")
+        let b = ld(binary(level + 1))
+        e("mov rcx, rax")
+        e("pop rax")
+        l = binop_regs(op, a, b)
+    return l
+
+# left in rax, right in rcx, both rvalues; returns the result descriptor
+func binop_regs(op, a, b):
+    let pa = a.ty.k == "ptr"
+    let pb = b.ty.k == "ptr"
+    if (op == "+" or op == "-") and (pa or pb):
+        if pa and pb:
+            if op == "+":
+                err("cannot add two pointers")
+            e("sub rax, rcx")
+            let sz = a.ty.b.sz
+            if sz > 1:
+                e("cqo")
+                e("mov rcx, " .. to_string(sz))
+                e("idiv rcx")
+            return {ty: T_LONG, lv: false}
+        if pa:
+            let sz = a.ty.b.sz
+            if sz > 1:
+                e("imul rcx, rcx, " .. to_string(sz))
+            e(("add" if op == "+" else "sub") .. " rax, rcx")
+            return {ty: a.ty, lv: false}
+        let sz = b.ty.b.sz
+        if sz > 1:
+            e("imul rax, rax, " .. to_string(sz))
+        e("add rax, rcx")
+        return {ty: b.ty, lv: false}
+    if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=":
+        let ct = nil
+        if pa or pb:
+            ct = T_ULONG
+        else:
+            ct = arith(a.ty, b.ty)
+            fix_operands(a.ty, b.ty, ct)
+        e("cmp rax, rcx")
+        let un = ct.un
+        let cc = {"==": "e", "!=": "ne", "<": "b" if un else "l", ">": "a" if un else "g", "<=": "be" if un else "le", ">=": "ae" if un else "ge"}[op]
+        e("set" .. cc .. " al")
+        e("movzx eax, al")
+        return {ty: T_INT, lv: false}
+    if not is_int(a.ty) or not is_int(b.ty):
+        err("invalid operands to '" .. op .. "'")
+    if op == "<<" or op == ">>":
+        let rt = promote(a.ty)
+        conv(a.ty, rt)
+        if op == "<<":
+            e("shl rax, cl")
+        else:
+            e("shr rax, cl" if rt.un else "sar rax, cl")
+        norm(rt)
+        return {ty: rt, lv: false}
+    let ct = arith(a.ty, b.ty)
+    fix_operands(a.ty, b.ty, ct)
+    if op == "+":
+        e("add rax, rcx")
+    elif op == "-":
+        e("sub rax, rcx")
+    elif op == "*":
+        e("imul rax, rcx")
+    elif op == "/" or op == "%":
+        if ct.un:
+            e("xor edx, edx")
+            e("div rcx")
+        else:
+            e("cqo")
+            e("idiv rcx")
+        if op == "%":
+            e("mov rax, rdx")
+    elif op == "&":
+        e("and rax, rcx")
+    elif op == "|":
+        e("or rax, rcx")
+    elif op == "^":
+        e("xor rax, rcx")
+    else:
+        err("unknown operator " .. op)
+    norm(ct)
+    return {ty: ct, lv: false}
+
+# bring rax (type a) and rcx (type b) to the common type ct (only 4-byte types need work: the registers always hold a sign or zero extended value)
+func fix_operands(a, b, ct):
+    if ct.sz != 4:
+        return nil
+    if need_fix(a, ct):
+        e("mov eax, eax" if ct.un else "movsxd rax, eax")
+    if need_fix(b, ct):
+        e("mov ecx, ecx" if ct.un else "movsxd rcx, ecx")
+
+func need_fix(ft, ct):
+    if ft.sz > 4:
+        return true
+    if ft.sz == 4:
+        return ft.un != ct.un
+    return ct.un and not ft.un
+
+func cast_expr():
+    if is_p("(") and type_start_at(tp + 1):
+        let save = tp
+        tp += 1
+        let ty = type_name()
+        expect(")")
+        if is_p("{"):
+            err("compound literals are not supported")
+        let v = ld(cast_expr())
+        if ty.k == "void":
+            return {ty: T_VOID, lv: false}
+        if is_int(ty):
+            if v.ty.k == "struct":
+                err("cannot cast a struct")
+            conv(v.ty, ty)
+        return {ty: ty, lv: false}
+    return unary()
+
+func unary():
+    let t = toks[tp]
+    if t.k == "p":
+        let v = t.v
+        if v == "-" or v == "+" or v == "~" or v == "!":
+            tp += 1
+            let a = ld(cast_expr())
+            if v == "-":
+                e("neg rax")
+                let rt = promote(a.ty)
+                norm(rt)
+                return {ty: rt, lv: false}
+            if v == "~":
+                e("not rax")
+                let rt = promote(a.ty)
+                norm(rt)
+                return {ty: rt, lv: false}
+            if v == "!":
+                e("test rax, rax")
+                e("sete al")
+                e("movzx eax, al")
+                return {ty: T_INT, lv: false}
+            return {ty: promote(a.ty), lv: false}
+        if v == "*":
+            tp += 1
+            let a = ld(cast_expr())
+            if a.ty.k != "ptr":
+                err("cannot dereference a non-pointer")
+            return {ty: a.ty.b, lv: true}
+        if v == "&":
+            tp += 1
+            let a = cast_expr()
+            if not a.lv:
+                err("cannot take the address of a value")
+            return {ty: ptr(a.ty), lv: false}
+        if v == "++" or v == "--":
+            tp += 1
+            let a = unary()
+            return incdec(a, v == "++", false)
+    if t.k == "id" and t.v == "sizeof":
+        tp += 1
+        let ty = nil
+        if is_p("(") and type_start_at(tp + 1):
+            tp += 1
+            ty = type_name()
+            expect(")")
+        else:
+            ty = expr_type_unary()
+        e("mov rax, " .. to_string(ty.sz))
+        return {ty: T_ULONG, lv: false}
+    return postfix()
+
+func incdec(a, plus, post):
+    if not a.lv:
+        err("++ and -- need an lvalue")
+    let step = a.ty.b.sz if a.ty.k == "ptr" else 1
+    e("mov rdx, rax")
+    load_ty(a.ty)
+    if post:
+        e("mov r8, rax")
+    e(("add" if plus else "sub") .. " rax, " .. to_string(step))
+    store_ty(a.ty, "rdx")
+    if post:
+        e("mov rax, r8")
+    return {ty: a.ty, lv: false}
+
+func postfix():
+    let v = primary()
+    while true:
+        if is_p("["):
+            tp += 1
+            let a = ld(v)
+            if a.ty.k != "ptr":
+                err("subscripted value is not an array or pointer")
+            e("push rax")
+            let i = ld(expr())
+            expect("]")
+            let sz = a.ty.b.sz
+            if sz > 1:
+                e("imul rax, rax, " .. to_string(sz))
+            e("pop rcx")
+            e("add rax, rcx")
+            v = {ty: a.ty.b, lv: true}
+        elif is_p("("):
+            tp += 1
+            v = call(v)
+        elif is_p("."):
+            tp += 1
+            let name = ident()
+            if v.ty.k != "struct":
+                err("request for member '" .. name .. "' in something that is not a struct")
+            let m = find_member(v.ty, name)
+            if m.off > 0:
+                e("add rax, " .. to_string(m.off))
+            v = {ty: m.ty, lv: true}
+        elif is_p("->"):
+            tp += 1
+            let name = ident()
+            let a = ld(v)
+            if a.ty.k != "ptr" or a.ty.b.k != "struct":
+                err("-> needs a pointer to a struct")
+            let m = find_member(a.ty.b, name)
+            if m.off > 0:
+                e("add rax, " .. to_string(m.off))
+            v = {ty: m.ty, lv: true}
+        elif is_p("++") or is_p("--"):
+            let plus = is_p("++")
+            tp += 1
+            v = incdec(v, plus, true)
+        else:
+            break
+    return v
+
+const ARG_REGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+
+func call(fv):
+    # fv: the callee (a function designator, or a pointer value); the '(' is read
+    let ft = nil
+    let direct = nil
+    if fv.ty.k == "func":
+        ft = fv.ty
+        direct = fv.label
+    else:
+        let p = ld(fv)
+        if p.ty.k != "ptr" or p.ty.b.k != "func":
+            err("called object is not a function")
+        ft = p.ty.b
+        e("push rax")
+    let n = 0
+    if not is_p(")"):
+        while true:
+            let a = ld(assign())
+            if a.ty.k == "struct":
+                err("struct values cannot be passed by value")
+            if n < len(ft.params) and is_int(ft.params[n]):
+                conv(a.ty, ft.params[n])
+            e("push rax")
+            n += 1
+            if not accept(","):
+                break
+    expect(")")
+    if n <= 6:
+        let i = n - 1
+        while i >= 0:
+            e("pop " .. ARG_REGS[i])
+            i -= 1
+        if direct != nil:
+            e("xor eax, eax")
+            e("call " .. direct)
+        else:
+            e("pop r10")
+            e("xor eax, eax")
+            e("call r10")
+    else:
+        # the stack holds a1 .. an (an on top); the first six go to registers, the rest must be a7 on top, a8 above it ...
+        for i in range(6):
+            e("mov " .. ARG_REGS[i] .. ", [rsp+" .. to_string(8 * (n - 1 - i)) .. "]")
+        let m = n - 6
+        for k in range(m // 2):
+            e("mov rax, [rsp+" .. to_string(8 * k) .. "]")
+            e("mov r11, [rsp+" .. to_string(8 * (m - 1 - k)) .. "]")
+            e("mov [rsp+" .. to_string(8 * k) .. "], r11")
+            e("mov [rsp+" .. to_string(8 * (m - 1 - k)) .. "], rax")
+        if direct != nil:
+            e("xor eax, eax")
+            e("call " .. direct)
+            e("add rsp, " .. to_string(8 * n))
+        else:
+            e("mov r10, [rsp+" .. to_string(8 * n) .. "]")
+            e("xor eax, eax")
+            e("call r10")
+            e("add rsp, " .. to_string(8 * (n + 1)))
+    let rt = ft.ret
+    if is_int(rt):
+        norm(rt) if rt.sz == 4 else conv(T_LONG, rt)
+    return {ty: rt, lv: false}
+
+func primary():
+    let t = toks[tp]
+    if t.k == "num":
+        tp += 1
+        e("mov rax, " .. to_string(t.v))
+        if t.lg:
+            return {ty: T_ULONG if t.un else T_LONG, lv: false}
+        return {ty: T_UINT if t.un else T_INT, lv: false}
+    if t.k == "str":
+        let bytes = []
+        while toks[tp].k == "str":
+            for b in toks[tp].v:
+                bytes.append(b)
+            tp += 1
+        let l = new_str(bytes)
+        e("mov rax, " .. l)
+        return {ty: arr(T_CHAR, len(bytes) + 1), lv: true}
+    if t.k == "p" and t.v == "(":
+        tp += 1
+        let v = expr()
+        expect(")")
+        return v
+    if t.k == "id":
+        let name = t.v
+        if name == "va_start":
+            tp += 1
+            expect("(")
+            let ap = assign()
+            expect(",")
+            ident()
+            expect(")")
+            e("push rax")
+            e("lea rax, [rbp-" .. to_string(176 - 8 * len(cur_fn.params)) .. "]")
+            e("pop rdx")
+            e("mov [rdx], rax")
+            return {ty: T_VOID, lv: false}
+        if name == "va_arg":
+            tp += 1
+            expect("(")
+            assign()
+            expect(",")
+            let ty = type_name()
+            expect(")")
+            e("mov rdx, rax")
+            e("mov rax, [rdx]")
+            e("add qword [rdx], 8")
+            return {ty: ty, lv: true}
+        if name == "va_end":
+            tp += 1
+            expect("(")
+            assign()
+            expect(")")
+            return {ty: T_VOID, lv: false}
+        tp += 1
+        let s = find(name)
+        if s == nil:
+            err("'" .. name .. "' is not declared")
+        if s.kind == "local":
+            e("lea rax, [rbp" .. so(s.off) .. "]")
+            return {ty: s.ty, lv: true}
+        if s.kind == "global":
+            e("mov rax, " .. s.label)
+            return {ty: s.ty, lv: true}
+        if s.kind == "func":
+            e("mov rax, " .. s.label)
+            return {ty: s.ty, lv: true, label: s.label}
+        if s.kind == "const":
+            e("mov rax, " .. to_string(s.val))
+            return {ty: T_INT, lv: false}
+        err("'" .. name .. "' is a type")
+    err("unexpected '" .. to_string(t.v) .. "'")
+
+# ===================================================================== initializers
+# local: store the value of an initializer expression or list into the object at [rbp+off] (ty); the object is zeroed first by the caller
+func init_local(ty, off):
+    if ty.k == "arr":
+        if toks[tp].k == "str" and ty.b.k == "char":
+            let bytes = []
+            while toks[tp].k == "str":
+                for b in toks[tp].v:
+                    bytes.append(b)
+                tp += 1
+            bytes.append(0)
+            let n = ty.n if ty.n >= 0 else len(bytes)
+            for i in range(imin(n, len(bytes))):
+                e("mov byte [rbp" .. so(off + i) .. "], " .. to_string(bytes[i]))
+            return len(bytes)
+        expect("{")
+        let i = 0
+        while not is_p("}"):
+            if ty.n >= 0 and i >= ty.n:
+                err("too many initializers")
+            init_local(ty.b, off + i * ty.b.sz)
+            i += 1
+            if not accept(","):
+                break
+        expect("}")
+        return i
+    if ty.k == "struct":
+        if not is_p("{"):
+            # struct = expression
+            let v = ld(assign())
+            e("mov rsi, rax")
+            e("lea rdi, [rbp" .. so(off) .. "]")
+            e("mov rcx, " .. to_string(ty.sz))
+            e("rep movsb")
+            return 0
+        expect("{")
+        let i = 0
+        while not is_p("}"):
+            if i >= len(ty.mem):
+                err("too many initializers")
+            let m = ty.mem[i]
+            init_local(m.ty, off + m.off)
+            i += 1
+            if ty.union or not accept(","):
+                accept(",")
+                break
+        expect("}")
+        return i
+    if accept("{"):
+        init_local(ty, off)
+        accept(",")
+        expect("}")
+        return 1
+    let v = ld(assign())
+    conv(v.ty, ty)
+    e("mov [rbp" .. so(off) .. "], " .. {1: "al", 2: "ax", 4: "eax", 8: "rax"}[ty.sz])
+    return 1
+
+func imin(a, b):
+    return a if a < b else b
+
+# global: emit the data of an initializer for an object of type ty; returns the number of bytes
+func init_data(ty, lines):
+    if ty.k == "arr":
+        if toks[tp].k == "str" and ty.b.k == "char":
+            let bytes = []
+            while toks[tp].k == "str":
+                for b in toks[tp].v:
+                    bytes.append(b)
+                tp += 1
+            bytes.append(0)
+            let n = ty.n if ty.n >= 0 else len(bytes)
+            let parts = []
+            for i in range(n):
+                parts.append(to_string(bytes[i] if i < len(bytes) else 0))
+            if n > 0:
+                lines.append("db " .. parts.join(","))
+            return n
+        expect("{")
+        let i = 0
+        let size = 0
+        while not is_p("}"):
+            size += init_data(ty.b, lines)
+            i += 1
+            if not accept(","):
+                break
+        expect("}")
+        let n = ty.n if ty.n >= 0 else i
+        if i < n:
+            lines.append("times " .. to_string((n - i) * ty.b.sz) .. " db 0")
+            size += (n - i) * ty.b.sz
+        if ty.n < 0:
+            ty.n = n
+            ty.sz = n * ty.b.sz
+        return size
+    if ty.k == "struct":
+        expect("{")
+        let off = 0
+        let i = 0
+        while not is_p("}"):
+            if i >= len(ty.mem):
+                err("too many initializers")
+            let m = ty.mem[i]
+            if m.off > off:
+                lines.append("times " .. to_string(m.off - off) .. " db 0")
+                off = m.off
+            off += init_data(m.ty, lines)
+            i += 1
+            if ty.union:
+                accept(",")
+                break
+            if not accept(","):
+                break
+        expect("}")
+        if ty.sz > off:
+            lines.append("times " .. to_string(ty.sz - off) .. " db 0")
+        return ty.sz
+    if accept("{"):
+        let n = init_data(ty, lines)
+        accept(",")
+        expect("}")
+        return n
+    let v = const_expr()
+    let d = {1: "db", 2: "dw", 4: "dd", 8: "dq"}[ty.sz]
+    if type(v) == "table":
+        lines.append("dq " .. v.lbl .. ("+" .. to_string(v.off) if v.off != 0 else ""))
+        return 8
+    lines.append(d .. " " .. to_string(v if v >= 0 else v + (1 << (ty.sz * 8))))
+    return ty.sz
+
+# ===================================================================== statements
+func block_items():
+    push_scope()
+    while not is_p("}"):
+        if toks[tp].k == "eof":
+            err("missing '}'")
+        statement()
+    expect("}")
+    pop_scope()
+
+func local_decl():
+    let ds = declspec()
+    let base = ds[0]
+    let storage = ds[1]
+    if accept(";"):
+        return nil
+    while true:
+        let d = declarator(base)
+        if d.name == nil:
+            err("a declaration needs a name")
+        if storage == "typedef":
+            declare(d.name, {kind: "typedef", ty: d.ty})
+        elif d.ty.k == "func":
+            declare(d.name, {kind: "func", label: "f_" .. d.name, ty: d.ty})
+        elif storage == "extern":
+            declare(d.name, {kind: "global", label: "g_" .. d.name, ty: d.ty})
+        elif storage == "static":
+            nstr += 1
+            let label = "g_" .. cur_fn.name .. "_" .. d.name .. "_" .. to_string(nstr)
+            let lines = [label .. ":"]
+            if accept("="):
+                declare(d.name, {kind: "global", label: label, ty: d.ty})
+                init_data(d.ty, lines)
+            else:
+                declare(d.name, {kind: "global", label: label, ty: d.ty})
+                lines.append("times " .. to_string(imax(d.ty.sz, 1)) .. " db 0")
+            for l in lines:
+                data.append(l)
+        else:
+            let ty = d.ty
+            let init_here = is_p("=")
+            if init_here and ty.k == "arr" and ty.n < 0:
+                # the size comes from the initializer: count it first by a dry run
+                let save = tp
+                let saveout = out
+                out = []
+                tp += 1
+                let n = 0
+                if toks[tp].k == "str":
+                    let cnt = 1
+                    let k = tp
+                    while toks[k].k == "str":
+                        cnt += len(toks[k].v)
+                        k += 1
+                    n = cnt
+                else:
+                    expect("{")
+                    let depth = 0
+                    while not (is_p("}") and depth == 0):
+                        if is_p("{") or is_p("("):
+                            depth += 1
+                        elif is_p("}") or is_p(")"):
+                            depth -= 1
+                        elif is_p(",") and depth == 0:
+                            n += 1
+                        tp += 1
+                    if toks[tp - 1].k == "p" and toks[tp - 1].v != ",":
+                        n += 1
+                    elif tp > save + 2 and not (toks[tp - 1].k == "p" and toks[tp - 1].v == ","):
+                        n += 1
+                out = saveout
+                tp = save
+                ty = arr(ty.b, n)
+            let off = alloc(imax(ty.sz, 1), ty.al)
+            declare(d.name, {kind: "local", off: off, ty: ty})
+            if accept("="):
+                if ty.k == "arr" or ty.k == "struct":
+                    if is_p("{") or toks[tp].k == "str":
+                        e("lea rdi, [rbp" .. so(off) .. "]")
+                        e("xor eax, eax")
+                        e("mov rcx, " .. to_string(ty.sz))
+                        e("rep stosb")
+                    init_local(ty, off)
+                else:
+                    init_local(ty, off)
+        if not accept(","):
+            break
+    expect(";")
+
+func statement():
+    let t = toks[tp]
+    if t.k == "p":
+        if t.v == "{":
+            tp += 1
+            block_items()
+            return nil
+        if t.v == ";":
+            tp += 1
+            return nil
+    if t.k == "id":
+        let v = t.v
+        if v == "if":
+            tp += 1
+            expect("(")
+            ld(expr())
+            expect(")")
+            let lelse = nl()
+            e("test rax, rax")
+            e("jz " .. lelse)
+            statement()
+            if is_id("else"):
+                tp += 1
+                let lend = nl()
+                e("jmp " .. lend)
+                lab(lelse)
+                statement()
+                lab(lend)
+            else:
+                lab(lelse)
+            return nil
+        if v == "while":
+            tp += 1
+            let ltop = nl()
+            let lend = nl()
+            lab(ltop)
+            expect("(")
+            ld(expr())
+            expect(")")
+            e("test rax, rax")
+            e("jz " .. lend)
+            brk_l.append(lend)
+            cnt_l.append(ltop)
+            statement()
+            brk_l.pop()
+            cnt_l.pop()
+            e("jmp " .. ltop)
+            lab(lend)
+            return nil
+        if v == "do":
+            tp += 1
+            let ltop = nl()
+            let lcont = nl()
+            let lend = nl()
+            lab(ltop)
+            brk_l.append(lend)
+            cnt_l.append(lcont)
+            statement()
+            brk_l.pop()
+            cnt_l.pop()
+            lab(lcont)
+            if not is_id("while"):
+                err("expected 'while'")
+            tp += 1
+            expect("(")
+            ld(expr())
+            expect(")")
+            expect(";")
+            e("test rax, rax")
+            e("jnz " .. ltop)
+            lab(lend)
+            return nil
+        if v == "for":
+            tp += 1
+            expect("(")
+            push_scope()
+            if not is_p(";"):
+                if is_type_start():
+                    local_decl()
+                else:
+                    ld(expr())
+                    expect(";")
+            else:
+                tp += 1
+            let ltop = nl()
+            let lcont = nl()
+            let lend = nl()
+            lab(ltop)
+            if not is_p(";"):
+                ld(expr())
+                e("test rax, rax")
+                e("jz " .. lend)
+            expect(";")
+            # the step is parsed now but must run after the body: generate it into a side buffer
+            let save = out
+            out = []
+            if not is_p(")"):
+                ld(expr())
+            let step = out
+            out = save
+            expect(")")
+            brk_l.append(lend)
+            cnt_l.append(lcont)
+            statement()
+            brk_l.pop()
+            cnt_l.pop()
+            lab(lcont)
+            for l in step:
+                out.append(l)
+            e("jmp " .. ltop)
+            lab(lend)
+            pop_scope()
+            return nil
+        if v == "return":
+            tp += 1
+            if not is_p(";"):
+                let r = ld(expr())
+                if cur_fn.ret.k == "struct":
+                    err("returning a struct by value is not supported")
+                conv(r.ty, cur_fn.ret)
+            expect(";")
+            e("jmp " .. cur_fn.lret)
+            return nil
+        if v == "break":
+            tp += 1
+            expect(";")
+            if len(brk_l) == 0:
+                err("break outside a loop or switch")
+            e("jmp " .. brk_l[len(brk_l) - 1])
+            return nil
+        if v == "continue":
+            tp += 1
+            expect(";")
+            if len(cnt_l) == 0:
+                err("continue outside a loop")
+            e("jmp " .. cnt_l[len(cnt_l) - 1])
+            return nil
+        if v == "goto":
+            tp += 1
+            let name = ident()
+            expect(";")
+            e("jmp .Lg_" .. cur_fn.name .. "_" .. name)
+            return nil
+        if v == "switch":
+            tp += 1
+            expect("(")
+            ld(expr())
+            expect(")")
+            let slot = alloc(8, 8)
+            e("mov [rbp" .. so(slot) .. "], rax")
+            let ltest = nl()
+            let lend = nl()
+            e("jmp " .. ltest)
+            let sw = {cases: [], dflt: nil}
+            case_l.append(sw)
+            brk_l.append(lend)
+            statement()
+            brk_l.pop()
+            case_l.pop()
+            e("jmp " .. lend)
+            lab(ltest)
+            e("mov rax, [rbp" .. so(slot) .. "]")
+            for c in sw.cases:
+                e("cmp rax, " .. to_string(c[0]))
+                e("je " .. c[1])
+            e("jmp " .. (sw.dflt if sw.dflt != nil else lend))
+            lab(lend)
+            return nil
+        if v == "case":
+            tp += 1
+            let val = const_int()
+            expect(":")
+            if len(case_l) == 0:
+                err("case outside a switch")
+            let l = nl()
+            case_l[len(case_l) - 1].cases.append([val, l])
+            lab(l)
+            statement()
+            return nil
+        if v == "default":
+            tp += 1
+            expect(":")
+            if len(case_l) == 0:
+                err("default outside a switch")
+            let l = nl()
+            case_l[len(case_l) - 1].dflt = l
+            lab(l)
+            statement()
+            return nil
+        if peek2().k == "p" and peek2().v == ":" and not TYPE_WORDS.contains(v):
+            tp += 2
+            lab(".Lg_" .. cur_fn.name .. "_" .. v)
+            statement()
+            return nil
+        if is_type_start():
+            local_decl()
+            return nil
+    ld(expr())
+    expect(";")
+
+# ===================================================================== top level
+func function_body(name, ft, pnames, storage):
+    cur_fn = {name: name, ret: ft.ret, params: ft.params, lret: ".Lret_" .. name}
+    out = []
+    frame = 0
+    push_scope()
+    if ft.va:
+        # one contiguous area below rbp: the six argument registers, then a copy of the first 16 stack arguments, so that va_arg can simply walk upwards
+        frame = 176
+        e("mov [rbp-176], rdi")
+        e("mov [rbp-168], rsi")
+        e("mov [rbp-160], rdx")
+        e("mov [rbp-152], rcx")
+        e("mov [rbp-144], r8")
+        e("mov [rbp-136], r9")
+        e("lea rsi, [rbp+16]")
+        e("lea rdi, [rbp-128]")
+        e("mov ecx, 16")
+        e("rep movsq")
+    for i in range(len(ft.params)):
+        let pt = ft.params[i]
+        if pnames[i] == nil:
+            continue
+        if i >= 6:
+            declare(pnames[i], {kind: "local", off: 16 + 8 * (i - 6), ty: pt})
+        elif ft.va:
+            declare(pnames[i], {kind: "local", off: -176 + 8 * i, ty: pt})
+        else:
+            let off = alloc(8, 8)
+            declare(pnames[i], {kind: "local", off: off, ty: pt})
+            e("mov [rbp" .. so(off) .. "], " .. ARG_REGS[i])
+    brk_l = []
+    cnt_l = []
+    case_l = []
+    expect("{")
+    block_items()
+    pop_scope()
+    let lines = []
+    if storage != "static":
+        lines.append("global f_" .. name)
+    lines.append("f_" .. name .. ":")
+    lines.append("    push rbp")
+    lines.append("    mov rbp, rsp")
+    if frame > 0:
+        lines.append("    sub rsp, " .. to_string(align_up(frame, 16)))
+    for l in out:
+        lines.append(l)
+    if name == "main":
+        lines.append("    xor eax, eax")
+    lines.append(cur_fn.lret .. ":")
+    lines.append("    mov rsp, rbp")
+    lines.append("    pop rbp")
+    lines.append("    ret")
+    for l in lines:
+        text.append(l)
+    cur_fn = nil
+
+func external_decl():
+    let ds = declspec()
+    let base = ds[0]
+    let storage = ds[1]
+    if accept(";"):
+        return nil
+    while true:
+        let d = declarator(base)
+        if d.name == nil:
+            err("a declaration needs a name")
+        if storage == "typedef":
+            declare(d.name, {kind: "typedef", ty: d.ty})
+        elif d.ty.k == "func":
+            let prev = find(d.name)
+            declare(d.name, {kind: "func", label: "f_" .. d.name, ty: d.ty})
+            if is_p("{"):
+                function_body(d.name, d.ty, d.ty.pnames, storage)
+                return nil
+        else:
+            let label = "g_" .. d.name
+            let ty = d.ty
+            if storage == "extern":
+                declare(d.name, {kind: "global", label: label, ty: ty})
+            else:
+                let lines = []
+                if accept("="):
+                    declare(d.name, {kind: "global", label: label, ty: ty})
+                    init_data(ty, lines)
+                    declare(d.name, {kind: "global", label: label, ty: ty})
+                else:
+                    if ty.k == "arr" and ty.n < 0:
+                        err("array size missing")
+                    declare(d.name, {kind: "global", label: label, ty: ty})
+                    lines.append("times " .. to_string(imax(ty.sz, 1)) .. " db 0")
+                data.append(label .. ":")
+                for l in lines:
+                    data.append(l)
+        if not accept(","):
+            break
+    expect(";")
+
+# ===================================================================== built-in C library (compiled together with the program)
+const PRELUDE_ASM = """
+_start:
+    mov rdi, [rsp]
+    lea rsi, [rsp+8]
+    call f_main
+    mov rdi, rax
+    mov rax, 60
+    syscall
+f___syscall:
+    mov rax, rdi
+    mov rdi, rsi
+    mov rsi, rdx
+    mov rdx, rcx
+    syscall
+    ret
+"""
+
+const PRELUDE_C = """
+typedef unsigned long size_t;
+typedef long ssize_t;
+typedef long intptr_t;
+typedef unsigned long uintptr_t;
+typedef char *va_list;
+typedef int bool;
+#define NULL ((void *)0)
+#define EOF (-1)
+#define true 1
+#define false 0
+#define INT_MAX 2147483647
+#define INT_MIN (-2147483647 - 1)
+#define UINT_MAX 4294967295u
+#define LONG_MAX 9223372036854775807
+#define CHAR_BIT 8
+long __syscall(long n, long a, long b, long c);
+void exit(int c) { __syscall(60, c, 0, 0); for (;;) ; }
+long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)buf, n); }
+long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
+size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; }
+int putchar(int c) { char ch = c; write(1, &ch, 1); return c; }
+int puts(const char *s) { write(1, s, strlen(s)); putchar(10); return 0; }
+int getchar(void) { char c; if (read(0, &c, 1) != 1) return -1; return (unsigned char)c; }
+void *memcpy(void *d, const void *s, size_t n) { char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
+void *memmove(void *d, const void *s, size_t n) {
+    char *a = d; const char *b = s;
+    if (a < b) { while (n--) *a++ = *b++; } else { a += n; b += n; while (n--) *--a = *--b; }
+    return d;
+}
+void *memset(void *d, int c, size_t n) { char *a = d; while (n--) *a++ = c; return d; }
+int memcmp(const void *x, const void *y, size_t n) {
+    const unsigned char *a = x, *b = y;
+    while (n--) { if (*a != *b) return *a - *b; a++; b++; }
+    return 0;
+}
+int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (unsigned char)*a - (unsigned char)*b; }
+int strncmp(const char *a, const char *b, size_t n) {
+    while (n && *a && *a == *b) { a++; b++; n--; }
+    if (n == 0) return 0;
+    return (unsigned char)*a - (unsigned char)*b;
+}
+char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) ; return r; }
+char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }
+char *strchr(const char *s, int c) { while (*s) { if (*s == (char)c) return (char *)s; s++; } return c == 0 ? (char *)s : 0; }
+int abs(int x) { return x < 0 ? -x : x; }
+int isdigit(int c) { return c >= '0' && c <= '9'; }
+int isspace(int c) { return c == ' ' || (c >= 9 && c <= 13); }
+int atoi(const char *s) {
+    int n = 0, neg = 0;
+    while (isspace(*s)) s++;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    while (isdigit(*s)) { n = n * 10 + (*s - '0'); s++; }
+    return neg ? -n : n;
+}
+static char *__brk_cur;
+static char *__brk_end;
+void *malloc(size_t n) {
+    if (__brk_cur == 0) { __brk_cur = (char *)__syscall(12, 0, 0, 0); __brk_end = __brk_cur; }
+    n = (n + 15) & ~15;
+    if (__brk_cur + n > __brk_end) {
+        size_t grow = (n + 65535) & ~65535;
+        __brk_end = (char *)__syscall(12, (long)(__brk_end + grow), 0, 0);
+    }
+    char *p = __brk_cur;
+    __brk_cur += n;
+    return p;
+}
+void free(void *p) { }
+void *calloc(size_t a, size_t b) { char *p = malloc(a * b); memset(p, 0, a * b); return p; }
+static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper) {
+    char buf[24];
+    int n = 0, count = 0;
+    if (v == 0) buf[n++] = '0';
+    while (v) { int d = v % base; buf[n++] = d < 10 ? '0' + d : (upper ? 'A' : 'a') + d - 10; v /= base; }
+    if (neg) buf[n++] = '-';
+    while (width > n) { putchar(zero ? '0' : ' '); width--; count++; }
+    while (n) { putchar(buf[--n]); count++; }
+    return count;
+}
+int vprintf(const char *fmt, va_list ap) {
+    int count = 0;
+    while (*fmt) {
+        if (*fmt != '%') { putchar(*fmt++); count++; continue; }
+        fmt++;
+        int zero = 0, width = 0, lng = 0;
+        if (*fmt == '0') { zero = 1; fmt++; }
+        while (isdigit(*fmt)) { width = width * 10 + (*fmt - '0'); fmt++; }
+        while (*fmt == 'l' || *fmt == 'z') { lng = 1; fmt++; }
+        char c = *fmt++;
+        if (c == 'd' || c == 'i') {
+            long v = lng ? va_arg(ap, long) : va_arg(ap, int);
+            count += __put_num(v < 0 ? -v : v, 10, width, zero, v < 0, 0);
+        } else if (c == 'u') {
+            unsigned long v = lng ? va_arg(ap, unsigned long) : va_arg(ap, unsigned int);
+            count += __put_num(v, 10, width, zero, 0, 0);
+        } else if (c == 'x' || c == 'X') {
+            unsigned long v = lng ? va_arg(ap, unsigned long) : va_arg(ap, unsigned int);
+            count += __put_num(v, 16, width, zero, 0, c == 'X');
+        } else if (c == 'p') {
+            unsigned long v = va_arg(ap, unsigned long);
+            putchar('0'); putchar('x'); count += 2 + __put_num(v, 16, 0, 0, 0, 0);
+        } else if (c == 'c') {
+            putchar(va_arg(ap, int)); count++;
+        } else if (c == 's') {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            int len = strlen(s);
+            while (width > len) { putchar(' '); width--; count++; }
+            write(1, s, len); count += len;
+        } else if (c == '%') {
+            putchar('%'); count++;
+        } else if (c == 0) {
+            break;
+        } else { putchar('%'); putchar(c); count += 2; }
+    }
+    return count;
+}
+int printf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    return vprintf(fmt, ap);
+}
+"""
+
+# ===================================================================== driver
+func reset():
+    toks = []
+    tp = 0
+    out = []
+    text = []
+    data = []
+    lbl = 0
+    scopes = [{}]
+    tags = {}
+    frame = 0
+    cur_fn = nil
+    nstr = 0
+    cx_mode = false
+    macros = {}
+
+func compile_unit(src):
+    toks = preprocess(lex(src))
+    tp = 0
+    while toks[tp].k != "eof":
+        external_decl()
+
+# compile(source, name) -> {asm, elf, size}: the program together with the built-in library
+export func compile(src, name = "a.c", opts = {}):
+    reset()
+    compile_unit(PRELUDE_C)
+    let prelude_macros = macros
+    toks = []
+    compile_unit(src)
+    let main_ent = find("main")
+    if main_ent == nil:
+        fail("no main function")
+    let lines = ["section .text", PRELUDE_ASM]
+    for l in text:
+        lines.append(l)
+    lines.append("section .data")
+    for l in data:
+        lines.append(l)
+    let source = lines.join("\n") .. "\n"
+    let r = asm.elf_exec(source, {writable: true})
+    return {asm: source, elf: r.bytes, size: r.size}
