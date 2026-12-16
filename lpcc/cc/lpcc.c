@@ -623,6 +623,12 @@ static Sym *declare(Id *id, int kind, Type *ty) {
 static Tok *toks;
 static int ntoks, tp;
 static int cur_line(void) { return toks[tp < ntoks ? tp : ntoks - 1].line; }
+int lpcc_san;                           /* -fsanitize=undefined: checks for overflow, division by zero, bad shifts, null pointers and array bounds */
+enum { CC_O = 0, CC_NO = 1 };
+enum { UB_OVERFLOW = 1, UB_DIV0, UB_SHIFT, UB_NULL, UB_INDEX };
+static void san_ok(int cc, int kind);
+static void san_nonnull(int reg);
+static void san_overflow(Type *ct);
 static void err(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -1658,6 +1664,7 @@ static V ld(V v) {
         load_ty(t, RAX, RBP, last_lea_off);
         return mkv(t, 0);
     }
+    san_nonnull(RAX);
     load_ty(t, RAX, RAX, 0);
     if (v.lv == 2) {
         i_shift_imm(S_SHL, RAX, 64 - t->bs - t->bw);
@@ -1665,6 +1672,24 @@ static V ld(V v) {
         return mkv((t->sz <= 4 && (!t->un || t->bw < 32)) ? &tINT : t, 0);
     }
     return mkv(t, 0);
+}
+
+static void san_ok(int cc, int kind) {        /* continue when condition cc holds, otherwise report the undefined behaviour and stop */
+    int ok = nl();
+    i_jcc(cc, ok);
+    i_mov_ri(RDI, kind);
+    i_mov_ri(RSI, cur_line());
+    i_call_sym(lab_f(intern_s("__ub_fail")));
+    lab(ok);
+}
+static void san_overflow(Type *ct) {          /* right after a signed + - * */
+    if (ct->sz == 4) { i_mov_rr(RDX, RAX); i_ext(32, 0, RDX); i_alu(A_CMP, RDX, RAX); san_ok(CC_E, UB_OVERFLOW); }
+    else san_ok(CC_NO, UB_OVERFLOW);
+}
+static void san_nonnull(int reg) {
+    if (!lpcc_san) return;
+    rexop(1, reg, reg, 0); B(0x85); B(0xC0 | ((reg & 7) << 3) | (reg & 7));      /* test reg, reg */
+    san_ok(CC_NE, UB_NULL);
 }
 
 static int alloc(int size, int al) {
@@ -1832,6 +1857,7 @@ static V assign(void) {
             }
             conv(r.ty, l.ty);
             i_pop(RDX);
+            san_nonnull(RDX);
             store_ty(l.ty, RDX);
             return mkv(l.ty, 0);
         }
@@ -1844,6 +1870,7 @@ static V assign(void) {
         V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
         conv(res.ty, l.ty);
         i_pop(RDX);
+        san_nonnull(RDX);
         store_ty(l.ty, RDX);
         return mkv(l.ty, 0);
     }
@@ -2104,6 +2131,7 @@ static V binop_regs(int op, V a, V b) {
     if (op == P2('<', '<') || op == P2('>', '>')) {
         Type *rt = promote(a.ty);
         conv(a.ty, rt);
+        if (lpcc_san) { i_alu_ri(A_CMP, RCX, rt->sz * 8); san_ok(CC_B, UB_SHIFT); }
         if (op == P2('<', '<')) i_shift(S_SHL); else i_shift(rt->un ? S_SHR : S_SAR);
         norm(rt);
         return mkv(rt, 0);
@@ -2111,10 +2139,11 @@ static V binop_regs(int op, V a, V b) {
     Type *ct = arith(a.ty, b.ty);
     fix_operands(a.ty, b.ty, ct);
     switch (op) {
-    case P1('+'): i_alu(A_ADD, RAX, RCX); break;
-    case P1('-'): i_alu(A_SUB, RAX, RCX); break;
-    case P1('*'): i_imul(RAX, RCX); break;
+    case P1('+'): i_alu(A_ADD, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
+    case P1('-'): i_alu(A_SUB, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
+    case P1('*'): i_imul(RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('/'): case P1('%'):
+        if (lpcc_san) { i_alu_ri(A_CMP, RCX, 0); san_ok(CC_NE, UB_DIV0); }
         if (ct->sz == 4) {                  /* 32-bit division is much cheaper than 64-bit */
             if (ct->un) rr(0, 0x31, RDX, RDX); else B(0x99);
             B(0xF7); B(0xC0 | ((ct->un ? U_DIV : U_IDIV) << 3) | RCX);
@@ -2129,7 +2158,7 @@ static V binop_regs(int op, V a, V b) {
     default: err("unknown operator");
     }
     /* signed int + - * may not overflow (UB), and the bit/div operators keep a normalized value normalized */
-    if (!(ct->sz == 4 && (!ct->un && (op == P1('+') || op == P1('-') || op == P1('*'))))
+    if (!(ct->sz == 4 && (!ct->un && (op == P1('+') || op == P1('-') || op == P1('*'))) && !lpcc_san)
         && !(op == P1('&') || op == P1('|') || op == P1('^') || ((op == P1('/') || op == P1('%')) && ct->sz == 8)))
         norm(ct);
     return mkv(ct, 0);
@@ -2306,11 +2335,13 @@ static V postfix(V *v0) {
         int pv = pt->u.p;
         if (pv == P1('[')) {
             tp++;
+            int bound = v.ty->k == K_ARR ? v.ty->n : -1;
             V a = ld(v);
             if (a.ty->k != K_PTR) err("subscripted value is not an array or pointer");
             i_push(RAX);
             ld(expr());
             expect(P1(']'));
+            if (lpcc_san && bound > 0) { i_alu_ri(A_CMP, RAX, bound); san_ok(CC_B, UB_INDEX); }
             int sz = a.ty->b->sz;
             if (sz > 1) i_imul_ri(RAX, RAX, sz);
             i_pop(RCX);
@@ -3614,7 +3645,7 @@ static int fn_serial, fn_noregs, reg_used;
 static int reg_slot[16];
 static void prescan_function(void) {      /* tp is at the '{' of the body */
     fn_serial++;
-    fn_noregs = lpcc_opt < 1;
+    fn_noregs = lpcc_opt < 1 || lpcc_san;
     int depth = 0;
     for (int k = tp; toks[k].k != T_EOF; k++) {
         Tok *t = &toks[k];
@@ -3838,6 +3869,7 @@ static void compile_lib(Tok *user, int n) {
     for (int c = 0; c < chunks.n; c++) chunks.a[c].id->chunk = c + 1;
     char *used = calloc((size_t)chunks.n + 1, 1);
     for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].u.id->chunk) used[user[i].u.id->chunk - 1] = 1;
+    if (lpcc_san) { Id *uf = intern_s("__ub_fail"); if (uf->chunk) used[uf->chunk - 1] = 1; }
     for (int c = 0; c < chunks.n; c++) if (used[c]) need_chunk(c);
     free(used);
     for (int i = 0; i < want.n; i++) compile_text(chunks.a[want.a[i]].src, chunks.a[want.a[i]].len);
@@ -4054,7 +4086,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     scope_mark.n = 0; scope_vla.n = 0; symstack.n = 0;
     push_scope();
     if (!obj) entry_code();
-    if (obj) compile_text("#define __LPCC_OBJ 1\n", 21);
+    if (obj) { lpcc_san = 0; compile_text("#define __LPCC_OBJ 1\n", 21); }
     compile_text(PRELUDE_HEAD, strlen(PRELUDE_HEAD));
     int head_macros = defined_ids.n;
     /* the user's file */

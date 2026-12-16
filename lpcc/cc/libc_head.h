@@ -83,6 +83,7 @@ long atol(const char *s);
 void srand(unsigned int s);
 int rand(void);
 void abort(void);
+void __ub_fail(int kind, int line);
 void __assert_fail(const char *e, const char *file, int line);
 void qsort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *));
 #define RAND_MAX 2147483647

@@ -53,3 +53,8 @@ The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s,
 | small program (hello): CPU time | 1.2 ms | 3.1 ms |
 
 LPCC uses less memory and CPU than TCC for small programs (no libc to link, no crt files), and about 10-20% more for a big file. How it got from 10.8 MB / 13.2 ms down: 16-byte tokens (string length kept in front of the characters), the program's own token array is handed back to the OS (`madvise`) while it is preprocessed and parsed, long token runs are macro-expanded in pieces, the output vector is reserved instead of grown, closed scopes reuse their symbols.
+
+## Sanitizer (`-fsanitize=undefined`), `lpcc.run`
+
+`build/lpcc prog.c -fsanitize=undefined -o prog` (Sprint module: level `-1`, `lpcc.compile(src, name, false, dirs, -1)`) inserts checks: signed `+ - *` overflow, division and modulo by zero, shift counts outside the type width, null pointer loads and stores, and indexes outside an array of known size. A failing check prints `lpcc: runtime error: ... (line N)` and aborts. It turns register variables off and is for executables only (ignored with `-c`). Not checked: `++`/`--`, pointer arithmetic overflow, out-of-bounds through plain pointers, use after free.
+`lpcc.run(source, name, dirs, capture)` compiles and runs a program in one step, with no file written (the image goes through a memfd): returns the exit status, or `{code, out}` with `capture = true`. It runs machine code, so it needs `--allow-asm`.

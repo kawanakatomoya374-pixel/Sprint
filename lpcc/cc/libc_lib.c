@@ -394,3 +394,14 @@ void qsort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void 
         }
     }
 }
+//@ __ub_fail : fprintf abort __stderr
+void __ub_fail(int kind, int line) {
+    const char *m = "undefined behavior";
+    if (kind == 1) m = "signed integer overflow";
+    else if (kind == 2) m = "division by zero";
+    else if (kind == 3) m = "shift exponent out of range";
+    else if (kind == 4) m = "null pointer dereference";
+    else if (kind == 5) m = "array index out of bounds";
+    fprintf(&__stderr, "lpcc: runtime error: %s (line %d)\n", m, line);
+    abort();
+}

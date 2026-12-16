@@ -6,7 +6,7 @@ T=${TMPDIR:-/tmp}/lpcc-test.$$
 mkdir -p "$T"
 pass=0; fail=0
 # LPCC_NATIVE=build/lpcc tests the command line binary, otherwise the Sprint module runs (lpcc/tools/lpcc.sp)
-lpcc_run() { if [ -n "$LPCC_NATIVE" ]; then "$LPCC_NATIVE" "$@"; else "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$@"; fi; }
+lpcc_run() { if [ -n "$LPCC_NATIVE" ]; then "$LPCC_NATIVE" "$@"; else "$SP" run --allow-read=. --allow-read="$T" --allow-write="$T" lpcc/tools/lpcc.sp "$@"; fi; }
 for f in lpcc/tests/*.c; do
     b=$(basename "$f" .c)
     if ! lpcc_run "$f" -o "$T/$b.lp" 2> "$T/$b.err"; then
@@ -34,6 +34,12 @@ done
 for f in lpcc/tests/asm/*.c; do
     b=$(basename "$f" .c)
     if lpcc_run "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
+done
+# the sanitizer: every case must stop with its message (and the same program without -fsanitize must run)
+for kind in "int x = 2147483647; x += k;|signed integer overflow" "int z = k - 1; k = 10 / z;|division by zero" "int s = 31 + k; k = 1 << s;|shift exponent out of range" "int *p = 0; k = *p;|null pointer dereference" "int a[4]; a[k + 3] = 5;|array index out of bounds"; do
+    body=${kind%%|*}; want=${kind##*|}
+    printf 'int main(int argc, char **argv) { int k = argc; %s return 0; }\n' "$body" > "$T/san.c"
+    if lpcc_run "$T/san.c" -fsanitize=undefined -o "$T/san.lp" 2> "$T/san.err" && chmod +x "$T/san.lp" && ! "$T/san.lp" > /dev/null 2> "$T/san.out" && grep -q "$want" "$T/san.out"; then pass=$((pass+1)); else echo "FAIL sanitizer: $want"; fail=$((fail+1)); fi
 done
 # lpcc.run (the Sprint module only): compile and run in one step, with and without --allow-asm
 if [ -z "$LPCC_NATIVE" ]; then
