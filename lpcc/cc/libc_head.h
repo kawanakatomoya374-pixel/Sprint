@@ -3,7 +3,7 @@
 #define __STDC_HOSTED__ 1
 #define __STDC_UTF_16__ 1
 #define __STDC_UTF_32__ 1
-#define __STDC_NO_COMPLEX__ 0
+#define __STDC_NO_COMPLEX__ 1
 #define __LPCC__ 1
 #define __x86_64__ 1
 #define __linux__ 1
@@ -160,6 +160,7 @@ typedef struct { _Alignas(16) char __c; } max_align_t;
 #define noreturn _Noreturn
 #define __alignas_is_defined 1
 #define __alignof_is_defined 1
+#define offsetof(t, m) ((size_t)&((t *)0)->m)
 typedef signed char int8_t;
 typedef short int16_t;
 typedef int int32_t;
@@ -241,6 +242,8 @@ typedef struct { int __seq; } cnd_t;
 typedef int once_flag;
 typedef int tss_t;
 typedef void (*tss_dtor_t)(void *);
+typedef unsigned int wint_t;
+typedef struct { int __c; int __n; } mbstate_t;
 //# errno.h
 int *__errno_location(void);
 #define errno (*__errno_location())
@@ -913,3 +916,62 @@ int tss_create(tss_t *k, tss_dtor_t d);
 void tss_delete(tss_t k);
 void *tss_get(tss_t k);
 int tss_set(tss_t k, void *v);
+//# wchar.h
+#define WEOF 0xffffffffu
+#define WCHAR_MIN (-2147483647-1)
+#define WCHAR_MAX 2147483647
+wchar_t *wcscpy(wchar_t *d, const wchar_t *s);
+wchar_t *wcsncpy(wchar_t *d, const wchar_t *s, size_t n);
+wchar_t *wcscat(wchar_t *d, const wchar_t *s);
+wchar_t *wcsncat(wchar_t *d, const wchar_t *s, size_t n);
+size_t wcslen(const wchar_t *s);
+int wcscmp(const wchar_t *a, const wchar_t *b);
+int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n);
+wchar_t *wcschr(const wchar_t *s, wchar_t c);
+wchar_t *wcsrchr(const wchar_t *s, wchar_t c);
+wchar_t *wcsstr(const wchar_t *h, const wchar_t *n);
+wchar_t *wmemcpy(wchar_t *d, const wchar_t *s, size_t n);
+wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n);
+wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n);
+int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n);
+wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n);
+wchar_t *wcsdup(const wchar_t *s);
+long wcstol(const wchar_t *s, wchar_t **end, int base);
+unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base);
+double wcstod(const wchar_t *s, wchar_t **end);
+wint_t btowc(int c);
+int wctob(wint_t c);
+int mbsinit(const mbstate_t *ps);
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps);
+size_t mbrtowc(wchar_t *pw, const char *s, size_t n, mbstate_t *ps);
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps);
+size_t mbsrtowcs(wchar_t *d, const char **src, size_t n, mbstate_t *ps);
+size_t wcsrtombs(char *d, const wchar_t **src, size_t n, mbstate_t *ps);
+wint_t fputwc(wchar_t c, FILE *f);
+wint_t putwchar(wchar_t c);
+wint_t fgetwc(FILE *f);
+wint_t getwchar(void);
+int fputws(const wchar_t *s, FILE *f);
+//# wctype.h
+#include <wchar.h>
+typedef unsigned long wctype_t;
+typedef int wctrans_t;
+int iswalpha(wint_t c);
+int iswdigit(wint_t c);
+int iswalnum(wint_t c);
+int iswspace(wint_t c);
+int iswupper(wint_t c);
+int iswlower(wint_t c);
+int iswpunct(wint_t c);
+int iswprint(wint_t c);
+int iswgraph(wint_t c);
+int iswcntrl(wint_t c);
+int iswxdigit(wint_t c);
+int iswblank(wint_t c);
+wint_t towupper(wint_t c);
+wint_t towlower(wint_t c);
+//# uchar.h
+size_t mbrtoc16(char16_t *pc, const char *s, size_t n, mbstate_t *ps);
+size_t c16rtomb(char *s, char16_t c, mbstate_t *ps);
+size_t mbrtoc32(char32_t *pc, const char *s, size_t n, mbstate_t *ps);
+size_t c32rtomb(char *s, char32_t c, mbstate_t *ps);

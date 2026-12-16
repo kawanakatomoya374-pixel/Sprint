@@ -1926,3 +1926,187 @@ void tss_delete(int k) { }
 void *tss_get(int k) { return __self()->tss[k & 15]; }
 //@ tss_set : __thr
 int tss_set(int k, void *v) { __self()->tss[k & 15] = v; return 0; }
+//@ wcslen : 
+size_t wcslen(const wchar_t *s) { const wchar_t *p = s; while (*p) p++; return p - s; }
+//@ wcscpy : 
+wchar_t *wcscpy(wchar_t *d, const wchar_t *s) { wchar_t *r = d; while ((*d++ = *s++)) ; return r; }
+//@ wcsncpy : 
+wchar_t *wcsncpy(wchar_t *d, const wchar_t *s, size_t n) { size_t i = 0; for (; i < n && s[i]; i++) d[i] = s[i]; for (; i < n; i++) d[i] = 0; return d; }
+//@ wcscat : wcslen
+size_t wcslen(const wchar_t *);
+wchar_t *wcscat(wchar_t *d, const wchar_t *s) { wchar_t *e = d + wcslen(d); while ((*e++ = *s++)) ; return d; }
+//@ wcsncat : wcslen
+size_t wcslen(const wchar_t *);
+wchar_t *wcsncat(wchar_t *d, const wchar_t *s, size_t n) { wchar_t *e = d + wcslen(d); while (n-- && *s) *e++ = *s++; *e = 0; return d; }
+//@ wcscmp : 
+int wcscmp(const wchar_t *a, const wchar_t *b) { while (*a && *a == *b) { a++; b++; } return *a < *b ? -1 : *a > *b; }
+//@ wcsncmp : 
+int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n) { while (n && *a && *a == *b) { a++; b++; n--; } return n == 0 ? 0 : (*a < *b ? -1 : *a > *b); }
+//@ wcschr : 
+wchar_t *wcschr(const wchar_t *s, wchar_t c) { for (;; s++) { if (*s == c) return (wchar_t *)s; if (!*s) return 0; } }
+//@ wcsrchr : 
+wchar_t *wcsrchr(const wchar_t *s, wchar_t c) { const wchar_t *r = 0; for (;; s++) { if (*s == c) r = s; if (!*s) return (wchar_t *)r; } }
+//@ wcsstr : 
+wchar_t *wcsstr(const wchar_t *h, const wchar_t *n) {
+    if (!*n) return (wchar_t *)h;
+    for (; *h; h++) { const wchar_t *a = h, *b = n; while (*a && *b && *a == *b) { a++; b++; } if (!*b) return (wchar_t *)h; }
+    return 0;
+}
+//@ wmemcpy : 
+wchar_t *wmemcpy(wchar_t *d, const wchar_t *s, size_t n) { for (size_t i = 0; i < n; i++) d[i] = s[i]; return d; }
+//@ wmemmove : 
+wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n) { if (d < s) for (size_t i = 0; i < n; i++) d[i] = s[i]; else for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1]; return d; }
+//@ wmemset : 
+wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n) { for (size_t i = 0; i < n; i++) d[i] = c; return d; }
+//@ wmemcmp : 
+int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n) { for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1; return 0; }
+//@ wmemchr : 
+wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n) { for (size_t i = 0; i < n; i++) if (s[i] == c) return (wchar_t *)(s + i); return 0; }
+//@ wcsdup : wcslen malloc
+size_t wcslen(const wchar_t *);
+wchar_t *wcsdup(const wchar_t *s) { size_t n = wcslen(s) + 1; wchar_t *d = malloc(n * sizeof(wchar_t)); if (d) for (size_t i = 0; i < n; i++) d[i] = s[i]; return d; }
+//@ __w2n : 
+static int __w2n(const wchar_t *s, char *b, int cap) { int i = 0; while (s[i] && i < cap - 1) { b[i] = s[i] < 128 ? (char)s[i] : '?'; i++; } b[i] = 0; return i; }
+//@ wcstol : __w2n strtol
+long strtol(const char *, char **, int);
+static int __w2n(const wchar_t *, char *, int);
+long wcstol(const wchar_t *s, wchar_t **end, int base) { char b[128]; __w2n(s, b, 128); char *e; long v = strtol(b, &e, base); if (end) *end = (wchar_t *)s + (e - b); return v; }
+//@ wcstoul : __w2n strtoul
+unsigned long strtoul(const char *, char **, int);
+static int __w2n(const wchar_t *, char *, int);
+unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base) { char b[128]; __w2n(s, b, 128); char *e; unsigned long v = strtoul(b, &e, base); if (end) *end = (wchar_t *)s + (e - b); return v; }
+//@ wcstod : __w2n strtod
+static int __w2n(const wchar_t *, char *, int);
+double wcstod(const wchar_t *s, wchar_t **end) { char b[400]; __w2n(s, b, 400); char *e; double v = strtod(b, &e); if (end) *end = (wchar_t *)s + (e - b); return v; }
+//@ btowc : 
+wint_t btowc(int c) { return c >= 0 && c < 128 ? (wint_t)c : 0xffffffffu; }
+//@ wctob : 
+int wctob(wint_t c) { return c < 128 ? (int)c : -1; }
+//@ mbsinit : 
+int mbsinit(const mbstate_t *ps) { return !ps || ps->__n == 0; }
+//@ mbrtowc : 
+size_t mbrtowc(wchar_t *pw, const char *s, size_t n, mbstate_t *ps) {
+    if (!s) return 0;
+    if (n == 0) return (size_t)-2;
+    unsigned char c = *s; int l = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 0;
+    if (l == 0) { *__errno_location() = 84; return (size_t)-1; }
+    if ((size_t)l > n) return (size_t)-2;
+    int v = l == 1 ? c : l == 2 ? c & 0x1F : l == 3 ? c & 0x0F : c & 7;
+    for (int i = 1; i < l; i++) { if ((s[i] & 0xC0) != 0x80) { *__errno_location() = 84; return (size_t)-1; } v = (v << 6) | (s[i] & 0x3F); }
+    if (pw) *pw = v;
+    return v == 0 ? 0 : l;
+}
+//@ mbrlen : mbrtowc
+size_t mbrtowc(wchar_t *, const char *, size_t, mbstate_t *);
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps) { return mbrtowc(0, s, n, ps); }
+//@ wcrtomb : 
+size_t wcrtomb(char *s, wchar_t w, mbstate_t *ps) {
+    if (!s) return 1;
+    unsigned v = (unsigned)w;
+    if (v < 0x80) { s[0] = (char)v; return 1; }
+    if (v < 0x800) { s[0] = 0xC0 | (v >> 6); s[1] = 0x80 | (v & 63); return 2; }
+    if (v < 0x10000) { s[0] = 0xE0 | (v >> 12); s[1] = 0x80 | ((v >> 6) & 63); s[2] = 0x80 | (v & 63); return 3; }
+    if (v < 0x110000) { s[0] = 0xF0 | (v >> 18); s[1] = 0x80 | ((v >> 12) & 63); s[2] = 0x80 | ((v >> 6) & 63); s[3] = 0x80 | (v & 63); return 4; }
+    *__errno_location() = 84; return (size_t)-1;
+}
+//@ mbsrtowcs : mbrtowc
+size_t mbrtowc(wchar_t *, const char *, size_t, mbstate_t *);
+size_t mbsrtowcs(wchar_t *d, const char **src, size_t n, mbstate_t *ps) {
+    const char *s = *src; size_t k = 0;
+    for (;;) {
+        wchar_t w; size_t l = mbrtowc(&w, s, 4, ps);
+        if (l == (size_t)-1 || l == (size_t)-2) return (size_t)-1;
+        if (d) { if (k >= n) break; d[k] = w; }
+        if (w == 0) { if (d) *src = 0; return k; }
+        k++; s += l;
+        if (d && k >= n) break;
+    }
+    *src = s; return k;
+}
+//@ wcsrtombs : wcrtomb
+size_t wcrtomb(char *, wchar_t, mbstate_t *);
+size_t wcsrtombs(char *d, const wchar_t **src, size_t n, mbstate_t *ps) {
+    const wchar_t *s = *src; size_t k = 0; char b[4];
+    for (;;) {
+        size_t l = wcrtomb(b, *s, ps);
+        if (l == (size_t)-1) return (size_t)-1;
+        if (d) { if (k + l > n) break; for (size_t i = 0; i < l; i++) d[k + i] = b[i]; }
+        if (*s == 0) { if (d) *src = 0; return k; }
+        k += l; s++;
+    }
+    *src = s; return k;
+}
+//@ fputwc : wcrtomb fwrite
+size_t wcrtomb(char *, wchar_t, mbstate_t *);
+wint_t fputwc(wchar_t c, FILE *f) { char b[4]; size_t l = wcrtomb(b, c, 0); if (l == (size_t)-1) return 0xffffffffu; fwrite(b, 1, l, f); return c; }
+//@ putwchar : fputwc __stdout
+wint_t fputwc(wchar_t, FILE *);
+wint_t putwchar(wchar_t c) { return fputwc(c, &__stdout); }
+//@ fputws : fputwc
+wint_t fputwc(wchar_t, FILE *);
+int fputws(const wchar_t *s, FILE *f) { while (*s) if (fputwc(*s++, f) == 0xffffffffu) return -1; return 0; }
+//@ fgetwc : fgetc
+wint_t fgetwc(FILE *f) {
+    int c = fgetc(f); if (c < 0) return 0xffffffffu;
+    if (c < 0x80) return c;
+    int l = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1, v = l == 3 ? c & 7 : l == 2 ? c & 15 : c & 31;
+    while (l--) { int d = fgetc(f); if (d < 0) return 0xffffffffu; v = (v << 6) | (d & 63); }
+    return v;
+}
+//@ getwchar : fgetwc __stdin
+wint_t fgetwc(FILE *);
+wint_t getwchar(void) { return fgetwc(&__stdin); }
+//@ iswalpha : 
+int iswalpha(wint_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c != 0xD7 && c != 0xF7 && c < 0x2000) || (c >= 0x3040 && c < 0xA000) || (c >= 0xAC00 && c < 0xD7A4); }
+//@ iswdigit : 
+int iswdigit(wint_t c) { return c >= '0' && c <= '9'; }
+//@ iswalnum : iswalpha iswdigit
+int iswalpha(wint_t); int iswdigit(wint_t);
+int iswalnum(wint_t c) { return iswalpha(c) || iswdigit(c); }
+//@ iswspace : 
+int iswspace(wint_t c) { return c == ' ' || (c >= 9 && c <= 13) || c == 0x3000 || c == 0x2028 || c == 0x2029 || c == 0x85 || c == 0xA0 ? c != 0xA0 && c != 0x85 : 0; }
+//@ iswupper : 
+int iswupper(wint_t c) { return (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7); }
+//@ iswlower : 
+int iswlower(wint_t c) { return (c >= 'a' && c <= 'z') || (c >= 0xDF && c <= 0xFF && c != 0xF7); }
+//@ iswpunct : iswalnum
+int iswalnum(wint_t);
+int iswpunct(wint_t c) { return c > 32 && c < 0x7f ? !iswalnum(c) : (c >= 0xA1 && c <= 0xBF) || c == 0xD7 || c == 0xF7 || (c >= 0x2010 && c <= 0x206F); }
+//@ iswprint : 
+int iswprint(wint_t c) { return c >= 32 && c != 0x7f && !(c >= 0x80 && c < 0xA0); }
+//@ iswgraph : iswprint
+int iswprint(wint_t);
+int iswgraph(wint_t c) { return iswprint(c) && c != ' '; }
+//@ iswcntrl : 
+int iswcntrl(wint_t c) { return c < 32 || c == 0x7f || (c >= 0x80 && c < 0xA0); }
+//@ iswxdigit : 
+int iswxdigit(wint_t c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+//@ iswblank : 
+int iswblank(wint_t c) { return c == ' ' || c == '\t'; }
+//@ towupper : 
+wint_t towupper(wint_t c) { if ((c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7)) return c - 32; return c; }
+//@ towlower : 
+wint_t towlower(wint_t c) { if ((c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7)) return c + 32; return c; }
+//@ mbrtoc32 : mbrtowc
+size_t mbrtowc(wchar_t *, const char *, size_t, mbstate_t *);
+size_t mbrtoc32(char32_t *pc, const char *s, size_t n, mbstate_t *ps) { return mbrtowc((wchar_t *)pc, s, n, ps); }
+//@ c32rtomb : wcrtomb
+size_t wcrtomb(char *, wchar_t, mbstate_t *);
+size_t c32rtomb(char *s, char32_t c, mbstate_t *ps) { return wcrtomb(s, (wchar_t)c, ps); }
+//@ mbrtoc16 : mbrtowc
+size_t mbrtowc(wchar_t *, const char *, size_t, mbstate_t *);
+size_t mbrtoc16(char16_t *pc, const char *s, size_t n, mbstate_t *ps) {
+    if (ps && ps->__n) { if (pc) *pc = (char16_t)ps->__c; ps->__n = 0; return (size_t)-3; }
+    wchar_t w; size_t l = mbrtowc(&w, s, n, ps);
+    if (l == (size_t)-1 || l == (size_t)-2) return l;
+    if (w > 0xFFFF) { if (pc) *pc = 0xD800 + ((w - 0x10000) >> 10); if (ps) { ps->__c = 0xDC00 + ((w - 0x10000) & 0x3FF); ps->__n = 1; } return l; }
+    if (pc) *pc = (char16_t)w; return l;
+}
+//@ c16rtomb : wcrtomb
+size_t wcrtomb(char *, wchar_t, mbstate_t *);
+size_t c16rtomb(char *s, char16_t c, mbstate_t *ps) {
+    static mbstate_t st; if (!ps) ps = &st;
+    if (c >= 0xD800 && c < 0xDC00) { ps->__c = c; ps->__n = 1; return 0; }
+    if (ps->__n && c >= 0xDC00 && c < 0xE000) { ps->__n = 0; return wcrtomb(s, 0x10000 + (((unsigned)ps->__c - 0xD800) << 10) + (c - 0xDC00), 0); }
+    return wcrtomb(s, c, 0);
+}

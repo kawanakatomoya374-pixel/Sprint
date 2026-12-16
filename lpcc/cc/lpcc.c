@@ -20,6 +20,7 @@
 typedef int64_t i64;
 typedef uint64_t u64;
 typedef uint8_t u8;
+typedef uint32_t u32;
 
 /* ---------------------------------------------------------------- memory and errors */
 #define VEC(T) struct { T *a; int n, cap; }
@@ -179,8 +180,17 @@ static int is_dig(int c) { return c >= '0' && c <= '9'; }
 static int is_hexd(int c) { return is_dig(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 static int hexv(int c) { return is_dig(c) ? c - '0' : (c | 32) - 'a' + 10; }
 
+static int esc_wide, esc_ucn;        /* esc_wide: keep the whole value of \x and octal escapes; esc_ucn is set by \u and \U */
 static int esc_seq(const u8 *s, size_t n, size_t *i) {
     int c = s[*i];
+    esc_ucn = 0;
+    if ((c == 'u' || c == 'U') && is_hexd(s[*i + 1])) {
+        int v = 0, k = 0, want = c == 'u' ? 4 : 8;
+        (*i)++;
+        while (*i < n && k < want && is_hexd(s[*i])) { v = v * 16 + hexv(s[*i]); (*i)++; k++; }
+        esc_ucn = 1;
+        return v;
+    }
     switch (c) {
     case 'n': (*i)++; return 10;
     case 't': (*i)++; return 9;
@@ -194,13 +204,13 @@ static int esc_seq(const u8 *s, size_t n, size_t *i) {
     if (c >= '0' && c <= '7') {
         int v = 0, k = 0;
         while (*i < n && k < 3 && s[*i] >= '0' && s[*i] <= '7') { v = v * 8 + (s[*i] - '0'); (*i)++; k++; }
-        return v & 255;
+        return esc_wide ? v : v & 255;
     }
     if (c == 'x') {
         int v = 0;
         (*i)++;
         while (*i < n && is_hexd(s[*i])) { v = v * 16 + hexv(s[*i]); (*i)++; }
-        return v & 255;
+        return esc_wide ? v : v & 255;
     }
     (*i)++;
     return c;
@@ -289,27 +299,51 @@ static void lex(const char *src, size_t n, TokVec *out) {
             int cnt = 0;
             (void)st;
             /* the length is not known before the escapes are read: collect in a temporary */
-            static u8 *tmp; static size_t tcap;
-            if (tcap < n + 1) { tmp = realloc(tmp, n + 1); tcap = n + 1; }
+            static u32 *tmp; static size_t tcap;
+            if (tcap < n + 1) { tmp = realloc(tmp, (n + 1) * sizeof *tmp); tcap = n + 1; }
+            esc_wide = pw > 1;
             while (i < n && s[i] != '"') {
-                if (s[i] == '\\') { size_t j = i + 1; tmp[cnt++] = (u8)esc_seq(s, n, &j); i = j; }
-                else tmp[cnt++] = s[i++];
+                if (s[i] == '\\') {
+                    size_t j = i + 1; int v = esc_seq(s, n, &j); i = j;
+                    if (esc_ucn && pw <= 1) {                 /* \u in a narrow string: UTF-8 */
+                        if (v < 0x80) tmp[cnt++] = (u32)v;
+                        else if (v < 0x800) { tmp[cnt++] = 0xC0 | (v >> 6); tmp[cnt++] = 0x80 | (v & 63); }
+                        else if (v < 0x10000) { tmp[cnt++] = 0xE0 | (v >> 12); tmp[cnt++] = 0x80 | ((v >> 6) & 63); tmp[cnt++] = 0x80 | (v & 63); }
+                        else { tmp[cnt++] = 0xF0 | (v >> 18); tmp[cnt++] = 0x80 | ((v >> 12) & 63); tmp[cnt++] = 0x80 | ((v >> 6) & 63); tmp[cnt++] = 0x80 | (v & 63); }
+                    } else if (pw == 2 && (u32)v > 0xFFFF) { tmp[cnt++] = 0xD800 + (((u32)v - 0x10000) >> 10); tmp[cnt++] = 0xDC00 + (((u32)v - 0x10000) & 0x3FF); }
+                    else tmp[cnt++] = (u32)v;
+                } else if (pw > 1 && s[i] >= 0x80) {          /* UTF-8 source character in a wide string */
+                    u32 cp = s[i]; int extra = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : 1;
+                    cp &= extra == 3 ? 7 : extra == 2 ? 15 : 31; i++;
+                    while (extra-- > 0 && (s[i] & 0xC0) == 0x80) cp = (cp << 6) | (s[i++] & 63);
+                    if (pw == 2 && cp > 0xFFFF) { tmp[cnt++] = 0xD800 + ((cp - 0x10000) >> 10); tmp[cnt++] = 0xDC00 + ((cp - 0x10000) & 0x3FF); }
+                    else tmp[cnt++] = cp;
+                } else tmp[cnt++] = s[i++];
             }
+            esc_wide = 0;
             i++;
-            if (pw > 1) {                  /* wide string: every character becomes pw bytes (code points above 255 are not decoded) */
+            if (pw > 1) {                  /* wide string: every character becomes pw bytes */
                 buf = TSTR_NEW(cnt * pw);
-                for (int q = 0; q < cnt; q++) { buf[q * pw] = tmp[q]; for (int z = 1; z < pw; z++) buf[q * pw + z] = 0; }
+                for (int q = 0; q < cnt; q++) for (int z = 0; z < pw; z++) buf[q * pw + z] = (u8)(tmp[q] >> (8 * z));
                 t.k = T_STR; t.u.s = buf; TLEN_SET(buf, cnt * pw); t.lg = 1; t.un = pw == 4;
             } else {
                 buf = TSTR_NEW(cnt);
-                memcpy(buf, tmp, (size_t)cnt);
+                for (int q = 0; q < cnt; q++) buf[q] = (u8)tmp[q];
                 t.k = T_STR; t.u.s = buf; TLEN_SET(buf, cnt);
             }
         } else if (c == '\'') {
             i++;
             i64 v;
+            esc_wide = pw > 1;
             if (s[i] == '\\') { size_t j = i + 1; v = esc_seq(s, n, &j); i = j; }
+            else if (pw > 1 && s[i] >= 0x80) {
+                u32 cp = s[i]; int extra = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : 1;
+                cp &= extra == 3 ? 7 : extra == 2 ? 15 : 31; i++;
+                while (extra-- > 0 && (s[i] & 0xC0) == 0x80) cp = (cp << 6) | (s[i++] & 63);
+                v = cp;
+            }
             else v = s[i++];
+            esc_wide = 0;
             if (i >= n || s[i] != '\'') { free(s); fail(line, "unterminated character constant"); }
             i++;
             t.k = T_NUM; t.u.v = v;
@@ -1398,6 +1432,7 @@ static Type *struct_spec(int is_union) {
         while (!is_p(P1('}'))) {
             int storage;
             Type *base = declspec(&storage);
+            int msa = spec_align;
             if (is_p(P1(';'))) {
                 if (base->k != K_STRUCT) err("a member needs a name");
                 int a2 = base->al;
@@ -1414,7 +1449,7 @@ static Type *struct_spec(int is_union) {
                 int w = -1;
                 if (accept(P1(':'))) w = (int)const_int();
                 if (!d.name && w < 0) err("a member needs a name");
-                int a = d.ty->al;
+                int a = imax(d.ty->al, msa);
                 Type *ut = d.ty;
                 if (w >= 0) {
                     int u = ut->sz * 8;
@@ -3170,9 +3205,10 @@ static V primary(void) {
 static int init_count(void) {
     int save = tp, n = 0;
     if (toks[tp].k == T_STR) {
+        int w = STRW(&toks[tp]);
         while (toks[tp].k == T_STR) { n += TLEN(&toks[tp]); tp++; }
         tp = save;
-        return n + 1;
+        return n / w + 1;
     }
     expect(P1('{'));
     int depth = 0, i = 0, mx = 0, any = 0;
@@ -3221,6 +3257,21 @@ static Desig desig_target(Type *ty, int base) {
 static void init_desig_local(Type *ty, int off);
 static void init_local(Type *ty, int off) {
     if (ty->k == K_ARR) {
+        if (toks[tp].k == T_STR && STRW(&toks[tp]) > 1 && ty->b->sz == STRW(&toks[tp])) {         /* wchar_t w[] = L"..." */
+            int w = STRW(&toks[tp]);
+            VEC(u8) bytes = {0};
+            while (toks[tp].k == T_STR) { for (int i = 0; i < TLEN(&toks[tp]); i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
+            for (int z = 0; z < w; z++) VPUSH(bytes, 0);
+            int units = bytes.n / w, n = ty->n >= 0 ? (int)ty->n : units;
+            for (int i = 0; i < imin(n, units); i++) {
+                u32 v = 0; for (int z = 0; z < w; z++) v |= (u32)bytes.a[i * w + z] << (8 * z);
+                if (w == 2) B(0x66);
+                rm_mem(0, 0xC7, 0, RBP, off + i * w);
+                if (w == 2) { B(v & 255); B(v >> 8); } else B4(v);
+            }
+            free(bytes.a);
+            return;
+        }
         if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
             VEC(u8) bytes = {0};
             while (toks[tp].k == T_STR) { for (int i = 0; i < TLEN(&toks[tp]); i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
@@ -3306,6 +3357,20 @@ static void init_data_top(Type *ty) {
 }
 static void init_data(Type *ty, int pos) {
     if (ty->k == K_ARR) {
+        if (toks[tp].k == T_STR && STRW(&toks[tp]) > 1 && ty->b->sz == STRW(&toks[tp])) {
+            int w = STRW(&toks[tp]);
+            VEC(u8) bytes = {0};
+            while (toks[tp].k == T_STR) { for (int i = 0; i < TLEN(&toks[tp]); i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
+            for (int z = 0; z < w; z++) VPUSH(bytes, 0);
+            int units = bytes.n / w, n = ty->n >= 0 ? (int)ty->n : units;
+            for (int i = 0; i < n; i++) {
+                u32 v = 0; if (i < units) for (int z = 0; z < w; z++) v |= (u32)bytes.a[i * w + z] << (8 * z);
+                dput(pos + i * w, v, w);
+            }
+            if (ty->n < 0) { ty->n = n; ty->sz = n * w; }
+            free(bytes.a);
+            return;
+        }
         if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
             VEC(u8) bytes = {0};
             while (toks[tp].k == T_STR) { for (int i = 0; i < TLEN(&toks[tp]); i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
