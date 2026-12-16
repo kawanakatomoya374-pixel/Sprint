@@ -72,3 +72,16 @@ in front of the ordinary scalar loop: 8 elements per step, then the scalar loop 
 `x` equals `y`/`z` or is at least 32 bytes away from them (otherwise scalar semantics are kept exactly). The output needs a CPU with AVX2, hence the
 flag (`-mavx2` / `-march=native`; Sprint module level 2). Only this one loop shape is recognised; everything else compiles as before.
 Measured (4096-element float multiply + int add, 200 000 rounds): LPCC 3.76 s, LPCC `-mavx2` 0.27 s, gcc -O2 (no vectoriser) 0.63 s.
+
+## Where LPCC stands against gcc -O2 (run-time, min of 7 runs, noisy shared machine)
+
+| program | gcc -O2 | LPCC | LPCC speed relative to gcc |
+|---|---|---|---|
+| quicksort 5 x 2M ints | 0.66 s | 1.06 s | ~62 % |
+| sieve of Eratosthenes 5e7 | 0.34 s | 0.48 s | ~70 % |
+| hash table + string hashing | 0.69 s | 1.49 s | ~46 % |
+| 300x300 double matrix multiply | 0.027 s | 0.16 s | ~17 % (gcc vectorises; LPCC float code keeps values in rax/memory) |
+
+Integer / pointer code with few hot variables is at 60-70 % of gcc -O2; floating point and register-hungry code is the weak spot. The register
+allocation is still "5 callee-saved registers for the 10 most used names, uses inside loops weigh 8x"; going further needs an IR with a real
+register allocator (see the plan above).

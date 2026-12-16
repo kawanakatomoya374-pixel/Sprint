@@ -88,7 +88,7 @@ struct Id {
     i64 loff;
     int lstatic;
     int chunk;              /* 1 + index of the built-in library function of this name */
-    int fn_serial, cnt, noreg;   /* per function: how often the name is used, and whether its address is taken (register variables) */
+    int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     Id *next;
 };
 static Id **idtab;
@@ -723,8 +723,11 @@ static void rm_mem(int w, int op, int reg, int base, i64 disp) {
     B(op & 255);
     modrm_tail(reg, base, disp);
 }
+static int movi_end = -1, movi_reg;     /* a "mov r32, imm" of a non-negative int constant ends here */
+static i64 movi_val;
 static void i_mov_ri(int r, i64 imm) {
     if (imm >= 0 && imm <= 0xffffffffLL) {
+        if (imm <= 0x7fffffffLL) { movi_reg = r; movi_val = imm; movi_end = cpos() + 5 + (r >= 8); }
         if (r >= 8) B(0x41);
         B(0xB8 + (r & 7));
         B4(imm);
@@ -832,6 +835,7 @@ static void i_rep(int kind) { B(0xF3); B(kind == REP_MOVSB ? 0xA4 : 0xAA); }
 static void i_ext(int bits, int un, int r) {
     if (bits == 8) rr(!un, un ? 0x0FB6 : 0x0FBE, r, r);
     else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, r, r);
+    else if (movi_end == cpos() && movi_reg == r && last_lab != cpos()) return;   /* a small constant is already extended */
     else if (un) rr(0, 0x89, r, r);
     else rr(1, 0x63, r, r);
 }
@@ -1970,16 +1974,27 @@ static int simple_operand(int prec, V *out) {
 
 /* the operand about to be parsed has no call, assignment or ++/--: r8-r10 survive it */
 static int rhs_clean(void) {
-    int d = 0;
+    int d = 0, pd = 0;
     for (int i = tp; i < tp + 48; i++) {
         Tok *t = &toks[i];
         if (t->k == T_EOF) return 0;
         if (t->k != T_P) continue;
         int p = t->u.p;
-        if (p == P1('(') || p == P2('+', '+') || p == P2('-', '-') || is_assign_op(p)) return 0;
+        if (p == P1('(')) {            /* a call has an operand or a ) in front of the parenthesis; a cast or a grouping does not */
+            if (i > tp && ((toks[i - 1].k == T_ID && !toks[i - 1].u.id->kw) || (toks[i - 1].k == T_P && (toks[i - 1].u.p == P1(')') || toks[i - 1].u.p == P1(']'))))) return 0;
+            pd++;
+            continue;
+        }
+        if (p == P2('+', '+') || p == P2('-', '-')) {       /* ++/-- of a register variable touches nothing else */
+            Tok *o = i > tp && toks[i - 1].k == T_ID ? &toks[i - 1] : toks[i + 1].k == T_ID ? &toks[i + 1] : 0;
+            if (o && o->u.id->sym && o->u.id->sym->kind == SK_REG && !(o == &toks[i - 1] && i - 1 > tp && toks[i - 2].k == T_P && (toks[i - 2].u.p == P1('.') || toks[i - 2].u.p == P2('-', '>')))) continue;
+            return 0;
+        }
+        if (is_assign_op(p)) return 0;
         if (p == P1('[')) d++;
         else if (p == P1(']')) { if (d == 0) return 1; d--; }
-        else if (p == P1(')') || p == P1('}') || p == P1(';') || p == P1(',')) { if (d == 0) return 1; }
+        else if (p == P1(')') && pd > 0) pd--;
+        else if (p == P1(')') || p == P1('}') || p == P1(';') || p == P1(',')) { if (d == 0 && pd == 0) return 1; }
     }
     return 0;
 }
@@ -2089,11 +2104,13 @@ static V binop_regs(int op, V a, V b) {
         Type *fct = (a.ty->k == K_DOUBLE || b.ty->k == K_DOUBLE) ? &tDOUBLE : &tFLOAT;
         int dbl = fct->k == K_DOUBLE;
         conv(a.ty, fct);
-        i_mov_rr(RDX, RAX);
-        i_mov_rr(RAX, RCX);
-        conv(b.ty, fct);
-        i_mov_rr(RCX, RAX);
-        i_mov_rr(RAX, RDX);
+        if (b.ty->k != fct->k) {
+            i_mov_rr(RDX, RAX);
+            i_mov_rr(RAX, RCX);
+            conv(b.ty, fct);
+            i_mov_rr(RCX, RAX);
+            i_mov_rr(RAX, RDX);
+        }
         to_x(0, RAX, dbl);
         to_x(1, RCX, dbl);
         int pre = dbl ? 0x66 : 0;
@@ -2141,7 +2158,9 @@ static V binop_regs(int op, V a, V b) {
     switch (op) {
     case P1('+'): i_alu(A_ADD, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('-'): i_alu(A_SUB, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
-    case P1('*'): i_imul(RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
+    case P1('*'):
+        if (movi_end == cpos() && movi_reg == RCX && last_lab != cpos()) { clen -= 5; i_imul_ri(RAX, RAX, movi_val); }
+        else i_imul(RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('/'): case P1('%'):
         if (lpcc_san) { i_alu_ri(A_CMP, RCX, 0); san_ok(CC_NE, UB_DIV0); }
         if (ct->sz == 4) {                  /* 32-bit division is much cheaper than 64-bit */
@@ -2230,6 +2249,13 @@ static V incdec(V a, int plus, int post) {
             i_mov_rr(reg, RAX);
             if (post) i_mov_rr(RAX, RDX);
         }
+        return mkv(a.ty, 0);
+    }
+    if (post && tp - 2 == stmt_tok && (is_p(P1(';')) || tp == discard_at) && (a.lv == 1 || a.lv == 3) && a.ty->c == 1 && (a.ty->sz == 4 || a.ty->sz == 8) && step <= 127) {
+        int d = plus ? 0 : 5, w = a.ty->sz == 8;      /* statement  x++;  on memory: add/sub [x], step */
+        if (a.lv == 3 && cpos() == last_lea_end) { clen = last_lea_start; rm_mem(w, 0x83, d, RBP, last_lea_off); }
+        else { if (w) B(0x48); B(0x83); B((d << 3)); }
+        if (!(a.lv == 3 && cpos() != last_lea_end && 0)) B(step);
         return mkv(a.ty, 0);
     }
     i_mov_rr(RDX, RAX);
@@ -2327,6 +2353,14 @@ static V unary(void) {
     return postfix(NULL);
 }
 
+static void i_lea_sib(int d, int base, int idx, int scale) {     /* lea d, [base + idx*scale] */
+    B(0x48 | (d >= 8 ? 4 : 0) | (idx >= 8 ? 2 : 0) | (base >= 8 ? 1 : 0));
+    B(0x8D);
+    int ss = scale == 8 ? 3 : scale == 4 ? 2 : scale == 2 ? 1 : 0, z = (base & 7) == 5;
+    B((z ? 0x40 : 0) | ((d & 7) << 3) | 4);
+    B((ss << 6) | ((idx & 7) << 3) | (base & 7));
+    if (z) B(0);
+}
 static V postfix(V *v0) {
     V v = v0 ? *v0 : primary();
     for (;;) {
@@ -2336,8 +2370,25 @@ static V postfix(V *v0) {
         if (pv == P1('[')) {
             tp++;
             int bound = v.ty->k == K_ARR ? v.ty->n : -1;
+            int esz;
+            if (v.lv == 4 && v.ty->k == K_PTR && ((esz = v.ty->b->sz) == 1 || esz == 2 || esz == 4 || esz == 8) && !lpcc_san) {
+                int br = v.reg;                         /* base in a register: index into rax, then lea */
+                ld(expr());
+                expect(P1(']'));
+                i_lea_sib(RAX, br, RAX, esz);
+                v = mkv(v.ty->b, 1);
+                continue;
+            }
             V a = ld(v);
             if (a.ty->k != K_PTR) err("subscripted value is not an array or pointer");
+            if (!lpcc_san && ((esz = a.ty->b->sz) == 1 || esz == 2 || esz == 4 || esz == 8) && toks[tp].k == T_ID && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1(']')
+                && toks[tp].u.id->sym && toks[tp].u.id->sym->kind == SK_REG && toks[tp].u.id->sym->ty->c == 1 && toks[tp].u.id->sym->ty->sz >= 4) {
+                int ir = toks[tp].u.id->sym->reg;       /* index in a register: lea rax, [rax + idx*size] */
+                tp += 2;
+                i_lea_sib(RAX, RAX, ir, esz);
+                v = mkv(a.ty->b, 1);
+                continue;
+            }
             i_push(RAX);
             ld(expr());
             expect(P1(']'));
@@ -3413,7 +3464,7 @@ static int goto_label(Id *name) {
 
 static void statement(void);
 static void local_decl(void);
-static int try_reg(Id *name, Type *ty);
+static int try_reg(Id *name, Type *ty, int min);
 static void block_items(void) {
     push_scope();
     while (!is_p(P1('}'))) {
@@ -3473,7 +3524,7 @@ static void local_decl(void) {
                 ty = arr_of(ty->b, init_count());
                 tp--;
             }
-            int rg = (ty->c == 1 || ty->k == K_PTR) ? try_reg(d.name, ty) : -1;
+            int rg = (ty->c == 1 || ty->k == K_PTR) ? try_reg(d.name, ty, 3) : -1;
             if (rg >= 0) {
                 Sym *rs = declare(d.name, SK_REG, ty);
                 rs->reg = rg;
@@ -3823,26 +3874,68 @@ static int reg_slot[16];
 static void prescan_function(void) {      /* tp is at the '{' of the body */
     fn_serial++;
     fn_noregs = lpcc_opt < 1 || lpcc_san;
-    int depth = 0;
+    int depth = 0, nloop = 0, lend[8];
+    static VEC(Id *) seen;
+    seen.n = 0;
     for (int k = tp; toks[k].k != T_EOF; k++) {
         Tok *t = &toks[k];
+        while (nloop > 0 && k > lend[nloop - 1]) nloop--;
         if (t->k == T_P) {
             if (t->u.p == P1('{')) depth++;
             else if (t->u.p == P1('}') && --depth == 0) break;
         } else if (t->k == T_ID) {
             Id *id = t->u.id;
-            if (id->fn_serial != fn_serial) { id->fn_serial = fn_serial; id->cnt = 0; id->noreg = 0; }
-            id->cnt++;
-            if (k > 0 && toks[k - 1].k == T_P && toks[k - 1].u.p == P1('&')) id->noreg = 1;
+            if (id->fn_serial != fn_serial) { id->fn_serial = fn_serial; id->cnt = 0; id->noreg = 0; id->hot = 0; VPUSH(seen, id); }
+            id->cnt += 1 << (3 * (nloop > 3 ? 3 : nloop));      /* uses inside loops weigh more */
+            if (k > 0 && toks[k - 1].k == T_P && toks[k - 1].u.p == P1('&')) {
+                int nx = toks[k + 1].k == T_P ? toks[k + 1].u.p : 0;
+                if (nx != P1('[') && nx != P1('.') && nx != P2('-', '>')) id->noreg = 1;   /* &a[i], &p->x do not take the address of a */
+            }
             if (id->kw == KW_ASM || !strcmp(id->s, "setjmp") || !strcmp(id->s, "_setjmp") || !strcmp(id->s, "longjmp") || !strcmp(id->s, "vfork")) fn_noregs = 1;
+            if ((id->kw == KW_FOR || id->kw == KW_WHILE || id->kw == KW_DO) && nloop < 8) {
+                int e = k + 1;
+                if (id->kw != KW_DO) {                      /* header: up to the matching ) */
+                    int pd = 0;
+                    for (; toks[e].k != T_EOF; e++) {
+                        if (toks[e].k != T_P) continue;
+                        if (toks[e].u.p == P1('(')) pd++;
+                        else if (toks[e].u.p == P1(')') && --pd == 0) break;
+                    }
+                    e++;
+                }
+                if (toks[e].k == T_P && toks[e].u.p == P1('{')) {          /* body: up to the matching } */
+                    int bd = 0;
+                    for (; toks[e].k != T_EOF; e++) {
+                        if (toks[e].k != T_P) continue;
+                        if (toks[e].u.p == P1('{')) bd++;
+                        else if (toks[e].u.p == P1('}') && --bd == 0) break;
+                    }
+                } else {                                                    /* one statement: up to the next ; (a rough end) */
+                    int pd = 0;
+                    for (; toks[e].k != T_EOF; e++) {
+                        if (toks[e].k != T_P) continue;
+                        if (toks[e].u.p == P1('(') || toks[e].u.p == P1('{')) pd++;
+                        else if (toks[e].u.p == P1(')') || toks[e].u.p == P1('}')) pd--;
+                        else if (toks[e].u.p == P1(';') && pd <= 0) break;
+                    }
+                }
+                lend[nloop++] = e;
+            }
         }
+    }
+    /* the 10 most used names may take a register (first come, first served among them) */
+    for (int r = 0; r < 10; r++) {
+        Id *best = 0;
+        for (int i = 0; i < seen.n; i++) { Id *id = seen.a[i]; if (!id->hot && !id->noreg && id->cnt >= 2 && (!best || id->cnt > best->cnt)) best = id; }
+        if (!best) break;
+        best->hot = 1;
     }
     reg_free = (1 << RBX) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15);
     reg_used = 0;
 }
-static int try_reg(Id *name, Type *ty) {
+static int try_reg(Id *name, Type *ty, int min) {
     if (fn_noregs || !name || !(ty->c == 1 || ty->k == K_PTR)) return -1;
-    if (name->fn_serial != fn_serial || name->noreg || name->cnt < 3) return -1;
+    if (name->fn_serial != fn_serial || name->noreg || !name->hot || name->cnt < min) return -1;
     static const int order[] = {RBX, 12, 13, 14, 15};
     for (int i = 0; i < 5; i++) {
         int r = order[i];
@@ -3897,7 +3990,7 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
         Item *it = &plan.items[i];
         int off;
         Type *pty = ft->params[i];
-        int rg = (!it->mem && it->nregs == 1 && it->rkind[0] == 0) || (it->mem && it->m == 1 && pty->k != K_STRUCT && pty->c != 2) ? try_reg(pnames[i], pty) : -1;
+        int rg = (!it->mem && it->nregs == 1 && it->rkind[0] == 0) || (it->mem && it->m == 1 && pty->k != K_STRUCT && pty->c != 2) ? try_reg(pnames[i], pty, 2) : -1;
         if (rg >= 0 && pty->k != K_STRUCT && pty->c != 2) {
             if (it->mem) load_ty(pty, rg, RBP, 16 + 8 * it->soff);
             else {
