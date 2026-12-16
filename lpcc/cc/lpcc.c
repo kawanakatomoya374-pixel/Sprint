@@ -626,7 +626,13 @@ static int lbl_count;
 
 static int nl(void) { VPUSH(labpos, -1); return labpos.n - 1; }
 static int last_lab = -1;
-static void lab(int l) { labpos.a[l] = cpos(); last_lab = cpos(); }
+static void lab(int l) {
+    int n = fixl.n;
+    if (n >= 2 && fixl.a[n - 1] == l && fixl.a[n - 2] == clen - 4 && last_lab != clen && clen >= 5 && code[clen - 5] == 0xE9) {
+        clen -= 5; fixl.n -= 2;           /* a jump to the very next instruction */
+    }
+    labpos.a[l] = cpos(); last_lab = cpos();
+}
 static void def_label(Id *id, int type, i64 off) {
     if (!id->ltype) VPUSH(deflabels, id);
     id->ltype = type; id->loff = off;
@@ -705,7 +711,19 @@ static void i_pop(int r) { if (r >= 8) B(0x41); B(0x58 + (r & 7)); sdepth--; }
 enum { A_ADD, A_OR, A_AND, A_SUB, A_XOR, A_CMP };
 static const int ALU_OPS[] = {0x01, 0x09, 0x21, 0x29, 0x31, 0x39};
 static const int ALU_EXT[] = {0, 1, 4, 5, 6, 7};
-static void i_alu(int op, int d, int s) { rr(1, ALU_OPS[op], s, d); }
+static void i_alu_ri(int op, int r, i64 imm);
+static int sop_end = -1, sop_kind, sop_r;   /* tail `mov rcx, imm|reg` of a simple operand */
+static i64 sop_imm;
+static int sop_pos;
+static void i_alu(int op, int d, int s) {
+    if (d == RAX && s == RCX && sop_end == clen && sop_kind) {
+        sop_end = -1;
+        clen = sop_pos;
+        if (sop_kind == 1) { i_alu_ri(op, RAX, sop_imm); return; }
+        s = sop_r;
+    }
+    rr(1, ALU_OPS[op], s, d);
+}
 static void i_alu_ri(int op, int r, i64 imm) {
     rexop(1, 0, r, 0);
     if (imm >= -128 && imm <= 127) { B(0x83); B(0xC0 | (ALU_EXT[op] << 3) | (r & 7)); B((int)(imm & 255)); }
@@ -1749,7 +1767,9 @@ static int simple_operand(int prec, V *out) {
     if (t->k == T_NUM) {
         tp++;
         sop_start = clen;
+        sop_pos = clen;
         i_mov_ri(RCX, t->u.v);
+        sop_end = clen; sop_kind = (t->u.v >= 0 && t->u.v <= 0x7fffffff) ? 1 : 0; sop_imm = t->u.v;
         sop_lit = 1;
         sop_val = t->u.v;
         *out = mkv(t->lg ? (t->un ? &tULONG : &tLONG) : (t->un ? &tUINT : &tINT), 0);
@@ -1759,7 +1779,9 @@ static int simple_operand(int prec, V *out) {
         Sym *sy = t->u.id->sym;
         if (sy && sy->kind == SK_REG) {
             tp++;
+            sop_pos = clen;
             i_mov_rr(RCX, sy->reg);
+            sop_end = clen; sop_kind = 2; sop_r = sy->reg;
             *out = mkv(sy->ty, 0);
             return 1;
         }
@@ -2214,7 +2236,7 @@ static V call(V fv) {
         i_push(RAX);
         T = 1;
     }
-    int n = 0;
+    int n = 0, pushend = -1;
     Type *atys[256];
     int bases[256];
     if (!is_p(P1(')'))) {
@@ -2239,6 +2261,7 @@ static V call(V fv) {
                     if (ft->params[n]->c == 1 || ft->params[n]->c == 2) { conv(a.ty, ft->params[n]); at = ft->params[n]; }
                 } else if (at->k == K_FLOAT) { conv(at, &tDOUBLE); at = &tDOUBLE; }
                 i_push(RAX);
+                pushend = clen;
                 bases[n] = T;
                 T++;
             }
@@ -2254,6 +2277,19 @@ static V call(V fv) {
         if (rt->sz > 16) hid = 1;
     }
     Plan plan = abi_plan(atys, n, hid);
+    int anymem = 0, fast = direct && T == n && n > 0;
+    for (int k = 0; k < n; k++) {
+        Item *it = &plan.items[k];
+        if (it->mem) anymem = 1;
+        if (it->mem || it->nregs != 1 || it->rkind[0] != 0 || atys[k]->k == K_STRUCT) fast = 0;
+    }
+    if (fast && pushend != clen) fast = 0;
+    if (fast) {
+        clen--; sdepth--; T--;                /* the last argument stays in rax */
+        i_mov_rr(ARG_REGS[plan.items[n - 1].rno[0]], RAX);
+        for (int k = n - 2; k >= 0; k--) { i_pop(ARG_REGS[plan.items[k].rno[0]]); T--; }
+        n = 0;
+    }
     for (int k = 0; k < n; k++) {
         Item *it = &plan.items[k];
         int low = 8 * (T - bases[k] - it->m);
@@ -2265,7 +2301,7 @@ static V call(V fv) {
     }
     if (!direct) i_ld(R10, RSP, 8 * (T - 1), LD_Q);
     if (hid) i_lea(RDI, RBP, rtmp);
-    i_mov_rr(R11, RSP);
+    if (anymem) i_mov_rr(R11, RSP);
     int pad = (sdepth + plan.ns) & 1;       /* the stack is 16-byte aligned at depth 0 */
     if (pad) i_alu_ri(A_SUB, RSP, 8);
     for (int q = n - 1; q >= 0; q--) {
@@ -2275,9 +2311,9 @@ static V call(V fv) {
             for (int j = it->m - 1; j >= 0; j--) { i_ld(RAX, R11, low + 8 * j, LD_Q); i_push(RAX); }
         }
     }
-    i_mov_ri(RAX, plan.nx);
+    if (!(ft->proto && !ft->va)) i_mov_ri(RAX, plan.nx);
     if (direct) i_call_sym(direct); else i_call_r(R10);
-    i_alu_ri(A_ADD, RSP, 8 * (T + plan.ns + pad));
+    if (T + plan.ns + pad) i_alu_ri(A_ADD, RSP, 8 * (T + plan.ns + pad));
     sdepth = d_entry;
     if (rt->c == 1) { if (rt->sz == 4) norm(rt); else conv(&tLONG, rt); }
     else if (rt->c == 2) from_x(RAX, 0, rt->k == K_DOUBLE);
