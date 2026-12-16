@@ -2971,6 +2971,10 @@ static const char *const R8N[] = {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "
 static int asm_line;
 static void aerr(const char *what, const char *tx) { fail(asm_line, "asm: %s: %s", what, tx); }
 static int reg_lookup(const char *w, int *size) {
+    if ((w[0] == 'x' || w[0] == 'y') && w[1] == 'm' && w[2] == 'm' && w[3] >= '0' && w[3] <= '9') {
+        int n = atoi(w + 3);
+        if (n < 16 && (w[4] == 0 || (w[4] >= '0' && w[4] <= '9' && w[5] == 0))) { *size = w[0] == 'x' ? 16 : 32; return n; }
+    }
     for (int i = 0; i < 16; i++) {
         if (!strcmp(w, R64N[i])) { *size = 8; return i; }
         if (!strcmp(w, R32N[i])) { *size = 4; return i; }
@@ -3050,6 +3054,7 @@ static void a_rex(int w, int reg, int rm, int idx, int force) {
     int v = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (idx >= 8 ? 2 : 0) | (rm >= 8 ? 1 : 0);
     if (v || force) B(0x40 | v);
 }
+static void a_modrm_tail(int reg, const AOp *rm);
 /* prefixes + opcode + modrm (+ sib, disp) for  op reg, rm   (rm a register or memory operand) */
 static void a_modrm(int size, int op, int reg, const AOp *rm, int byte_regs) {
     int force = byte_regs && ((size == 1 && reg >= 4 && reg < 8 && 0) || 0);
@@ -3061,6 +3066,9 @@ static void a_modrm(int size, int op, int reg, const AOp *rm, int byte_regs) {
     a_rex(size == 8, reg, rmr < 0 ? 0 : rmr, rm->kind == 3 ? rm->index : 0, need_rex_byte);
     if (op > 255) B(op >> 8);
     B(op & 255);
+    a_modrm_tail(reg, rm);
+}
+static void a_modrm_tail(int reg, const AOp *rm) {
     if (rm->kind == 1) { B(0xC0 | ((reg & 7) << 3) | (rm->reg & 7)); return; }
     i64 d = rm->disp;
     if (rm->base < 0 && rm->index < 0) { B(((reg & 7) << 3) | 4); B(0x25); B4(d); return; }
@@ -3080,6 +3088,78 @@ static int cc_of(const char *s) {
     for (int i = 0; i < 16; i++) if (!strcmp(s, nm[i]) || (*al[i] && !strcmp(s, al[i]))) return i;
     return -1;
 }
+
+/* ---- AVX / AVX2 (VEX encoding) ---- */
+enum { VX3 = 1, VXIMM = 2, VXREV = 4, VXL1 = 8 };
+static const struct { const char *nm; unsigned char pp, map, op, w, fl, st; } VXT[] = {
+    {"vmovups", 0, 1, 0x10, 0, 0, 0x11}, {"vmovupd", 1, 1, 0x10, 0, 0, 0x11}, {"vmovaps", 0, 1, 0x28, 0, 0, 0x29}, {"vmovapd", 1, 1, 0x28, 0, 0, 0x29},
+    {"vmovdqu", 2, 1, 0x6F, 0, 0, 0x7F}, {"vmovdqa", 1, 1, 0x6F, 0, 0, 0x7F}, {"vmovntdq", 1, 1, 0xE7, 0, VXREV, 0}, {"vmovntps", 0, 1, 0x2B, 0, VXREV, 0},
+    {"vaddps", 0, 1, 0x58, 0, VX3, 0}, {"vaddpd", 1, 1, 0x58, 0, VX3, 0}, {"vaddss", 2, 1, 0x58, 0, VX3, 0}, {"vaddsd", 3, 1, 0x58, 0, VX3, 0},
+    {"vsubps", 0, 1, 0x5C, 0, VX3, 0}, {"vsubpd", 1, 1, 0x5C, 0, VX3, 0}, {"vsubss", 2, 1, 0x5C, 0, VX3, 0}, {"vsubsd", 3, 1, 0x5C, 0, VX3, 0},
+    {"vmulps", 0, 1, 0x59, 0, VX3, 0}, {"vmulpd", 1, 1, 0x59, 0, VX3, 0}, {"vmulss", 2, 1, 0x59, 0, VX3, 0}, {"vmulsd", 3, 1, 0x59, 0, VX3, 0},
+    {"vdivps", 0, 1, 0x5E, 0, VX3, 0}, {"vdivpd", 1, 1, 0x5E, 0, VX3, 0}, {"vdivss", 2, 1, 0x5E, 0, VX3, 0}, {"vdivsd", 3, 1, 0x5E, 0, VX3, 0},
+    {"vmaxps", 0, 1, 0x5F, 0, VX3, 0}, {"vmaxpd", 1, 1, 0x5F, 0, VX3, 0}, {"vminps", 0, 1, 0x5D, 0, VX3, 0}, {"vminpd", 1, 1, 0x5D, 0, VX3, 0},
+    {"vandps", 0, 1, 0x54, 0, VX3, 0}, {"vandpd", 1, 1, 0x54, 0, VX3, 0}, {"vorps", 0, 1, 0x56, 0, VX3, 0}, {"vxorps", 0, 1, 0x57, 0, VX3, 0}, {"vxorpd", 1, 1, 0x57, 0, VX3, 0},
+    {"vsqrtps", 0, 1, 0x51, 0, 0, 0}, {"vsqrtpd", 1, 1, 0x51, 0, 0, 0}, {"vhaddps", 3, 1, 0x7C, 0, VX3, 0}, {"vhaddpd", 1, 1, 0x7C, 0, VX3, 0},
+    {"vpaddb", 1, 1, 0xFC, 0, VX3, 0}, {"vpaddw", 1, 1, 0xFD, 0, VX3, 0}, {"vpaddd", 1, 1, 0xFE, 0, VX3, 0}, {"vpaddq", 1, 1, 0xD4, 0, VX3, 0},
+    {"vpsubb", 1, 1, 0xF8, 0, VX3, 0}, {"vpsubw", 1, 1, 0xF9, 0, VX3, 0}, {"vpsubd", 1, 1, 0xFA, 0, VX3, 0}, {"vpsubq", 1, 1, 0xFB, 0, VX3, 0},
+    {"vpmulld", 1, 2, 0x40, 0, VX3, 0}, {"vpmullw", 1, 1, 0xD5, 0, VX3, 0}, {"vpmuludq", 1, 1, 0xF4, 0, VX3, 0},
+    {"vpand", 1, 1, 0xDB, 0, VX3, 0}, {"vpandn", 1, 1, 0xDF, 0, VX3, 0}, {"vpor", 1, 1, 0xEB, 0, VX3, 0}, {"vpxor", 1, 1, 0xEF, 0, VX3, 0},
+    {"vpmaxsd", 1, 2, 0x3D, 0, VX3, 0}, {"vpminsd", 1, 2, 0x39, 0, VX3, 0}, {"vpmaxud", 1, 2, 0x3F, 0, VX3, 0}, {"vpminud", 1, 2, 0x3B, 0, VX3, 0},
+    {"vpcmpeqb", 1, 1, 0x74, 0, VX3, 0}, {"vpcmpeqw", 1, 1, 0x75, 0, VX3, 0}, {"vpcmpeqd", 1, 1, 0x76, 0, VX3, 0}, {"vpcmpgtd", 1, 1, 0x66, 0, VX3, 0},
+    {"vpunpckldq", 1, 1, 0x62, 0, VX3, 0}, {"vpunpckhdq", 1, 1, 0x6A, 0, VX3, 0}, {"vpshufb", 1, 2, 0x00, 0, VX3, 0}, {"vpermd", 1, 2, 0x36, 0, VX3, 0}, {"vpermps", 1, 2, 0x16, 0, VX3, 0},
+    {"vbroadcastss", 1, 2, 0x18, 0, 0, 0}, {"vbroadcastsd", 1, 2, 0x19, 0, 0, 0}, {"vpbroadcastd", 1, 2, 0x58, 0, 0, 0}, {"vpbroadcastq", 1, 2, 0x59, 0, 0, 0}, {"vpbroadcastb", 1, 2, 0x78, 0, 0, 0}, {"vpbroadcastw", 1, 2, 0x79, 0, 0, 0},
+    {"vfmadd231ps", 1, 2, 0xB8, 0, VX3, 0}, {"vfmadd231pd", 1, 2, 0xB8, 1, VX3, 0}, {"vfmadd213ps", 1, 2, 0xA8, 0, VX3, 0}, {"vfmadd132ps", 1, 2, 0x98, 0, VX3, 0},
+    {"vfmadd231ss", 1, 2, 0xB9, 0, VX3, 0}, {"vfmadd231sd", 1, 2, 0xB9, 1, VX3, 0}, {"vfnmadd231ps", 1, 2, 0xBC, 0, VX3, 0},
+    {"vextractf128", 1, 3, 0x19, 0, VXREV | VXIMM | VXL1, 0}, {"vextracti128", 1, 3, 0x39, 0, VXREV | VXIMM | VXL1, 0},
+    {"vinsertf128", 1, 3, 0x18, 0, VX3 | VXIMM | VXL1, 0}, {"vinserti128", 1, 3, 0x38, 0, VX3 | VXIMM | VXL1, 0},
+    {"vpermq", 1, 3, 0x00, 1, VXIMM | VXL1, 0}, {"vpermpd", 1, 3, 0x01, 1, VXIMM | VXL1, 0}, {"vperm2f128", 1, 3, 0x06, 0, VX3 | VXIMM | VXL1, 0}, {"vperm2i128", 1, 3, 0x46, 0, VX3 | VXIMM | VXL1, 0},
+    {"vpshufd", 1, 1, 0x70, 0, VXIMM, 0}, {"vshufps", 0, 1, 0xC6, 0, VX3 | VXIMM, 0}, {"vblendps", 1, 3, 0x0C, 0, VX3 | VXIMM, 0}, {"vpblendd", 1, 3, 0x02, 0, VX3 | VXIMM, 0},
+    {"vroundps", 1, 3, 0x08, 0, VXIMM, 0}, {"vcmpps", 0, 1, 0xC2, 0, VX3 | VXIMM, 0}, {"vpalignr", 1, 3, 0x0F, 0, VX3 | VXIMM, 0},
+    {"vmovmskps", 0, 1, 0x50, 0, 0, 0}, {"vpmovmskb", 1, 1, 0xD7, 0, 0, 0},
+    {"vcvtdq2ps", 0, 1, 0x5B, 0, 0, 0}, {"vcvtps2dq", 1, 1, 0x5B, 0, 0, 0}, {"vcvttps2dq", 2, 1, 0x5B, 0, 0, 0},
+};
+static void a_vex(int pp, int map, int w, int l, int reg, int vvvv, const AOp *rm) {
+    int rmr = rm->kind == 1 ? rm->reg : rm->base, idx = rm->kind == 3 ? rm->index : 0;
+    int r = reg >= 8, x = idx >= 8, b = rmr >= 8;
+    if (map == 1 && !w && !x && !b) { B(0xC5); B(((r ? 0 : 1) << 7) | ((~vvvv & 15) << 3) | (l << 2) | pp); }
+    else { B(0xC4); B(((r ? 0 : 1) << 7) | ((x ? 0 : 1) << 6) | ((b ? 0 : 1) << 5) | map); B((w << 7) | ((~vvvv & 15) << 3) | (l << 2) | pp); }
+}
+static int asm_vex(const char *m, AOp *o, int n) {
+    int t = -1;
+    for (size_t i = 0; i < sizeof VXT / sizeof *VXT; i++) if (!strcmp(m, VXT[i].nm)) { t = (int)i; break; }
+    if (t < 0) return 0;
+    int fl = VXT[t].fl, imm = 0;
+    if (fl & VXIMM) { if (n < 2 || o[n - 1].kind != 2) aerr("immediate expected", m); imm = (int)(o[n - 1].disp & 255); n--; }
+    int l = (fl & VXL1) ? 1 : 0;
+    for (int i = 0; i < n; i++) if (o[i].kind == 1 && o[i].size == 32) l = 1;
+    if (!strcmp(m, "vmovmskps") || !strcmp(m, "vpmovmskb")) {          /* gpr, vec */
+        if (n != 2 || o[0].kind != 1 || o[1].kind != 1) aerr("bad operands", m);
+        a_vex(VXT[t].pp, VXT[t].map, 0, l, o[0].reg, 0, &o[1]);
+        B(VXT[t].op); a_modrm_tail(o[0].reg, &o[1]);
+        return 1;
+    }
+    if (fl & VXREV) {                                   /* rm = o[0] (dest), reg = o[1] */
+        if (n != 2 || o[1].kind != 1) aerr("bad operands", m);
+        a_vex(VXT[t].pp, VXT[t].map, VXT[t].w, l, o[1].reg, 0, &o[0]);
+        B(VXT[t].op); a_modrm_tail(o[1].reg, &o[0]);
+    } else if (fl & VX3) {
+        if (n == 2 && !(fl & VXIMM) && o[0].kind == 1) { o[2] = o[1]; o[1] = o[0]; n = 3; }   /* "vaddps ymm0, [m]" */
+        if (n != 3 || o[0].kind != 1 || o[1].kind != 1 || o[2].kind == 2) aerr("three operands expected", m);
+        a_vex(VXT[t].pp, VXT[t].map, VXT[t].w, l, o[0].reg, o[1].reg, &o[2]);
+        B(VXT[t].op); a_modrm_tail(o[0].reg, &o[2]);
+    } else if (n == 2 && o[0].kind == 3 && VXT[t].st) {          /* store form */
+        if (o[1].kind != 1) aerr("bad operands", m);
+        a_vex(VXT[t].pp, VXT[t].map, VXT[t].w, l, o[1].reg, 0, &o[0]);
+        B(VXT[t].st); a_modrm_tail(o[1].reg, &o[0]);
+    } else {
+        if (n != 2 || o[0].kind != 1 || o[1].kind == 2) aerr("two operands expected", m);
+        a_vex(VXT[t].pp, VXT[t].map, VXT[t].w, l, o[0].reg, 0, &o[1]);
+        B(VXT[t].op); a_modrm_tail(o[0].reg, &o[1]);
+    }
+    if (fl & VXIMM) B(imm);
+    return 1;
+}
 static void asm_insn(const char *line) {
     const char *p = askip(line);
     char m[32];
@@ -3097,11 +3177,12 @@ static void asm_insn(const char *line) {
     if (*p && *p != '#') aerr("junk after operands", p);
     /* no-operand instructions */
     struct { const char *nm; int op, len; } fixed[] = {{"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
-        {"lfence", 0x0FAEE8, 3}, {"sfence", 0x0FAEF8, 3}, {"cqo", 0x4899, 2}, {"cdq", 0x99, 1}, {"cdqe", 0x4898, 2}, {"int3", 0xCC, 1}, {"hlt", 0xF4, 1}, {"leave", 0xC9, 1}, {"ud2", 0x0F0B, 2}, {"cld", 0xFC, 1}, {"std", 0xFD, 1}};
+        {"lfence", 0x0FAEE8, 3}, {"sfence", 0x0FAEF8, 3}, {"cqo", 0x4899, 2}, {"cdq", 0x99, 1}, {"cdqe", 0x4898, 2}, {"int3", 0xCC, 1}, {"hlt", 0xF4, 1}, {"leave", 0xC9, 1}, {"ud2", 0x0F0B, 2}, {"cld", 0xFC, 1}, {"std", 0xFD, 1}, {"vzeroupper", 0xC5F877, 3}, {"vzeroall", 0xC5FC77, 3}};
     if (n == 0) {
         for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) if (!strcmp(m, fixed[i].nm)) { for (int k = fixed[i].len - 1; k >= 0; k--) B((fixed[i].op >> (8 * k)) & 255); return; }
         aerr("unknown instruction", m);
     }
+    if (m[0] == 'v' && asm_vex(m, o, n)) return;
     int size = 0;                                   /* the operand size: from a register, else from the keyword */
     for (int i = 0; i < n; i++) if (o[i].kind == 1) { size = o[i].size; break; }
     if (!size) for (int i = 0; i < n; i++) if (hint[i]) size = hint[i];

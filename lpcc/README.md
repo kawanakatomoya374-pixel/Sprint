@@ -22,6 +22,7 @@ Not supported: complex numbers, long double precision, multi-dimensional VLAs.
 
 Inline asm: `asm [volatile] ("template" : outputs : inputs : clobbers);` in Intel syntax (`;` separates instructions, `%0` / `%[name]` name the operands; constraints `r a c d S D m i`, digits, `=` `+`), assembled by a
 small built-in assembler: mov add sub and or xor cmp test lea imul mul div idiv neg not inc dec shl shr sar rol ror push pop xchg movzx movsx movsxd bswap setcc cmovcc cpuid rdtsc syscall nop ... (no labels inside a template).
+AVX/AVX2/FMA (VEX encoding, `xmm0-15` / `ymm0-15`): vmovups/vmovaps/vmovdqu/vmovdqa, vadd/vsub/vmul/vdiv/vmax/vmin/vsqrt (ps/pd/ss/sd), vpadd/vpsub/vpmulld/vpand/vpor/vpxor/vpcmp*, vbroadcastss/vpbroadcast*, vfmadd{132,213,231}, vextract/vinsert f128/i128, vpermq/vpermd/vpshufd/vpshufb, vhaddps, vzeroupper ... (3-operand and `vaddps ymm0, [mem]` forms; AVX-512/EVEX is not supported).
 
 ## Numbers
 
