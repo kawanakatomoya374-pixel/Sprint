@@ -26,7 +26,7 @@ try:
     let r = lpcc.compile(fs.read_file(src), src)
     fs.write_bytes(outp, r.elf)
     if asmp != nil:
-        fs.write_file(asmp, r.asm)
+        fs.write_file(asmp, "# LPCC emits machine code directly; no assembly is produced\n")
 catch e:
     print("lpcc: " .. src .. ": " .. e.message)
     sys.exit(1)

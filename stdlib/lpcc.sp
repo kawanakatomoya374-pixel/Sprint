@@ -1,10 +1,10 @@
 # lpcc: LPCC, the Low Power C Compiler. A C89 / C99 (subset) compiler written in Sprint, built the way TCC is: one pass, no syntax tree, code is
-# generated while the parser reads. The output is Intel-syntax x86-64 assembly that the Sprint assembler (asm.sp) turns into a static Linux ELF.
+# generated while the parser reads. x86-64 machine code is emitted directly (no assembler) into a static Linux ELF; the libc subset is compiled lazily, only for what the program uses.
 #
 #   import lpcc
 #   let r = lpcc.compile(source, "prog.c")
 #   fs.write_bytes("prog", r.elf)           # chmod +x, then run
-#   r.asm                                    # the generated assembly
+#   r.code_size, r.front_ms, r.link_ms       # statistics
 #
 # Supported: char short int long (long long = long) with signed / unsigned, pointers, arrays, struct / union, enum, typedef, function pointers, variadic functions
 # (up to 6 register arguments), all statements (if for while do switch goto break continue return), all integer operators, ?: , casts, sizeof, string
@@ -12,13 +12,19 @@
 # #include of the built-in headers). Not supported yet: floating point, bit-fields, struct values passed or returned by value, more than 6 call arguments.
 # A small C library (stdio / string / stdlib subset) is built in: it is compiled together with the program, the system is reached through raw syscalls.
 import str
-import asm
+import time
 
 let toks = []
 let tp = 0
-let out = []
-let text = []
-let data = []
+let code = []
+let labpos = []
+let fixl = []
+let fixs = []
+let syms = {}
+let dbytes = []
+let sbytes = []
+let dfix = []
+let gotos = {}
 let lbl = 0
 let scopes = []
 let tags = {}
@@ -92,9 +98,36 @@ func lex_escape(cs, i, line):
         return [27, i + 1]
     return [c, i + 1]
 
-func lex(src):
-    let cs = [c for c in src.codepoints()]
+# character classes by byte: 1 identifier start, 2 digit, 4 hex digit, 8 white space (not newline)
+let CL = []
+for i in range(256):
+    let f = 0
+    if (i >= 97 and i <= 122) or (i >= 65 and i <= 90) or i == 95:
+        f |= 1
+    if i >= 48 and i <= 57:
+        f |= 2
+    if (i >= 48 and i <= 57) or (i >= 97 and i <= 102) or (i >= 65 and i <= 70):
+        f |= 4
+    if i == 32 or i == 9 or i == 13 or i == 12 or i == 11:
+        f |= 8
+    CL.append(f)
+
+# the second bytes that make a two character punctuator, by first byte
+let PUNCT2_SET = []
+for i in range(256):
+    PUNCT2_SET.append(nil)
+for p2 in PUNCT2:
+    let b0 = str.to_bytes(p2)
+    if PUNCT2_SET[b0[0]] == nil:
+        PUNCT2_SET[b0[0]] = []
+    PUNCT2_SET[b0[0]].append(b0[1])
+
+export func lex(src):
+    let cs = str.to_bytes(src)
     let n = len(cs)
+    cs.append(0)
+    cs.append(0)
+    cs.append(0)
     let out = []
     let i = 0
     let line = 1
@@ -102,67 +135,66 @@ func lex(src):
     let sp = false
     while i < n:
         let c = cs[i]
+        let cl = CL[c]
+        if (cl & 8) != 0:
+            sp = true
+            i += 1
+            continue
         if c == 10:
             line += 1
             bol = true
             sp = false
             i += 1
             continue
-        if c == 32 or c == 9 or c == 13 or c == 12 or c == 11:
-            sp = true
+        if (cl & 1) != 0:
+            let s = i
             i += 1
-            continue
-        if c == 92 and i + 1 < n and cs[i + 1] == 10:         # a backslash before a newline joins the lines
+            while (CL[cs[i]] & 3) != 0:
+                i += 1
+            out.append({k: "id", v: src.slice(s, i), l: line, bol: bol, sp: sp})
+        elif (cl & 2) != 0 or (c == 46 and (CL[cs[i + 1]] & 2) != 0):
+            let v = 0
+            let un = false
+            let lg = false
+            if c == 48 and (cs[i + 1] == 120 or cs[i + 1] == 88):
+                i += 2
+                while (CL[cs[i]] & 4) != 0:
+                    v = v * 16 + hex_val(cs[i])
+                    i += 1
+            elif c == 48:
+                while (CL[cs[i]] & 2) != 0:
+                    v = v * 8 + (cs[i] - 48)
+                    i += 1
+            else:
+                while (CL[cs[i]] & 2) != 0:
+                    v = v * 10 + (cs[i] - 48)
+                    i += 1
+                if cs[i] == 46 or cs[i] == 101 or cs[i] == 69:
+                    fail("floating point constants are not supported", line)
+            while cs[i] == 117 or cs[i] == 85 or cs[i] == 108 or cs[i] == 76:
+                if cs[i] == 117 or cs[i] == 85:
+                    un = true
+                else:
+                    lg = true
+                i += 1
+            out.append({k: "num", v: v, l: line, bol: bol, sp: sp, un: un, lg: lg or v > 2147483647})
+        elif c == 92 and cs[i + 1] == 10:         # a backslash before a newline joins the lines
             line += 1
             i += 2
             continue
-        if c == 47 and i + 1 < n and cs[i + 1] == 42:
+        elif c == 47 and cs[i + 1] == 42:
             i += 2
-            while i + 1 < n and not (cs[i] == 42 and cs[i + 1] == 47):
+            while i < n and not (cs[i] == 42 and cs[i + 1] == 47):
                 if cs[i] == 10:
                     line += 1
                 i += 1
             i += 2
             sp = true
             continue
-        if c == 47 and i + 1 < n and cs[i + 1] == 47:
+        elif c == 47 and cs[i + 1] == 47:
             while i < n and cs[i] != 10:
                 i += 1
             continue
-        if is_alpha(c):
-            let s = i
-            while i < n and is_alnum(cs[i]):
-                i += 1
-            out.append(tok("id", cps(cs.slice(s, i)), line, bol, sp))
-        elif is_digit(c) or (c == 46 and i + 1 < n and is_digit(cs[i + 1])):
-            let v = 0
-            let un = false
-            let lg = false
-            if c == 48 and i + 1 < n and (cs[i + 1] == 120 or cs[i + 1] == 88):
-                i += 2
-                while i < n and is_hex(cs[i]):
-                    v = v * 16 + hex_val(cs[i])
-                    i += 1
-            elif c == 48:
-                while i < n and is_digit(cs[i]):
-                    v = v * 8 + (cs[i] - 48)
-                    i += 1
-            else:
-                while i < n and is_digit(cs[i]):
-                    v = v * 10 + (cs[i] - 48)
-                    i += 1
-                if i < n and (cs[i] == 46 or cs[i] == 101 or cs[i] == 69):
-                    fail("floating point constants are not supported", line)
-            while i < n and (cs[i] == 117 or cs[i] == 85 or cs[i] == 108 or cs[i] == 76):
-                if cs[i] == 117 or cs[i] == 85:
-                    un = true
-                else:
-                    lg = true
-                i += 1
-            let t = tok("num", v, line, bol, sp)
-            t.un = un
-            t.lg = lg or v > 2147483647
-            out.append(t)
         elif c == 34:
             let bytes = []
             i += 1
@@ -172,11 +204,10 @@ func lex(src):
                     bytes.append(e[0])
                     i = e[1]
                 else:
-                    for b in utf8_bytes(cs[i]):
-                        bytes.append(b)
+                    bytes.append(cs[i])
                     i += 1
             i += 1
-            out.append(tok("str", bytes, line, bol, sp))
+            out.append({k: "str", v: bytes, l: line, bol: bol, sp: sp})
         elif c == 39:
             i += 1
             let v = 0
@@ -190,24 +221,19 @@ func lex(src):
             if i >= n or cs[i] != 39:
                 fail("unterminated character constant", line)
             i += 1
-            let t = tok("num", v, line, bol, sp)
-            t.un = false
-            t.lg = false
-            out.append(t)
+            out.append({k: "num", v: v, l: line, bol: bol, sp: sp, un: false, lg: false})
         else:
             let p = nil
-            if i + 2 < n:
-                let s3 = cps(cs.slice(i, i + 3))
-                if PUNCT3.contains(s3):
-                    p = s3
-            if p == nil and i + 1 < n:
-                let s2 = cps(cs.slice(i, i + 2))
-                if PUNCT2.contains(s2):
-                    p = s2
-            if p == nil:
-                p = str.from_codepoint(c)
-            i += len(p) if len(p) > 0 else 1
-            out.append(tok("p", p, line, bol, sp))
+            let c1 = cs[i + 1]
+            let c2 = cs[i + 2]
+            if (c == 60 and c1 == 60 and c2 == 61) or (c == 62 and c1 == 62 and c2 == 61) or (c == 46 and c1 == 46 and c2 == 46):
+                p = src.slice(i, i + 3)
+            elif c1 != 0 and PUNCT2_SET[c] != nil and PUNCT2_SET[c].contains(c1):
+                p = src.slice(i, i + 2)
+            else:
+                p = src.slice(i, i + 1)
+            i += len(p)
+            out.append({k: "p", v: p, l: line, bol: bol, sp: sp})
         bol = false
         sp = false
     out.append(tok("eof", "", line, true, false))
@@ -445,7 +471,7 @@ func pp_eval(toks, line):
     pp_pos = 0
     return pp_cond()
 
-func preprocess(toks):
+export func preprocess(toks):
     let out = []
     let i = 0
     # conditional stack: each entry [taken_already, active_now, parent_active]
@@ -600,14 +626,6 @@ func ident():
 func so(o):
     return ("+" .. to_string(o)) if o >= 0 else to_string(o)
 
-func e(s):
-    out.append("    " .. s)
-func lab(l):
-    out.append(l .. ":")
-func nl():
-    lbl += 1
-    return ".L" .. to_string(lbl)
-
 # ----- scopes
 func push_scope():
     scopes.append({})
@@ -738,22 +756,34 @@ func type_start_at(i):
 
 # the type of a unary expression, without generating code (sizeof expr)
 func expr_type_unary():
-    let save = out
-    out = []
+    let mark = [len(code), len(fixl), len(fixs)]
     let v = unary()
-    out = save
+    snapshot_restore(mark)
     return v.ty
+
+# throw away the code generated since mark (an expression that is only looked at for its type)
+func snapshot_restore(mark):
+    while len(code) > mark[0]:
+        code.pop()
+    while len(fixl) > mark[1]:
+        fixl.pop()
+    while len(fixs) > mark[2]:
+        fixs.pop()
 
 # ===================================================================== declarations
 func new_str(bytes):
     nstr += 1
     let l = "Ls" .. to_string(nstr)
-    let parts = []
+    syms[l] = ["s", len(sbytes)]
     for b in bytes:
-        parts.append(to_string(b))
-    parts.append("0")
-    data.append(l .. ": db " .. parts.join(","))
+        sbytes.append(b)
+    sbytes.append(0)
     return l
+
+func goto_label(name):
+    if not has(gotos, name):
+        gotos[name] = nl()
+    return gotos[name]
 
 # declspec: returns [type, storage]; storage is "", "static", "extern" or "typedef"
 func declspec():
@@ -980,26 +1010,292 @@ func type_name():
     let d = declarator(ds[0])
     return d.ty
 
+
+# ===================================================================== x86-64 encoder (machine code is written directly, no assembler: this is what makes LPCC fast)
+const RAX = 0
+const RCX = 1
+const RDX = 2
+const RSP = 4
+const RBP = 5
+const RSI = 6
+const RDI = 7
+const R8 = 8
+const R9 = 9
+const R10 = 10
+const R11 = 11
+
+func b1(x):
+    code.append(x & 255)
+
+func b4(x):
+    code.append(x & 255)
+    code.append((x >> 8) & 255)
+    code.append((x >> 16) & 255)
+    code.append((x >> 24) & 255)
+
+func rexop(w, reg, rm, force):
+    let v = (8 if w else 0) | (4 if reg >= 8 else 0) | (1 if rm >= 8 else 0)
+    if v != 0 or force:
+        code.append(0x40 | v)
+
+# op reg, rm (both registers)
+func rr(w, op, reg, rm):
+    rexop(w, reg, rm, false)
+    if op > 255:
+        code.append(op >> 8)
+    code.append(op & 255)
+    code.append(0xC0 | ((reg & 7) << 3) | (rm & 7))
+
+# op reg, [base + disp]
+func rm_mem(w, op, reg, base, disp):
+    rexop(w, reg, base, false)
+    if op > 255:
+        code.append(op >> 8)
+    code.append(op & 255)
+    let mod = 0
+    if disp == 0 and (base & 7) != 5:
+        mod = 0
+    elif disp >= -128 and disp <= 127:
+        mod = 1
+    else:
+        mod = 2
+    code.append((mod << 6) | ((reg & 7) << 3) | (base & 7))
+    if (base & 7) == 4:
+        code.append(0x24)
+    if mod == 1:
+        code.append(disp & 255)
+    elif mod == 2:
+        b4(disp)
+
+func i_mov_ri(r, imm):
+    if imm >= 0 and imm <= 0xffffffff:
+        if r >= 8:
+            code.append(0x41)
+        code.append(0xB8 + (r & 7))
+        b4(imm)
+    elif imm >= -2147483648 and imm < 0:
+        rexop(true, 0, r, false)
+        code.append(0xC7)
+        code.append(0xC0 | (r & 7))
+        b4(imm)
+    else:
+        code.append(0x48 | (1 if r >= 8 else 0))
+        code.append(0xB8 + (r & 7))
+        b4(imm)
+        b4(imm >> 32)
+
+func i_mov_rr(d, sr):
+    rr(true, 0x89, sr, d)
+func i_mov_rr32(d, sr):
+    rr(false, 0x89, sr, d)
+
+# loads into a register: kind q (64), d (32, zero extended), sd (32 sign extended), bz / bs (byte), wz / ws (word)
+func i_ld(r, base, disp, kind):
+    if kind == "q":
+        rm_mem(true, 0x8B, r, base, disp)
+    elif kind == "d":
+        rm_mem(false, 0x8B, r, base, disp)
+    elif kind == "sd":
+        rm_mem(true, 0x63, r, base, disp)
+    elif kind == "bz":
+        rm_mem(false, 0x0FB6, r, base, disp)
+    elif kind == "bs":
+        rm_mem(true, 0x0FBE, r, base, disp)
+    elif kind == "wz":
+        rm_mem(false, 0x0FB7, r, base, disp)
+    else:
+        rm_mem(true, 0x0FBF, r, base, disp)
+
+# stores of the low part of register r (size 1, 2, 4, 8)
+func i_st(base, disp, r, size):
+    if size == 1:
+        # (the byte registers sil / dil need a REX prefix: only al is stored here, but r8-r15 would too)
+        rexop(false, r, base, r >= 4)
+        code.append(0x88)
+        modrm_tail(r, base, disp)
+    elif size == 2:
+        code.append(0x66)
+        rm_mem(false, 0x89, r, base, disp)
+    elif size == 4:
+        rm_mem(false, 0x89, r, base, disp)
+    else:
+        rm_mem(true, 0x89, r, base, disp)
+
+func modrm_tail(reg, base, disp):
+    let mod = 0
+    if disp == 0 and (base & 7) != 5:
+        mod = 0
+    elif disp >= -128 and disp <= 127:
+        mod = 1
+    else:
+        mod = 2
+    code.append((mod << 6) | ((reg & 7) << 3) | (base & 7))
+    if (base & 7) == 4:
+        code.append(0x24)
+    if mod == 1:
+        code.append(disp & 255)
+    elif mod == 2:
+        b4(disp)
+
+func i_lea(r, base, disp):
+    rm_mem(true, 0x8D, r, base, disp)
+
+func i_push(r):
+    if r >= 8:
+        code.append(0x41)
+    code.append(0x50 + (r & 7))
+func i_pop(r):
+    if r >= 8:
+        code.append(0x41)
+    code.append(0x58 + (r & 7))
+
+const ALU_OPS = {add: 0x01, or: 0x09, and: 0x21, sub: 0x29, xor: 0x31, cmp: 0x39}
+const ALU_EXT = {add: 0, or: 1, and: 4, sub: 5, xor: 6, cmp: 7}
+
+func i_alu(op, d, sr):
+    rr(true, ALU_OPS[op], sr, d)
+func i_alu_ri(op, r, imm):
+    rexop(true, 0, r, false)
+    if imm >= -128 and imm <= 127:
+        code.append(0x83)
+        code.append(0xC0 | (ALU_EXT[op] << 3) | (r & 7))
+        code.append(imm & 255)
+    else:
+        code.append(0x81)
+        code.append(0xC0 | (ALU_EXT[op] << 3) | (r & 7))
+        b4(imm)
+
+func i_imul(d, sr):
+    rr(true, 0x0FAF, d, sr)
+func i_imul_ri(d, sr, imm):
+    rr(true, 0x69, d, sr)
+    b4(imm)
+# shl / shr / sar of rax by cl
+func i_shift(kind):
+    code.append(0x48)
+    code.append(0xD3)
+    code.append({shl: 0xE0, shr: 0xE8, sar: 0xF8}[kind])
+# neg / not / div / idiv of a register
+func i_unary(kind, r):
+    rexop(true, 0, r, false)
+    code.append(0xF7)
+    code.append(0xC0 | ({not: 2, neg: 3, div: 6, idiv: 7}[kind] << 3) | (r & 7))
+func i_cqo():
+    code.append(0x48)
+    code.append(0x99)
+func i_test_rax():
+    code.append(0x48)
+    code.append(0x85)
+    code.append(0xC0)
+const CCS = {e: 4, ne: 5, b: 2, ae: 3, be: 6, a: 7, l: 12, ge: 13, le: 14, g: 15}
+func i_setcc(cc):
+    code.append(0x0F)
+    code.append(0x90 + CCS[cc])
+    code.append(0xC0)
+func i_movzx_al():
+    code.append(0x0F)
+    code.append(0xB6)
+    code.append(0xC0)
+func i_zero_eax():
+    code.append(0x31)
+    code.append(0xC0)
+func i_syscall():
+    code.append(0x0F)
+    code.append(0x05)
+func i_ret():
+    code.append(0xC3)
+func i_rep(kind):
+    code.append(0xF3)
+    if kind == "movsb":
+        code.append(0xA4)
+    elif kind == "stosb":
+        code.append(0xAA)
+    else:
+        code.append(0x48)
+        code.append(0xA5)
+
+# conversions of rax: byte / word / dword, signed or not
+func i_ext(bits, un, r):
+    if bits == 8:
+        rr(not un, 0x0FB6 if un else 0x0FBE, r, r)
+    elif bits == 16:
+        rr(not un, 0x0FB7 if un else 0x0FBF, r, r)
+    elif un:
+        rr(false, 0x89, r, r)
+    else:
+        rr(true, 0x63, r, r)
+
+# ----- labels and symbols
+func nl():
+    labpos.append(-1)
+    return len(labpos) - 1
+func lab(l):
+    labpos[l] = len(code)
+func i_jmp(l):
+    code.append(0xE9)
+    fixl.append(len(code))
+    fixl.append(l)
+    b4(0)
+func i_jcc(cc, l):
+    code.append(0x0F)
+    code.append(0x80 + CCS[cc])
+    fixl.append(len(code))
+    fixl.append(l)
+    b4(0)
+func i_call_sym(name):
+    code.append(0xE8)
+    fixs.append([len(code), name, 0])
+    b4(0)
+func i_call_r(r):
+    if r >= 8:
+        code.append(0x41)
+    code.append(0xFF)
+    code.append(0xD0 | (r & 7))
+# mov r, address-of-symbol (a 32 bit absolute address: the image sits low in memory)
+func i_mov_sym(r, name):
+    if r >= 8:
+        code.append(0x41)
+    code.append(0xB8 + (r & 7))
+    fixs.append([len(code), name, 1])
+    b4(0)
+
+# ----- data
+func dlabel(name, al):
+    while len(dbytes) % al != 0:
+        dbytes.append(0)
+    syms[name] = ["d", len(dbytes)]
+func dzero(n):
+    for i in range(n):
+        dbytes.append(0)
+func dint(v, size):
+    if v < 0:
+        v += 1 << (size * 8)
+    for i in range(size):
+        dbytes.append((v >> (8 * i)) & 255)
+func dptr(name, off):
+    dfix.append([len(dbytes), name, off])
+    dzero(8)
+
 # ===================================================================== code generation helpers
 func load_ty(t):
     if t.k == "char":
-        e("movzx eax, byte [rax]" if t.un else "movsx rax, byte [rax]")
+        i_ld(RAX, RAX, 0, "bz" if t.un else "bs")
     elif t.k == "short":
-        e("movzx eax, word [rax]" if t.un else "movsx rax, word [rax]")
+        i_ld(RAX, RAX, 0, "wz" if t.un else "ws")
     elif t.k == "int":
-        e("mov eax, [rax]" if t.un else "movsxd rax, dword [rax]")
+        i_ld(RAX, RAX, 0, "d" if t.un else "sd")
     else:
-        e("mov rax, [rax]")
+        i_ld(RAX, RAX, 0, "q")
 
 func store_ty(t, r):
     if t.sz == 1:
-        e("mov [" .. r .. "], al")
+        i_st(r, 0, RAX, 1)
     elif t.sz == 2:
-        e("mov [" .. r .. "], ax")
+        i_st(r, 0, RAX, 2)
     elif t.sz == 4:
-        e("mov [" .. r .. "], eax")
+        i_st(r, 0, RAX, 4)
     else:
-        e("mov [" .. r .. "], rax")
+        i_st(r, 0, RAX, 8)
 
 # value in rax converted from type a to type b
 func conv(a, b):
@@ -1010,15 +1306,15 @@ func conv(a, b):
     if b.sz == a.sz and b.un == a.un:
         return nil
     if b.sz == 1:
-        e("movzx eax, al" if b.un else "movsx rax, al")
+        i_ext(8, b.un, RAX)
     elif b.sz == 2:
-        e("movzx eax, ax" if b.un else "movsx rax, ax")
+        i_ext(16, b.un, RAX)
     elif b.sz == 4:
-        e("mov eax, eax" if b.un else "movsxd rax, eax")
+        i_ext(32, b.un, RAX)
 
 func norm(t):
     if t.sz == 4 and is_int(t):
-        e("mov eax, eax" if t.un else "movsxd rax, eax")
+        i_ext(32, t.un, RAX)
 
 # rvalue of an expression: loads an lvalue, decays arrays and functions
 func ld(v):
@@ -1065,45 +1361,45 @@ func assign():
         if l.ty.k == "arr" or l.ty.k == "func":
             err("cannot assign to an array or function")
         if op == "=":
-            e("push rax")
+            i_push(RAX)
             let r = ld(assign())
             if l.ty.k == "struct":
-                e("mov rsi, rax")
-                e("pop rdi")
-                e("mov rcx, " .. to_string(l.ty.sz))
-                e("mov rdx, rdi")
-                e("rep movsb")
-                e("mov rax, rdx")
+                i_mov_rr(RSI, RAX)
+                i_pop(RDI)
+                i_mov_ri(RCX, l.ty.sz)
+                i_mov_rr(RDX, RDI)
+                i_rep("movsb")
+                i_mov_rr(RAX, RDX)
                 return {ty: l.ty, lv: true}
             conv(r.ty, l.ty)
-            e("pop rdx")
-            store_ty(l.ty, "rdx")
+            i_pop(RDX)
+            store_ty(l.ty, RDX)
             return {ty: l.ty, lv: false}
         # compound: address in rax
-        e("push rax")
+        i_push(RAX)
         load_ty(l.ty)
-        e("push rax")
+        i_push(RAX)
         let r = ld(assign())
-        e("mov rcx, rax")
-        e("pop rax")
+        i_mov_rr(RCX, RAX)
+        i_pop(RAX)
         binop_regs(op.slice(0, len(op) - 1), {ty: l.ty, lv: false}, r)
         conv(promote(l.ty) if l.ty.k != "ptr" else l.ty, l.ty)
-        e("pop rdx")
-        store_ty(l.ty, "rdx")
+        i_pop(RDX)
+        store_ty(l.ty, RDX)
         return {ty: l.ty, lv: false}
     return l
 
 func ternary():
-    let c = binary(0)
+    let c = binary(1)
     if is_p("?"):
         tp += 1
         ld(c)
         let le = nl()
         let lend = nl()
-        e("test rax, rax")
-        e("jz " .. le)
+        i_test_rax()
+        i_jcc("e", le)
         let a = ld(expr())
-        e("jmp " .. lend)
+        i_jmp(lend)
         expect(":")
         lab(le)
         let b = ld(ternary())
@@ -1113,36 +1409,41 @@ func ternary():
         return {ty: a.ty if a.ty.k == "ptr" else b.ty, lv: false}
     return c
 
-const BIN_LEVELS = [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", ">", "<=", ">="], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
+const BIN_PREC = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, ">": 7, "<=": 7, ">=": 7, "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
-func binary(level):
-    if level >= len(BIN_LEVELS):
-        return cast_expr()
-    let l = binary(level + 1)
-    while toks[tp].k == "p" and BIN_LEVELS[level].contains(toks[tp].v):
-        let op = toks[tp].v
+# precedence climbing: operators of precedence >= minp
+func binary(minp):
+    let l = cast_expr()
+    while true:
+        let t = toks[tp]
+        if t.k != "p" or not (t.v in BIN_PREC):
+            break
+        let prec = BIN_PREC[t.v]
+        if prec < minp:
+            break
+        let op = t.v
         tp += 1
         if op == "&&" or op == "||":
             ld(l)
             let lend = nl()
             let lshort = nl()
-            e("test rax, rax")
-            e(("jz " if op == "&&" else "jnz ") .. lshort)
-            ld(binary(level + 1))
-            e("test rax, rax")
-            e("setne al")
-            e("movzx eax, al")
-            e("jmp " .. lend)
+            i_test_rax()
+            i_jcc("e" if op == "&&" else "ne", lshort)
+            ld(binary(prec + 1))
+            i_test_rax()
+            i_setcc("ne")
+            i_movzx_al()
+            i_jmp(lend)
             lab(lshort)
-            e("mov eax, " .. ("0" if op == "&&" else "1"))
+            i_mov_ri(RAX, 0 if op == "&&" else 1)
             lab(lend)
             l = {ty: T_INT, lv: false}
             continue
         let a = ld(l)
-        e("push rax")
-        let b = ld(binary(level + 1))
-        e("mov rcx, rax")
-        e("pop rax")
+        i_push(RAX)
+        let b = ld(binary(prec + 1))
+        i_mov_rr(RCX, RAX)
+        i_pop(RAX)
         l = binop_regs(op, a, b)
     return l
 
@@ -1154,23 +1455,23 @@ func binop_regs(op, a, b):
         if pa and pb:
             if op == "+":
                 err("cannot add two pointers")
-            e("sub rax, rcx")
+            i_alu("sub", RAX, RCX)
             let sz = a.ty.b.sz
             if sz > 1:
-                e("cqo")
-                e("mov rcx, " .. to_string(sz))
-                e("idiv rcx")
+                i_cqo()
+                i_mov_ri(RCX, sz)
+                i_unary("idiv", RCX)
             return {ty: T_LONG, lv: false}
         if pa:
             let sz = a.ty.b.sz
             if sz > 1:
-                e("imul rcx, rcx, " .. to_string(sz))
-            e(("add" if op == "+" else "sub") .. " rax, rcx")
+                i_imul_ri(RCX, RCX, sz)
+            i_alu("add" if op == "+" else "sub", RAX, RCX)
             return {ty: a.ty, lv: false}
         let sz = b.ty.b.sz
         if sz > 1:
-            e("imul rax, rax, " .. to_string(sz))
-        e("add rax, rcx")
+            i_imul_ri(RAX, RAX, sz)
+        i_alu("add", RAX, RCX)
         return {ty: b.ty, lv: false}
     if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=":
         let ct = nil
@@ -1179,11 +1480,11 @@ func binop_regs(op, a, b):
         else:
             ct = arith(a.ty, b.ty)
             fix_operands(a.ty, b.ty, ct)
-        e("cmp rax, rcx")
+        i_alu("cmp", RAX, RCX)
         let un = ct.un
         let cc = {"==": "e", "!=": "ne", "<": "b" if un else "l", ">": "a" if un else "g", "<=": "be" if un else "le", ">=": "ae" if un else "ge"}[op]
-        e("set" .. cc .. " al")
-        e("movzx eax, al")
+        i_setcc(cc)
+        i_movzx_al()
         return {ty: T_INT, lv: false}
     if not is_int(a.ty) or not is_int(b.ty):
         err("invalid operands to '" .. op .. "'")
@@ -1191,34 +1492,34 @@ func binop_regs(op, a, b):
         let rt = promote(a.ty)
         conv(a.ty, rt)
         if op == "<<":
-            e("shl rax, cl")
+            i_shift("shl")
         else:
-            e("shr rax, cl" if rt.un else "sar rax, cl")
+            i_shift("shr" if rt.un else "sar")
         norm(rt)
         return {ty: rt, lv: false}
     let ct = arith(a.ty, b.ty)
     fix_operands(a.ty, b.ty, ct)
     if op == "+":
-        e("add rax, rcx")
+        i_alu("add", RAX, RCX)
     elif op == "-":
-        e("sub rax, rcx")
+        i_alu("sub", RAX, RCX)
     elif op == "*":
-        e("imul rax, rcx")
+        i_imul(RAX, RCX)
     elif op == "/" or op == "%":
         if ct.un:
-            e("xor edx, edx")
-            e("div rcx")
+            rr(false, 0x31, RDX, RDX)
+            i_unary("div", RCX)
         else:
-            e("cqo")
-            e("idiv rcx")
+            i_cqo()
+            i_unary("idiv", RCX)
         if op == "%":
-            e("mov rax, rdx")
+            i_mov_rr(RAX, RDX)
     elif op == "&":
-        e("and rax, rcx")
+        i_alu("and", RAX, RCX)
     elif op == "|":
-        e("or rax, rcx")
+        i_alu("or", RAX, RCX)
     elif op == "^":
-        e("xor rax, rcx")
+        i_alu("xor", RAX, RCX)
     else:
         err("unknown operator " .. op)
     norm(ct)
@@ -1229,9 +1530,9 @@ func fix_operands(a, b, ct):
     if ct.sz != 4:
         return nil
     if need_fix(a, ct):
-        e("mov eax, eax" if ct.un else "movsxd rax, eax")
+        i_ext(32, ct.un, RAX)
     if need_fix(b, ct):
-        e("mov ecx, ecx" if ct.un else "movsxd rcx, ecx")
+        i_ext(32, ct.un, RCX)
 
 func need_fix(ft, ct):
     if ft.sz > 4:
@@ -1266,19 +1567,19 @@ func unary():
             tp += 1
             let a = ld(cast_expr())
             if v == "-":
-                e("neg rax")
+                i_unary("neg", RAX)
                 let rt = promote(a.ty)
                 norm(rt)
                 return {ty: rt, lv: false}
             if v == "~":
-                e("not rax")
+                i_unary("not", RAX)
                 let rt = promote(a.ty)
                 norm(rt)
                 return {ty: rt, lv: false}
             if v == "!":
-                e("test rax, rax")
-                e("sete al")
-                e("movzx eax, al")
+                i_test_rax()
+                i_setcc("e")
+                i_movzx_al()
                 return {ty: T_INT, lv: false}
             return {ty: promote(a.ty), lv: false}
         if v == "*":
@@ -1306,7 +1607,7 @@ func unary():
             expect(")")
         else:
             ty = expr_type_unary()
-        e("mov rax, " .. to_string(ty.sz))
+        i_mov_ri(RAX, ty.sz)
         return {ty: T_ULONG, lv: false}
     return postfix()
 
@@ -1314,14 +1615,14 @@ func incdec(a, plus, post):
     if not a.lv:
         err("++ and -- need an lvalue")
     let step = a.ty.b.sz if a.ty.k == "ptr" else 1
-    e("mov rdx, rax")
+    i_mov_rr(RDX, RAX)
     load_ty(a.ty)
     if post:
-        e("mov r8, rax")
-    e(("add" if plus else "sub") .. " rax, " .. to_string(step))
-    store_ty(a.ty, "rdx")
+        i_mov_rr(R8, RAX)
+    i_alu_ri("add" if plus else "sub", RAX, step)
+    store_ty(a.ty, RDX)
     if post:
-        e("mov rax, r8")
+        i_mov_rr(RAX, R8)
     return {ty: a.ty, lv: false}
 
 func postfix():
@@ -1332,14 +1633,14 @@ func postfix():
             let a = ld(v)
             if a.ty.k != "ptr":
                 err("subscripted value is not an array or pointer")
-            e("push rax")
+            i_push(RAX)
             let i = ld(expr())
             expect("]")
             let sz = a.ty.b.sz
             if sz > 1:
-                e("imul rax, rax, " .. to_string(sz))
-            e("pop rcx")
-            e("add rax, rcx")
+                i_imul_ri(RAX, RAX, sz)
+            i_pop(RCX)
+            i_alu("add", RAX, RCX)
             v = {ty: a.ty.b, lv: true}
         elif is_p("("):
             tp += 1
@@ -1351,7 +1652,7 @@ func postfix():
                 err("request for member '" .. name .. "' in something that is not a struct")
             let m = find_member(v.ty, name)
             if m.off > 0:
-                e("add rax, " .. to_string(m.off))
+                i_alu_ri("add", RAX, m.off)
             v = {ty: m.ty, lv: true}
         elif is_p("->"):
             tp += 1
@@ -1361,7 +1662,7 @@ func postfix():
                 err("-> needs a pointer to a struct")
             let m = find_member(a.ty.b, name)
             if m.off > 0:
-                e("add rax, " .. to_string(m.off))
+                i_alu_ri("add", RAX, m.off)
             v = {ty: m.ty, lv: true}
         elif is_p("++") or is_p("--"):
             let plus = is_p("++")
@@ -1371,7 +1672,7 @@ func postfix():
             break
     return v
 
-const ARG_REGS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+const ARG_REGS = [7, 6, 2, 1, 8, 9]
 
 func call(fv):
     # fv: the callee (a function designator, or a pointer value); the '(' is read
@@ -1385,7 +1686,7 @@ func call(fv):
         if p.ty.k != "ptr" or p.ty.b.k != "func":
             err("called object is not a function")
         ft = p.ty.b
-        e("push rax")
+        i_push(RAX)
     let n = 0
     if not is_p(")"):
         while true:
@@ -1394,7 +1695,7 @@ func call(fv):
                 err("struct values cannot be passed by value")
             if n < len(ft.params) and is_int(ft.params[n]):
                 conv(a.ty, ft.params[n])
-            e("push rax")
+            i_push(RAX)
             n += 1
             if not accept(","):
                 break
@@ -1402,34 +1703,34 @@ func call(fv):
     if n <= 6:
         let i = n - 1
         while i >= 0:
-            e("pop " .. ARG_REGS[i])
+            i_pop(ARG_REGS[i])
             i -= 1
         if direct != nil:
-            e("xor eax, eax")
-            e("call " .. direct)
+            i_zero_eax()
+            i_call_sym(direct)
         else:
-            e("pop r10")
-            e("xor eax, eax")
-            e("call r10")
+            i_pop(R10)
+            i_zero_eax()
+            i_call_r(R10)
     else:
         # the stack holds a1 .. an (an on top); the first six go to registers, the rest must be a7 on top, a8 above it ...
         for i in range(6):
-            e("mov " .. ARG_REGS[i] .. ", [rsp+" .. to_string(8 * (n - 1 - i)) .. "]")
+            i_ld(ARG_REGS[i], RSP, 8 * (n - 1 - i), "q")
         let m = n - 6
         for k in range(m // 2):
-            e("mov rax, [rsp+" .. to_string(8 * k) .. "]")
-            e("mov r11, [rsp+" .. to_string(8 * (m - 1 - k)) .. "]")
-            e("mov [rsp+" .. to_string(8 * k) .. "], r11")
-            e("mov [rsp+" .. to_string(8 * (m - 1 - k)) .. "], rax")
+            i_ld(RAX, RSP, 8 * k, "q")
+            i_ld(R11, RSP, 8 * (m - 1 - k), "q")
+            i_st(RSP, 8 * k, R11, 8)
+            i_st(RSP, 8 * (m - 1 - k), RAX, 8)
         if direct != nil:
-            e("xor eax, eax")
-            e("call " .. direct)
-            e("add rsp, " .. to_string(8 * n))
+            i_zero_eax()
+            i_call_sym(direct)
+            i_alu_ri("add", RSP, 8 * n)
         else:
-            e("mov r10, [rsp+" .. to_string(8 * n) .. "]")
-            e("xor eax, eax")
-            e("call r10")
-            e("add rsp, " .. to_string(8 * (n + 1)))
+            i_ld(R10, RSP, 8 * n, "q")
+            i_zero_eax()
+            i_call_r(R10)
+            i_alu_ri("add", RSP, 8 * (n + 1))
     let rt = ft.ret
     if is_int(rt):
         norm(rt) if rt.sz == 4 else conv(T_LONG, rt)
@@ -1439,7 +1740,7 @@ func primary():
     let t = toks[tp]
     if t.k == "num":
         tp += 1
-        e("mov rax, " .. to_string(t.v))
+        i_mov_ri(RAX, t.v)
         if t.lg:
             return {ty: T_ULONG if t.un else T_LONG, lv: false}
         return {ty: T_UINT if t.un else T_INT, lv: false}
@@ -1450,7 +1751,7 @@ func primary():
                 bytes.append(b)
             tp += 1
         let l = new_str(bytes)
-        e("mov rax, " .. l)
+        i_mov_sym(RAX, l)
         return {ty: arr(T_CHAR, len(bytes) + 1), lv: true}
     if t.k == "p" and t.v == "(":
         tp += 1
@@ -1466,10 +1767,10 @@ func primary():
             expect(",")
             ident()
             expect(")")
-            e("push rax")
-            e("lea rax, [rbp-" .. to_string(176 - 8 * len(cur_fn.params)) .. "]")
-            e("pop rdx")
-            e("mov [rdx], rax")
+            i_push(RAX)
+            i_lea(RAX, RBP, -(176 - 8 * len(cur_fn.params)))
+            i_pop(RDX)
+            i_st(RDX, 0, RAX, 8)
             return {ty: T_VOID, lv: false}
         if name == "va_arg":
             tp += 1
@@ -1478,9 +1779,12 @@ func primary():
             expect(",")
             let ty = type_name()
             expect(")")
-            e("mov rdx, rax")
-            e("mov rax, [rdx]")
-            e("add qword [rdx], 8")
+            i_mov_rr(RDX, RAX)
+            i_ld(RAX, RDX, 0, "q")
+            code.append(0x48)
+            code.append(0x83)
+            code.append(0x02)
+            code.append(8)
             return {ty: ty, lv: true}
         if name == "va_end":
             tp += 1
@@ -1493,16 +1797,16 @@ func primary():
         if s == nil:
             err("'" .. name .. "' is not declared")
         if s.kind == "local":
-            e("lea rax, [rbp" .. so(s.off) .. "]")
+            i_lea(RAX, RBP, s.off)
             return {ty: s.ty, lv: true}
         if s.kind == "global":
-            e("mov rax, " .. s.label)
+            i_mov_sym(RAX, s.label)
             return {ty: s.ty, lv: true}
         if s.kind == "func":
-            e("mov rax, " .. s.label)
+            i_mov_sym(RAX, s.label)
             return {ty: s.ty, lv: true, label: s.label}
         if s.kind == "const":
-            e("mov rax, " .. to_string(s.val))
+            i_mov_ri(RAX, s.val)
             return {ty: T_INT, lv: false}
         err("'" .. name .. "' is a type")
     err("unexpected '" .. to_string(t.v) .. "'")
@@ -1520,7 +1824,8 @@ func init_local(ty, off):
             bytes.append(0)
             let n = ty.n if ty.n >= 0 else len(bytes)
             for i in range(imin(n, len(bytes))):
-                e("mov byte [rbp" .. so(off + i) .. "], " .. to_string(bytes[i]))
+                rm_mem(false, 0xC6, 0, RBP, off + i)
+                code.append(bytes[i])
             return len(bytes)
         expect("{")
         let i = 0
@@ -1537,10 +1842,10 @@ func init_local(ty, off):
         if not is_p("{"):
             # struct = expression
             let v = ld(assign())
-            e("mov rsi, rax")
-            e("lea rdi, [rbp" .. so(off) .. "]")
-            e("mov rcx, " .. to_string(ty.sz))
-            e("rep movsb")
+            i_mov_rr(RSI, RAX)
+            i_lea(RDI, RBP, off)
+            i_mov_ri(RCX, ty.sz)
+            i_rep("movsb")
             return 0
         expect("{")
         let i = 0
@@ -1562,14 +1867,14 @@ func init_local(ty, off):
         return 1
     let v = ld(assign())
     conv(v.ty, ty)
-    e("mov [rbp" .. so(off) .. "], " .. {1: "al", 2: "ax", 4: "eax", 8: "rax"}[ty.sz])
+    i_st(RBP, off, RAX, ty.sz)
     return 1
 
 func imin(a, b):
     return a if a < b else b
 
-# global: emit the data of an initializer for an object of type ty; returns the number of bytes
-func init_data(ty, lines):
+# global: emit the data of an initializer for an object of type ty into the data section; returns the number of bytes
+func init_data(ty):
     if ty.k == "arr":
         if toks[tp].k == "str" and ty.b.k == "char":
             let bytes = []
@@ -1579,24 +1884,21 @@ func init_data(ty, lines):
                 tp += 1
             bytes.append(0)
             let n = ty.n if ty.n >= 0 else len(bytes)
-            let parts = []
             for i in range(n):
-                parts.append(to_string(bytes[i] if i < len(bytes) else 0))
-            if n > 0:
-                lines.append("db " .. parts.join(","))
+                dbytes.append(bytes[i] if i < len(bytes) else 0)
             return n
         expect("{")
         let i = 0
         let size = 0
         while not is_p("}"):
-            size += init_data(ty.b, lines)
+            size += init_data(ty.b)
             i += 1
             if not accept(","):
                 break
         expect("}")
         let n = ty.n if ty.n >= 0 else i
         if i < n:
-            lines.append("times " .. to_string((n - i) * ty.b.sz) .. " db 0")
+            dzero((n - i) * ty.b.sz)
             size += (n - i) * ty.b.sz
         if ty.n < 0:
             ty.n = n
@@ -1611,9 +1913,9 @@ func init_data(ty, lines):
                 err("too many initializers")
             let m = ty.mem[i]
             if m.off > off:
-                lines.append("times " .. to_string(m.off - off) .. " db 0")
+                dzero(m.off - off)
                 off = m.off
-            off += init_data(m.ty, lines)
+            off += init_data(m.ty)
             i += 1
             if ty.union:
                 accept(",")
@@ -1622,19 +1924,18 @@ func init_data(ty, lines):
                 break
         expect("}")
         if ty.sz > off:
-            lines.append("times " .. to_string(ty.sz - off) .. " db 0")
+            dzero(ty.sz - off)
         return ty.sz
     if accept("{"):
-        let n = init_data(ty, lines)
+        let n = init_data(ty)
         accept(",")
         expect("}")
         return n
     let v = const_expr()
-    let d = {1: "db", 2: "dw", 4: "dd", 8: "dq"}[ty.sz]
     if type(v) == "table":
-        lines.append("dq " .. v.lbl .. ("+" .. to_string(v.off) if v.off != 0 else ""))
+        dptr(v.lbl, v.off)
         return 8
-    lines.append(d .. " " .. to_string(v if v >= 0 else v + (1 << (ty.sz * 8))))
+    dint(v, ty.sz)
     return ty.sz
 
 # ===================================================================== statements
@@ -1666,23 +1967,18 @@ func local_decl():
         elif storage == "static":
             nstr += 1
             let label = "g_" .. cur_fn.name .. "_" .. d.name .. "_" .. to_string(nstr)
-            let lines = [label .. ":"]
+            dlabel(label, imax(d.ty.al, 1))
+            declare(d.name, {kind: "global", label: label, ty: d.ty})
             if accept("="):
-                declare(d.name, {kind: "global", label: label, ty: d.ty})
-                init_data(d.ty, lines)
+                init_data(d.ty)
             else:
-                declare(d.name, {kind: "global", label: label, ty: d.ty})
-                lines.append("times " .. to_string(imax(d.ty.sz, 1)) .. " db 0")
-            for l in lines:
-                data.append(l)
+                dzero(imax(d.ty.sz, 1))
         else:
             let ty = d.ty
             let init_here = is_p("=")
             if init_here and ty.k == "arr" and ty.n < 0:
                 # the size comes from the initializer: count it first by a dry run
                 let save = tp
-                let saveout = out
-                out = []
                 tp += 1
                 let n = 0
                 if toks[tp].k == "str":
@@ -1707,7 +2003,6 @@ func local_decl():
                         n += 1
                     elif tp > save + 2 and not (toks[tp - 1].k == "p" and toks[tp - 1].v == ","):
                         n += 1
-                out = saveout
                 tp = save
                 ty = arr(ty.b, n)
             let off = alloc(imax(ty.sz, 1), ty.al)
@@ -1715,10 +2010,10 @@ func local_decl():
             if accept("="):
                 if ty.k == "arr" or ty.k == "struct":
                     if is_p("{") or toks[tp].k == "str":
-                        e("lea rdi, [rbp" .. so(off) .. "]")
-                        e("xor eax, eax")
-                        e("mov rcx, " .. to_string(ty.sz))
-                        e("rep stosb")
+                        i_lea(RDI, RBP, off)
+                        i_zero_eax()
+                        i_mov_ri(RCX, ty.sz)
+                        i_rep("stosb")
                     init_local(ty, off)
                 else:
                     init_local(ty, off)
@@ -1744,13 +2039,13 @@ func statement():
             ld(expr())
             expect(")")
             let lelse = nl()
-            e("test rax, rax")
-            e("jz " .. lelse)
+            i_test_rax()
+            i_jcc("e", lelse)
             statement()
             if is_id("else"):
                 tp += 1
                 let lend = nl()
-                e("jmp " .. lend)
+                i_jmp(lend)
                 lab(lelse)
                 statement()
                 lab(lend)
@@ -1765,14 +2060,14 @@ func statement():
             expect("(")
             ld(expr())
             expect(")")
-            e("test rax, rax")
-            e("jz " .. lend)
+            i_test_rax()
+            i_jcc("e", lend)
             brk_l.append(lend)
             cnt_l.append(ltop)
             statement()
             brk_l.pop()
             cnt_l.pop()
-            e("jmp " .. ltop)
+            i_jmp(ltop)
             lab(lend)
             return nil
         if v == "do":
@@ -1794,8 +2089,8 @@ func statement():
             ld(expr())
             expect(")")
             expect(";")
-            e("test rax, rax")
-            e("jnz " .. ltop)
+            i_test_rax()
+            i_jcc("ne", ltop)
             lab(lend)
             return nil
         if v == "for":
@@ -1810,32 +2105,30 @@ func statement():
                     expect(";")
             else:
                 tp += 1
-            let ltop = nl()
-            let lcont = nl()
+            # layout:  test: cond / jz end / jmp body;  step: step / jmp test;  body: ... / jmp step;  end
+            let ltest = nl()
+            let lstep = nl()
+            let lbody = nl()
             let lend = nl()
-            lab(ltop)
+            lab(ltest)
             if not is_p(";"):
                 ld(expr())
-                e("test rax, rax")
-                e("jz " .. lend)
+                i_test_rax()
+                i_jcc("e", lend)
             expect(";")
-            # the step is parsed now but must run after the body: generate it into a side buffer
-            let save = out
-            out = []
+            i_jmp(lbody)
+            lab(lstep)
             if not is_p(")"):
                 ld(expr())
-            let step = out
-            out = save
+            i_jmp(ltest)
             expect(")")
+            lab(lbody)
             brk_l.append(lend)
-            cnt_l.append(lcont)
+            cnt_l.append(lstep)
             statement()
             brk_l.pop()
             cnt_l.pop()
-            lab(lcont)
-            for l in step:
-                out.append(l)
-            e("jmp " .. ltop)
+            i_jmp(lstep)
             lab(lend)
             pop_scope()
             return nil
@@ -1847,27 +2140,27 @@ func statement():
                     err("returning a struct by value is not supported")
                 conv(r.ty, cur_fn.ret)
             expect(";")
-            e("jmp " .. cur_fn.lret)
+            i_jmp(cur_fn.lret)
             return nil
         if v == "break":
             tp += 1
             expect(";")
             if len(brk_l) == 0:
                 err("break outside a loop or switch")
-            e("jmp " .. brk_l[len(brk_l) - 1])
+            i_jmp(brk_l[len(brk_l) - 1])
             return nil
         if v == "continue":
             tp += 1
             expect(";")
             if len(cnt_l) == 0:
                 err("continue outside a loop")
-            e("jmp " .. cnt_l[len(cnt_l) - 1])
+            i_jmp(cnt_l[len(cnt_l) - 1])
             return nil
         if v == "goto":
             tp += 1
             let name = ident()
             expect(";")
-            e("jmp .Lg_" .. cur_fn.name .. "_" .. name)
+            i_jmp(goto_label(name))
             return nil
         if v == "switch":
             tp += 1
@@ -1875,23 +2168,23 @@ func statement():
             ld(expr())
             expect(")")
             let slot = alloc(8, 8)
-            e("mov [rbp" .. so(slot) .. "], rax")
+            i_st(RBP, slot, RAX, 8)
             let ltest = nl()
             let lend = nl()
-            e("jmp " .. ltest)
+            i_jmp(ltest)
             let sw = {cases: [], dflt: nil}
             case_l.append(sw)
             brk_l.append(lend)
             statement()
             brk_l.pop()
             case_l.pop()
-            e("jmp " .. lend)
+            i_jmp(lend)
             lab(ltest)
-            e("mov rax, [rbp" .. so(slot) .. "]")
+            i_ld(RAX, RBP, slot, "q")
             for c in sw.cases:
-                e("cmp rax, " .. to_string(c[0]))
-                e("je " .. c[1])
-            e("jmp " .. (sw.dflt if sw.dflt != nil else lend))
+                i_alu_ri("cmp", RAX, c[0])
+                i_jcc("e", c[1])
+            i_jmp(sw.dflt if sw.dflt != nil else lend)
             lab(lend)
             return nil
         if v == "case":
@@ -1917,7 +2210,7 @@ func statement():
             return nil
         if peek2().k == "p" and peek2().v == ":" and not TYPE_WORDS.contains(v):
             tp += 2
-            lab(".Lg_" .. cur_fn.name .. "_" .. v)
+            lab(goto_label(v))
             statement()
             return nil
         if is_type_start():
@@ -1928,23 +2221,31 @@ func statement():
 
 # ===================================================================== top level
 func function_body(name, ft, pnames, storage):
-    cur_fn = {name: name, ret: ft.ret, params: ft.params, lret: ".Lret_" .. name}
-    out = []
+    cur_fn = {name: name, ret: ft.ret, params: ft.params, lret: nl()}
+    gotos = {}
     frame = 0
     push_scope()
+    syms["f_" .. name] = ["t", len(code)]
+    i_push(RBP)
+    i_mov_rr(RBP, RSP)
+    code.append(0x48)                      # sub rsp, imm32 (the frame size is patched in below)
+    code.append(0x81)
+    code.append(0xEC)
+    let patch = len(code)
+    b4(0)
     if ft.va:
         # one contiguous area below rbp: the six argument registers, then a copy of the first 16 stack arguments, so that va_arg can simply walk upwards
         frame = 176
-        e("mov [rbp-176], rdi")
-        e("mov [rbp-168], rsi")
-        e("mov [rbp-160], rdx")
-        e("mov [rbp-152], rcx")
-        e("mov [rbp-144], r8")
-        e("mov [rbp-136], r9")
-        e("lea rsi, [rbp+16]")
-        e("lea rdi, [rbp-128]")
-        e("mov ecx, 16")
-        e("rep movsq")
+        i_st(RBP, -176, RDI, 8)
+        i_st(RBP, -168, RSI, 8)
+        i_st(RBP, -160, RDX, 8)
+        i_st(RBP, -152, RCX, 8)
+        i_st(RBP, -144, R8, 8)
+        i_st(RBP, -136, R9, 8)
+        i_lea(RSI, RBP, 16)
+        i_lea(RDI, RBP, -128)
+        i_mov_ri(RCX, 16)
+        i_rep("movsq")
     for i in range(len(ft.params)):
         let pt = ft.params[i]
         if pnames[i] == nil:
@@ -1956,31 +2257,24 @@ func function_body(name, ft, pnames, storage):
         else:
             let off = alloc(8, 8)
             declare(pnames[i], {kind: "local", off: off, ty: pt})
-            e("mov [rbp" .. so(off) .. "], " .. ARG_REGS[i])
+            i_st(RBP, off, ARG_REGS[i], 8)
     brk_l = []
     cnt_l = []
     case_l = []
     expect("{")
     block_items()
     pop_scope()
-    let lines = []
-    if storage != "static":
-        lines.append("global f_" .. name)
-    lines.append("f_" .. name .. ":")
-    lines.append("    push rbp")
-    lines.append("    mov rbp, rsp")
-    if frame > 0:
-        lines.append("    sub rsp, " .. to_string(align_up(frame, 16)))
-    for l in out:
-        lines.append(l)
     if name == "main":
-        lines.append("    xor eax, eax")
-    lines.append(cur_fn.lret .. ":")
-    lines.append("    mov rsp, rbp")
-    lines.append("    pop rbp")
-    lines.append("    ret")
-    for l in lines:
-        text.append(l)
+        i_zero_eax()
+    lab(cur_fn.lret)
+    i_mov_rr(RSP, RBP)
+    i_pop(RBP)
+    i_ret()
+    let fsz = align_up(frame, 16)
+    code[patch] = fsz & 255
+    code[patch + 1] = (fsz >> 8) & 255
+    code[patch + 2] = (fsz >> 16) & 255
+    code[patch + 3] = (fsz >> 24) & 255
     cur_fn = nil
 
 func external_decl():
@@ -2007,43 +2301,21 @@ func external_decl():
             if storage == "extern":
                 declare(d.name, {kind: "global", label: label, ty: ty})
             else:
-                let lines = []
+                dlabel(label, imax(ty.al, 1))
+                declare(d.name, {kind: "global", label: label, ty: ty})
                 if accept("="):
-                    declare(d.name, {kind: "global", label: label, ty: ty})
-                    init_data(ty, lines)
+                    init_data(ty)
                     declare(d.name, {kind: "global", label: label, ty: ty})
                 else:
                     if ty.k == "arr" and ty.n < 0:
                         err("array size missing")
-                    declare(d.name, {kind: "global", label: label, ty: ty})
-                    lines.append("times " .. to_string(imax(ty.sz, 1)) .. " db 0")
-                data.append(label .. ":")
-                for l in lines:
-                    data.append(l)
+                    dzero(imax(ty.sz, 1))
         if not accept(","):
             break
     expect(";")
 
 # ===================================================================== built-in C library (compiled together with the program)
-const PRELUDE_ASM = """
-_start:
-    mov rdi, [rsp]
-    lea rsi, [rsp+8]
-    call f_main
-    mov rdi, rax
-    mov rax, 60
-    syscall
-f___syscall:
-    mov rax, rdi
-    mov rdi, rsi
-    mov rsi, rdx
-    mov rdx, rcx
-    syscall
-    ret
-"""
-
-const PRELUDE_C = """
-typedef unsigned long size_t;
+const PRELUDE_HEAD = """typedef unsigned long size_t;
 typedef long ssize_t;
 typedef long intptr_t;
 typedef unsigned long uintptr_t;
@@ -2059,37 +2331,87 @@ typedef int bool;
 #define LONG_MAX 9223372036854775807
 #define CHAR_BIT 8
 long __syscall(long n, long a, long b, long c);
+void exit(int c);
+long write(int fd, const void *buf, size_t n);
+long read(int fd, void *buf, size_t n);
+size_t strlen(const char *s);
+int putchar(int c);
+int puts(const char *s);
+int getchar(void);
+void *memcpy(void *d, const void *s, size_t n);
+void *memmove(void *d, const void *s, size_t n);
+void *memset(void *d, int c, size_t n);
+int memcmp(const void *x, const void *y, size_t n);
+int strcmp(const char *a, const char *b);
+int strncmp(const char *a, const char *b, size_t n);
+char *strcpy(char *d, const char *s);
+char *strcat(char *d, const char *s);
+char *strchr(const char *s, int c);
+int abs(int x);
+int isdigit(int c);
+int isspace(int c);
+int atoi(const char *s);
+void *malloc(size_t n);
+void free(void *p);
+void *calloc(size_t a, size_t b);
+static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper);
+int vprintf(const char *fmt, va_list ap);
+int printf(const char *fmt, ...);
+"""
+
+# the library, one chunk per function: "//@ name : dependencies" before each; only the chunks the program uses (directly or through another chunk) are compiled
+const PRELUDE_LIB = """
+//@ exit : 
 void exit(int c) { __syscall(60, c, 0, 0); for (;;) ; }
+//@ write : 
 long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)buf, n); }
+//@ read : 
 long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
+//@ strlen : 
 size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; }
+//@ putchar : write
 int putchar(int c) { char ch = c; write(1, &ch, 1); return c; }
+//@ puts : write strlen putchar
 int puts(const char *s) { write(1, s, strlen(s)); putchar(10); return 0; }
+//@ getchar : read
 int getchar(void) { char c; if (read(0, &c, 1) != 1) return -1; return (unsigned char)c; }
+//@ memcpy : 
 void *memcpy(void *d, const void *s, size_t n) { char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
+//@ memmove : 
 void *memmove(void *d, const void *s, size_t n) {
     char *a = d; const char *b = s;
     if (a < b) { while (n--) *a++ = *b++; } else { a += n; b += n; while (n--) *--a = *--b; }
     return d;
 }
+//@ memset : 
 void *memset(void *d, int c, size_t n) { char *a = d; while (n--) *a++ = c; return d; }
+//@ memcmp : 
 int memcmp(const void *x, const void *y, size_t n) {
     const unsigned char *a = x, *b = y;
     while (n--) { if (*a != *b) return *a - *b; a++; b++; }
     return 0;
 }
+//@ strcmp : 
 int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (unsigned char)*a - (unsigned char)*b; }
+//@ strncmp : 
 int strncmp(const char *a, const char *b, size_t n) {
     while (n && *a && *a == *b) { a++; b++; n--; }
     if (n == 0) return 0;
     return (unsigned char)*a - (unsigned char)*b;
 }
+//@ strcpy : 
 char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) ; return r; }
+//@ strcat : strcpy strlen
 char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }
+//@ strchr : 
 char *strchr(const char *s, int c) { while (*s) { if (*s == (char)c) return (char *)s; s++; } return c == 0 ? (char *)s : 0; }
+//@ abs : 
 int abs(int x) { return x < 0 ? -x : x; }
+//@ isdigit : 
 int isdigit(int c) { return c >= '0' && c <= '9'; }
+//@ isspace : 
 int isspace(int c) { return c == ' ' || (c >= 9 && c <= 13); }
+//@ atoi : isspace isdigit
 int atoi(const char *s) {
     int n = 0, neg = 0;
     while (isspace(*s)) s++;
@@ -2097,6 +2419,7 @@ int atoi(const char *s) {
     while (isdigit(*s)) { n = n * 10 + (*s - '0'); s++; }
     return neg ? -n : n;
 }
+//@ malloc : 
 static char *__brk_cur;
 static char *__brk_end;
 void *malloc(size_t n) {
@@ -2110,8 +2433,11 @@ void *malloc(size_t n) {
     __brk_cur += n;
     return p;
 }
+//@ free : 
 void free(void *p) { }
+//@ calloc : malloc memset
 void *calloc(size_t a, size_t b) { char *p = malloc(a * b); memset(p, 0, a * b); return p; }
+//@ __put_num : putchar
 static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper) {
     char buf[24];
     int n = 0, count = 0;
@@ -2122,6 +2448,7 @@ static int __put_num(unsigned long v, int base, int width, int zero, int neg, in
     while (n) { putchar(buf[--n]); count++; }
     return count;
 }
+//@ vprintf : __put_num putchar strlen write isdigit
 int vprintf(const char *fmt, va_list ap) {
     int count = 0;
     while (*fmt) {
@@ -2160,6 +2487,7 @@ int vprintf(const char *fmt, va_list ap) {
     }
     return count;
 }
+//@ printf : vprintf
 int printf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -2171,9 +2499,15 @@ int printf(const char *fmt, ...) {
 func reset():
     toks = []
     tp = 0
-    out = []
-    text = []
-    data = []
+    code = []
+    labpos = []
+    fixl = []
+    fixs = []
+    syms = {}
+    dbytes = []
+    sbytes = []
+    dfix = []
+    gotos = {}
     lbl = 0
     scopes = [{}]
     tags = {}
@@ -2189,22 +2523,137 @@ func compile_unit(src):
     while toks[tp].k != "eof":
         external_decl()
 
-# compile(source, name) -> {asm, elf, size}: the program together with the built-in library
+# the built-in library is compiled per function: only what the program names (and what that needs) is generated
+func compile_lib(user):
+    let chunks = {}
+    let order = []
+    for part in PRELUDE_LIB.split("\n//@ "):
+        let nl_ = part.find("\n")
+        if nl_ < 0:
+            continue
+        let hdr = part.slice(0, nl_)
+        let ci = hdr.find(" : ")
+        let name = hdr.slice(0, ci)
+        let deps = hdr.slice(ci + 3, len(hdr)).split(" ") if ci + 3 < len(hdr) else []
+        chunks[name] = {deps: deps, src: part.slice(nl_ + 1, len(part)), done: false}
+        order.append(name)
+    let want = []
+    let used = {}
+    for t in user:
+        if t.k == "id" and has(chunks, t.v):
+            used[t.v] = true
+    func need(n):
+        if chunks[n].done:
+            return nil
+        chunks[n].done = true
+        for d in chunks[n].deps:
+            if d != "":
+                need(d)
+        want.append(n)
+    for n in order:
+        if has(used, n):
+            need(n)
+    for n in want:
+        compile_unit(chunks[n].src)
+
+# the program entry and the raw system call, written as machine code
+func entry_code():
+    syms["_start"] = ["t", len(code)]
+    i_ld(RDI, RSP, 0, "q")
+    i_lea(RSI, RSP, 8)
+    i_call_sym("f_main")
+    i_mov_rr(RDI, RAX)
+    i_mov_ri(RAX, 60)
+    i_syscall()
+    syms["f___syscall"] = ["t", len(code)]
+    i_mov_rr(RAX, RDI)
+    i_mov_rr(RDI, RSI)
+    i_mov_rr(RSI, RDX)
+    i_mov_rr(RDX, RCX)
+    i_syscall()
+    i_ret()
+
+func le(v, n):
+    let r = []
+    for i in range(n):
+        r.append((v >> (8 * i)) & 255)
+    return r
+
+# place the data after the code, resolve every reference, write the ELF image (one RWX segment at 0x400000)
+func link():
+    let base = 0x400000
+    let hdr = 120
+    let code_base = base + hdr
+    let data_off = align_up(len(code), 16)
+    let data_base = code_base + data_off
+    let str_off = align_up(len(dbytes), 16)
+    let str_base = data_base + str_off
+    let i = 0
+    while i < len(fixl):
+        let pos = fixl[i]
+        let target = labpos[fixl[i + 1]]
+        if target < 0:
+            fail("a label is used but never defined (goto?)")
+        put32(code, pos, target - (pos + 4))
+        i += 2
+    for f in fixs:
+        if not has(syms, f[1]):
+            fail("undefined symbol '" .. f[1] .. "'")
+        let ent = syms[f[1]]
+        let ad = sym_addr(ent, code_base, data_base, str_base)
+        put32(code, f[0], (ad - (code_base + f[0] + 4)) if f[2] == 0 else ad)
+    for f in dfix:
+        if not has(syms, f[1]):
+            fail("undefined symbol '" .. f[1] .. "'")
+        let ent = syms[f[1]]
+        let ad = sym_addr(ent, code_base, data_base, str_base) + f[2]
+        for k in range(8):
+            dbytes[f[0] + k] = (ad >> (8 * k)) & 255
+    let filesz = hdr + data_off + str_off + len(sbytes)
+    let elf = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for part in [le(2, 2), le(0x3e, 2), le(1, 4), le(code_base + syms["_start"][1], 8), le(64, 8), le(0, 8), le(0, 4), le(64, 2), le(56, 2), le(1, 2), le(64, 2), le(0, 2), le(0, 2),
+                 le(1, 4), le(7, 4), le(0, 8), le(base, 8), le(base, 8), le(filesz, 8), le(filesz, 8), le(0x1000, 8)]:
+        for b in part:
+            elf.append(b)
+    for b in code:
+        elf.append(b)
+    for k in range(data_off - len(code)):
+        elf.append(0)
+    for b in dbytes:
+        elf.append(b)
+    for k in range(str_off - len(dbytes)):
+        elf.append(0)
+    for b in sbytes:
+        elf.append(b)
+    return elf
+
+func sym_addr(ent, code_base, data_base, str_base):
+    if ent[0] == "t":
+        return code_base + ent[1]
+    if ent[0] == "d":
+        return data_base + ent[1]
+    return str_base + ent[1]
+
+func put32(arr, pos, v):
+    arr[pos] = v & 255
+    arr[pos + 1] = (v >> 8) & 255
+    arr[pos + 2] = (v >> 16) & 255
+    arr[pos + 3] = (v >> 24) & 255
+
+# compile(source, name) -> {elf, size, code_size}: the program together with the built-in library
 export func compile(src, name = "a.c", opts = {}):
+    let t_start = time.monotonic()
     reset()
-    compile_unit(PRELUDE_C)
-    let prelude_macros = macros
-    toks = []
-    compile_unit(src)
-    let main_ent = find("main")
-    if main_ent == nil:
+    entry_code()
+    compile_unit(PRELUDE_HEAD)
+    let user = preprocess(lex(src))
+    compile_lib(user)
+    toks = user
+    tp = 0
+    while toks[tp].k != "eof":
+        external_decl()
+    if not has(syms, "f_main"):
         fail("no main function")
-    let lines = ["section .text", PRELUDE_ASM]
-    for l in text:
-        lines.append(l)
-    lines.append("section .data")
-    for l in data:
-        lines.append(l)
-    let source = lines.join("\n") .. "\n"
-    let r = asm.elf_exec(source, {writable: true})
-    return {asm: source, elf: r.bytes, size: r.size}
+    let t_front = time.monotonic()
+    let elf = link()
+    return {elf: elf, size: len(elf), code_size: len(code), asm: "", front_ms: (t_front - t_start) * 1000, link_ms: (time.monotonic() - t_front) * 1000}
