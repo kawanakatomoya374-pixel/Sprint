@@ -14,3 +14,4 @@
 # separate repositories, checked out here (see Makefile)
 /os/
 /examples/doom/
+dist/
