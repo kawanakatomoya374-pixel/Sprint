@@ -712,14 +712,23 @@ enum { A_ADD, A_OR, A_AND, A_SUB, A_XOR, A_CMP };
 static const int ALU_OPS[] = {0x01, 0x09, 0x21, 0x29, 0x31, 0x39};
 static const int ALU_EXT[] = {0, 1, 4, 5, 6, 7};
 static void i_alu_ri(int op, int r, i64 imm);
+static void load_ty(Type *t, int dst, int base, i64 disp);
 static int ldr_pos = -1, ldr_end = -2, ldr_reg;
+static Type *sop_ty;
+static int sop_off;
 static int sop_end = -1, sop_kind, sop_r;   /* tail `mov rcx, imm|reg` of a simple operand */
 static i64 sop_imm;
 static int sop_pos;
 static void i_alu(int op, int d, int s) {
-    if (d == RAX && s == RCX && sop_end == clen && sop_kind) {
+    if (d == RAX && s == RCX && sop_end == clen && sop_kind && !(sop_kind == 3 && !(op == A_CMP && ldr_end == sop_pos))) {
         sop_end = -1;
         clen = sop_pos;
+        if (op == A_CMP && ldr_end == sop_pos && sop_kind == 3) {   /* drop the copy of the register */
+            clen = ldr_pos; ldr_end = -2;
+            load_ty(sop_ty, RCX, RBP, sop_off);
+            rr(1, ALU_OPS[op], RCX, ldr_reg);
+            return;
+        }
         if (op == A_CMP && ldr_end == sop_pos) {      /* mov rax, reg; cmp rax, x  ->  cmp reg, x */
             clen = ldr_pos; ldr_end = -2;
             if (sop_kind == 1) { i_alu_ri(op, ldr_reg, sop_imm); return; }
@@ -1850,7 +1859,9 @@ static int simple_operand(int prec, V *out) {
         }
         if (sy && sy->kind == SK_LOCAL && sy->ty->k != K_ARR && sy->ty->k != K_STRUCT && sy->ty->k != K_FUNC) {
             tp++;
+            sop_pos = clen;
             load_ty(sy->ty, RCX, RBP, sy->off);
+            sop_end = clen; sop_kind = 3; sop_ty = sy->ty; sop_off = sy->off;
             *out = mkv(sy->ty, 0);
             return 1;
         }
@@ -2101,7 +2112,7 @@ static V incdec(V a, int plus, int post) {
             i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
         } else if (unused && a.ty->k != K_PTR && a.ty->sz == 4) {
             i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
-            i_ext(32, a.ty->un, reg);
+            if (a.ty->un) i_ext(32, 1, reg);       /* signed int overflow is undefined */
         } else if (a.ty->sz == 8) {
             if (post) i_mov_rr(RAX, reg);
             i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
@@ -3367,31 +3378,35 @@ static void statement(void) {
                 if (is_type_start()) local_decl();
                 else { ld(expr()); expect(P1(';')); }
             } else tp++;
-            int ltest = nl(), lstep = nl(), lbody = nl(), lend = nl();
+            int ltest = nl(), lstep = nl(), lend = nl();
             lab(ltest);
             if (!is_p(P1(';'))) { ld(expr()); i_jz(lend); }
             expect(P1(';'));
-            i_jmp(lbody);
-            lab(lstep);
-            if (!is_p(P1(')'))) {
-                int dd = 0, q = tp;
-                for (; toks[q].k != T_EOF; q++) {
-                    if (toks[q].k != T_P) continue;
-                    int pp = toks[q].u.p;
+            int upd = tp, has_upd = !is_p(P1(')'));
+            {
+                int dd = 0;
+                for (; toks[tp].k != T_EOF; tp++) {
+                    if (toks[tp].k != T_P) continue;
+                    int pp = toks[tp].u.p;
                     if (pp == P1('(') || pp == P1('[') || pp == P1('{')) dd++;
                     else if (pp == P1(')') || pp == P1(']') || pp == P1('}')) { if (dd == 0) break; dd--; }
                 }
-                discard_at = q;
-                stmt_tok = tp;
-                ld(expr());
             }
-            i_jmp(ltest);
+            int upd_end = tp;
             expect(P1(')'));
-            lab(lbody);
             VPUSH(brk_l, lend); VPUSH(cnt_l, lstep);
             statement();
             brk_l.n--; cnt_l.n--;
-            i_jmp(lstep);
+            int after = tp;
+            lab(lstep);
+            if (has_upd) {
+                tp = upd;
+                discard_at = upd_end;
+                stmt_tok = tp;
+                ld(expr());
+                tp = after;
+            }
+            i_jmp(ltest);
             lab(lend);
             pop_scope();
             return;
