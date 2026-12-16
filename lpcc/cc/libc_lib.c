@@ -1,6 +1,7 @@
 
-//@ exit : 
-void exit(int c) { __syscall(60, c, 0, 0); for (;;) ; }
+//@ exit : atexit
+void __fini(int);
+void exit(int c) { __fini(c); for (;;) ; }
 //@ write : 
 long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)buf, n); }
 //@ read : 
@@ -156,76 +157,104 @@ static int __put_num(unsigned long v, int base, int width, int zero, int neg, in
     return count;
 }
 //@ __put_dbl : __oc
-static int __dbl_digits(char *out, double v, int prec, int trim) {
-    char ib[24];
-    int n = 0, ni = 0, i;
-    if (prec > 17) prec = 17;
-    double r = 0.5;
-    for (i = 0; i < prec; i++) r /= 10;
-    v += r;
-    unsigned long ip = (unsigned long)v;
-    double fp = v - (double)ip;
-    if (ip == 0) ib[ni++] = '0';
-    while (ip) { ib[ni++] = '0' + ip % 10; ip /= 10; }
-    while (ni) out[n++] = ib[--ni];
-    if (prec > 0) {
-        char fb[20];
-        int nf = 0;
-        for (i = 0; i < prec; i++) { fp *= 10; int d = (int)fp; fb[nf++] = '0' + d; fp -= d; }
-        if (trim) while (nf > 0 && fb[nf - 1] == '0') nf--;
-        if (nf > 0) { out[n++] = '.'; for (i = 0; i < nf; i++) out[n++] = fb[i]; }
+/* exact binary -> decimal: digs gets the decimal digits of |v|, *pt the number of digits before the point (may be <= 0) */
+static int __exact(double v, char *digs, int *pt) {
+    union { double d; unsigned long u; } x; x.d = v;
+    unsigned long m = x.u & 0xfffffffffffffUL; int e = (int)((x.u >> 52) & 0x7ff);
+    if (e) m |= 1UL << 52; else e = 1;
+    int e2 = e - 1075, k = 0, i, n = 0;
+    if (m == 0) { digs[0] = '0'; *pt = 1; return 1; }
+    unsigned int w[100]; int len = 0;
+    while (m) { w[len++] = (unsigned int)(m % 1000000000UL); m /= 1000000000UL; }
+    int mulc, rem;
+    if (e2 >= 0) { mulc = 2; rem = e2; } else { mulc = 5; rem = -e2; k = -e2; }
+    unsigned long big = mulc == 2 ? 536870912UL : 1220703125UL;
+    int per = mulc == 2 ? 29 : 13;
+    while (rem > 0) {
+        int t = rem >= per ? per : rem; unsigned long f = big;
+        if (t < per) { f = 1; for (i = 0; i < t; i++) f *= mulc; }
+        rem -= t;
+        unsigned long c = 0;
+        for (i = 0; i < len; i++) { unsigned long q = (unsigned long)w[i] * f + c; w[i] = (unsigned int)(q % 1000000000UL); c = q / 1000000000UL; }
+        while (c) { w[len++] = (unsigned int)(c % 1000000000UL); c /= 1000000000UL; }
     }
+    char tmp[12];
+    for (i = len - 1; i >= 0; i--) {
+        unsigned int q = w[i]; int j = 9;
+        for (; j > 0; j--) { tmp[j - 1] = '0' + q % 10; q /= 10; }
+        int st = 0;
+        if (i == len - 1) while (st < 8 && tmp[st] == '0') st++;
+        for (j = st; j < 9; j++) digs[n++] = tmp[j];
+    }
+    *pt = n - k;
     return n;
 }
-static int __dbl_exp(char *out, double v, int prec, int trim, int upper) {
-    int n = 0, i, x = 0;
-    double t = v;
-    if (t != 0) { while (t >= 10) { t /= 10; x++; } while (t < 1) { t *= 10; x--; } }
-    double r = 0.5;
-    for (i = 0; i < prec; i++) r /= 10;
-    t += r;
-    if (t >= 10) { t /= 10; x++; }
-    int d = (int)t;
-    out[n++] = '0' + d;
-    t -= d;
-    if (prec > 0) {
-        char fb[20];
-        int nf = 0;
-        for (i = 0; i < prec && i < 17; i++) { t *= 10; d = (int)t; fb[nf++] = '0' + d; t -= d; }
-        if (trim) while (nf > 0 && fb[nf - 1] == '0') nf--;
-        if (nf > 0) { out[n++] = '.'; for (i = 0; i < nf; i++) out[n++] = fb[i]; }
+/* keep the first 'keep' digits, rounding to nearest-even on the exact value */
+static int __rnd(char *d, int n, int *pt, int keep) {
+    if (keep >= n) return n;
+    if (keep < 0) { d[0] = '0'; *pt = 1; return 1; }
+    int up = 0, i;
+    if (d[keep] > '5') up = 1;
+    else if (d[keep] == '5') {
+        int more = 0;
+        for (i = keep + 1; i < n; i++) if (d[i] != '0') more = 1;
+        up = more || (keep > 0 && ((d[keep - 1] - '0') & 1));
     }
-    out[n++] = upper ? 'E' : 'e';
-    out[n++] = x < 0 ? '-' : '+';
-    if (x < 0) x = -x;
-    if (x >= 100) out[n++] = '0' + x / 100;
-    out[n++] = '0' + (x / 10) % 10;
-    out[n++] = '0' + x % 10;
+    n = keep;
+    if (up) {
+        i = n - 1;
+        while (i >= 0 && d[i] == '9') { d[i] = '0'; i--; }
+        if (i >= 0) d[i]++;
+        else { for (i = n; i > 0; i--) d[i] = d[i - 1]; d[0] = '1'; (*pt)++; if (keep == 0) n = 1; }
+    }
+    if (n == 0) { d[0] = '0'; *pt = 1; n = 1; }
     return n;
 }
 static int __put_dbl(double v, int prec, int width, int zero, int conv) {
-    char out[400];
-    int n = 0, i, count = 0, upper = 0;
+    char out[1500], dg[900];
+    int n = 0, i, count = 0, upper = 0, pt, nd;
+    union { double d; unsigned long u; } sg; sg.d = v;
     if (conv == 'E' || conv == 'G' || conv == 'F') { upper = 1; conv += 32; }
     if (prec < 0) prec = 6;
-    if (v < 0) { out[n++] = '-'; v = -v; }
-    if (v != v) { out[n++] = 'n'; out[n++] = 'a'; out[n++] = 'n'; zero = 0; }
-    else if (v > 1.7976931348623157e308) { out[n++] = 'i'; out[n++] = 'n'; out[n++] = 'f'; zero = 0; }
-    else if (conv == 'f') n += __dbl_digits(out + n, v, prec, 0);
-    else if (conv == 'e') n += __dbl_exp(out + n, v, prec, 0, upper);
+    if (prec > 340) prec = 340;
+    if (sg.u >> 63) { out[n++] = '-'; sg.u &= 0x7fffffffffffffffUL; v = sg.d; }
+    if (v != v) { out[n++] = upper ? 'N' : 'n'; out[n++] = upper ? 'A' : 'a'; out[n++] = upper ? 'N' : 'n'; zero = 0; }
+    else if (v > 1.7976931348623157e308) { out[n++] = upper ? 'I' : 'i'; out[n++] = upper ? 'N' : 'n'; out[n++] = upper ? 'F' : 'f'; zero = 0; }
     else {
-        int x = 0;
-        double t = v;
-        if (prec == 0) prec = 1;
-        if (t != 0) { while (t >= 10) { t /= 10; x++; } while (t < 1) { t *= 10; x--; } }
-        double rr = t;
-        for (i = 1; i < prec; i++) rr *= 10;
-        rr = (double)(unsigned long)(rr + 0.5);
-        double lim = 1;
-        for (i = 0; i < prec; i++) lim *= 10;
-        if (rr >= lim) x++;
-        if (x < -4 || x >= prec) n += __dbl_exp(out + n, v, prec - 1, 1, upper);
-        else n += __dbl_digits(out + n, v, prec - 1 - x, 1);
+        nd = __exact(v, dg, &pt);
+        int isz = dg[0] == '0';
+        int style = conv, trim = 0;
+        if (conv == 'g') {
+            int P = prec == 0 ? 1 : prec, ptc = pt, ndc = nd;
+            char cp[900]; for (i = 0; i < nd; i++) cp[i] = dg[i];
+            ndc = __rnd(cp, ndc, &ptc, P);
+            int X = isz ? 0 : ptc - 1;
+            trim = 1;
+            if (X < -4 || X >= P) { style = 'e'; prec = P - 1; } else { style = 'f'; prec = P - 1 - X; }
+        }
+        if (style == 'f') {
+            nd = __rnd(dg, nd, &pt, pt + prec);
+            if (pt <= 0) out[n++] = '0';
+            else for (i = 0; i < pt; i++) out[n++] = i < nd ? dg[i] : '0';
+            int fs = n; out[n++] = '.';
+            for (i = 0; i < prec; i++) { int ix = pt + i; out[n++] = ix >= 0 && ix < nd ? dg[ix] : '0'; }
+            if (trim) { while (n > fs + 1 && out[n - 1] == '0') n--; }
+            if (n == fs + 1) n--;
+        } else {
+            nd = __rnd(dg, nd, &pt, prec + 1);
+            int x = isz ? 0 : pt - 1;
+            out[n++] = dg[0];
+            int fs = n; out[n++] = '.';
+            for (i = 1; i <= prec; i++) out[n++] = i < nd ? dg[i] : '0';
+            if (trim) { while (n > fs + 1 && out[n - 1] == '0') n--; }
+            if (n == fs + 1) n--;
+            out[n++] = upper ? 'E' : 'e';
+            out[n++] = x < 0 ? '-' : '+';
+            if (x < 0) x = -x;
+            if (x >= 100) out[n++] = '0' + x / 100;
+            out[n++] = '0' + (x / 10) % 10;
+            out[n++] = '0' + x % 10;
+        }
     }
     int sign = out[0] == '-';
     if (zero && sign) { __oc('-'); count++; width--; for (i = 0; i + 1 < n; i++) out[i] = out[i + 1]; n--; }
@@ -261,7 +290,7 @@ static int __vfmt(const char *fmt, va_list ap) {
         if (c == 0) break;
         if (c == '%') { __oc('%'); count++; continue; }
         char *saved = __so; long ssn = __sn, ssc = __sc;
-        char tmp[420];
+        char tmp[1520];
         int w = width;
         if (left) { __so = tmp; __sn = 0; __sc = sizeof tmp; width = 0; zero = 0; }
         int n = 0;
@@ -640,6 +669,7 @@ void _Exit(int c) { __syscall(231, c, 0, 0); for (;;) ; }
 //@ atexit : 
 static void (*__atx[32])(void);
 static int __natx;
+void __fini(int c) { while (__natx > 0) __atx[--__natx](); __syscall(231, c, 0, 0); for (;;) ; }
 int atexit(void (*f)(void)) { if (__natx >= 32) return -1; __atx[__natx++] = f; return 0; }
 //@ at_quick_exit : 
 static void (*__aqx[32])(void);
@@ -744,3 +774,522 @@ int wctomb(char *s, int w) {
 size_t mbstowcs(int *d, const char *s, size_t n) { size_t k = 0; while (1) { int w; int l = mbtowc(&w, s, 4); if (l < 0) return (size_t)-1; if (l == 0) { if (d && k < n) d[k] = 0; return k; } if (d) { if (k >= n) return k; d[k] = w; } k++; s += l; } }
 //@ wcstombs : wctomb
 size_t wcstombs(char *d, const int *s, size_t n) { size_t k = 0; char b[4]; while (1) { int l = wctomb(b, *s); if (*s == 0) { if (d && k < n) d[k] = 0; return k; } if (d) { if (k + l > n) return k; memcpy(d, b, l); d += l; } k += l; s++; } }
+//@ __pnan : 
+double __pnan(void) { union { double d; unsigned long u; } v; v.u = 0x7ff8000000000000UL; return v.d; }
+//@ fabs : 
+double fabs(double x) { union { double d; unsigned long u; } v; v.d = x; v.u &= 0x7fffffffffffffffUL; return v.d; }
+//@ __signbit : 
+int __signbit(double x) { union { double d; unsigned long u; } v; v.d = x; return (int)(v.u >> 63); }
+//@ __fpclass : 
+int __fpclass(double x) {
+    union { double d; unsigned long u; } v; v.d = x;
+    unsigned long e = (v.u >> 52) & 0x7ff, m = v.u & 0xfffffffffffffUL;
+    if (e == 0x7ff) return m ? 0 : 1;
+    if (e == 0) return m ? 3 : 2;
+    return 4;
+}
+//@ copysign : 
+double copysign(double x, double y) { union { double d; unsigned long u; } a, b; a.d = x; b.d = y; a.u = (a.u & 0x7fffffffffffffffUL) | (b.u & 0x8000000000000000UL); return a.d; }
+//@ sqrt : __sqrt
+double __sqrt(double);
+double sqrt(double x) { return __sqrt(x); }
+//@ floor : 
+double __floor(double); double floor(double x) { return __floor(x); }
+//@ ceil : 
+double __ceil(double); double ceil(double x) { return __ceil(x); }
+//@ trunc : 
+double __trunc(double); double trunc(double x) { return __trunc(x); }
+//@ rint : 
+double __rint(double); double rint(double x) { return __rint(x); }
+//@ nearbyint : rint
+double rint(double); double nearbyint(double x) { return rint(x); }
+//@ round : trunc
+double trunc(double);
+double round(double x) { double t = trunc(x), d = x - t; if (d >= 0.5) t += 1.0; else if (d <= -0.5) t -= 1.0; return t; }
+//@ lround : round
+double round(double); long lround(double x) { return (long)round(x); }
+//@ llround : round
+double round(double); long long llround(double x) { return (long long)round(x); }
+//@ lrint : rint
+double rint(double); long lrint(double x) { return (long)rint(x); }
+//@ llrint : rint
+double rint(double); long long llrint(double x) { return (long long)rint(x); }
+//@ ldexp : 
+double ldexp(double x, int e) {
+    union { double d; unsigned long u; } v;
+    if (x == 0.0 || x != x || x - x != 0.0) return x;
+    while (e > 1000) { v.u = (unsigned long)(1023 + 1000) << 52; x *= v.d; e -= 1000; if (x - x != 0.0) return x; }
+    while (e < -1000) { v.u = (unsigned long)(1023 - 1000) << 52; x *= v.d; e += 1000; if (x == 0.0) return x; }
+    v.u = (unsigned long)(1023 + e) << 52; return x * v.d;
+}
+//@ scalbn : ldexp
+double ldexp(double, int); double scalbn(double x, int e) { return ldexp(x, e); }
+//@ frexp : 
+double frexp(double x, int *e) {
+    union { double d; unsigned long u; } v; v.d = x; *e = 0;
+    if (x == 0.0 || x != x || x - x != 0.0) return x;
+    int ex = (int)((v.u >> 52) & 0x7ff);
+    if (ex == 0) { v.d = x * 18014398509481984.0; ex = (int)((v.u >> 52) & 0x7ff) - 54; }
+    *e = ex - 1022; v.u = (v.u & 0x800fffffffffffffUL) | ((unsigned long)1022 << 52); return v.d;
+}
+//@ ilogb : frexp
+double frexp(double, int *); int ilogb(double x) { int e; if (x == 0.0 || x != x) return -2147483647 - 1; frexp(x, &e); return e - 1; }
+//@ logb : ilogb
+int ilogb(double); double logb(double x) { return (double)ilogb(x); }
+//@ modf : trunc copysign
+double trunc(double); double copysign(double, double); double modf(double x, double *ip) { double t = trunc(x); *ip = t; if (x - x != 0.0) return x != x ? x : copysign(0.0, x); return x - t; }
+//@ fmod : ldexp fabs frexp __pnan
+double __pnan(void);
+double fabs(double); double ldexp(double, int); double frexp(double, int *);
+double fmod(double x, double y) {
+    if (y == 0.0 || x - x != 0.0 || y != y) return __pnan();
+    if (y - y != 0.0) return x;
+    double ax = fabs(x), ay = fabs(y);
+    if (ax < ay) return x;
+    int ex, ey; frexp(ax, &ex); frexp(ay, &ey);
+    for (int d = ex - ey; d >= 0; d--) { double s = ldexp(ay, d); if (ax >= s) ax -= s; }
+    return x < 0 ? -ax : ax;
+}
+//@ remainder : fmod trunc fabs copysign
+double trunc(double); double copysign(double, double);
+double fmod(double, double); double fabs(double);
+double remainder(double x, double y) {
+    double r = fmod(x, y), ay = fabs(y);
+    if (r - r != 0.0) return r;
+    double ar = fabs(r);
+    if (ar > ay * 0.5 || (ar == ay * 0.5 && fmod(trunc((x - r) / ay), 2.0) != 0.0)) r -= copysign(ay, r);
+    return r;
+}
+//@ fmin : 
+double fmin(double a, double b) { if (a != a) return b; if (b != b) return a; return a < b ? a : b; }
+//@ fmax : 
+double fmax(double a, double b) { if (a != a) return b; if (b != b) return a; return a > b ? a : b; }
+//@ fdim : 
+double fdim(double a, double b) { return a > b ? a - b : 0.0; }
+//@ fma : 
+double fma(double x, double y, double z) { return x * y + z; }
+//@ nan : 
+double nan(const char *s) { return 0.0 / 0.0; }
+//@ nextafter : 
+double nextafter(double x, double y) {
+    union { double d; long l; } v; v.d = x;
+    if (x != x || y != y) return x + y;
+    if (x == y) return y;
+    if (x == 0.0) { v.l = 1; return y > 0 ? v.d : -v.d; }
+    if ((x < y) == (x > 0)) v.l++; else v.l--;
+    return v.d;
+}
+//@ exp : ldexp
+double ldexp(double, int);
+double exp(double x) {
+    if (x != x) return x;
+    if (x > 709.8) return 1.0 / 0.0;
+    if (x < -745.2) return 0.0;
+    double kd = x * 1.4426950408889634074; int k = (int)(kd < 0 ? kd - 0.5 : kd + 0.5);
+    double r = (x - k * 6.93147180369123816490e-01) - k * 1.90821492927058770002e-10;
+    double t = 1.0, s = 1.0;
+    for (int i = 1; i < 18; i++) { t *= r / i; s += t; }
+    return ldexp(s, k);
+}
+//@ exp2 : exp
+double exp(double); double exp2(double x) { return exp(x * 0.69314718055994530942); }
+//@ expm1 : exp
+double exp(double); double expm1(double x) {
+    if (x > -0.25 && x < 0.25) { double t = x, s = x; for (int i = 2; i < 20; i++) { t *= x / i; s += t; } return s; }
+    return exp(x) - 1.0;
+}
+//@ log : frexp __pnan
+double __pnan(void);
+double frexp(double, int *);
+double log(double x) {
+    if (x != x || x < 0.0) return __pnan();
+    if (x == 0.0) return -1.0 / 0.0;
+    if (x - x != 0.0) return x;
+    int k; double m = frexp(x, &k);
+    if (m < 0.70710678118654752440) { m *= 2.0; k--; }
+    double f = m - 1.0, s = f / (2.0 + f), s2 = s * s, t = s, sum = s;
+    for (int i = 3; i < 41; i += 2) { t *= s2; sum += t / i; }
+    return k * 6.93147180369123816490e-01 + (2.0 * sum + k * 1.90821492927058770002e-10);
+}
+//@ log2 : log
+double log(double); double log2(double x) { return log(x) * 1.4426950408889634074; }
+//@ log10 : log
+double log(double); double log10(double x) { return log(x) * 0.43429448190325182765; }
+//@ log1p : log
+double log(double); double log1p(double x) {
+    if (x > -0.25 && x < 0.25) { double s = x / (2.0 + x), s2 = s * s, t = s, sum = s; for (int i = 3; i < 41; i += 2) { t *= s2; sum += t / i; } return 2.0 * sum; }
+    return log(1.0 + x);
+}
+//@ pow : exp log copysign trunc fmod fabs __pnan
+double __pnan(void);
+double copysign(double, double); int __signbit(double);
+double exp(double); double log(double); double fabs(double); double trunc(double); double fmod(double, double);
+double pow(double x, double y) {
+    if (y == 0.0) return 1.0;
+    if (x == 1.0) return 1.0;
+    if (x != x || y != y) return x + y;
+    int yint = (y == trunc(y)), yodd = yint && fabs(y) < 9007199254740992.0 && fmod(y, 2.0) != 0.0;
+    if (x == 0.0) {
+        if (y < 0) return yodd ? copysign(1.0 / 0.0, x) : 1.0 / 0.0;
+        return yodd ? x : 0.0;
+    }
+    if (y - y != 0.0) { double ax = fabs(x); if (ax == 1.0) return 1.0; return (ax > 1.0) == (y > 0) ? 1.0 / 0.0 : 0.0; }
+    if (x - x != 0.0) { if (x > 0) return y > 0 ? x : 0.0; return y > 0 ? (yodd ? x : 1.0 / 0.0) : (yodd ? -0.0 : 0.0); }
+    if (yint && (fabs(y) <= 64.0 || (x == trunc(x) && fabs(y) <= 1073741824.0))) {
+        long n = (long)fabs(y); double b = x, r = 1.0;
+        while (n) { if (n & 1) r *= b; n >>= 1; if (n) b *= b; }
+        return y < 0 ? 1.0 / r : r;
+    }
+    if (x < 0) { if (!yint) return __pnan(); double r = exp(y * log(-x)); return yodd ? -r : r; }
+    return exp(y * log(x));
+}
+//@ cbrt : pow fabs
+double pow(double, double); double fabs(double);
+double cbrt(double x) {
+    if (x == 0.0 || x != x || x - x != 0.0) return x;
+    double a = fabs(x), r = pow(a, 1.0 / 3.0);
+    r = r - (r * r * r - a) / (3.0 * r * r);
+    return x < 0 ? -r : r;
+}
+//@ hypot : sqrt fabs
+double sqrt(double); double fabs(double);
+double hypot(double x, double y) {
+    x = fabs(x); y = fabs(y);
+    if (x - x != 0.0 && x == x) return x; if (y - y != 0.0 && y == y) return y;
+    if (x < y) { double t = x; x = y; y = t; }
+    if (x == 0.0) return 0.0;
+    double r = y / x; return x * sqrt(1.0 + r * r);
+}
+//@ __sincos_k : 
+static double __sk(double x) { double x2 = x * x, t = x, s = x; for (int i = 1; i < 14; i++) { t *= -x2 / ((2 * i) * (2 * i + 1)); s += t; } return s; }
+static double __ck(double x) { double x2 = x * x, t = 1.0, s = 1.0; for (int i = 1; i < 14; i++) { t *= -x2 / ((2 * i - 1) * (2 * i)); s += t; } return s; }
+static int __rp(double x, double *r) {
+    double kd = x * 0.63661977236758134308; long k = (long)(kd < 0 ? kd - 0.5 : kd + 0.5);
+    double d = k;
+    *r = ((x - d * 1.57079632673412561417e+00) - d * 6.07710050630396597660e-11) - d * 2.02226624879595063154e-21;
+    return (int)(k & 3);
+}
+//@ sin : __sincos_k __pnan
+double __pnan(void);
+static double __sk(double); static double __ck(double); static int __rp(double, double *);
+double sin(double x) {
+    if (x != x || x - x != 0.0) return __pnan();
+    double r; int q = __rp(x, &r);
+    switch (q) { case 0: return __sk(r); case 1: return __ck(r); case 2: return -__sk(r); default: return -__ck(r); }
+}
+//@ cos : __sincos_k __pnan
+double __pnan(void);
+static double __sk(double); static double __ck(double); static int __rp(double, double *);
+double cos(double x) {
+    if (x != x || x - x != 0.0) return __pnan();
+    double r; int q = __rp(x, &r);
+    switch (q) { case 0: return __ck(r); case 1: return -__sk(r); case 2: return -__ck(r); default: return __sk(r); }
+}
+//@ tan : sin cos
+double sin(double); double cos(double); double tan(double x) { return sin(x) / cos(x); }
+//@ atan : 
+double atan(double x) {
+    if (x != x) return x;
+    int neg = x < 0; if (neg) x = -x;
+    double r;
+    if (x - x != 0.0) r = 1.57079632679489661923;
+    else {
+        int inv = x > 1.0; if (inv) x = 1.0 / x;
+        int hi = x > 0.41421356237309504880; if (hi) x = (x - 1.0) / (x + 1.0);
+        double x2 = x * x, t = x, s = x;
+        for (int i = 1; i < 30; i++) { t *= -x2; s += t / (2 * i + 1); }
+        if (hi) s += 0.78539816339744830962;
+        r = inv ? 1.57079632679489661923 - s : s;
+    }
+    return neg ? -r : r;
+}
+//@ atan2 : atan __signbit
+int __signbit(double);
+double atan(double);
+double atan2(double y, double x) {
+    if (x != x || y != y) return x + y;
+    if (y == 0.0) { if (x > 0 || (x == 0.0 && !__signbit(x))) return y; return __signbit(y) ? -3.14159265358979323846 : 3.14159265358979323846; }
+    if (x == 0.0) return y > 0 ? 1.57079632679489661923 : -1.57079632679489661923;
+    if (x - x != 0.0 && y - y != 0.0) { double q = x > 0 ? 0.78539816339744830962 : 2.35619449019234492885; return y > 0 ? q : -q; }
+    if (x - x != 0.0) { if (x > 0) return y > 0 ? 0.0 : -0.0; return y > 0 ? 3.14159265358979323846 : -3.14159265358979323846; }
+    if (y - y != 0.0) return y > 0 ? 1.57079632679489661923 : -1.57079632679489661923;
+    double a = atan(y / x);
+    if (x > 0) return a;
+    return y > 0 ? a + 3.14159265358979323846 : a - 3.14159265358979323846;
+}
+//@ asin : atan2 sqrt __pnan
+double __pnan(void);
+double atan2(double, double); double sqrt(double);
+double asin(double x) { if (x > 1.0 || x < -1.0 || x != x) return __pnan(); return atan2(x, sqrt((1.0 - x) * (1.0 + x))); }
+//@ acos : atan2 sqrt __pnan
+double __pnan(void);
+double atan2(double, double); double sqrt(double);
+double acos(double x) { if (x > 1.0 || x < -1.0 || x != x) return __pnan(); return atan2(sqrt((1.0 - x) * (1.0 + x)), x); }
+//@ sinh : exp expm1
+double exp(double); double expm1(double);
+double sinh(double x) { if (x - x != 0.0) return x; double a = x < 0 ? -x : x, r; if (a < 0.25) { double e = expm1(a); r = 0.5 * (e + e / (e + 1.0)); } else if (a > 709.0) r = exp(a - 0.6931471805599453) ; else r = 0.5 * (exp(a) - 1.0 / exp(a)); return x < 0 ? -r : r; }
+//@ cosh : exp
+double exp(double);
+double cosh(double x) { if (x - x != 0.0) return x * x; double a = x < 0 ? -x : x; if (a > 709.0) return exp(a - 0.6931471805599453); double e = exp(a); return 0.5 * (e + 1.0 / e); }
+//@ tanh : expm1
+double expm1(double);
+double tanh(double x) { if (x != x) return x; double a = x < 0 ? -x : x; if (a > 20.0) return x < 0 ? -1.0 : 1.0; double e = expm1(2.0 * a), r = e / (e + 2.0); return x < 0 ? -r : r; }
+//@ asinh : log sqrt
+double log(double); double sqrt(double);
+double asinh(double x) { if (x - x != 0.0) return x; double a = x < 0 ? -x : x, r = a > 1e8 ? log(a) + 0.6931471805599453 : log(a + sqrt(a * a + 1.0)); return x < 0 ? -r : r; }
+//@ acosh : log sqrt __pnan
+double __pnan(void);
+double log(double); double sqrt(double);
+double acosh(double x) { if (x < 1.0) return __pnan(); if (x > 1e8) return log(x) + 0.6931471805599453; return log(x + sqrt(x * x - 1.0)); }
+//@ atanh : log1p __pnan
+double __pnan(void);
+double log1p(double);
+double atanh(double x) { if (x > 1.0 || x < -1.0) return __pnan(); return 0.5 * log1p(2.0 * x / (1.0 - x)); }
+//@ tgamma : exp log sin floor __pnan
+double __pnan(void);
+double exp(double); double log(double); double sin(double); double floor(double);
+double tgamma(double x) {
+    static const double g[9] = {0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7};
+    if (x != x) return x;
+    if (x == floor(x)) { if (x <= 0) return __pnan(); if (x < 24) { double r = 1; for (int i = 2; i < (int)x; i++) r *= i; return r; } }
+    if (x < 0.5) return 3.14159265358979323846 / (sin(3.14159265358979323846 * x) * tgamma(1.0 - x));
+    x -= 1.0; double a = g[0], t = x + 7.5;
+    for (int i = 1; i < 9; i++) a += g[i] / (x + i);
+    return 2.5066282746310002 * exp((x + 0.5) * log(t) - t) * a;
+}
+//@ lgamma : tgamma log fabs
+double log(double); double tgamma(double); double fabs(double);
+double lgamma(double x) { return log(fabs(tgamma(x))); }
+//@ erf : exp
+double exp(double);
+double erf(double x) {
+    if (x != x) return x;
+    double a = x < 0 ? -x : x, r;
+    if (a > 6.0) r = 1.0;
+    else if (a < 2.5) { double t = a, s = a, x2 = a * a; for (int n = 1; n < 80; n++) { t *= -x2 / n; s += t / (2 * n + 1); } r = 1.1283791670955126 * s; }
+    else { double f = 0.0; for (int k = 60; k >= 1; k--) f = k * 0.5 / (a + f); r = 1.0 - exp(-a * a) / (1.7724538509055159 * (a + f)); }
+    return x < 0 ? -r : r;
+}
+//@ erfc : erf exp
+double erf(double); double exp(double);
+double erfc(double x) {
+    if (x < 2.5) return 1.0 - erf(x);
+    double f = 0.0; for (int k = 60; k >= 1; k--) f = k * 0.5 / (x + f);
+    return exp(-x * x) / (1.7724538509055159 * (x + f));
+}
+//@ sinf : sin
+double sin(double); float sinf(float a) { return (float)sin((double)a); }
+//@ sinl : sin
+double sin(double); long double sinl(long double a) { return (long double)sin((double)a); }
+//@ cosf : cos
+double cos(double); float cosf(float a) { return (float)cos((double)a); }
+//@ cosl : cos
+double cos(double); long double cosl(long double a) { return (long double)cos((double)a); }
+//@ tanf : tan
+double tan(double); float tanf(float a) { return (float)tan((double)a); }
+//@ tanl : tan
+double tan(double); long double tanl(long double a) { return (long double)tan((double)a); }
+//@ asinf : asin
+double asin(double); float asinf(float a) { return (float)asin((double)a); }
+//@ asinl : asin
+double asin(double); long double asinl(long double a) { return (long double)asin((double)a); }
+//@ acosf : acos
+double acos(double); float acosf(float a) { return (float)acos((double)a); }
+//@ acosl : acos
+double acos(double); long double acosl(long double a) { return (long double)acos((double)a); }
+//@ atanf : atan
+double atan(double); float atanf(float a) { return (float)atan((double)a); }
+//@ atanl : atan
+double atan(double); long double atanl(long double a) { return (long double)atan((double)a); }
+//@ sinhf : sinh
+double sinh(double); float sinhf(float a) { return (float)sinh((double)a); }
+//@ sinhl : sinh
+double sinh(double); long double sinhl(long double a) { return (long double)sinh((double)a); }
+//@ coshf : cosh
+double cosh(double); float coshf(float a) { return (float)cosh((double)a); }
+//@ coshl : cosh
+double cosh(double); long double coshl(long double a) { return (long double)cosh((double)a); }
+//@ tanhf : tanh
+double tanh(double); float tanhf(float a) { return (float)tanh((double)a); }
+//@ tanhl : tanh
+double tanh(double); long double tanhl(long double a) { return (long double)tanh((double)a); }
+//@ asinhf : asinh
+double asinh(double); float asinhf(float a) { return (float)asinh((double)a); }
+//@ asinhl : asinh
+double asinh(double); long double asinhl(long double a) { return (long double)asinh((double)a); }
+//@ acoshf : acosh
+double acosh(double); float acoshf(float a) { return (float)acosh((double)a); }
+//@ acoshl : acosh
+double acosh(double); long double acoshl(long double a) { return (long double)acosh((double)a); }
+//@ atanhf : atanh
+double atanh(double); float atanhf(float a) { return (float)atanh((double)a); }
+//@ atanhl : atanh
+double atanh(double); long double atanhl(long double a) { return (long double)atanh((double)a); }
+//@ expf : exp
+double exp(double); float expf(float a) { return (float)exp((double)a); }
+//@ expl : exp
+double exp(double); long double expl(long double a) { return (long double)exp((double)a); }
+//@ exp2f : exp2
+double exp2(double); float exp2f(float a) { return (float)exp2((double)a); }
+//@ exp2l : exp2
+double exp2(double); long double exp2l(long double a) { return (long double)exp2((double)a); }
+//@ expm1f : expm1
+double expm1(double); float expm1f(float a) { return (float)expm1((double)a); }
+//@ expm1l : expm1
+double expm1(double); long double expm1l(long double a) { return (long double)expm1((double)a); }
+//@ logf : log
+double log(double); float logf(float a) { return (float)log((double)a); }
+//@ logl : log
+double log(double); long double logl(long double a) { return (long double)log((double)a); }
+//@ log2f : log2
+double log2(double); float log2f(float a) { return (float)log2((double)a); }
+//@ log2l : log2
+double log2(double); long double log2l(long double a) { return (long double)log2((double)a); }
+//@ log10f : log10
+double log10(double); float log10f(float a) { return (float)log10((double)a); }
+//@ log10l : log10
+double log10(double); long double log10l(long double a) { return (long double)log10((double)a); }
+//@ log1pf : log1p
+double log1p(double); float log1pf(float a) { return (float)log1p((double)a); }
+//@ log1pl : log1p
+double log1p(double); long double log1pl(long double a) { return (long double)log1p((double)a); }
+//@ sqrtf : sqrt
+double sqrt(double); float sqrtf(float a) { return (float)sqrt((double)a); }
+//@ sqrtl : sqrt
+double sqrt(double); long double sqrtl(long double a) { return (long double)sqrt((double)a); }
+//@ cbrtf : cbrt
+double cbrt(double); float cbrtf(float a) { return (float)cbrt((double)a); }
+//@ cbrtl : cbrt
+double cbrt(double); long double cbrtl(long double a) { return (long double)cbrt((double)a); }
+//@ fabsf : fabs
+double fabs(double); float fabsf(float a) { return (float)fabs((double)a); }
+//@ fabsl : fabs
+double fabs(double); long double fabsl(long double a) { return (long double)fabs((double)a); }
+//@ floorf : floor
+double floor(double); float floorf(float a) { return (float)floor((double)a); }
+//@ floorl : floor
+double floor(double); long double floorl(long double a) { return (long double)floor((double)a); }
+//@ ceilf : ceil
+double ceil(double); float ceilf(float a) { return (float)ceil((double)a); }
+//@ ceill : ceil
+double ceil(double); long double ceill(long double a) { return (long double)ceil((double)a); }
+//@ truncf : trunc
+double trunc(double); float truncf(float a) { return (float)trunc((double)a); }
+//@ truncl : trunc
+double trunc(double); long double truncl(long double a) { return (long double)trunc((double)a); }
+//@ roundf : round
+double round(double); float roundf(float a) { return (float)round((double)a); }
+//@ roundl : round
+double round(double); long double roundl(long double a) { return (long double)round((double)a); }
+//@ rintf : rint
+double rint(double); float rintf(float a) { return (float)rint((double)a); }
+//@ rintl : rint
+double rint(double); long double rintl(long double a) { return (long double)rint((double)a); }
+//@ nearbyintf : nearbyint
+double nearbyint(double); float nearbyintf(float a) { return (float)nearbyint((double)a); }
+//@ nearbyintl : nearbyint
+double nearbyint(double); long double nearbyintl(long double a) { return (long double)nearbyint((double)a); }
+//@ logbf : logb
+double logb(double); float logbf(float a) { return (float)logb((double)a); }
+//@ logbl : logb
+double logb(double); long double logbl(long double a) { return (long double)logb((double)a); }
+//@ erff : erf
+double erf(double); float erff(float a) { return (float)erf((double)a); }
+//@ erfl : erf
+double erf(double); long double erfl(long double a) { return (long double)erf((double)a); }
+//@ erfcf : erfc
+double erfc(double); float erfcf(float a) { return (float)erfc((double)a); }
+//@ erfcl : erfc
+double erfc(double); long double erfcl(long double a) { return (long double)erfc((double)a); }
+//@ tgammaf : tgamma
+double tgamma(double); float tgammaf(float a) { return (float)tgamma((double)a); }
+//@ tgammal : tgamma
+double tgamma(double); long double tgammal(long double a) { return (long double)tgamma((double)a); }
+//@ lgammaf : lgamma
+double lgamma(double); float lgammaf(float a) { return (float)lgamma((double)a); }
+//@ lgammal : lgamma
+double lgamma(double); long double lgammal(long double a) { return (long double)lgamma((double)a); }
+//@ atan2f : atan2
+double atan2(double, double); float atan2f(float a, float b) { return (float)atan2((double)a, (double)b); }
+//@ atan2l : atan2
+double atan2(double, double); long double atan2l(long double a, long double b) { return (long double)atan2((double)a, (double)b); }
+//@ powf : pow
+double pow(double, double); float powf(float a, float b) { return (float)pow((double)a, (double)b); }
+//@ powl : pow
+double pow(double, double); long double powl(long double a, long double b) { return (long double)pow((double)a, (double)b); }
+//@ fmodf : fmod
+double fmod(double, double); float fmodf(float a, float b) { return (float)fmod((double)a, (double)b); }
+//@ fmodl : fmod
+double fmod(double, double); long double fmodl(long double a, long double b) { return (long double)fmod((double)a, (double)b); }
+//@ hypotf : hypot
+double hypot(double, double); float hypotf(float a, float b) { return (float)hypot((double)a, (double)b); }
+//@ hypotl : hypot
+double hypot(double, double); long double hypotl(long double a, long double b) { return (long double)hypot((double)a, (double)b); }
+//@ fminf : fmin
+double fmin(double, double); float fminf(float a, float b) { return (float)fmin((double)a, (double)b); }
+//@ fminl : fmin
+double fmin(double, double); long double fminl(long double a, long double b) { return (long double)fmin((double)a, (double)b); }
+//@ fmaxf : fmax
+double fmax(double, double); float fmaxf(float a, float b) { return (float)fmax((double)a, (double)b); }
+//@ fmaxl : fmax
+double fmax(double, double); long double fmaxl(long double a, long double b) { return (long double)fmax((double)a, (double)b); }
+//@ fdimf : fdim
+double fdim(double, double); float fdimf(float a, float b) { return (float)fdim((double)a, (double)b); }
+//@ fdiml : fdim
+double fdim(double, double); long double fdiml(long double a, long double b) { return (long double)fdim((double)a, (double)b); }
+//@ copysignf : copysign
+double copysign(double, double); float copysignf(float a, float b) { return (float)copysign((double)a, (double)b); }
+//@ copysignl : copysign
+double copysign(double, double); long double copysignl(long double a, long double b) { return (long double)copysign((double)a, (double)b); }
+//@ remainderf : remainder
+double remainder(double, double); float remainderf(float a, float b) { return (float)remainder((double)a, (double)b); }
+//@ remainderl : remainder
+double remainder(double, double); long double remainderl(long double a, long double b) { return (long double)remainder((double)a, (double)b); }
+//@ nextafterf : nextafter
+double nextafter(double, double); float nextafterf(float a, float b) { return (float)nextafter((double)a, (double)b); }
+//@ nextafterl : nextafter
+double nextafter(double, double); long double nextafterl(long double a, long double b) { return (long double)nextafter((double)a, (double)b); }
+//@ ldexpf : ldexp
+double ldexp(double,int); float ldexpf(float a, int e) { return (float)ldexp((double)a, e); }
+//@ scalbnf : ldexp
+double ldexp(double,int); float scalbnf(float a, int e) { return (float)ldexp((double)a, e); }
+//@ frexpf : frexp
+double frexp(double,int*); float frexpf(float a, int *e) { return (float)frexp((double)a, e); }
+//@ modff : modf
+double modf(double,double*); float modff(float a, float *ip) { double d; double r = modf((double)a, &d); *ip = (float)d; return (float)r; }
+//@ fmaf : fma
+double fma(double,double,double); float fmaf(float a, float b, float c) { return (float)fma((double)a,(double)b,(double)c); }
+//@ lroundf : lround
+long lround(double); long lroundf(float a) { return lround((double)a); }
+//@ llroundf : llround
+long long llround(double); long long llroundf(float a) { return llround((double)a); }
+//@ lrintf : lrint
+long lrint(double); long lrintf(float a) { return lrint((double)a); }
+//@ llrintf : llrint
+long long llrint(double); long long llrintf(float a) { return llrint((double)a); }
+//@ ilogbf : ilogb
+int ilogb(double); int ilogbf(float a) { return ilogb((double)a); }
+//@ nanf : nan
+double nan(const char*); float nanf(const char *s) { return (float)nan(s); }
+//@ ldexpl : ldexp
+double ldexp(double,int); long double ldexpl(long double a, int e) { return (long double)ldexp((double)a, e); }
+//@ scalbnl : ldexp
+double ldexp(double,int); long double scalbnl(long double a, int e) { return (long double)ldexp((double)a, e); }
+//@ frexpl : frexp
+double frexp(double,int*); long double frexpl(long double a, int *e) { return (long double)frexp((double)a, e); }
+//@ modfl : modf
+double modf(double,double*); long double modfl(long double a, long double *ip) { double d; double r = modf((double)a, &d); *ip = (long double)d; return (long double)r; }
+//@ fmal : fma
+double fma(double,double,double); long double fmal(long double a, long double b, long double c) { return (long double)fma((double)a,(double)b,(double)c); }
+//@ lroundl : lround
+long lround(double); long lroundl(long double a) { return lround((double)a); }
+//@ llroundl : llround
+long long llround(double); long long llroundl(long double a) { return llround((double)a); }
+//@ lrintl : lrint
+long lrint(double); long lrintl(long double a) { return lrint((double)a); }
+//@ llrintl : llrint
+long long llrint(double); long long llrintl(long double a) { return llrint((double)a); }
+//@ ilogbl : ilogb
+int ilogb(double); int ilogbl(long double a) { return ilogb((double)a); }
+//@ nanl : nan
+double nan(const char*); long double nanl(const char *s) { return (long double)nan(s); }

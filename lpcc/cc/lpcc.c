@@ -2402,7 +2402,11 @@ static V binop_regs(int op, V a, V b) {
             from_x(RAX, 0, dbl);
             return mkv(fct, 0);
         }
-        if (op == P2('=', '=') || op == P2('!', '=')) { sse(pre, 0x2E, 0, 1, 0); i_setcc(op == P2('=', '=') ? CC_E : CC_NE); }
+        if (op == P2('=', '=') || op == P2('!', '=')) {
+            sse(pre, 0x2E, 0, 1, 0); i_setcc(op == P2('=', '=') ? CC_E : CC_NE);
+            if (op == P2('=', '=')) { B(0x41); B(0x0F); B(0x9B); B(0xC3); B(0x44); B(0x20); B(0xD8); }       /* setnp r11b; and al, r11b: unordered is not equal */
+            else { B(0x41); B(0x0F); B(0x9A); B(0xC3); B(0x44); B(0x08); B(0xD8); }                           /* setp r11b; or al, r11b */
+        }
         else if (op == P1('<') || op == P2('<', '=')) { sse(pre, 0x2E, 1, 0, 0); i_setcc(op == P1('<') ? CC_A : CC_AE); }
         else if (op == P1('>') || op == P2('>', '=')) { sse(pre, 0x2E, 0, 1, 0); i_setcc(op == P1('>') ? CC_A : CC_AE); }
         else err("invalid operands to an operator");
@@ -4585,8 +4589,7 @@ static void entry_code(void) {
     i_st(RAX, 0, RDX, 8);
     i_call_sym(lab_f(ID_main));
     i_mov_rr(RDI, RAX);
-    i_mov_ri(RAX, 60);
-    i_syscall();
+    i_call_sym(lab_f(intern_s("__fini")));                     /* runs atexit handlers when the program uses them */
     dlabel(lab_g(intern_s("__environ")), 8); dzero(8);
     def_label(lab_f(intern_s("__syscall")), 1, cpos());
     i_mov_rr(RAX, RDI);
@@ -4595,6 +4598,15 @@ static void entry_code(void) {
     i_mov_rr(RDX, RCX);
     i_syscall();
     i_ret();
+    {   /* math helpers on SSE4.1: double f(double) in xmm0 */
+        static const struct { const char *n; u8 op, imm; } mf[] = {{"__sqrt", 0, 0}, {"__floor", 0x0B, 9}, {"__ceil", 0x0B, 10}, {"__trunc", 0x0B, 11}, {"__rint", 0x0B, 4}};
+        for (int i = 0; i < 5; i++) {
+            def_label(lab_f(intern_s(mf[i].n)), 1, cpos());
+            if (!mf[i].op) { B(0xF2); B(0x0F); B(0x51); B(0xC0); }       /* sqrtsd xmm0, xmm0 */
+            else { B(0x66); B(0x0F); B(0x3A); B(mf[i].op); B(0xC0); B(mf[i].imm); }   /* roundsd xmm0, xmm0, imm */
+            i_ret();
+        }
+    }
     def_label(lab_f(intern_s("__syscall6")), 1, cpos());       /* n, a, b, c, d, e, f: the system call number and six arguments */
     i_mov_rr(RAX, RDI);
     i_mov_rr(RDI, RSI);
@@ -4847,6 +4859,10 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     if (!obj && !ID_main->flab) fail(0, "no main function");
     if (!obj && !lab_f(ID_main)->ltype) fail(0, "no main function");
     res->code_size = clen;
+    if (!obj && !lab_f(intern_s("__fini"))->ltype) {            /* no atexit: __fini is just exit_group */
+        def_label(lab_f(intern_s("__fini")), 1, cpos());
+        i_mov_ri(RAX, 231); i_syscall();
+    }
     res->data = obj ? link_obj(&res->n) : link_exe(&res->n);
     free(final);
     return 0;

@@ -15,14 +15,14 @@ for f in lpcc/tests/*.c; do
     chmod +x "$T/$b.lp"
     "$T/$b.lp" > "$T/$b.out.lp" 2>&1; rc1=$?
     if command -v gcc >/dev/null 2>&1; then
-        gcc -w -std=gnu11 -o "$T/$b.gcc" "$f" 2>/dev/null && "$T/$b.gcc" > "$T/$b.out.gcc" 2>&1; rc2=$?
+        gcc -w -std=gnu11 -o "$T/$b.gcc" "$f" -lm 2>/dev/null && "$T/$b.gcc" > "$T/$b.out.gcc" 2>&1; rc2=$?
         if [ "$rc1" = "$rc2" ] && cmp -s "$T/$b.out.lp" "$T/$b.out.gcc"; then pass=$((pass+1)); else echo "FAIL $b (rc $rc1 vs $rc2)"; diff "$T/$b.out.lp" "$T/$b.out.gcc" | head -5; fail=$((fail+1)); fi
     else
         pass=$((pass+1))
     fi
     # the same program as a relocatable object, linked by gcc against the system libc
     if command -v gcc >/dev/null 2>&1; then
-        if lpcc_run "$f" -c -o "$T/$b.o" 2> "$T/$b.err" && gcc -o "$T/$b.ol" "$T/$b.o" 2>> "$T/$b.err"; then
+        if lpcc_run "$f" -c -o "$T/$b.o" 2> "$T/$b.err" && gcc -o "$T/$b.ol" "$T/$b.o" -lm 2>> "$T/$b.err"; then
             "$T/$b.ol" > "$T/$b.out.ol" 2>&1; rc3=$?
             if [ "$rc3" = "$rc2" ] && cmp -s "$T/$b.out.ol" "$T/$b.out.gcc"; then pass=$((pass+1)); else echo "FAIL $b as object (rc $rc3 vs $rc2)"; diff "$T/$b.out.ol" "$T/$b.out.gcc" | head -5; fail=$((fail+1)); fi
         else
