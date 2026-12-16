@@ -30,6 +30,13 @@ func clampi(v, lo, hi):
 
 # a top-level window: title bar, content area, buttons, resize grip
 # true when the desktop is composed by the GPU from layers (a window then has a picture of its own, the shadow is the GPU's job)
+# mix(a, b, t, n): the colour t/n of the way from a to b
+func mix(a, b, t, n):
+    let r = ((a >> 16) & 255) * (n - t) + ((b >> 16) & 255) * t
+    let g = ((a >> 8) & 255) * (n - t) + ((b >> 8) & 255) * t
+    let bl = (a & 255) * (n - t) + (b & 255) * t
+    return ((r // n) << 16) | ((g // n) << 8) | (bl // n)
+
 let LAYERED = false
 export func set_layered(on):
     LAYERED = on
@@ -161,23 +168,48 @@ export class Frame extends gui.Widget:
             c.set_alpha(70 if self.active else 40)
             c.fill_rect(ax + 2, ay + 3, self.w, self.h, THEME.shadow)
             c.set_alpha(255)
-        c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
-        # a flat Windows title bar: the accent colour while the window is active, the title at the left, three square buttons at the right (the close button turns red)
-        c.fill_rect(ax, ay, self.w, TB, THEME.accent if self.active else THEME.border)
-        c.rect(ax, ay, self.w, self.h, THEME.accent if self.active else THEME.border)
-        let fg = 0xffffff if self.active else THEME.dim
-        c.text(ax + 8, ay + 7, gui.fit_text(self.title, self.w - 100), fg)
+        let act = self.active
+        let mx = self.state == "max"
+        let rad = 0 if mx else 7
+        # the body, a rounded window with a soft outline; the title bar is a gradient of the accent colour while the window is active
+        c.fill_round_rect(ax, ay, self.w, self.h, rad, mix(THEME.border, THEME.panel, 1, 2) if not act else mix(THEME.accent_dark, THEME.panel, 1, 3))
+        c.fill_round_rect(ax + 1, ay + 1, self.w - 2, self.h - 2, rad, THEME.panel)
+        let top = THEME.accent_hi if act else mix(THEME.panel, THEME.border, 1, 2)
+        let bot = THEME.accent_dark if act else THEME.border
+        c.set_clip(ax + 1, ay + 1, self.w - 2, TB)
+        c.fill_round_rect(ax + 1, ay + 1, self.w - 2, TB + 12, rad, bot)
+        c.gradient_rect(ax + 1, ay + 1, self.w - 2, TB, top, bot, 1)
+        c.set_alpha(70)
+        c.fill_rect(ax + 1, ay + 1, self.w - 2, 1, 0xffffff)
+        c.set_alpha(255)
+        c.clear_clip()
+        c.fill_rect(ax + 1, ay + TB, self.w - 2, 1, mix(bot, 0x000000, 1, 3))
+        let fg = 0xffffff if act else THEME.dim
+        if act:
+            c.set_alpha(110)
+            c.text(ax + 11, ay + 8, gui.fit_text(self.title, self.w - 100), 0x000000)
+            c.set_alpha(255)
+        c.text(ax + 10, ay + 7, gui.fit_text(self.title, self.w - 100), fg)
+        # three round buttons at the right: minimise, maximise, close (red); the pressed one is filled
         let bx = ax + self.w - 84
-        c.fill_rect(bx + 10, ay + 11, 8, 1, fg)
-        c.rect(bx + 38, ay + 7, 8, 8, fg)
-        if self.state == "max":
-            c.rect(bx + 40, ay + 5, 8, 8, fg)
-        c.fill_rect(ax + self.w - 28, ay, 28, TB, 0xc42b1c if self.active else THEME.border)
-        c.line(ax + self.w - 18, ay + 7, ax + self.w - 10, ay + 15, 0xffffff)
-        c.line(ax + self.w - 10, ay + 7, ax + self.w - 18, ay + 15, 0xffffff)
+        let hv = self.app != nil and self.hover
+        for k in range(3):
+            let cx = bx + 14 + k * 28
+            c.set_alpha(55 if act else 0)
+            c.fill_circle(cx, ay + 11, 9, 0xffffff)
+            c.set_alpha(255)
+        if act:
+            c.fill_circle(bx + 70, ay + 11, 9, 0xd8392b)
+        c.fill_rect(bx + 10, ay + 14, 9, 2, fg)
+        c.rect(bx + 38, ay + 7, 9, 8, fg)
+        c.fill_rect(bx + 38, ay + 7, 9, 2, fg)
+        if mx:
+            c.rect(bx + 40, ay + 5, 9, 8, fg)
+        c.line(bx + 66, ay + 7, bx + 74, ay + 15, 0xffffff if act else fg)
+        c.line(bx + 74, ay + 7, bx + 66, ay + 15, 0xffffff if act else fg)
         if self.resizable and self.state == "normal":
-            c.line(ax + self.w - 4, ay + self.h - 9, ax + self.w - 9, ay + self.h - 4, THEME.dim)
-            c.line(ax + self.w - 4, ay + self.h - 6, ax + self.w - 6, ay + self.h - 4, THEME.dim)
+            for g in [[4, 4], [8, 4], [4, 8], [12, 4], [8, 8], [4, 12]]:
+                c.fill_rect(ax + self.w - g[0] - 2, ay + self.h - g[1] - 2, 2, 2, THEME.dim)
     override func draw(self, c):
         if not self.visible:
             return nil
@@ -205,7 +237,7 @@ export class TopBar extends gui.Widget:
     override func draw_self(self, c, ax, ay):
         if self.h < 4:
             return nil
-        c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
+        c.gradient_rect(ax, ay, self.w, self.h, mix(THEME.panel, 0xffffff, 1, 14), THEME.panel, 1)
         c.fill_rect(ax, ay + self.h - 1, self.w, 1, THEME.border)
         if self.desktop.start_open():
             c.fill_round_rect(ax + 2, ay + 1, START_W - 4, self.h - 2, 3, THEME.accent)
@@ -228,7 +260,9 @@ const ICON_COLORS = {"Terminal": [0x2b3440, 0x0d1117], "Files": [0x6cb4ff, 0x2f7
 
 export func draw_app_icon(c, name, x, y, s):
     let cols = ICON_COLORS[name] if name in ICON_COLORS else [0xb0b8c8, 0x6a7385]
-    c.fill_round_rect(x + 1, y + 2, s, s, 6, 0x000000) if false else nil
+    c.set_alpha(60)
+    c.fill_round_rect(x + 1, y + 2, s, s, 6, 0x000000)
+    c.set_alpha(255)
     c.fill_round_rect(x, y, s, s, 6, cols[1])
     c.gradient_rect(x + 1, y + 1, s - 2, s // 2, cols[0], cols[1], 1)
     c.round_rect(x, y, s, s, 6, 0x00000040 if false else THEME.border)
@@ -376,31 +410,48 @@ export class Dock extends gui.Widget:
             else:
                 self.desktop.activate(top)
     override func draw_self(self, c, ax, ay):
-        c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
+        c.gradient_rect(ax, ay, self.w, self.h, mix(THEME.panel, 0xffffff, 1, 10), mix(THEME.panel, 0x000000, 1, 5), 1)
         c.fill_rect(ax, ay, self.w, 1, THEME.border)
+        c.set_alpha(50)
+        c.fill_rect(ax, ay + 1, self.w, 1, 0xffffff)
+        c.set_alpha(255)
         let on = self.desktop.start_open()
-        c.fill_rect(ax + 2, ay + 3, START_W - 4, self.h - 5, THEME.accent_dark if on else THEME.accent)
-        c.fill_rect(ax + 8, ay + 9, 6, 6, 0xffffff)
-        c.fill_rect(ax + 15, ay + 9, 6, 6, 0xffffff)
-        c.fill_rect(ax + 8, ay + 16, 6, 6, 0xffffff)
-        c.fill_rect(ax + 15, ay + 16, 6, 6, 0xffffff)
-        c.text(ax + 26, ay + 10, "Start", 0xffffff)
+        # the Start button: a rounded accent pill with the four-square logo
+        c.fill_round_rect(ax + 3, ay + 4, START_W - 6, self.h - 8, 6, THEME.accent_dark if on else THEME.accent)
+        c.gradient_rect(ax + 4, ay + 5, START_W - 8, (self.h - 10) // 2, THEME.accent_hi if not on else THEME.accent, THEME.accent, 1)
+        c.round_rect(ax + 3, ay + 4, START_W - 6, self.h - 8, 6, THEME.accent_dark)
+        c.fill_round_rect(ax + 9, ay + 10, 6, 6, 1, 0xffffff)
+        c.fill_round_rect(ax + 16, ay + 10, 6, 6, 1, 0xffffff)
+        c.fill_round_rect(ax + 9, ay + 17, 6, 6, 1, 0xffffff)
+        c.fill_round_rect(ax + 16, ay + 17, 6, 6, 1, 0xffffff)
+        c.text(ax + 27, ay + 10, "Start", 0xffffff)
         let k = 0
+        let hot = self.index_at(self.app.mx) if self.app != nil and self.hover else -1
         for it in self.items:
             let x = ax + self.item_x(k)
-            draw_app_icon(c, it.label, x, ay + 4, ICON)
-            if len(self.windows_of(it)) > 0:
-                c.fill_rect(x + 4, ay + self.h - 3, ICON - 8, 2, THEME.accent)
+            let n = len(self.windows_of(it))
+            if k == hot or n > 0:
+                c.set_alpha(70 if k == hot else 36)
+                c.fill_round_rect(x - 3, ay + 2, ICON + 6, self.h - 4, 6, 0xffffff)
+                c.set_alpha(255)
+            draw_app_icon(c, it.label, x, ay + 4 - (1 if k == hot else 0), ICON)
+            if n > 0:
+                c.fill_round_rect(x + 5, ay + self.h - 4, ICON - 10, 3, 1, THEME.accent_hi)
             k += 1
         let l = self.loose()
         let w = self.task_w(len(l))
         let x = ax + self.task_x()
         for f in l:
-            c.fill_round_rect(x, ay + 4, w - 3, self.h - 7, 3, THEME.accent if f.active and f.visible else THEME.border)
-            c.text(x + 6, ay + 10, gui.fit_text(f.title, w - 16), 0xffffff if f.active else THEME.dim)
+            let hit = f.active and f.visible
+            c.fill_round_rect(x, ay + 4, w - 3, self.h - 8, 5, THEME.accent if hit else mix(THEME.panel, THEME.border, 1, 2))
+            if hit:
+                c.gradient_rect(x + 1, ay + 5, w - 5, (self.h - 10) // 2, THEME.accent_hi, THEME.accent, 1)
+            c.text(x + 7, ay + 10, gui.fit_text(f.title, w - 18), 0xffffff if f.active else THEME.dim)
             x += w
         let ck = self.desktop.bar.clock
-        c.text(ax + self.w - gfx.text_advance(ck) - 8, ay + 10, ck, THEME.text)
+        let cw = gfx.text_advance(ck)
+        c.fill_round_rect(ax + self.w - cw - 18, ay + 5, cw + 14, self.h - 10, 6, mix(THEME.panel, THEME.border, 1, 3))
+        c.text(ax + self.w - cw - 11, ay + 10, ck, THEME.text)
 
 # a launcher on the desktop: double click opens it
 export class DesktopIcon extends gui.Widget:
@@ -421,9 +472,10 @@ export class DesktopIcon extends gui.Widget:
         self.dirty()
     override func draw_self(self, c, ax, ay):
         if self.selected:
-            c.set_alpha(80)
-            c.fill_round_rect(ax, ay, self.w, self.h, 4, THEME.accent)
+            c.set_alpha(90)
+            c.fill_round_rect(ax, ay, self.w, self.h, 6, THEME.accent)
             c.set_alpha(255)
+            c.round_rect(ax, ay, self.w, self.h, 6, THEME.accent_hi)
         draw_app_icon(c, self.label, ax + (self.w - ICON) // 2, ay + 5, ICON)
         let t = gui.fit_text(self.label, self.w - 2)
         c.text(ax + (self.w - gfx.text_advance(t)) // 2 + 1, ay + 33, t, 0x000000)
@@ -435,6 +487,12 @@ export class Wallpaper extends gui.Widget:
     let bottom = 0x2a7f9e
     override func draw_self(self, c, ax, ay):
         c.gradient_rect(ax, ay, self.w, self.h, self.top, self.bottom, 1)
+        # soft light pools: big translucent discs of the lighter colour, stacked so that their edges fade
+        for k in range(6):
+            c.set_alpha(10)
+            c.fill_circle(self.w * 3 // 4, self.h // 3, 40 + k * 28, 0xffffff)
+            c.fill_circle(self.w // 5, self.h * 4 // 5, 30 + k * 22, self.bottom)
+        c.set_alpha(255)
 
 # a text console: scrollback, an input line and history; runs `shell.run(line)` on Enter
 export class Terminal extends gui.Widget:
