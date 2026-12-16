@@ -122,6 +122,19 @@ for p2 in PUNCT2:
         PUNCT2_SET[b0[0]] = []
     PUNCT2_SET[b0[0]].append(b0[1])
 
+# the rest of a decimal constant that no longer fits 63 bits: computed in two 32 bit halves, wrapping like an unsigned 64 bit value
+func dec_wrap(v, cs, i):
+    let hi = v >> 32
+    let lo = v & 4294967295
+    while (CL[cs[i]] & 2) != 0:
+        let l2 = lo * 10 + (cs[i] - 48)
+        lo = l2 & 4294967295
+        hi = (hi * 10 + (l2 >> 32)) & 4294967295
+        i += 1
+    if hi >= 2147483648:
+        hi -= 4294967296
+    return [(hi << 32) | lo, i]
+
 export func lex(src):
     let cs = str.to_bytes(src)
     let n = len(cs)
@@ -156,6 +169,8 @@ export func lex(src):
             let v = 0
             let un = false
             let lg = false
+            let ns = i
+            let isf = false
             if c == 48 and (cs[i + 1] == 120 or cs[i + 1] == 88):
                 i += 2
                 while (CL[cs[i]] & 4) != 0:
@@ -167,10 +182,45 @@ export func lex(src):
                     i += 1
             else:
                 while (CL[cs[i]] & 2) != 0:
+                    if v > 900000000000000000:
+                        let w = dec_wrap(v, cs, i)
+                        v = w[0]
+                        i = w[1]
+                        break
                     v = v * 10 + (cs[i] - 48)
                     i += 1
+            if c != 48 or (cs[ns + 1] != 120 and cs[ns + 1] != 88):
                 if cs[i] == 46 or cs[i] == 101 or cs[i] == 69:
-                    fail("floating point constants are not supported", line)
+                    # a floating constant: digits [. digits] [e [+-] digits] [f|l]
+                    let ip = src.slice(ns, i)
+                    if cs[i] == 46:
+                        i += 1
+                    let fs = i
+                    while (CL[cs[i]] & 2) != 0:
+                        i += 1
+                    let fp = src.slice(fs, i)
+                    let ex = ""
+                    if cs[i] == 101 or cs[i] == 69:
+                        let es = i + 1
+                        i += 1
+                        if cs[i] == 43 or cs[i] == 45:
+                            i += 1
+                        while (CL[cs[i]] & 2) != 0:
+                            i += 1
+                        ex = "e" .. src.slice(es, i)
+                    let fv = to_float((ip if ip != "" else "0") .. "." .. (fp if fp != "" else "0") .. ex)
+                    let f32 = false
+                    if cs[i] == 102 or cs[i] == 70:
+                        f32 = true
+                        i += 1
+                    elif cs[i] == 108 or cs[i] == 76:
+                        i += 1
+                    out.append({k: "flt", v: fv, f: f32, l: line, bol: bol, sp: sp})
+                    isf = true
+            if isf:
+                bol = false
+                sp = false
+                continue
             while cs[i] == 117 or cs[i] == 85 or cs[i] == 108 or cs[i] == 76:
                 if cs[i] == 117 or cs[i] == 85:
                     un = true
@@ -597,6 +647,10 @@ const T_INT = {k: "int", sz: 4, un: false, al: 4}
 const T_UINT = {k: "int", sz: 4, un: true, al: 4}
 const T_LONG = {k: "long", sz: 8, un: false, al: 8}
 const T_ULONG = {k: "long", sz: 8, un: true, al: 8}
+const T_FLOAT = {k: "float", sz: 4, un: false, al: 4}
+const T_DOUBLE = {k: "double", sz: 8, un: false, al: 8}
+func is_flt(t):
+    return t.k == "float" or t.k == "double"
 
 func ptr(t):
     return {k: "ptr", sz: 8, un: true, al: 8, b: t}
@@ -605,7 +659,7 @@ func arr(t, n):
 func is_int(t):
     return t.k == "char" or t.k == "short" or t.k == "int" or t.k == "long"
 func is_scalar(t):
-    return is_int(t) or t.k == "ptr"
+    return is_int(t) or is_flt(t) or t.k == "ptr"
 func promote(t):
     return T_INT if is_int(t) and t.sz < 4 else t
 func arith(a, b):
@@ -860,8 +914,14 @@ func declspec():
             base = T_UCHAR
             seen = true
             tp += 1
-        elif v == "float" or v == "double":
-            err("floating point is not supported")
+        elif v == "float":
+            base = T_FLOAT
+            seen = true
+            tp += 1
+        elif v == "double":
+            base = T_DOUBLE
+            seen = true
+            tp += 1
         elif v == "struct" or v == "union":
             tp += 1
             base = struct_spec(v == "union")
@@ -885,6 +945,8 @@ func declspec():
     let ty = base
     if size == "short":
         ty = T_USHORT if sign == 2 else T_SHORT
+    elif (size == "long" or size == "longlong") and base == T_DOUBLE:
+        ty = T_DOUBLE                      # long double is a double here
     elif size == "long" or size == "longlong":
         ty = T_ULONG if sign == 2 else T_LONG
     elif base == nil or base == T_INT or base == T_CHAR:
@@ -1196,6 +1258,11 @@ func i_imul(d, sr):
 func i_imul_ri(d, sr, imm):
     rr(true, 0x69, d, sr)
     b4(imm)
+func i_shift_imm(kind, r, n):
+    rexop(true, 0, r, false)
+    code.append(0xC1)
+    code.append(0xC0 | ({shl: 4, shr: 5, sar: 7}[kind] << 3) | (r & 7))
+    code.append(n)
 # shl / shr / sar of rax by cl
 func i_shift(kind):
     code.append(0x48)
@@ -1294,13 +1361,69 @@ func dzero(n):
     for i in range(n):
         dbytes.append(0)
 func dint(v, size):
-    if v < 0:
+    if v < 0 and size < 8:
         v += 1 << (size * 8)
     for i in range(size):
         dbytes.append((v >> (8 * i)) & 255)
 func dptr(name, off):
     dfix.append([len(dbytes), name, off])
     dzero(8)
+
+# ===================================================================== floating point
+# double / float values live in rax as their IEEE bit patterns (a float zero extended); SSE registers are only used inside one operation
+func f64_bits(x):
+    let neg = x < 0.0
+    if neg:
+        x = -x
+    if x == 0.0:
+        return -9223372036854775807 - 1 if neg else 0
+    let e = 0
+    while x >= 4294967296.0:
+        x = x / 4294967296.0
+        e += 32
+    while x >= 2.0:
+        x = x / 2.0
+        e += 1
+    while x < 1.0:
+        x = x * 2.0
+        e -= 1
+    let bits = ((e + 1023) << 52) + to_int((x - 1.0) * 4503599627370496.0 + 0.5)
+    if neg:
+        bits = bits - 9223372036854775807 - 1
+    return bits
+
+func f32_bits(x):
+    let neg = x < 0.0
+    if neg:
+        x = -x
+    if x == 0.0:
+        return 2147483648 if neg else 0
+    let e = 0
+    while x >= 2.0:
+        x = x / 2.0
+        e += 1
+    while x < 1.0:
+        x = x * 2.0
+        e -= 1
+    let bits = ((e + 127) << 23) + to_int((x - 1.0) * 8388608.0 + 0.5)
+    if neg:
+        bits += 2147483648
+    return bits
+
+# op xmm/gpr, xmm/gpr with an optional mandatory prefix
+func sse(pre, op, x, y, w):
+    if pre != 0:
+        code.append(pre)
+    rexop(w, x, y, false)
+    code.append(0x0F)
+    code.append(op)
+    code.append(0xC0 | ((x & 7) << 3) | (y & 7))
+
+# xmm x <- rax-like register r (double: movq, float: movd)
+func to_x(x, r, dbl):
+    sse(0x66, 0x6E, x, r, dbl)
+func from_x(r, x, dbl):
+    sse(0x66, 0x7E, x, r, dbl)
 
 # ===================================================================== code generation helpers
 func load_ty(t):
@@ -1325,6 +1448,38 @@ func store_ty(t, r):
 
 # value in rax converted from type a to type b
 func conv(a, b):
+    if is_flt(b):
+        let dbl = b.k == "double"
+        if is_flt(a):
+            if a.k != b.k:
+                to_x(0, RAX, a.k == "double")
+                sse(0xF3 if a.k == "float" else 0xF2, 0x5A, 0, 0, false)
+                from_x(RAX, 0, dbl)
+        elif is_int(a):
+            if a.un and a.sz == 8:
+                # unsigned 64 bit: values with the top bit set are halved (keeping the low bit sticky), converted and doubled
+                let lneg = nl()
+                let lend = nl()
+                i_test_rax()
+                i_jcc("l", lneg)
+                sse(0xF2 if dbl else 0xF3, 0x2A, 0, RAX, true)
+                i_jmp(lend)
+                lab(lneg)
+                i_mov_rr(RCX, RAX)
+                i_shift_imm("shr", RAX, 1)
+                i_alu_ri("and", RCX, 1)
+                i_alu("or", RAX, RCX)
+                sse(0xF2 if dbl else 0xF3, 0x2A, 0, RAX, true)
+                sse(0xF2 if dbl else 0xF3, 0x58, 0, 0, false)
+                lab(lend)
+            else:
+                sse(0xF2 if dbl else 0xF3, 0x2A, 0, RAX, true)
+            from_x(RAX, 0, dbl)
+        return nil
+    if is_flt(a) and is_int(b):
+        to_x(0, RAX, a.k == "double")
+        sse(0xF2 if a.k == "double" else 0xF3, 0x2C, RAX, 0, true)
+        a = T_LONG
     if not is_int(b):
         return nil
     if b.sz > a.sz and (a.sz < 8):
@@ -1408,8 +1563,8 @@ func assign():
         let r = ld(assign())
         i_mov_rr(RCX, RAX)
         i_pop(RAX)
-        binop_regs(op.slice(0, len(op) - 1), {ty: l.ty, lv: false}, r)
-        conv(promote(l.ty) if l.ty.k != "ptr" else l.ty, l.ty)
+        let res = binop_regs(op.slice(0, len(op) - 1), {ty: l.ty, lv: false}, r)
+        conv(res.ty, l.ty)
         i_pop(RDX)
         store_ty(l.ty, RDX)
         return {ty: l.ty, lv: false}
@@ -1425,14 +1580,24 @@ func ternary():
         i_test_rax()
         i_jcc("e", le)
         let a = ld(expr())
-        i_jmp(lend)
+        let lca = nl()
+        i_jmp(lca)
         expect(":")
         lab(le)
         let b = ld(ternary())
+        let rt = nil
+        if is_flt(a.ty) or is_flt(b.ty):
+            rt = T_DOUBLE if (a.ty.k == "double" or b.ty.k == "double") else T_FLOAT
+        elif is_int(a.ty) and is_int(b.ty):
+            rt = arith(a.ty, b.ty)
+        else:
+            rt = a.ty if a.ty.k == "ptr" else b.ty
+        conv(b.ty, rt)
+        i_jmp(lend)
+        lab(lca)
+        conv(a.ty, rt)
         lab(lend)
-        if is_int(a.ty) and is_int(b.ty):
-            return {ty: arith(a.ty, b.ty), lv: false}
-        return {ty: a.ty if a.ty.k == "ptr" else b.ty, lv: false}
+        return {ty: rt, lv: false}
     return c
 
 const BIN_PREC = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, ">": 7, "<=": 7, ">=": 7, "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
@@ -1499,6 +1664,37 @@ func binop_regs(op, a, b):
             i_imul_ri(RAX, RAX, sz)
         i_alu("add", RAX, RCX)
         return {ty: b.ty, lv: false}
+    if (is_flt(a.ty) or is_flt(b.ty)) and not pa and not pb:
+        if not (is_flt(a.ty) or is_int(a.ty)) or not (is_flt(b.ty) or is_int(b.ty)):
+            err("invalid operands to '" .. op .. "'")
+        let fct = T_DOUBLE if (a.ty.k == "double" or b.ty.k == "double") else T_FLOAT
+        let dbl = fct.k == "double"
+        conv(a.ty, fct)
+        i_mov_rr(RDX, RAX)
+        i_mov_rr(RAX, RCX)
+        conv(b.ty, fct)
+        i_mov_rr(RCX, RAX)
+        i_mov_rr(RAX, RDX)
+        to_x(0, RAX, dbl)
+        to_x(1, RCX, dbl)
+        let pre = 0x66 if dbl else 0
+        if op == "+" or op == "-" or op == "*" or op == "/":
+            sse(0xF2 if dbl else 0xF3, {"+": 0x58, "-": 0x5C, "*": 0x59, "/": 0x5E}[op], 0, 1, false)
+            from_x(RAX, 0, dbl)
+            return {ty: fct, lv: false}
+        if op == "==" or op == "!=":
+            sse(pre, 0x2E, 0, 1, false)
+            i_setcc("e" if op == "==" else "ne")
+        elif op == "<" or op == "<=":
+            sse(pre, 0x2E, 1, 0, false)
+            i_setcc("a" if op == "<" else "ae")
+        elif op == ">" or op == ">=":
+            sse(pre, 0x2E, 0, 1, false)
+            i_setcc("a" if op == ">" else "ae")
+        else:
+            err("invalid operands to '" .. op .. "'")
+        i_movzx_al()
+        return {ty: T_INT, lv: false}
     if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=":
         let ct = nil
         if pa or pb:
@@ -1578,7 +1774,7 @@ func cast_expr():
         let v = ld(cast_expr())
         if ty.k == "void":
             return {ty: T_VOID, lv: false}
-        if is_int(ty):
+        if is_int(ty) or is_flt(ty):
             if v.ty.k == "struct":
                 err("cannot cast a struct")
             conv(v.ty, ty)
@@ -1592,6 +1788,10 @@ func unary():
         if v == "-" or v == "+" or v == "~" or v == "!":
             tp += 1
             let a = ld(cast_expr())
+            if v == "-" and is_flt(a.ty):
+                i_mov_ri(RCX, -9223372036854775807 - 1 if a.ty.k == "double" else 2147483648)
+                i_alu("xor", RAX, RCX)
+                return {ty: a.ty, lv: false}
             if v == "-":
                 i_unary("neg", RAX)
                 let rt = promote(a.ty)
@@ -1645,7 +1845,15 @@ func incdec(a, plus, post):
     load_ty(a.ty)
     if post:
         i_mov_rr(R8, RAX)
-    i_alu_ri("add" if plus else "sub", RAX, step)
+    if is_flt(a.ty):
+        let dbl = a.ty.k == "double"
+        to_x(0, RAX, dbl)
+        i_mov_ri(RCX, f64_bits(1.0) if dbl else f32_bits(1.0))
+        to_x(1, RCX, dbl)
+        sse(0xF2 if dbl else 0xF3, 0x58 if plus else 0x5C, 0, 1, false)
+        from_x(RAX, 0, dbl)
+    else:
+        i_alu_ri("add" if plus else "sub", RAX, step)
     store_ty(a.ty, RDX)
     if post:
         i_mov_rr(RAX, R8)
@@ -1714,52 +1922,68 @@ func call(fv):
         ft = p.ty.b
         i_push(RAX)
     let n = 0
+    let cls = []
     if not is_p(")"):
         while true:
             let a = ld(assign())
             if a.ty.k == "struct":
                 err("struct values cannot be passed by value")
-            if n < len(ft.params) and is_int(ft.params[n]):
-                conv(a.ty, ft.params[n])
+            let at = a.ty
+            if n < len(ft.params):
+                if is_int(ft.params[n]) or is_flt(ft.params[n]):
+                    conv(a.ty, ft.params[n])
+                    at = ft.params[n]
+            elif at.k == "float":
+                conv(at, T_DOUBLE)          # default argument promotion
+                at = T_DOUBLE
+            cls.append(is_flt(at))
             i_push(RAX)
             n += 1
             if not accept(","):
                 break
     expect(")")
-    if n <= 6:
-        let i = n - 1
-        while i >= 0:
-            i_pop(ARG_REGS[i])
-            i -= 1
-        if direct != nil:
-            i_zero_eax()
-            i_call_sym(direct)
+    # System V: the first six integer arguments go to registers, the first eight floating ones to xmm0-7, the rest to the stack (in order)
+    let ni = 0
+    let nx = 0
+    let stk = []
+    for k in range(n):
+        let off = 8 * (n - 1 - k)
+        if cls[k]:
+            if nx < 8:
+                code.append(0xF2)
+                rm_mem(false, 0x0F10, nx, RSP, off)
+                nx += 1
+            else:
+                stk.append(k)
+        elif ni < 6:
+            i_ld(ARG_REGS[ni], RSP, off, "q")
+            ni += 1
         else:
-            i_pop(R10)
-            i_zero_eax()
-            i_call_r(R10)
+            stk.append(k)
+    if direct == nil:
+        i_ld(R10, RSP, 8 * n, "q")
+    i_mov_rr(R11, RSP)
+    i_st(RBP, -8, R11, 8)
+    i_alu_ri("and", RSP, -16)
+    if len(stk) % 2 == 1:
+        i_alu_ri("sub", RSP, 8)
+    let q = len(stk) - 1
+    while q >= 0:
+        i_ld(RAX, R11, 8 * (n - 1 - stk[q]), "q")
+        i_push(RAX)
+        q -= 1
+    i_mov_ri(RAX, nx)
+    if direct != nil:
+        i_call_sym(direct)
     else:
-        # the stack holds a1 .. an (an on top); the first six go to registers, the rest must be a7 on top, a8 above it ...
-        for i in range(6):
-            i_ld(ARG_REGS[i], RSP, 8 * (n - 1 - i), "q")
-        let m = n - 6
-        for k in range(m // 2):
-            i_ld(RAX, RSP, 8 * k, "q")
-            i_ld(R11, RSP, 8 * (m - 1 - k), "q")
-            i_st(RSP, 8 * k, R11, 8)
-            i_st(RSP, 8 * (m - 1 - k), RAX, 8)
-        if direct != nil:
-            i_zero_eax()
-            i_call_sym(direct)
-            i_alu_ri("add", RSP, 8 * n)
-        else:
-            i_ld(R10, RSP, 8 * n, "q")
-            i_zero_eax()
-            i_call_r(R10)
-            i_alu_ri("add", RSP, 8 * (n + 1))
+        i_call_r(R10)
+    i_ld(RSP, RBP, -8, "q")
+    i_alu_ri("add", RSP, 8 * n + (8 if direct == nil else 0))
     let rt = ft.ret
     if is_int(rt):
         norm(rt) if rt.sz == 4 else conv(T_LONG, rt)
+    elif is_flt(rt):
+        from_x(RAX, 0, rt.k == "double")
     return {ty: rt, lv: false}
 
 func primary():
@@ -1770,6 +1994,13 @@ func primary():
         if t.lg:
             return {ty: T_ULONG if t.un else T_LONG, lv: false}
         return {ty: T_UINT if t.un else T_INT, lv: false}
+    if t.k == "flt":
+        tp += 1
+        if t.f:
+            i_mov_ri(RAX, f32_bits(t.v))
+            return {ty: T_FLOAT, lv: false}
+        i_mov_ri(RAX, f64_bits(t.v))
+        return {ty: T_DOUBLE, lv: false}
     if t.k == "str":
         let bytes = []
         while toks[tp].k == "str":
@@ -1789,28 +2020,49 @@ func primary():
         if name == "va_start":
             tp += 1
             expect("(")
-            let ap = assign()
+            ld(assign())
             expect(",")
             ident()
             expect(")")
-            i_push(RAX)
-            i_lea(RAX, RBP, -(176 - 8 * len(cur_fn.params)))
-            i_pop(RDX)
-            i_st(RDX, 0, RAX, 8)
+            i_mov_rr(RDX, RAX)
+            rm_mem(false, 0xC7, 0, RDX, 0)
+            b4(8 * cur_fn.vgp)
+            rm_mem(false, 0xC7, 0, RDX, 4)
+            b4(48 + 16 * cur_fn.vfp)
+            i_lea(RAX, RBP, 16 + 8 * cur_fn.vst)
+            i_st(RDX, 8, RAX, 8)
+            i_lea(RAX, RBP, -184)
+            i_st(RDX, 16, RAX, 8)
             return {ty: T_VOID, lv: false}
         if name == "va_arg":
             tp += 1
             expect("(")
-            assign()
+            ld(assign())
             expect(",")
             let ty = type_name()
             expect(")")
+            if ty.k == "struct":
+                err("va_arg of a struct is not supported")
+            let fp = is_flt(ty)
+            let lov = nl()
+            let ldone = nl()
             i_mov_rr(RDX, RAX)
-            i_ld(RAX, RDX, 0, "q")
-            code.append(0x48)
-            code.append(0x83)
-            code.append(0x02)
-            code.append(8)
+            i_ld(RCX, RDX, 4 if fp else 0, "d")
+            rexop(false, 0, RCX, false)
+            code.append(0x81)
+            code.append(0xF9)
+            b4(176 if fp else 48)
+            i_jcc("ae", lov)
+            i_ld(RAX, RDX, 16, "q")
+            i_alu("add", RAX, RCX)
+            i_alu_ri("add", RCX, 16 if fp else 8)
+            i_st(RDX, 4 if fp else 0, RCX, 4)
+            i_jmp(ldone)
+            lab(lov)
+            i_ld(RAX, RDX, 8, "q")
+            i_lea(RCX, RAX, 8)
+            i_st(RDX, 8, RCX, 8)
+            lab(ldone)
             return {ty: ty, lv: true}
         if name == "va_end":
             tp += 1
@@ -1957,6 +2209,24 @@ func init_data(ty):
         accept(",")
         expect("}")
         return n
+    if is_flt(ty):
+        let neg = accept("-")
+        let ft = toks[tp]
+        tp += 1
+        let fv = 0.0
+        if ft.k == "flt":
+            fv = ft.v
+        elif ft.k == "num":
+            fv = to_float(ft.v)
+        else:
+            err("a floating initializer must be a constant")
+        if neg:
+            fv = -fv
+        if ty.k == "double":
+            dint(f64_bits(fv), 8)
+        else:
+            dint(f32_bits(fv), 4)
+        return ty.sz
     let v = const_expr()
     if type(v) == "table":
         dptr(v.lbl, v.off)
@@ -2165,6 +2435,8 @@ func statement():
                 if cur_fn.ret.k == "struct":
                     err("returning a struct by value is not supported")
                 conv(r.ty, cur_fn.ret)
+                if is_flt(cur_fn.ret):
+                    to_x(0, RAX, cur_fn.ret.k == "double")
             expect(";")
             i_jmp(cur_fn.lret)
             return nil
@@ -2249,7 +2521,7 @@ func statement():
 func function_body(name, ft, pnames, storage):
     cur_fn = {name: name, ret: ft.ret, params: ft.params, lret: nl()}
     gotos = {}
-    frame = 0
+    frame = 8
     push_scope()
     syms["f_" .. name] = ["t", len(code)]
     i_push(RBP)
@@ -2259,31 +2531,56 @@ func function_body(name, ft, pnames, storage):
     code.append(0xEC)
     let patch = len(code)
     b4(0)
+    # [rbp-8] keeps the stack pointer across a call (calls realign it to 16 bytes)
+    frame = 8
+    let ni = 0
+    let nx = 0
+    let ns = 0
+    for pt in ft.params:
+        if is_flt(pt):
+            if nx < 8:
+                nx += 1
+            else:
+                ns += 1
+        elif ni < 6:
+            ni += 1
+        else:
+            ns += 1
+    cur_fn.vgp = ni
+    cur_fn.vfp = nx
+    cur_fn.vst = ns
     if ft.va:
-        # one contiguous area below rbp: the six argument registers, then a copy of the first 16 stack arguments, so that va_arg can simply walk upwards
-        frame = 176
-        i_st(RBP, -176, RDI, 8)
-        i_st(RBP, -168, RSI, 8)
-        i_st(RBP, -160, RDX, 8)
-        i_st(RBP, -152, RCX, 8)
-        i_st(RBP, -144, R8, 8)
-        i_st(RBP, -136, R9, 8)
-        i_lea(RSI, RBP, 16)
-        i_lea(RDI, RBP, -128)
-        i_mov_ri(RCX, 16)
-        i_rep("movsq")
+        # register save area (System V): six integer registers, then eight xmm registers of 16 bytes
+        frame = 184
+        for j in range(6):
+            i_st(RBP, -184 + 8 * j, ARG_REGS[j], 8)
+        for j in range(8):
+            code.append(0xF2)
+            rm_mem(false, 0x0F11, j, RBP, -136 + 16 * j)
+    ni = 0
+    nx = 0
+    ns = 0
     for i in range(len(ft.params)):
         let pt = ft.params[i]
-        if pnames[i] == nil:
-            continue
-        if i >= 6:
-            declare(pnames[i], {kind: "local", off: 16 + 8 * (i - 6), ty: pt})
-        elif ft.va:
-            declare(pnames[i], {kind: "local", off: -176 + 8 * i, ty: pt})
-        else:
-            let off = alloc(8, 8)
+        let off = 0
+        let inreg = false
+        if is_flt(pt):
+            if nx < 8:
+                off = alloc(8, 8)
+                code.append(0xF2)
+                rm_mem(false, 0x0F11, nx, RBP, off)
+                nx += 1
+                inreg = true
+        elif ni < 6:
+            off = alloc(8, 8)
+            i_st(RBP, off, ARG_REGS[ni], 8)
+            ni += 1
+            inreg = true
+        if not inreg:
+            off = 16 + 8 * ns
+            ns += 1
+        if pnames[i] != nil:
             declare(pnames[i], {kind: "local", off: off, ty: pt})
-            i_st(RBP, off, ARG_REGS[i], 8)
     brk_l = []
     cnt_l = []
     case_l = []
@@ -2345,7 +2642,7 @@ const PRELUDE_HEAD = """typedef unsigned long size_t;
 typedef long ssize_t;
 typedef long intptr_t;
 typedef unsigned long uintptr_t;
-typedef char *va_list;
+typedef long va_list[3];
 typedef int bool;
 #define NULL ((void *)0)
 #define EOF (-1)
@@ -2474,7 +2771,34 @@ static int __put_num(unsigned long v, int base, int width, int zero, int neg, in
     while (n) { putchar(buf[--n]); count++; }
     return count;
 }
-//@ vprintf : __put_num putchar strlen write isdigit
+//@ __put_dbl : putchar
+static int __put_dbl(double v, int prec, int width, int zero, int trim) {
+    char out[80];
+    char ib[24];
+    int n = 0, ni = 0, neg = 0, i, count = 0;
+    if (v < 0) { neg = 1; v = -v; }
+    if (prec > 17) prec = 17;
+    double r = 0.5;
+    for (i = 0; i < prec; i++) r /= 10;
+    v += r;
+    unsigned long ip = (unsigned long)v;
+    double fp = v - (double)ip;
+    if (ip == 0) ib[ni++] = '0';
+    while (ip) { ib[ni++] = '0' + ip % 10; ip /= 10; }
+    if (neg) out[n++] = '-';
+    while (ni) out[n++] = ib[--ni];
+    if (prec > 0) {
+        char fb[20];
+        int nf = 0;
+        for (i = 0; i < prec; i++) { fp *= 10; int d = (int)fp; fb[nf++] = '0' + d; fp -= d; }
+        if (trim) while (nf > 0 && fb[nf - 1] == '0') nf--;
+        if (nf > 0) { out[n++] = '.'; for (i = 0; i < nf; i++) out[n++] = fb[i]; }
+    }
+    while (width > n) { putchar(zero ? '0' : ' '); width--; count++; }
+    for (i = 0; i < n; i++) { putchar(out[i]); count++; }
+    return count;
+}
+//@ vprintf : __put_num __put_dbl putchar strlen write isdigit
 int vprintf(const char *fmt, va_list ap) {
     int count = 0;
     while (*fmt) {
@@ -2483,9 +2807,14 @@ int vprintf(const char *fmt, va_list ap) {
         int zero = 0, width = 0, lng = 0;
         if (*fmt == '0') { zero = 1; fmt++; }
         while (isdigit(*fmt)) { width = width * 10 + (*fmt - '0'); fmt++; }
-        while (*fmt == 'l' || *fmt == 'z') { lng = 1; fmt++; }
+        int prec = -1;
+        if (*fmt == '.') { fmt++; prec = 0; while (isdigit(*fmt)) { prec = prec * 10 + (*fmt - '0'); fmt++; } }
+        while (*fmt == 'l' || *fmt == 'z' || *fmt == 'L') { lng = 1; fmt++; }
         char c = *fmt++;
-        if (c == 'd' || c == 'i') {
+        if (c == 'f' || c == 'g' || c == 'F') {
+            double d = va_arg(ap, double);
+            count += __put_dbl(d, prec < 0 ? 6 : prec, width, zero, c == 'g');
+        } else if (c == 'd' || c == 'i') {
             long v = lng ? va_arg(ap, long) : va_arg(ap, int);
             count += __put_num(v < 0 ? -v : v, 10, width, zero, v < 0, 0);
         } else if (c == 'u') {
