@@ -60,21 +60,78 @@ int atoi(const char *s) {
 //@ malloc : 
 static char *__brk_cur;
 static char *__brk_end;
+static void *__fl[80];              /* free blocks per size class */
+static size_t __csz(int c) { return c < 64 ? 16 * (size_t)(c + 1) : (size_t)1024 << (c - 63); }
+static int __cls(size_t n) {
+    if (n <= 1024) return n ? (int)((n + 15) / 16) - 1 : 0;
+    int c = 64; size_t s = 2048;
+    while (s < n) { s <<= 1; c++; }
+    return c;
+}
 void *malloc(size_t n) {
+    if (n > ((size_t)1 << 20)) {                          /* big: its own mapping, header = {length, 1} */
+        size_t len = (n + 16 + 4095) & ~4095UL;
+        long m = __syscall6(9, 0, len, 3, 0x22, -1, 0);
+        if (m < 0 && m > -4096) return 0;
+        ((size_t *)m)[0] = len; ((size_t *)m)[1] = 1;
+        return (char *)m + 16;
+    }
+    int c = __cls(n);
+    if (__fl[c]) { void *p = __fl[c]; __fl[c] = *(void **)p; return p; }
+    size_t need = 16 + __csz(c);
     if (__brk_cur == 0) { __brk_cur = (char *)__syscall(12, 0, 0, 0); __brk_end = __brk_cur; }
-    n = (n + 15) & ~15;
-    if (__brk_cur + n > __brk_end) {
-        size_t grow = (n + 65535) & ~65535;
-        __brk_end = (char *)__syscall(12, (long)(__brk_end + grow), 0, 0);
+    if (__brk_cur + need > __brk_end) {
+        size_t grow = (need + 262143) & ~262143UL;
+        char *ne = (char *)__syscall(12, (long)(__brk_end + grow), 0, 0);
+        if (ne != __brk_end + grow) return 0;
+        __brk_end = ne;
     }
     char *p = __brk_cur;
-    __brk_cur += n;
+    __brk_cur += need;
+    ((size_t *)p)[0] = __csz(c); ((size_t *)p)[1] = 0;
+    return p + 16;
+}
+//@ free : malloc
+void free(void *p) {
+    if (!p) return;
+    size_t *h = (size_t *)((char *)p - 16);
+    if (h[1] == 1) { __syscall(11, (long)h, h[0], 0); return; }
+    if (h[1] == 2) { free((void *)h[0]); return; }
+    int c = __cls(h[0]);
+    *(void **)p = __fl[c]; __fl[c] = p;
+}
+//@ calloc : malloc memset
+void *calloc(size_t a, size_t b) {
+    if (b && a > (size_t)-1 / b) return 0;
+    char *p = malloc(a * b);
+    if (p && ((size_t *)p)[-1] != 1) memset(p, 0, a * b);
     return p;
 }
-//@ free : 
-void free(void *p) { }
-//@ calloc : malloc memset
-void *calloc(size_t a, size_t b) { char *p = malloc(a * b); memset(p, 0, a * b); return p; }
+//@ realloc : malloc free memcpy
+void *realloc(void *p, size_t n) {
+    if (!p) return malloc(n);
+    if (n == 0) { free(p); return 0; }
+    size_t *h = (size_t *)((char *)p - 16);
+    size_t have = h[1] == 2 ? 0 : h[0] - (h[1] == 1 ? 16 : 0);
+    if (h[1] == 2) { have = 0; }
+    if (n <= have) return p;
+    void *q = malloc(n);
+    if (!q) return 0;
+    memcpy(q, p, have ? have : n);
+    free(p);
+    return q;
+}
+//@ aligned_alloc : malloc
+void *aligned_alloc(size_t al, size_t n) {
+    if (al <= 16) return malloc(n);
+    char *raw = malloc(n + al + 16);
+    if (!raw) return 0;
+    char *q = (char *)(((unsigned long)raw + 16 + al - 1) & ~(al - 1));
+    ((size_t *)q)[-2] = (size_t)raw; ((size_t *)q)[-1] = 2;
+    return q;
+}
+//@ posix_memalign : aligned_alloc
+int posix_memalign(void **out, size_t al, size_t n) { void *p = aligned_alloc(al, n); if (!p) return 12; *out = p; return 0; }
 //@ __oc : write
 static char *__so;
 static long __sn, __sc;
@@ -381,17 +438,26 @@ void abort(void) { exit(134); }
 //@ __assert_fail : fprintf abort __stderr
 void __assert_fail(const char *e, const char *file, int line) { fprintf(&__stderr, "%s:%d: assertion failed: %s\n", file, line, e); abort(); }
 //@ qsort : memcpy
+static void __qswap(char *a, char *b, size_t sz) { char t; while (sz--) { t = *a; *a++ = *b; *b++ = t; } }
 void qsort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *)) {
-    char *a = base; char tmp[256];
-    for (size_t i = 1; i < n; i++) {
-        size_t j = i;
-        while (j > 0 && cmp(a + (j - 1) * sz, a + j * sz) > 0) {
-            for (size_t o = 0; o < sz; o += sizeof tmp) {
-                size_t m = sz - o < sizeof tmp ? sz - o : sizeof tmp;
-                memcpy(tmp, a + j * sz + o, m); memcpy(a + j * sz + o, a + (j - 1) * sz + o, m); memcpy(a + (j - 1) * sz + o, tmp, m);
-            }
-            j--;
+    char *a = base;
+    while (n > 1) {
+        if (n < 12) {                                              /* insertion sort */
+            for (size_t i = 1; i < n; i++) for (size_t j = i; j > 0 && cmp(a + (j - 1) * sz, a + j * sz) > 0; j--) __qswap(a + (j - 1) * sz, a + j * sz, sz);
+            return;
         }
+        __qswap(a, a + (n / 2) * sz, sz);                          /* pivot (the middle) to the front */
+        size_t i = 1, j = n - 1;
+        for (;;) {
+            while (i <= j && cmp(a + i * sz, a) < 0) i++;
+            while (i <= j && cmp(a + j * sz, a) > 0) j--;
+            if (i >= j) break;
+            __qswap(a + i * sz, a + j * sz, sz);
+            i++; j--;
+        }
+        __qswap(a, a + j * sz, sz);
+        if (j < n - j - 1) { qsort(a, j, sz, cmp); a += (j + 1) * sz; n -= j + 1; }
+        else { qsort(a + (j + 1) * sz, n - j - 1, sz, cmp); n = j; }
     }
 }
 //@ __ub_fail : fprintf abort __stderr
@@ -421,3 +487,260 @@ void *live_state(size_t n) {
 int usleep(unsigned int us) { long ts[2]; ts[0] = us / 1000000; ts[1] = (long)(us % 1000000) * 1000; __syscall(35, (long)ts, 0, 0); return 0; }
 //@ sleep : usleep
 unsigned int sleep(unsigned int s) { usleep(s * 1000000u); return 0; }
+//@ __errno_location : 
+static int __errno_v;
+int *__errno_location(void) { return &__errno_v; }
+//@ setlocale : 
+char *setlocale(int cat, const char *loc) { return "C"; }
+//@ localeconv : 
+struct lconv { char *decimal_point; char *thousands_sep; char *grouping; char *int_curr_symbol; char *currency_symbol; char *mon_decimal_point; char *mon_thousands_sep; char *mon_grouping; char *positive_sign; char *negative_sign; char int_frac_digits; char frac_digits; char p_cs_precedes; char p_sep_by_space; char n_cs_precedes; char n_sep_by_space; char p_sign_posn; char n_sign_posn; char int_p_cs_precedes; char int_n_cs_precedes; char int_p_sep_by_space; char int_n_sep_by_space; char int_p_sign_posn; char int_n_sign_posn; };
+struct lconv *localeconv(void) {
+    static struct lconv l;
+    l.decimal_point = "."; l.thousands_sep = ""; l.grouping = ""; l.int_curr_symbol = ""; l.currency_symbol = ""; l.mon_decimal_point = ""; l.mon_thousands_sep = ""; l.mon_grouping = ""; l.positive_sign = ""; l.negative_sign = "";
+    l.int_frac_digits = l.frac_digits = l.p_cs_precedes = l.p_sep_by_space = l.n_cs_precedes = l.n_sep_by_space = l.p_sign_posn = l.n_sign_posn = 127;
+    return &l;
+}
+//@ isblank : 
+int isblank(int c) { return c == ' ' || c == '\t'; }
+//@ iscntrl : 
+int iscntrl(int c) { return (c >= 0 && c < 32) || c == 127; }
+//@ isgraph : 
+int isgraph(int c) { return c > 32 && c < 127; }
+//@ isascii : 
+int isascii(int c) { return c >= 0 && c < 128; }
+//@ llabs : 
+long long llabs(long long x) { return x < 0 ? -x : x; }
+//@ imaxabs : 
+long imaxabs(long x) { return x < 0 ? -x : x; }
+//@ div : 
+typedef struct { int quot, rem; } div_t;
+div_t div(int a, int b) { div_t r; r.quot = a / b; r.rem = a % b; return r; }
+//@ ldiv : 
+typedef struct { long quot, rem; } ldiv_t;
+ldiv_t ldiv(long a, long b) { ldiv_t r; r.quot = a / b; r.rem = a % b; return r; }
+//@ lldiv : 
+typedef struct { long long quot, rem; } lldiv_t;
+lldiv_t lldiv(long long a, long long b) { lldiv_t r; r.quot = a / b; r.rem = a % b; return r; }
+//@ imaxdiv : 
+typedef struct { long quot, rem; } imaxdiv_t;
+imaxdiv_t imaxdiv(long a, long b) { imaxdiv_t r; r.quot = a / b; r.rem = a % b; return r; }
+//@ strtoull : isalnum __errno_location
+unsigned long strtoull(const char *s, char **end, int base) {
+    unsigned long v = 0; int neg = 0, any = 0, over = 0;
+    const char *st = s;
+    while (*s == ' ' || (*s >= 9 && *s <= 13)) s++;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    if ((base == 0 || base == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && isalnum(s[2])) { s += 2; base = 16; }
+    else if (base == 0 && s[0] == '0') base = 8;
+    else if (base == 0) base = 10;
+    for (;; s++) {
+        int d;
+        if (*s >= '0' && *s <= '9') d = *s - '0';
+        else if (*s >= 'a' && *s <= 'z') d = *s - 'a' + 10;
+        else if (*s >= 'A' && *s <= 'Z') d = *s - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        any = 1;
+        if (v > (0xFFFFFFFFFFFFFFFFUL - d) / base) over = 1;
+        v = v * base + d;
+    }
+    if (end) *end = (char *)(any ? s : st);
+    if (over) { *__errno_location() = 34; return 0xFFFFFFFFFFFFFFFFUL; }
+    return neg ? -v : v;
+}
+//@ strtoul : strtoull
+unsigned long strtoul(const char *s, char **end, int base) { return strtoull(s, end, base); }
+//@ strtoumax : strtoull
+unsigned long strtoumax(const char *s, char **end, int base) { return strtoull(s, end, base); }
+//@ strtoll : strtoull
+long long strtoll(const char *s, char **end, int base) {
+    const char *p = s; int neg = 0;
+    while (*p == ' ' || (*p >= 9 && *p <= 13)) p++;
+    if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+    unsigned long v = strtoull(p, end, base);
+    if (end && *end == p) *end = (char *)s;
+    if (!neg && v > 0x7FFFFFFFFFFFFFFFUL) { *__errno_location() = 34; return 0x7FFFFFFFFFFFFFFFL; }
+    if (neg && v > 0x8000000000000000UL) { *__errno_location() = 34; return -0x7FFFFFFFFFFFFFFFL - 1; }
+    return neg ? (long long)(0 - v) : (long long)v;
+}
+//@ strtoimax : strtoll
+long strtoimax(const char *s, char **end, int base) { return strtoll(s, end, base); }
+//@ atoll : strtoll
+long long atoll(const char *s) { return strtoll(s, 0, 10); }
+//@ strtod : isdigit isspace __errno_location
+double strtod(const char *s, char **end) {
+    static const double p10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const char *st = s;
+    while (isspace(*s)) s++;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; } else if (*s == '+') s++;
+    double r;
+    if ((s[0] == 'i' || s[0] == 'I') && (s[1] == 'n' || s[1] == 'N') && (s[2] == 'f' || s[2] == 'F')) {
+        s += 3;
+        if ((s[0] == 'i' || s[0] == 'I') && (s[1] == 'n' || s[1] == 'N') && (s[2] == 'i' || s[2] == 'I') && (s[3] == 't' || s[3] == 'T') && (s[4] == 'y' || s[4] == 'Y')) s += 5;
+        union { double d; unsigned long u; } x; x.u = 0x7FF0000000000000UL;
+        if (end) *end = (char *)s;
+        return neg ? -x.d : x.d;
+    }
+    if ((s[0] == 'n' || s[0] == 'N') && (s[1] == 'a' || s[1] == 'A') && (s[2] == 'n' || s[2] == 'N')) {
+        union { double d; unsigned long u; } x; x.u = 0x7FF8000000000000UL;
+        if (end) *end = (char *)(s + 3);
+        return x.d;
+    }
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {                       /* hexadecimal floating constant */
+        const char *q = s + 2; double m = 0; int any = 0, e2 = 0;
+        while (1) { int d = *q >= '0' && *q <= '9' ? *q - '0' : (*q | 32) >= 'a' && (*q | 32) <= 'f' ? (*q | 32) - 'a' + 10 : -1; if (d < 0) break; m = m * 16 + d; any = 1; q++; }
+        if (*q == '.') { q++; while (1) { int d = *q >= '0' && *q <= '9' ? *q - '0' : (*q | 32) >= 'a' && (*q | 32) <= 'f' ? (*q | 32) - 'a' + 10 : -1; if (d < 0) break; m = m * 16 + d; e2 -= 4; any = 1; q++; } }
+        if (any) {
+            if (*q == 'p' || *q == 'P') { int en = 0, es = 1; q++; if (*q == '-') { es = -1; q++; } else if (*q == '+') q++; while (isdigit(*q)) { en = en * 10 + (*q - '0'); q++; } e2 += es * en; }
+            while (e2 > 0) { m *= 2; e2--; } while (e2 < 0) { m /= 2; e2++; }
+            if (end) *end = (char *)q;
+            return neg ? -m : m;
+        }
+    }
+    unsigned long mant = 0; int nd = 0, ex = 0, any = 0, dropped = 0;
+    while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; } else { ex++; if (*s != '0') dropped = 1; } s++; }
+    if (*s == '.') { s++; while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; ex--; } else if (*s != '0') dropped = 1; if (nd < 19 && mant == 0) ex--; s++; } }
+    if (!any) { if (end) *end = (char *)st; return 0; }
+    if (*s == 'e' || *s == 'E') {
+        const char *q = s + 1; int es = 1, en = 0, ed = 0;
+        if (*q == '-') { es = -1; q++; } else if (*q == '+') q++;
+        while (isdigit(*q)) { if (en < 100000) en = en * 10 + (*q - '0'); q++; ed = 1; }
+        if (ed) { ex += es * en; s = q; }
+    }
+    (void)dropped;
+    r = (double)mant;
+    if (mant != 0) {
+        while (ex > 0) { int k = ex > 22 ? 22 : ex; r *= p10[k]; ex -= k; if (r > 1.7e308) { union { double d; unsigned long u; } x; x.u = 0x7FF0000000000000UL; *__errno_location() = 34; r = x.d; break; } }
+        while (ex < 0) { int k = -ex > 22 ? 22 : -ex; r /= p10[k]; ex += k; if (r == 0) { *__errno_location() = 34; break; } }
+    }
+    if (end) *end = (char *)s;
+    return neg ? -r : r;
+}
+//@ atof : strtod
+double atof(const char *s) { return strtod(s, 0); }
+//@ strtof : strtod
+float strtof(const char *s, char **end) { return (float)strtod(s, end); }
+//@ strtold : strtod
+double strtold(const char *s, char **end) { return strtod(s, end); }
+//@ bsearch : 
+void *bsearch(const void *key, const void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *)) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const char *e = (const char *)base + mid * sz;
+        int c = cmp(key, e);
+        if (c == 0) return (void *)e;
+        if (c < 0) hi = mid; else lo = mid + 1;
+    }
+    return 0;
+}
+//@ _Exit : 
+void _Exit(int c) { __syscall(231, c, 0, 0); for (;;) ; }
+//@ atexit : 
+static void (*__atx[32])(void);
+static int __natx;
+int atexit(void (*f)(void)) { if (__natx >= 32) return -1; __atx[__natx++] = f; return 0; }
+//@ at_quick_exit : 
+static void (*__aqx[32])(void);
+static int __naqx;
+int at_quick_exit(void (*f)(void)) { if (__naqx >= 32) return -1; __aqx[__naqx++] = f; return 0; }
+//@ quick_exit : at_quick_exit _Exit
+void quick_exit(int c) { while (__naqx > 0) __aqx[--__naqx](); _Exit(c); }
+//@ getenv : 
+extern char **__environ;
+char *getenv(const char *name) {
+    if (!__environ) return 0;
+    size_t n = 0;
+    while (name[n]) n++;
+    for (char **e = __environ; *e; e++) {
+        size_t i = 0;
+        while (i < n && (*e)[i] == name[i]) i++;
+        if (i == n && (*e)[n] == '=') return *e + n + 1;
+    }
+    return 0;
+}
+//@ system : 
+int system(const char *cmd) {
+    if (!cmd) return 1;
+    long pid = __syscall(57, 0, 0, 0);                      /* fork */
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        const char *argv[4]; argv[0] = "sh"; argv[1] = "-c"; argv[2] = cmd; argv[3] = 0;
+        extern char **__environ;
+        __syscall(59, (long)"/bin/sh", (long)argv, (long)__environ);
+        __syscall(60, 127, 0, 0);
+    }
+    int st = 0;
+    __syscall6(61, pid, (long)&st, 0, 0, 0, 0);               /* wait4 */
+    return st;
+}
+//@ strpbrk : 
+char *strpbrk(const char *s, const char *set) { for (; *s; s++) for (const char *p = set; *p; p++) if (*s == *p) return (char *)s; return 0; }
+//@ strspn : 
+size_t strspn(const char *s, const char *set) { size_t n = 0; for (; s[n]; n++) { const char *p = set; while (*p && *p != s[n]) p++; if (!*p) break; } return n; }
+//@ strcspn : 
+size_t strcspn(const char *s, const char *set) { size_t n = 0; for (; s[n]; n++) for (const char *p = set; *p; p++) if (s[n] == *p) return n; return n; }
+//@ strtok_r : strspn strcspn
+char *strtok_r(char *s, const char *delim, char **save) {
+    if (!s) s = *save;
+    if (!s) return 0;
+    s += strspn(s, delim);
+    if (!*s) { *save = 0; return 0; }
+    char *e = s + strcspn(s, delim);
+    if (*e) { *e = 0; *save = e + 1; } else *save = 0;
+    return s;
+}
+//@ strtok : strtok_r
+char *strtok(char *s, const char *delim) { static char *sv; return strtok_r(s, delim, &sv); }
+//@ strcoll : strcmp
+int strcoll(const char *a, const char *b) { return strcmp(a, b); }
+//@ strxfrm : strlen strcpy
+size_t strxfrm(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { if (l < n) strcpy(d, s); else { memcpy(d, s, n - 1); d[n - 1] = 0; } } return l; }
+//@ strerror : 
+char *strerror(int e) {
+    switch (e) {
+    case 0: return "Success"; case 1: return "Operation not permitted"; case 2: return "No such file or directory"; case 4: return "Interrupted system call";
+    case 5: return "Input/output error"; case 9: return "Bad file descriptor"; case 11: return "Resource temporarily unavailable"; case 12: return "Cannot allocate memory";
+    case 13: return "Permission denied"; case 17: return "File exists"; case 20: return "Not a directory"; case 21: return "Is a directory"; case 22: return "Invalid argument";
+    case 24: return "Too many open files"; case 28: return "No space left on device"; case 32: return "Broken pipe"; case 33: return "Numerical argument out of domain";
+    case 34: return "Numerical result out of range"; case 84: return "Invalid or incomplete multibyte or wide character";
+    }
+    return "Unknown error";
+}
+//@ strnlen : 
+size_t strnlen(const char *s, size_t n) { size_t i = 0; while (i < n && s[i]) i++; return i; }
+//@ strndup : malloc strnlen memcpy
+char *strndup(const char *s, size_t n) { size_t l = strnlen(s, n); char *p = malloc(l + 1); if (!p) return 0; memcpy(p, s, l); p[l] = 0; return p; }
+//@ strcasecmp : tolower
+int strcasecmp(const char *a, const char *b) { while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { a++; b++; } return tolower((unsigned char)*a) - tolower((unsigned char)*b); }
+//@ strncasecmp : tolower
+int strncasecmp(const char *a, const char *b, size_t n) { while (n && *a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { a++; b++; n--; } return n ? tolower((unsigned char)*a) - tolower((unsigned char)*b) : 0; }
+//@ memccpy : 
+void *memccpy(void *d, const void *s, int c, size_t n) { char *a = d; const char *b = s; while (n--) { *a = *b++; if (*a++ == (char)c) return a; } return 0; }
+//@ mblen : 
+int mblen(const char *s, size_t n) { if (!s) return 0; unsigned char c = *s; if (!c) return 0; int l = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : -1; return l > (int)n ? -1 : l; }
+//@ mbtowc : mblen
+int mbtowc(int *w, const char *s, size_t n) {
+    if (!s) return 0;
+    int l = mblen(s, n);
+    if (l <= 0) return l;
+    unsigned char c = *s;
+    int v = l == 1 ? c : l == 2 ? c & 0x1F : l == 3 ? c & 0x0F : c & 7;
+    for (int i = 1; i < l; i++) v = (v << 6) | (s[i] & 0x3F);
+    if (w) *w = v;
+    return l;
+}
+//@ wctomb : 
+int wctomb(char *s, int w) {
+    if (!s) return 0;
+    unsigned v = (unsigned)w;
+    if (v < 0x80) { s[0] = (char)v; return 1; }
+    if (v < 0x800) { s[0] = (char)(0xC0 | (v >> 6)); s[1] = (char)(0x80 | (v & 0x3F)); return 2; }
+    if (v < 0x10000) { s[0] = (char)(0xE0 | (v >> 12)); s[1] = (char)(0x80 | ((v >> 6) & 0x3F)); s[2] = (char)(0x80 | (v & 0x3F)); return 3; }
+    s[0] = (char)(0xF0 | (v >> 18)); s[1] = (char)(0x80 | ((v >> 12) & 0x3F)); s[2] = (char)(0x80 | ((v >> 6) & 0x3F)); s[3] = (char)(0x80 | (v & 0x3F)); return 4;
+}
+//@ mbstowcs : mbtowc
+size_t mbstowcs(int *d, const char *s, size_t n) { size_t k = 0; while (1) { int w; int l = mbtowc(&w, s, 4); if (l < 0) return (size_t)-1; if (l == 0) { if (d && k < n) d[k] = 0; return k; } if (d) { if (k >= n) return k; d[k] = w; } k++; s += l; } }
+//@ wcstombs : wctomb
+size_t wcstombs(char *d, const int *s, size_t n) { size_t k = 0; char b[4]; while (1) { int l = wctomb(b, *s); if (*s == 0) { if (d && k < n) d[k] = 0; return k; } if (d) { if (k + l > n) return k; memcpy(d, b, l); d += l; } k += l; s++; } }

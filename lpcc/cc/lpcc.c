@@ -1123,6 +1123,7 @@ static void pp_define(Tok *rest, int n, int line) {
 }
 
 typedef struct { int taken, active, parent; } Cond;
+static const char *builtin_header(const char *name, size_t *len);
 static void pp_file(Tok *in, int nin, const char *dir) {
     VEC(Cond) stack = {0};
     int active = 1;
@@ -1175,7 +1176,38 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                 if (!strcmp(name, "define")) pp_define(rest, rn, line);
                 else if (!strcmp(name, "undef")) { if (rn > 0 && rest[0].k == T_ID) { rest[0].u.id->macro = NULL; VPUSH(defined_ids, rest[0].u.id); } }
                 else if (!strcmp(name, "include")) {
-                    if (rn > 0 && rest[0].k == T_STR) {
+                    if (rn > 0 && rest[0].k == T_P && rest[0].u.p == P1('<')) {          /* <name>: a file in an -I directory, else a built-in header */
+                        char hn[128];
+                        int hl = 0;
+                        for (int k = 1; k < rn && !(rest[k].k == T_P && rest[k].u.p == P1('>')); k++) {
+                            if (rest[k].k == T_ID && hl + rest[k].u.id->len < 120) { memcpy(hn + hl, rest[k].u.id->s, (size_t)rest[k].u.id->len); hl += rest[k].u.id->len; }
+                            else if (rest[k].k == T_P && hl < 120 && (rest[k].u.p == P1('.') || rest[k].u.p == P1('/'))) hn[hl++] = (char)rest[k].u.p;
+                        }
+                        hn[hl] = 0;
+                        char *text = NULL;
+                        size_t tl = 0;
+                        char full[2048];
+                        for (int q = 0; q < inc_dirs.n && !text; q++) { snprintf(full, sizeof full, "%s/%s", inc_dirs.a[q], hn); text = read_file(full, &tl); }
+                        if (text) {
+                            TokVec it = {0};
+                            lex(text, tl, &it);
+                            free(text);
+                            inc_depth++;
+                            pp_file(it.a, it.n, inc_dirs.a[0]);
+                            inc_depth--;
+                        } else {
+                            size_t bl;
+                            const char *bt = builtin_header(hn, &bl);
+                            if (bt) {
+                                TokVec it = {0};
+                                lex(bt, bl, &it);
+                                for (int k = 0; k < it.n; k++) it.a[k].line = 0;          /* declarations in a built-in header are not uses of the library */
+                                inc_depth++;
+                                pp_file(it.a, it.n, "");
+                                inc_depth--;
+                            }
+                        }
+                    } else if (rn > 0 && rest[0].k == T_STR) {
                         if (inc_depth > 40) fail(line, "#include nested too deeply");
                         char path[1024];
                         snprintf(path, sizeof path, "%.*s", TLEN(&rest[0]), (const char *)rest[0].u.s);
@@ -4457,6 +4489,30 @@ static void external_decl(void) {
 /* ---------------------------------------------------------------- built-in C library (compiled lazily, per function) */
 #include "prelude.inc"
 
+
+/* built-in headers: sections of libc_head.h that start with a line  //# name.h  (the text before the first one is always compiled) */
+static unsigned char hdr_done[64];
+static const char *builtin_header(const char *name, size_t *len) {
+    static const char *const alias[][2] = {{"tgmath.h", "math.h"}, {"stdint.h", "inttypes.h"}, {"cstdint", "inttypes.h"}};
+    for (size_t i = 0; i < sizeof alias / sizeof *alias; i++) if (!strcmp(name, alias[i][0])) name = alias[i][1];
+    const char *p = PRELUDE_HEAD;
+    int idx = 0;
+    while ((p = strstr(p, "\n//# ")) != NULL) {
+        p += 5;
+        const char *e = strchr(p, '\n');
+        size_t nl_ = (size_t)(e - p);
+        const char *nx = strstr(e, "\n//# ");
+        if (nl_ == strlen(name) && !memcmp(p, name, nl_)) {
+            if (hdr_done[idx]) return NULL;
+            hdr_done[idx] = 1;
+            *len = (size_t)((nx ? nx + 1 : PRELUDE_HEAD + strlen(PRELUDE_HEAD)) - (e + 1));
+            return e + 1;
+        }
+        idx++;
+        p = e;
+    }
+    return NULL;
+}
 static void compile_text(const char *src, size_t n) {
     TokVec raw = {0};
     lex(src, n, &raw);
@@ -4512,7 +4568,7 @@ static void compile_lib(Tok *user, int n) {
     parse_chunks();
     for (int c = 0; c < chunks.n; c++) chunks.a[c].id->chunk = c + 1;
     char *used = calloc((size_t)chunks.n + 1, 1);
-    for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].u.id->chunk) used[user[i].u.id->chunk - 1] = 1;
+    for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].line && user[i].u.id->chunk) used[user[i].u.id->chunk - 1] = 1;
     if (lpcc_san) { Id *uf = intern_s("__ub_fail"); if (uf->chunk) used[uf->chunk - 1] = 1; }
     for (int c = 0; c < chunks.n; c++) if (used[c]) need_chunk(c);
     free(used);
@@ -4524,10 +4580,14 @@ static void entry_code(void) {
     def_label(intern_s("_start"), 1, cpos());
     i_ld(RDI, RSP, 0, LD_Q);
     i_lea(RSI, RSP, 8);
+    B(0x48); B(0x8D); B(0x54); B(0xFE); B(0x08);                /* lea rdx, [rsi + rdi*8 + 8]: envp */
+    i_mov_sym(RAX, lab_g(intern_s("__environ")));
+    i_st(RAX, 0, RDX, 8);
     i_call_sym(lab_f(ID_main));
     i_mov_rr(RDI, RAX);
     i_mov_ri(RAX, 60);
     i_syscall();
+    dlabel(lab_g(intern_s("__environ")), 8); dzero(8);
     def_label(lab_f(intern_s("__syscall")), 1, cpos());
     i_mov_rr(RAX, RDI);
     i_mov_rr(RDI, RSI);
@@ -4750,7 +4810,8 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         int dn = snprintf(dl, sizeof dl, "#define __DATE__ \"%s %2d %d\"\n#define __TIME__ \"%02d:%02d:%02d\"\n", mon[tmv.tm_mon], tmv.tm_mday, tmv.tm_year + 1900, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
         compile_text(dl, (size_t)dn);
     }
-    compile_text(PRELUDE_HEAD, strlen(PRELUDE_HEAD));
+    memset(hdr_done, 0, sizeof hdr_done);
+    { const char *sec = strstr(PRELUDE_HEAD, "\n//# "); compile_text(PRELUDE_HEAD, sec ? (size_t)(sec - PRELUDE_HEAD) + 1 : strlen(PRELUDE_HEAD)); }
     int head_macros = defined_ids.n;
     /* the user's file */
     TokVec raw = {0};

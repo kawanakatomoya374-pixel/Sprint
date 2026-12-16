@@ -51,6 +51,9 @@ int atoi(const char *s);
 void *malloc(size_t n);
 void free(void *p);
 void *calloc(size_t a, size_t b);
+void *realloc(void *p, size_t n);
+void *aligned_alloc(size_t al, size_t n);
+int posix_memalign(void **out, size_t al, size_t n);
 static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper);
 typedef struct { int fd; } FILE;
 #ifdef __LPCC_OBJ
@@ -183,3 +186,268 @@ typedef _Bool atomic_bool;
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 
+//# errno.h
+int *__errno_location(void);
+#define errno (*__errno_location())
+#define EPERM 1
+#define ENOENT 2
+#define ESRCH 3
+#define EINTR 4
+#define EIO 5
+#define ENXIO 6
+#define E2BIG 7
+#define ENOEXEC 8
+#define EBADF 9
+#define ECHILD 10
+#define EAGAIN 11
+#define ENOMEM 12
+#define EACCES 13
+#define EFAULT 14
+#define EBUSY 16
+#define EEXIST 17
+#define EXDEV 18
+#define ENODEV 19
+#define ENOTDIR 20
+#define EISDIR 21
+#define EINVAL 22
+#define ENFILE 23
+#define EMFILE 24
+#define ENOTTY 25
+#define EFBIG 27
+#define ENOSPC 28
+#define ESPIPE 29
+#define EROFS 30
+#define EMLINK 31
+#define EPIPE 32
+#define EDOM 33
+#define ERANGE 34
+#define EILSEQ 84
+//# float.h
+#define FLT_RADIX 2
+#define FLT_MANT_DIG 24
+#define DBL_MANT_DIG 53
+#define LDBL_MANT_DIG 53
+#define FLT_DIG 6
+#define DBL_DIG 15
+#define LDBL_DIG 15
+#define DECIMAL_DIG 17
+#define FLT_DECIMAL_DIG 9
+#define DBL_DECIMAL_DIG 17
+#define LDBL_DECIMAL_DIG 17
+#define FLT_MIN_EXP (-125)
+#define DBL_MIN_EXP (-1021)
+#define LDBL_MIN_EXP (-1021)
+#define FLT_MAX_EXP 128
+#define DBL_MAX_EXP 1024
+#define LDBL_MAX_EXP 1024
+#define FLT_MIN_10_EXP (-37)
+#define DBL_MIN_10_EXP (-307)
+#define LDBL_MIN_10_EXP (-307)
+#define FLT_MAX_10_EXP 38
+#define DBL_MAX_10_EXP 308
+#define LDBL_MAX_10_EXP 308
+#define FLT_MAX 3.40282346638528859812e+38F
+#define DBL_MAX 1.79769313486231570815e+308
+#define LDBL_MAX 1.79769313486231570815e+308
+#define FLT_MIN 1.17549435082228750797e-38F
+#define DBL_MIN 2.22507385850720138309e-308
+#define LDBL_MIN 2.22507385850720138309e-308
+#define FLT_EPSILON 1.19209289550781250000e-7F
+#define DBL_EPSILON 2.22044604925031308085e-16
+#define LDBL_EPSILON 2.22044604925031308085e-16
+#define FLT_TRUE_MIN 1.40129846432481707092e-45F
+#define DBL_TRUE_MIN 4.94065645841246544177e-324
+#define LDBL_TRUE_MIN 4.94065645841246544177e-324
+#define FLT_HAS_SUBNORM 1
+#define DBL_HAS_SUBNORM 1
+#define LDBL_HAS_SUBNORM 1
+#define FLT_EVAL_METHOD 0
+#define FLT_ROUNDS 1
+//# iso646.h
+#define and &&
+#define and_eq &=
+#define bitand &
+#define bitor |
+#define compl ~
+#define not !
+#define not_eq !=
+#define or ||
+#define or_eq |=
+#define xor ^
+#define xor_eq ^=
+//# inttypes.h
+typedef signed char int_least8_t;
+typedef short int_least16_t;
+typedef int int_least32_t;
+typedef long int_least64_t;
+typedef unsigned char uint_least8_t;
+typedef unsigned short uint_least16_t;
+typedef unsigned int uint_least32_t;
+typedef unsigned long uint_least64_t;
+typedef signed char int_fast8_t;
+typedef long int_fast16_t;
+typedef long int_fast32_t;
+typedef long int_fast64_t;
+typedef unsigned char uint_fast8_t;
+typedef unsigned long uint_fast16_t;
+typedef unsigned long uint_fast32_t;
+typedef unsigned long uint_fast64_t;
+#define INT_LEAST8_MAX 127
+#define INT_LEAST16_MAX 32767
+#define INT_LEAST32_MAX 2147483647
+#define INT_LEAST64_MAX 9223372036854775807L
+#define UINT_LEAST8_MAX 255
+#define UINT_LEAST16_MAX 65535
+#define UINT_LEAST32_MAX 4294967295u
+#define UINT_LEAST64_MAX 18446744073709551615UL
+#define INT_FAST8_MAX 127
+#define INT_FAST16_MAX 9223372036854775807L
+#define INT_FAST32_MAX 9223372036854775807L
+#define INT_FAST64_MAX 9223372036854775807L
+#define UINT_FAST8_MAX 255
+#define UINT_FAST16_MAX 18446744073709551615UL
+#define UINT_FAST32_MAX 18446744073709551615UL
+#define UINT_FAST64_MAX 18446744073709551615UL
+#define INTMAX_MAX 9223372036854775807L
+#define INTMAX_MIN (-9223372036854775807L - 1)
+#define UINTMAX_MAX 18446744073709551615UL
+#define INTPTR_MIN (-9223372036854775807L - 1)
+#define UINTPTR_MAX 18446744073709551615UL
+#define PTRDIFF_MAX 9223372036854775807L
+#define PTRDIFF_MIN (-9223372036854775807L - 1)
+#define SIG_ATOMIC_MAX 2147483647
+#define SIG_ATOMIC_MIN (-2147483647 - 1)
+#define WCHAR_MAX 2147483647
+#define WCHAR_MIN (-2147483647 - 1)
+#define WINT_MAX 4294967295u
+#define WINT_MIN 0u
+#define INT8_C(c) c
+#define INT16_C(c) c
+#define INT32_C(c) c
+#define INT64_C(c) c##L
+#define UINT8_C(c) c
+#define UINT16_C(c) c
+#define UINT32_C(c) c##u
+#define UINT64_C(c) c##UL
+#define INTMAX_C(c) c##L
+#define UINTMAX_C(c) c##UL
+#define PRIdLEAST8 "d"
+#define PRIdLEAST16 "d"
+#define PRIdLEAST32 "d"
+#define PRIdLEAST64 "ld"
+#define PRIdFAST8 "d"
+#define PRIdFAST16 "ld"
+#define PRIdFAST32 "ld"
+#define PRIdFAST64 "ld"
+#define PRIdMAX "ld"
+#define PRIdPTR "ld"
+#define PRIi8 "i"
+#define PRIi16 "i"
+#define PRIi32 "i"
+#define PRIiMAX "ld"
+#define PRIiPTR "ld"
+#define PRIuMAX "lu"
+#define PRIuPTR "lu"
+#define PRIuLEAST8 "u"
+#define PRIuLEAST16 "u"
+#define PRIuLEAST32 "u"
+#define PRIuLEAST64 "lu"
+#define PRIuFAST8 "u"
+#define PRIuFAST16 "lu"
+#define PRIuFAST32 "lu"
+#define PRIuFAST64 "lu"
+#define PRIo8 "o"
+#define PRIo16 "o"
+#define PRIo32 "o"
+#define PRIo64 "lo"
+#define PRIoMAX "lo"
+#define PRIx8 "x"
+#define PRIx16 "x"
+#define PRIxMAX "lx"
+#define PRIxPTR "lx"
+#define PRIX8 "X"
+#define PRIX16 "X"
+#define PRIX32 "X"
+#define PRIXMAX "lX"
+#define PRIXPTR "lX"
+#define SCNd8 "hhd"
+#define SCNd16 "hd"
+#define SCNd32 "d"
+#define SCNd64 "ld"
+#define SCNdMAX "ld"
+#define SCNdPTR "ld"
+#define SCNi32 "i"
+#define SCNi64 "li"
+#define SCNu8 "hhu"
+#define SCNu16 "hu"
+#define SCNu32 "u"
+#define SCNu64 "lu"
+#define SCNuMAX "lu"
+#define SCNo32 "o"
+#define SCNo64 "lo"
+#define SCNx32 "x"
+#define SCNx64 "lx"
+typedef struct { intmax_t quot, rem; } imaxdiv_t;
+intmax_t imaxabs(intmax_t x);
+imaxdiv_t imaxdiv(intmax_t a, intmax_t b);
+intmax_t strtoimax(const char *s, char **end, int base);
+uintmax_t strtoumax(const char *s, char **end, int base);
+//# locale.h
+#define LC_CTYPE 0
+#define LC_NUMERIC 1
+#define LC_TIME 2
+#define LC_COLLATE 3
+#define LC_MONETARY 4
+#define LC_MESSAGES 5
+#define LC_ALL 6
+struct lconv { char *decimal_point; char *thousands_sep; char *grouping; char *int_curr_symbol; char *currency_symbol; char *mon_decimal_point; char *mon_thousands_sep; char *mon_grouping; char *positive_sign; char *negative_sign; char int_frac_digits; char frac_digits; char p_cs_precedes; char p_sep_by_space; char n_cs_precedes; char n_sep_by_space; char p_sign_posn; char n_sign_posn; char int_p_cs_precedes; char int_n_cs_precedes; char int_p_sep_by_space; char int_n_sep_by_space; char int_p_sign_posn; char int_n_sign_posn; };
+char *setlocale(int cat, const char *loc);
+struct lconv *localeconv(void);
+//# stdlib.h
+typedef struct { int quot, rem; } div_t;
+typedef struct { long quot, rem; } ldiv_t;
+typedef struct { long long quot, rem; } lldiv_t;
+#define MB_CUR_MAX 4
+long long llabs(long long x);
+div_t div(int a, int b);
+ldiv_t ldiv(long a, long b);
+lldiv_t lldiv(long long a, long long b);
+long long atoll(const char *s);
+double atof(const char *s);
+double strtod(const char *s, char **end);
+float strtof(const char *s, char **end);
+long double strtold(const char *s, char **end);
+long long strtoll(const char *s, char **end, int base);
+unsigned long strtoul(const char *s, char **end, int base);
+unsigned long long strtoull(const char *s, char **end, int base);
+void *bsearch(const void *key, const void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *));
+int atexit(void (*f)(void));
+int at_quick_exit(void (*f)(void));
+void quick_exit(int c);
+void _Exit(int c);
+char *getenv(const char *name);
+int system(const char *cmd);
+int mblen(const char *s, size_t n);
+int mbtowc(wchar_t *w, const char *s, size_t n);
+int wctomb(char *s, wchar_t w);
+size_t mbstowcs(wchar_t *d, const char *s, size_t n);
+size_t wcstombs(char *d, const wchar_t *s, size_t n);
+//# string.h
+char *strpbrk(const char *s, const char *set);
+size_t strspn(const char *s, const char *set);
+size_t strcspn(const char *s, const char *set);
+char *strtok(char *s, const char *delim);
+char *strtok_r(char *s, const char *delim, char **save);
+int strcoll(const char *a, const char *b);
+size_t strxfrm(char *d, const char *s, size_t n);
+char *strerror(int e);
+size_t strnlen(const char *s, size_t n);
+char *strndup(const char *s, size_t n);
+int strcasecmp(const char *a, const char *b);
+int strncasecmp(const char *a, const char *b, size_t n);
+void *memccpy(void *d, const void *s, int c, size_t n);
+//# ctype.h
+int isblank(int c);
+int iscntrl(int c);
+int isgraph(int c);
+int isascii(int c);
