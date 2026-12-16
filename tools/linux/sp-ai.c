@@ -14,6 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <signal.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -108,6 +113,87 @@ static int verify(const char *path, const char *want) {
     printf("%s\n", hex); return want && strcmp(hex, want) == 0 ? 0 : 9;
 }
 
+/* ---- server mode (SPAI_SERVER=1): llama-server keeps the model loaded in a background process on 127.0.0.1; every turn is one streamed POST /completion ---- */
+#define SRV_PORT 8099
+static int srv_connect(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) return -1;
+    struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(SRV_PORT); a.sin_addr.s_addr = htonl(0x7f000001);
+    if (connect(s, (struct sockaddr *)&a, sizeof a)) { close(s); return -1; }
+    return s;
+}
+static int srv_get(const char *path, char *resp, size_t cap) {
+    int s = srv_connect(); if (s < 0) return -1;
+    char rq[160]; int n = snprintf(rq, sizeof rq, "GET %s HTTP/1.0\r\nHost: localhost\r\n\r\n", path);
+    if (write(s, rq, (size_t)n) != n) { close(s); return -1; }
+    size_t have = 0; ssize_t r; while (have + 1 < cap && (r = read(s, resp + have, cap - 1 - have)) > 0) have += (size_t)r;
+    resp[have] = 0; close(s); return have >= 12 ? atoi(resp + 9) : -1;
+}
+static int serve_turn(const char *bin, const char *model, const char *prompt, const char *out, const char *logp, const char *sctx, const char *sthr, const char *sbt, const char *sub, const char *kv, const char *vv, int npred, const char *stop) {
+    char resp[512];
+    if (srv_get("/health", resp, sizeof resp) < 0) {            /* not running: start it as a daemon of its own */
+        pid_t p = fork();
+        if (p == 0) {
+            setsid(); int lg = open(logp, O_WRONLY | O_CREAT | O_APPEND, 0644); int nul = open("/dev/null", O_RDONLY);
+            if (nul >= 0) dup2(nul, 0); if (lg >= 0) { dup2(lg, 1); dup2(lg, 2); }
+            execl(bin, bin, "-m", model, "-c", sctx, "-t", sthr, "-b", sbt, "-ub", sub, "-fa", "on", "-ctk", kv, "-ctv", vv, "--no-warmup", "--no-webui", "--host", "127.0.0.1", "--port", "8099", "-np", "1", (char *)NULL);
+            _exit(127);
+        }
+        fprintf(stderr, "[sp-ai] started llama-server (pid %d)\n", (int)p);
+    }
+    int code = -1; time_t t0 = time(NULL);
+    for (;;) {                                                  /* wait for the model to be loaded */
+        code = srv_get("/health", resp, sizeof resp);
+        if (code == 200) break;
+        if (code < 0 && time(NULL) - t0 > 20 && 0) break;
+        if (time(NULL) - t0 > 3600) { fprintf(stderr, "[sp-ai] server did not become ready\n"); return 5; }
+        struct timespec ts = {1, 0}; nanosleep(&ts, NULL);
+    }
+    FILE *pf = fopen(prompt, "rb"); if (!pf) return 6;
+    fseek(pf, 0, SEEK_END); long pl = ftell(pf); fseek(pf, 0, SEEK_SET);
+    char *pb = malloc((size_t)pl + 1); size_t got = fread(pb, 1, (size_t)pl, pf); fclose(pf);
+    size_t cap = got * 6 + 512; char *body = malloc(cap); size_t o = 0;
+    o += (size_t)snprintf(body + o, cap - o, "{\"stream\":true,\"cache_prompt\":true,\"n_predict\":%d,\"temperature\":0.7,\"top_k\":40,\"top_p\":0.9,\"repeat_penalty\":1.1,\"stop\":[\"", npred);
+    for (const char *q = stop; *q; ++q) { if (*q == '\n') { body[o++] = '\\'; body[o++] = 'n'; } else if (*q == '"' || *q == '\\') { body[o++] = '\\'; body[o++] = *q; } else body[o++] = *q; }
+    o += (size_t)snprintf(body + o, cap - o, "\"],\"prompt\":\"");
+    for (size_t i = 0; i < got; ++i) {
+        unsigned char c = (unsigned char)pb[i];
+        if (c == '"' || c == '\\') { body[o++] = '\\'; body[o++] = (char)c; }
+        else if (c == '\n') { body[o++] = '\\'; body[o++] = 'n'; } else if (c == '\r') { body[o++] = '\\'; body[o++] = 'r'; } else if (c == '\t') { body[o++] = '\\'; body[o++] = 't'; }
+        else if (c < 32) o += (size_t)snprintf(body + o, cap - o, "\\u%04x", c); else body[o++] = (char)c;
+    }
+    o += (size_t)snprintf(body + o, cap - o, "\"}");
+    int s = srv_connect(); if (s < 0) { fprintf(stderr, "[sp-ai] cannot connect to the server\n"); return 7; }
+    char hd[200]; int hn = snprintf(hd, sizeof hd, "POST /completion HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n\r\n", o);
+    if (write(s, hd, (size_t)hn) != hn) return 7;
+    for (size_t w = 0; w < o;) { ssize_t r = write(s, body + w, o - w); if (r <= 0) return 7; w += (size_t)r; }
+    int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd < 0) return 4;
+    size_t lc = 1 << 16, ln = 0; char *line = malloc(lc); int in_body = 0; char c; int ntok = 0; int status = 0;
+    while (read(s, &c, 1) == 1) {                               /* HTTP headers (ended by an empty line), then server-sent events: one "data: {...}" line per piece */
+        if (c != '\n') { if (ln + 1 < lc) line[ln++] = c; continue; }
+        line[ln] = 0; if (ln && line[ln - 1] == '\r') line[--ln] = 0;
+        if (!in_body) { if (ln == 0) in_body = 1; ln = 0; continue; }
+        char *k = ln > 6 && !strncmp(line, "data: ", 6) ? strstr(line, "\"content\":\"") : NULL;
+        if (k) {
+            char *q = k + 11; char piece[8192]; size_t pn = 0;
+            while (*q && *q != '"' && pn + 4 < sizeof piece) {
+                if (*q == '\\' && q[1]) {
+                    ++q;
+                    if (*q == 'n') piece[pn++] = '\n'; else if (*q == 't') piece[pn++] = '\t'; else if (*q == 'r') piece[pn++] = '\r';
+                    else if (*q == 'u' && q[1] && q[2] && q[3] && q[4]) { unsigned v = (unsigned)strtoul((char[]){q[1], q[2], q[3], q[4], 0}, NULL, 16); q += 4;
+                        if (v < 0x80) piece[pn++] = (char)v; else if (v < 0x800) { piece[pn++] = (char)(0xC0 | (v >> 6)); piece[pn++] = (char)(0x80 | (v & 63)); } else { piece[pn++] = (char)(0xE0 | (v >> 12)); piece[pn++] = (char)(0x80 | ((v >> 6) & 63)); piece[pn++] = (char)(0x80 | (v & 63)); } }
+                    else piece[pn++] = *q;
+                } else piece[pn++] = *q;
+                ++q;
+            }
+            if (pn) { if (write(fd, piece, pn) < 0) status = 8; ++ntok; }
+        }
+        ln = 0;
+    }
+    close(fd); close(s); free(pb); free(body); free(line);
+    fprintf(stderr, "[sp-ai] server turn finished, %d pieces\n", ntok);
+    return status;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && !strcmp(argv[1], "--verify")) return verify(argv[2], argc > 3 ? argv[3] : NULL);
     if (argc < 4) { fprintf(stderr, "usage: sp-ai MODEL PROMPT OUT [ctx [n_predict]]\n"); return 1; }
@@ -154,6 +240,10 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[sp-ai] %s ctx %lld kv %s free %lld MiB, starting %s\n", tname, (long long)ctx, kv, (long long)(avail >> 20), bin);
     FILE *lf = fopen(logp, "w");
     if (lf) { fprintf(lf, "[sp-ai] %s, ctx %lld (wanted %lld), kv %s/%s, threads %ld, batch %s/%s, free %lld MiB of %lld MiB, model %lld MiB%s\n", tname, (long long)ctx, (long long)want, kv, vv, ncpu, sbt, sub, (long long)(avail >> 20), (long long)(total >> 20), (long long)(st.st_size >> 20), known ? "" : " (no GGUF dims)"); fclose(lf); }
+    if (getenv("SPAI_SERVER")) {
+        char sbin[128]; { const char *bd = getenv("SPAI_BIN"); snprintf(sbin, sizeof sbin, "%sllama-server-%s", bd ? bd : BIN_DIR, tier); }
+        return serve_turn(sbin, model, prompt, out, logp, sctx, sthr, sbt, sub, kv, vv, npred, stop);
+    }
     int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd < 0) return 4;
     int lg = open(logp, O_WRONLY | O_APPEND);
     pid_t p = fork();
