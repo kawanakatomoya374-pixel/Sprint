@@ -231,6 +231,9 @@ typedef _Bool atomic_bool;
 #define EXIT_FAILURE 1
 
 struct tm { int tm_sec; int tm_min; int tm_hour; int tm_mday; int tm_mon; int tm_year; int tm_wday; int tm_yday; int tm_isdst; long tm_gmtoff; const char *tm_zone; };
+typedef void (*sighandler_t)(int);
+typedef struct { unsigned long __bits[16]; } sigset_t;
+struct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; void (*sa_restorer)(void); };
 //# errno.h
 int *__errno_location(void);
 #define errno (*__errno_location())
@@ -756,3 +759,49 @@ int chdir(const char *path);
 #define O_APPEND 1024
 #define O_NONBLOCK 2048
 int open(const char *path, int flags, ...);
+//# setjmp.h
+typedef long jmp_buf[25];
+typedef long sigjmp_buf[25];
+int setjmp(jmp_buf env);
+int _setjmp(jmp_buf env);
+void longjmp(jmp_buf env, int val);
+void _longjmp(jmp_buf env, int val);
+#define sigsetjmp(e, s) setjmp(e)
+#define siglongjmp(e, v) longjmp(e, v)
+//# signal.h
+typedef int sig_atomic_t;
+typedef sighandler_t __sighandler_t;
+#define SIG_DFL ((sighandler_t)0)
+#define SIG_IGN ((sighandler_t)1)
+#define SIG_ERR ((sighandler_t)-1)
+#define SIGHUP 1
+#define SIGINT 2
+#define SIGQUIT 3
+#define SIGILL 4
+#define SIGTRAP 5
+#define SIGABRT 6
+#define SIGBUS 7
+#define SIGFPE 8
+#define SIGKILL 9
+#define SIGUSR1 10
+#define SIGSEGV 11
+#define SIGUSR2 12
+#define SIGPIPE 13
+#define SIGALRM 14
+#define SIGTERM 15
+#define SIGCHLD 17
+#define SIGCONT 18
+#define SIGSTOP 19
+#define SA_RESTART 0x10000000
+#define SA_NODEFER 0x40000000
+#define SA_SIGINFO 4
+sighandler_t signal(int sig, sighandler_t h);
+int raise(int sig);
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old);
+int sigemptyset(sigset_t *s);
+int sigfillset(sigset_t *s);
+int sigaddset(sigset_t *s, int sig);
+int sigdelset(sigset_t *s, int sig);
+int sigismember(const sigset_t *s, int sig);
+int kill(int pid, int sig);
+unsigned int alarm(unsigned int sec);

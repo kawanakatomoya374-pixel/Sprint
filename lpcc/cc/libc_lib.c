@@ -1748,3 +1748,37 @@ int fscanf(FILE *f, const char *fmt, ...) { va_list ap; va_start(ap, fmt); retur
 int vscanf(const char *fmt, va_list ap) { return vfscanf(&__stdin, fmt, ap); }
 //@ scanf : vscanf
 int scanf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); return vscanf(fmt, ap); }
+//@ sigaction : __errno_location __syscall6
+void __sigreturn(void);
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
+    struct { void *h; unsigned long fl; void *rest; unsigned long mask; } ks, ko;
+    if (act) { ks.h = (void *)act->sa_handler; ks.fl = act->sa_flags | 0x04000000; ks.rest = (void *)__sigreturn; ks.mask = act->sa_mask.__bits[0]; }
+    long r = __syscall6(13, sig, act ? (long)&ks : 0, old ? (long)&ko : 0, 8, 0, 0);
+    if (r < 0) { *__errno_location() = (int)-r; return -1; }
+    if (old) { old->sa_handler = (sighandler_t)ko.h; old->sa_flags = (int)ko.fl; old->sa_mask.__bits[0] = ko.mask; old->sa_restorer = 0; }
+    return 0;
+}
+//@ signal : sigaction memset
+int sigaction(int, const struct sigaction *, struct sigaction *);
+sighandler_t signal(int sig, sighandler_t h) {
+    struct sigaction a, o; memset(&a, 0, sizeof a); a.sa_handler = h; a.sa_flags = 0x10000000;
+    if (sigaction(sig, &a, &o)) return (sighandler_t)-1;
+    return o.sa_handler;
+}
+//@ kill : 
+int kill(int pid, int sig) { return (int)__syscall(62, pid, sig, 0); }
+//@ raise : kill getpid
+int kill(int, int); int getpid(void);
+int raise(int sig) { return kill(getpid(), sig); }
+//@ alarm : 
+unsigned int alarm(unsigned int s) { long v[4] = {0, 0, s, 0}, o[4]; __syscall(38, 0, (long)v, (long)o); return (unsigned)o[2]; }
+//@ sigemptyset : memset
+int sigemptyset(sigset_t *s) { memset(s, 0, sizeof *s); return 0; }
+//@ sigfillset : memset
+int sigfillset(sigset_t *s) { memset(s, 0xff, sizeof *s); return 0; }
+//@ sigaddset : 
+int sigaddset(sigset_t *s, int n) { s->__bits[(n - 1) / 64] |= 1UL << ((n - 1) % 64); return 0; }
+//@ sigdelset : 
+int sigdelset(sigset_t *s, int n) { s->__bits[(n - 1) / 64] &= ~(1UL << ((n - 1) % 64)); return 0; }
+//@ sigismember : 
+int sigismember(const sigset_t *s, int n) { return (s->__bits[(n - 1) / 64] >> ((n - 1) % 64)) & 1; }
