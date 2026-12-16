@@ -300,8 +300,10 @@ typedef struct { int64_t handle; uint32_t *pixels; int32_t width, height, stride
 typedef struct { uint32_t type; int32_t x, y; uint8_t button, buttons, mods, special; int32_t wheel; char ascii; uint8_t pad[3]; } win_event_t;
 
 static void win_title(struct win *w, const char *t) { if (!t) return; size_t l = strlen(t); if (l > 99) l = 99; memcpy(w->base + 12288, t, l); w->base[12288 + l] = 0; }
+static int32_t scr_w = 1024, scr_h = 768;   /* the desktop's usable size (COS_SCREEN=WxH from guid); windows are kept inside it */
 static long win_create(const char *title, long wh, win_info_t *out) {
     int32_t w = (int32_t)(wh & 0xffffffff), h = (int32_t)(wh >> 32);
+    if (w > scr_w) w = scr_w; if (h > scr_h) h = scr_h;
     if (w < 8 || h < 8 || w > 2000 || h > 2000) return FAIL;
     struct win *x = 0; for (int i = 0; i < MAXWIN; i++) if (!wins[i].used) { x = &wins[i]; break; }
     if (!x) return FAIL;
@@ -468,12 +470,13 @@ static long cos_syscall(long n, long a, long b, long c) {
         struct win *w = win_get(a); if (!w) return FAIL;
         int32_t nw = (int32_t)(b & 0xffffffff), nh = (int32_t)(b >> 32);
         if (nw < 8 || nh < 8 || nw > 2000 || nh > 2000 || (size_t)nw * nh * 4 > w->cap) return FAIL;
+        if (nw > scr_w) nw = scr_w; if (nh > scr_h) nh = scr_h;
         w->w = nw; w->h = nh; volatile uint64_t *hd = whdr(w); hd[1] = (uint64_t)nw; hd[2] = (uint64_t)nh;
         win_info_t *o = (win_info_t *)c; if (o) { o->handle = w->handle; o->pixels = (uint32_t *)(w->base + GLW_PIX); o->width = nw; o->height = nh; o->stride = nw; o->reserved = 0; }
         return 0;
     }
     case C_WIN2_CLOSE: { struct win *w = win_get(a); if (!w) return FAIL; whdr(w)[3] |= 2; munmap(w->base, w->size); unlink(w->path); w->used = 0; return 0; }
-    case C_WIN2_SCREEN: ((int32_t *)a)[0] = 1024; ((int32_t *)a)[1] = 768; return 0;
+    case C_WIN2_SCREEN: ((int32_t *)a)[0] = scr_w; ((int32_t *)a)[1] = scr_h; return 0;
     case C_WIN2_INPUT: { struct win *w = win_get(a); if (!w) return FAIL; unsigned char *o = (unsigned char *)b; memset(o, 0, 44); memcpy(o, w->keys, 32); o[40] = 1; return 0; }
     case C_WIN2_GRAB: case C_WIN2_FULLSCREEN: return FAIL;
     case C_SYSTEM_INFO: {
@@ -492,7 +495,7 @@ static long cos_syscall(long n, long a, long b, long c) {
         o->mem_total = (uint64_t)si.totalram * si.mem_unit; o->mem_free = (uint64_t)si.freeram * si.mem_unit; o->mem_used = o->mem_total - o->mem_free;
         struct statvfs sv; if (!statvfs("/", &sv)) { o->storage_total = (uint64_t)sv.f_blocks * sv.f_frsize; o->storage_free = (uint64_t)sv.f_bavail * sv.f_frsize; o->storage_used = o->storage_total - o->storage_free; }
         snprintf(o->cpu_vendor, sizeof o->cpu_vendor, "x86-64"); snprintf(o->os_version, sizeof o->os_version, "sp-cosrun"); snprintf(o->build_info, sizeof o->build_info, "C-OS programs on SprintOS");
-        o->screen_w = 1024; o->screen_h = 768; o->theme_idx = 1; o->font_scale = 1; o->wallpaper_count = 1; o->icon_size = 48; o->font_pixel_width = 8; o->mouse_sensitivity = 2; o->mouse_drag_threshold = 4; o->notifications_enabled = 1; o->efm_confirm_delete = 1;
+        o->screen_w = scr_w; o->screen_h = scr_h; o->theme_idx = 1; o->font_scale = 1; o->wallpaper_count = 1; o->icon_size = 48; o->font_pixel_width = 8; o->mouse_sensitivity = 2; o->mouse_drag_threshold = 4; o->notifications_enabled = 1; o->efm_confirm_delete = 1;
         return 0;
     }
     case C_SPAWN: return cos_spawn(cpath(a), 0, 0);
@@ -580,6 +583,9 @@ int main(int argc, char **argv, char **envp) {
     if (argc < 2) { fprintf(stderr, "usage: sp-cosrun PROGRAM.c-os [ARGS...]\n"); return 2; }
     trace = getenv("COS_TRACE") != NULL;
     for (int i = 0; i < MAXFD; i++) fdmap[i] = -1;
+    /* COS_STDOUT=FILE: the program's output is appended to FILE (C-OS Studio reads the compiler's and the program's output that way) */
+    { const char *sc = getenv("COS_SCREEN"); int sw = 0, sh = 0; if (sc && sscanf(sc, "%dx%d", &sw, &sh) == 2 && sw >= 320 && sh >= 240) { scr_w = sw; scr_h = sh; } }
+    { const char *so = getenv("COS_STDOUT"); if (so && so[0]) { int lf = open(so, O_WRONLY | O_CREAT | O_APPEND, 0666); if (lf >= 0) { dup2(lf, 1); dup2(lf, 2); if (lf > 2) close(lf); } } }
     { ssize_t l = readlink("/proc/self/exe", self_exe, sizeof self_exe - 1); if (l > 0) self_exe[l] = 0; else snprintf(self_exe, sizeof self_exe, "%s", argv[0]); }
     { int i = th_new(syscall(SYS_gettid)); thr[i].own_fs = self_fs(); thr[i].th = pthread_self(); }
     heap_lo = mmap(0, heap_max, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); heap_end = heap_lo;

@@ -144,6 +144,19 @@ if COSGUI:
     cosprog = os.environ.get("SP_COSPROG", os.path.join(here, "..", "..", "tests", "cos", "guitest.c-os"))
     put(cosprog, "/usr/share/sp-test/cosprog.c-os")
     xs = "#!/bin/dash\nmkdir -p /dev/shm /root /tmp\nexport " + os.environ.get("SP_COSENV", "") + "\n/usr/bin/sp-cosrun /usr/share/sp-test/cosprog.c-os\necho \"cosgui rc=$?\"\nsleep 100000\n"
+if os.environ.get("SP_STUDIO"):     # SP_STUDIO=1: C-OS Studio (the IDE) and TinyCC (tcc.c-os) with the C-OS SDK, run through sp-cosrun; /usr/bin/tcc and /usr/bin/cosrun for the shell. SP_STUDIODIR = C-OS's build/studio
+    sd = os.environ.get("SP_STUDIODIR", "/home/user/claude-workspace/build/studio")
+    if not COSGUI:
+        subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-pthread", "-fno-stack-protector", "-o", os.path.join(root, "sp-cosrun"), os.path.join(here, "..", "cos", "sp-cosrun.c")], check=True)
+        put(os.path.join(root, "sp-cosrun"), "/usr/bin/sp-cosrun")
+    put(os.path.join(sd, "studio.c-os"), "/bin/studio.c-os"); put(os.path.join(sd, "tcc.c-os"), "/bin/tcc.c-os")
+    shutil.copytree(os.path.join(sd, "sdk"), os.path.join(stage, "system", "sdk"), dirs_exist_ok=True)
+    os.makedirs(os.path.join(stage, "C-OS Studio", "deliverables"), exist_ok=True)
+    open(os.path.join(stage, "C-OS Studio", "deliverables", "hello.c"), "w").write('#include <stdio.h>\n\nint main(void) {\n    printf("Hello from SprintOS!\\n");\n    return 0;\n}\n')
+    for name, body in (("tcc", '#!/bin/sh\nexec /usr/bin/sp-cosrun /bin/tcc.c-os "$@"\n'), ("cosrun", '#!/bin/sh\nexec /usr/bin/sp-cosrun "$@"\n')):
+        wp = os.path.join(stage, "usr", "bin", name); os.makedirs(os.path.dirname(wp), exist_ok=True); open(wp, "w").write(body); os.chmod(wp, 0o755)
+if os.environ.get("SP_STUDIOTEST"):   # SP_STUDIOTEST=1 (with SP_STUDIO=1): /etc/xstart.sh compiles C-OS Studio's hello.c with tcc and runs it (prints "tcc rc=" and "hello rc=")
+    xs = "#!/bin/dash\nexport PATH=/usr/bin:/bin\nmkdir -p /dev/shm /root /tmp\ncd '/C-OS Studio/deliverables'\ntcc -I/system/sdk/include hello.c -o /tmp/hello\necho \"tcc rc=$?\"\nls -l /tmp/hello\ncosrun /tmp/hello\necho \"hello rc=$?\"\nsleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 cfg = '"autostart": "%s"' % os.environ.get("SP_AUTOSTART", "Linux display")
