@@ -3562,16 +3562,18 @@ static int try_reg(Id *name, Type *ty) {
     return -1;
 }
 /* make room for n bytes at position at: the code after it moves, and so do the jumps and labels that point there */
+static int fn_lab0, fn_fixs0;           /* labels and symbol fixups before these belong to earlier functions */
 static void insert_code(int at, const u8 *b, int n) {
     for (int i = 0; i < n; i++) B(0);
     memmove(code + at + n, code + at, (size_t)(clen - n - at));
     memcpy(code + at, b, (size_t)n);
     for (int i = 0; i < fixl.n; i += 2) if (fixl.a[i] >= at) fixl.a[i] += n;
-    for (int i = 0; i < fixs.n; i++) if (fixs.a[i].pos >= at) fixs.a[i].pos += n;
-    for (int i = 0; i < labpos.n; i++) if (labpos.a[i] >= at) labpos.a[i] += n;
+    for (int i = fn_fixs0; i < fixs.n; i++) if (fixs.a[i].pos >= at) fixs.a[i].pos += n;
+    for (int i = fn_lab0; i < labpos.n; i++) if (labpos.a[i] >= at) labpos.a[i] += n;
 }
 
 static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
+    fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
     sdepth = 0;
