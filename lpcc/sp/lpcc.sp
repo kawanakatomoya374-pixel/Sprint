@@ -349,6 +349,14 @@ let cbase = 0
 let cchunks = []
 let cstarts = []
 let vla_last = 0
+let asm_fn = nil
+let lit_start = 0
+let lit_end = -1
+let lit_val = 0
+let lit_ty = nil
+let sop_lit = false
+let sop_val = 0
+let sop_start = 0
 let last_lea_start = 0
 let last_lea_end = -1
 let last_lea_off = 0
@@ -1768,6 +1776,79 @@ func conv(a, b):
     elif b.sz == 4:
         i_ext(32, b.un, RAX)
 
+# an integer constant loaded into rax; remembered, so that the operators that follow can fold it
+func emit_lit(v, ty):
+    lit_start = len(code)
+    i_mov_ri(RAX, v)
+    lit_end = cpos()
+    lit_val = v
+    lit_ty = ty
+
+# v as a value of the integer type t (nil when it cannot be represented here)
+func wrap_to(v, t):
+    if t.sz == 4:
+        v = v & 4294967295
+        if not t.un and v >= 2147483648:
+            v -= 4294967296
+        return v
+    if t.sz == 8 and t.un and v < 0:
+        return nil
+    return v
+
+func fold(op, av, at, bv, bt):
+    if av > 4611686018427387904 or av < -4611686018427387904 or bv > 4611686018427387904 or bv < -4611686018427387904:
+        return nil
+    if op == "<<" or op == ">>":
+        let rt = promote(at)
+        let x = wrap_to(av, rt)
+        if x == nil or bv < 0 or bv > 31:
+            return nil
+        if op == "<<":
+            return [wrap_to(x << bv, rt), rt]
+        return [x >> bv, rt]
+    let ct = arith(at, bt)
+    let x = wrap_to(av, ct)
+    let y = wrap_to(bv, ct)
+    if x == nil or y == nil:
+        return nil
+    let r = nil
+    if op == "+":
+        r = x + y
+    elif op == "-":
+        r = x - y
+    elif op == "*":
+        if abs_i(x) > 2147483647 or abs_i(y) > 2147483647:
+            return nil
+        r = x * y
+    elif op == "/" or op == "%":
+        if y == 0:
+            return nil
+        r = c_div(x, y) if op == "/" else c_mod(x, y)
+    elif op == "&":
+        r = x & y
+    elif op == "|":
+        r = x | y
+    elif op == "^":
+        r = x ^ y
+    elif op == "==":
+        return [1 if x == y else 0, T_INT]
+    elif op == "!=":
+        return [1 if x != y else 0, T_INT]
+    elif op == "<":
+        return [1 if x < y else 0, T_INT]
+    elif op == ">":
+        return [1 if x > y else 0, T_INT]
+    elif op == "<=":
+        return [1 if x <= y else 0, T_INT]
+    elif op == ">=":
+        return [1 if x >= y else 0, T_INT]
+    else:
+        return nil
+    r = wrap_to(r, ct)
+    if r == nil:
+        return nil
+    return [r, ct]
+
 func norm(t):
     if t.sz == 4 and (t.c == 1):
         i_ext(32, t.un, RAX)
@@ -1966,8 +2047,39 @@ func binary(minp):
             l = {ty: T_INT, lv: false}
             continue
         let a = ld(l)
+        let lhs_lit = cpos() == lit_end and (a.ty.c == 1)
+        let l_start = lit_start
+        let l_val = lit_val
         let sb = simple_operand(prec)
         if sb != nil:
+            if sop_lit and (sb.ty.c == 1) and (a.ty.c == 1):
+                if lhs_lit:
+                    let fr = fold(op, l_val, a.ty, sop_val, sb.ty)
+                    if fr != nil:
+                        while len(code) > l_start:
+                            code.pop()
+                        emit_lit(fr[0], fr[1])
+                        l = {ty: fr[1], lv: false}
+                        continue
+                elif op == "*" or ((op == "/" or op == "%") and arith(a.ty, sb.ty).un):
+                    # a power of two as the right operand: shift / mask instead of imul / div
+                    let k = 0
+                    while (1 << k) < sop_val:
+                        k += 1
+                    if sop_val > 1 and (1 << k) == sop_val and k < 31:
+                        while len(code) > sop_start:
+                            code.pop()
+                        let sct = arith(a.ty, sb.ty)
+                        fix_operands(a.ty, sb.ty, sct)
+                        if op == "*":
+                            i_shift_imm("shl", RAX, k)
+                            norm(sct)
+                        elif op == "/":
+                            i_shift_imm("shr", RAX, k)
+                        else:
+                            i_alu_ri("and", RAX, sop_val - 1)
+                        l = {ty: sct, lv: false}
+                        continue
             l = binop_regs(op, a, sb)
             continue
         i_push(RAX)
@@ -1988,9 +2100,13 @@ func simple_operand(prec):
     if not (nx.v in END_TOK):
         if not (nx.v in BIN_PREC) or BIN_PREC[nx.v] > prec:
             return nil
+    sop_lit = false
     if t.k == "num":
         tp += 1
+        sop_start = len(code)
         i_mov_ri(RCX, t.v)
+        sop_lit = true
+        sop_val = t.v
         if t.lg:
             return {ty: T_ULONG if t.un else T_LONG, lv: false}
         return {ty: T_UINT if t.un else T_INT, lv: false}
@@ -2167,11 +2283,27 @@ func unary():
                 i_mov_ri(RCX, -9223372036854775807 - 1 if a.ty.k == "double" else 2147483648)
                 i_alu("xor", RAX, RCX)
                 return {ty: a.ty, lv: false}
+            if v == "-" and cpos() == lit_end and (a.ty.c == 1):
+                let rt0 = promote(a.ty)
+                let fv = wrap_to(-lit_val, rt0)
+                if fv != nil:
+                    while len(code) > lit_start:
+                        code.pop()
+                    emit_lit(fv, rt0)
+                    return {ty: rt0, lv: false}
             if v == "-":
                 i_unary("neg", RAX)
                 let rt = promote(a.ty)
                 norm(rt)
                 return {ty: rt, lv: false}
+            if v == "~" and cpos() == lit_end and (a.ty.c == 1):
+                let rt1 = promote(a.ty)
+                let fv1 = wrap_to(~lit_val, rt1)
+                if fv1 != nil:
+                    while len(code) > lit_start:
+                        code.pop()
+                    emit_lit(fv1, rt1)
+                    return {ty: rt1, lv: false}
             if v == "~":
                 i_unary("not", RAX)
                 let rt = promote(a.ty)
@@ -2212,7 +2344,7 @@ func unary():
             if vla_last != 0 and ty.k == "arr":
                 i_ld(RAX, RBP, vla_last, "q")           # sizeof of a variable length array is known at run time
                 return {ty: T_ULONG, lv: false}
-        i_mov_ri(RAX, ty.sz)
+        emit_lit(ty.sz, T_ULONG)
         return {ty: T_ULONG, lv: false}
     return postfix()
 
@@ -2499,10 +2631,9 @@ func primary():
     let t = toks[tp]
     if t.k == "num":
         tp += 1
-        i_mov_ri(RAX, t.v)
-        if t.lg:
-            return {ty: T_ULONG if t.un else T_LONG, lv: false}
-        return {ty: T_UINT if t.un else T_INT, lv: false}
+        let nty = (T_ULONG if t.un else T_LONG) if t.lg else (T_UINT if t.un else T_INT)
+        emit_lit(t.v, nty)
+        return {ty: nty, lv: false}
     if t.k == "flt":
         tp += 1
         if t.f:
@@ -2608,7 +2739,7 @@ func primary():
             i_mov_sym(RAX, s.label)
             return {ty: s.ty, lv: true, label: s.label}
         if s.kind == "const":
-            i_mov_ri(RAX, s.val)
+            emit_lit(s.val, T_INT)
             return {ty: T_INT, lv: false}
         err("'" .. name .. "' is a type")
     err("unexpected '" .. to_string(t.v) .. "'")
@@ -2977,7 +3108,7 @@ func local_decl():
             break
     expect(";")
 
-const STMT_KW = {"if": 1, "while": 1, "do": 1, "for": 1, "return": 1, "break": 1, "continue": 1, "goto": 1, "switch": 1, "case": 1, "default": 1}
+const STMT_KW = {"asm": 1, "__asm__": 1, "__asm": 1, "if": 1, "while": 1, "do": 1, "for": 1, "return": 1, "break": 1, "continue": 1, "goto": 1, "switch": 1, "case": 1, "default": 1}
 
 func statement():
     let t = toks[tp]
@@ -2992,6 +3123,10 @@ func statement():
     if t.k == "id":
         let v = t.v
         let kw = v in STMT_KW
+        if kw and (v == "asm" or v == "__asm__" or v == "__asm"):
+            tp += 1
+            inline_asm()
+            return nil
         if kw and v == "if":
             tp += 1
             expect("(")
@@ -3195,6 +3330,187 @@ func statement():
             return nil
     ld(expr())
     expect(";")
+
+# ---- inline assembly: asm [volatile] ("template" : outputs : inputs : clobbers);
+# The template is Intel syntax (NASM style, assembled by the Sprint assembler module through opts.asm), `;` separates instructions, %0 %1 .. name the operands
+# (the register of the operand's size), %[name] too, %% is a percent sign.  Constraints: r a c d S D (registers), m (memory: [reg]), i (constant), g, a digit
+# (the same register as that operand); = and + mark outputs.
+const REGS64 = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+const REGS32 = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"]
+const REGS16 = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"]
+const REGS8 = ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"]
+
+func asm_regname(r, sz):
+    if sz >= 8:
+        return REGS64[r]
+    if sz == 4:
+        return REGS32[r]
+    if sz == 2:
+        return REGS16[r]
+    return REGS8[r]
+
+func asm_string():
+    if toks[tp].k != "str":
+        err("a string literal is expected")
+    let bytes = []
+    while toks[tp].k == "str":
+        for b in toks[tp].v:
+            bytes.append(b)
+        tp += 1
+    return cps(bytes)
+
+func inline_asm():
+    if asm_fn == nil:
+        err("inline assembly needs the assembler: compile with lpcc/tools/lpcc_asm.sp (or pass opts.asm)")
+    while is_id("volatile") or is_id("__volatile__") or is_id("inline") or is_id("__inline__"):
+        tp += 1
+    expect("(")
+    let tmpl = asm_string()
+    let outs = []
+    let ins = []
+    let clob = []
+    let sect = 0
+    while accept(":"):
+        sect += 1
+        while not is_p(":") and not is_p(")"):
+            if sect == 3:
+                clob.append(asm_string())
+            else:
+                let nm = nil
+                if accept("["):
+                    nm = ident()
+                    expect("]")
+                let con = asm_string()
+                expect("(")
+                let op = {name: nm, con: con, out: sect == 1, ty: nil, reg: -1, off: 0}
+                if sect == 1:
+                    let v = assign()
+                    if not v.lv or v.lv == 2:
+                        err("an asm output must be a plain lvalue")
+                    i_push(RAX)
+                    op.ty = v.ty
+                    outs.append(op)
+                else:
+                    if con.contains("i") and not con.contains("r") and not con.contains("g"):
+                        op.imm = const_int()
+                        op.ty = T_LONG
+                    else:
+                        let v = ld(assign())
+                        i_push(RAX)
+                        op.ty = v.ty
+                    ins.append(op)
+                expect(")")
+            if not accept(","):
+                break
+    expect(")")
+    expect(";")
+    let ops = []
+    for o in outs:
+        ops.append(o)
+    for o in ins:
+        ops.append(o)
+    # registers: fixed letters first, then a pool that avoids every fixed or clobbered register
+    let fixed = {"a": 0, "c": 1, "d": 2, "S": 6, "D": 7}
+    let used = {11: 1, 4: 1, 5: 1}
+    for c in clob:
+        let k = REGS64.index_of(c)
+        if k >= 0:
+            used[k] = 1
+    for o in ops:
+        o.mem = o.con.contains("m") and not o.con.contains("r") and not o.con.contains("g")
+        for ch in [c for c in o.con]:
+            if has(fixed, ch):
+                o.reg = fixed[ch]
+                used[o.reg] = 1
+    let pool = [8, 9, 10, 6, 7, 1, 2, 0]
+    for o in ops:
+        if o.reg < 0 and not has(o, "imm") and not (o.con.slice(0, 1) >= "0" and o.con.slice(0, 1) <= "9"):
+            let pick = -1
+            for r in pool:
+                if pick < 0 and not has(used, r):
+                    pick = r
+            if pick < 0:
+                err("asm: out of registers")
+            o.reg = pick
+            used[pick] = 1
+    for o in ops:
+        if o.con.slice(0, 1) >= "0" and o.con.slice(0, 1) <= "9":
+            o.reg = ops[to_int(o.con.slice(0, 1))].reg
+    # callee-saved registers the template may clobber are saved around it
+    let saved = []
+    for r in [3, 12, 13, 14, 15]:
+        let nm = REGS64[r]
+        if clob.contains(nm):
+            saved.append(r)
+    let n = len(ops)
+    # stack: operands in order, the last on top
+    for i in range(n):
+        ops[i].off = 8 * (n - 1 - i)
+    for r in saved:
+        i_push(r)
+    let sh = 8 * len(saved)
+    for o in ops:
+        if o.out:
+            if o.mem:
+                i_ld(o.reg, RSP, o.off + sh, "q")
+            elif o.con.contains("+") or (not o.con.contains("=")):
+                i_ld(R11, RSP, o.off + sh, "q")
+                load_ty(o.ty, o.reg, R11, 0)
+        elif has(o, "imm"):
+            pass
+        else:
+            if o.mem:
+                i_ld(o.reg, RSP, o.off + sh, "q")
+            else:
+                i_ld(o.reg, RSP, o.off + sh, "q")
+    # the text
+    let text = ""
+    let k = 0
+    let nmap = {}
+    for i in range(n):
+        if ops[i].name != nil:
+            nmap[ops[i].name] = i
+    while k < len(tmpl):
+        let ch = tmpl.slice(k, k + 1)
+        if ch == "%":
+            let nx = tmpl.slice(k + 1, k + 2)
+            if nx == "%":
+                text = text .. "%"
+                k += 2
+                continue
+            let idx = -1
+            if nx == "[":
+                let e = tmpl.find("]", k)
+                idx = nmap[tmpl.slice(k + 2, e)]
+                k = e + 1
+            else:
+                idx = to_int(nx)
+                k += 2
+            let o = ops[idx]
+            if has(o, "imm"):
+                text = text .. to_string(o.imm)
+            elif o.mem:
+                text = text .. "[" .. REGS64[o.reg] .. "]"
+            else:
+                text = text .. asm_regname(o.reg, o.ty.sz if o.ty.k != "ptr" else 8)
+        elif ch == ";":
+            text = text .. "\n"
+            k += 1
+        else:
+            text = text .. ch
+            k += 1
+    let bytes = asm_fn(text)
+    for b in bytes:
+        code.append(b)
+    for o in ops:
+        if o.out and not o.mem:
+            i_ld(R11, RSP, o.off + sh, "q")
+            i_st(R11, 0, o.reg, o.ty.sz if o.ty.k != "ptr" else 8)
+    let q = len(saved) - 1
+    while q >= 0:
+        i_pop(saved[q])
+        q -= 1
+    i_alu_ri("add", RSP, 8 * n)
 
 # ===================================================================== top level
 func function_body(name, ft, pnames, storage):
@@ -3874,6 +4190,7 @@ export func compile(src, name = "a.c", opts = {}):
     inc_read = opts.read if has(opts, "read") else nil
     inc_dirs = opts.dirs if has(opts, "dirs") else [""]
     inc_depth = 0
+    asm_fn = opts.asm if has(opts, "asm") else nil
     cur_file = name
     let obj = has(opts, "obj") and opts.obj
     if not obj:

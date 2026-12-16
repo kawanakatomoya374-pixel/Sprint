@@ -28,6 +28,11 @@ for f in lpcc/tests/*.c; do
         fi
     fi
 done
+# inline assembly (Intel syntax, so gcc cannot be the reference): compare with the stored expected output
+for f in lpcc/tests/asm/*.c; do
+    b=$(basename "$f" .c)
+    if "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc_asm.sp "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
+done
 rm -rf "$T"
 echo "lpcc: $pass passed, $fail failed"
 [ "$fail" = 0 ]

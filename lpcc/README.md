@@ -21,3 +21,10 @@ fs.write_bytes("prog", r.elf)
 * Also: bit-fields, anonymous struct / union members, designated initializers (any order, nested), compound literals, `#` / `##` / `__LINE__` / `__FILE__`, variable length arrays (one dimension), `va_arg` of structs.
 * Not supported: complex numbers, long double precision, multi-dimensional VLAs, `-O` optimisation (code is TCC-like, a stack machine).
 * The built-in libc (executable mode only) is a small subset: exit write read strlen puts putchar getchar mem* str* atoi malloc (brk) free calloc printf / vprintf (`%d %u %x %c %s %p %f %e %g`, width, precision for floats; no `-` flag).
+
+## Optimizations and inline assembly
+
+- Constant folding of integer expressions (`2*3+1`, `sizeof`, enum constants, unary `-`/`~`) and strength reduction (`x*8` → shift, unsigned `/ 2^n` → shift, `% 2^n` → and) in the one pass; no AST needed.
+- Inline asm: `asm [volatile] ("template" : outputs : inputs : clobbers);` in **Intel syntax** (NASM style, `;` separates instructions, `%0`/`%[name]` operands). Constraints `r a c d S D m i` and digits, `=`/`+` modifiers. It needs the assembler module, so use `lpcc/tools/lpcc_asm.sp` (about 40 ms extra startup); the plain `lpcc.sp` tool reports a clear error. Tests: `lpcc/tests/asm/`.
+- Measured: folding did not reduce compile time (callgrind 392M → 401M Ir on med.c, the checks cost about what they save); it only makes the generated code smaller/faster.
+- Not done: converting tokens to int-coded records. The profile shows string comparison at ~0.6% and field access ~8%, so the gain would be small versus the rewrite risk.
