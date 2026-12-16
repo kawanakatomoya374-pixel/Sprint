@@ -16,6 +16,7 @@
 # A small C library (stdio / string / stdlib subset) is built in: it is compiled together with the program, the system is reached through raw syscalls.
 import str
 import time
+import typed
 
 let toks = []
 let tp = 0
@@ -336,6 +337,9 @@ func cps(a):
     return r
 let pp_headers = {}
 let lsyms = {}
+let cbase = 0
+let cchunks = []
+let cstarts = []
 let vla_last = 0
 let cur_file = ""
 let inc_read = nil
@@ -1306,6 +1310,34 @@ const R9 = 9
 const R10 = 10
 const R11 = 11
 
+# the code of finished functions is moved into compact byte buffers (a Sprint array costs 16 bytes per byte); positions stay absolute
+func cpos():
+    return cbase + len(code)
+
+func flush_code():
+    let n = len(code)
+    if n == 0:
+        return nil
+    let ch = typed.u8(n)
+    ch.set_from(code, 0)
+    cchunks.append(ch)
+    cstarts.append(cbase)
+    cbase += n
+    code = []
+
+# resolve the jumps of the function that just ended, then flush
+func end_function():
+    let i = 0
+    while i < len(fixl):
+        let pos = fixl[i]
+        let target = labpos[fixl[i + 1]]
+        if target < 0:
+            fail("a label is used but never defined (goto?)")
+        put32(code, pos - cbase, target - (pos + 4))
+        i += 2
+    fixl = []
+    flush_code()
+
 func b1(x):
     code.append(x & 255)
 
@@ -1517,21 +1549,21 @@ func nl():
     labpos.append(-1)
     return len(labpos) - 1
 func lab(l):
-    labpos[l] = len(code)
+    labpos[l] = cpos()
 func i_jmp(l):
     code.append(0xE9)
-    fixl.append(len(code))
+    fixl.append(cpos())
     fixl.append(l)
     b4(0)
 func i_jcc(cc, l):
     code.append(0x0F)
     code.append(0x80 + CCS[cc])
-    fixl.append(len(code))
+    fixl.append(cpos())
     fixl.append(l)
     b4(0)
 func i_call_sym(name):
     code.append(0xE8)
-    fixs.append([len(code), name, 0])
+    fixs.append([cpos(), name, 0])
     b4(0)
 func i_call_r(r):
     if r >= 8:
@@ -1543,7 +1575,7 @@ func i_mov_sym(r, name):
     rexop(true, r, 0, false)
     code.append(0x8D)
     code.append(((r & 7) << 3) | 5)
-    fixs.append([len(code), name, 2])
+    fixs.append([cpos(), name, 2])
     b4(0)
 
 # ----- data
@@ -2255,7 +2287,7 @@ func call(fv):
         direct = fv.label
         # the designator was just loaded into rax (a lea, 7 bytes): a direct call does not need that
         let nf = len(fixs)
-        if nf > 0 and fixs[nf - 1][0] == len(code) - 4 and fixs[nf - 1][1] == direct and fixs[nf - 1][2] == 2:
+        if nf > 0 and fixs[nf - 1][0] == cpos() - 4 and fixs[nf - 1][1] == direct and fixs[nf - 1][2] == 2:
             fixs.pop()
             let k = 0
             while k < 7:
@@ -3074,7 +3106,7 @@ func function_body(name, ft, pnames, storage):
     gotos = {}
     frame = 8
     push_scope()
-    syms["f_" .. name] = ["t", len(code)]
+    syms["f_" .. name] = ["t", cpos()]
     if storage == "static":
         lsyms["f_" .. name] = true
     i_push(RBP)
@@ -3136,6 +3168,7 @@ func function_body(name, ft, pnames, storage):
     code[patch + 2] = (fsz >> 16) & 255
     code[patch + 3] = (fsz >> 24) & 255
     cur_fn = nil
+    end_function()
 
 func external_decl():
     let ds = declspec()
@@ -3460,6 +3493,9 @@ func reset():
     cur_fn = nil
     nstr = 0
     cx_mode = false
+    cbase = 0
+    cchunks = []
+    cstarts = []
     macros = {__LINE__: {params: nil, body: [], va: false, special: 1}, __FILE__: {params: nil, body: [], va: false, special: 2}}
     lsyms = {}
 
@@ -3504,20 +3540,21 @@ func compile_lib(user):
 
 # the program entry and the raw system call, written as machine code
 func entry_code():
-    syms["_start"] = ["t", len(code)]
+    syms["_start"] = ["t", cpos()]
     i_ld(RDI, RSP, 0, "q")
     i_lea(RSI, RSP, 8)
     i_call_sym("f_main")
     i_mov_rr(RDI, RAX)
     i_mov_ri(RAX, 60)
     i_syscall()
-    syms["f___syscall"] = ["t", len(code)]
+    syms["f___syscall"] = ["t", cpos()]
     i_mov_rr(RAX, RDI)
     i_mov_rr(RDI, RSI)
     i_mov_rr(RSI, RDX)
     i_mov_rr(RDX, RCX)
     i_syscall()
     i_ret()
+    flush_code()
 
 func le(v, n):
     let r = []
@@ -3526,28 +3563,29 @@ func le(v, n):
     return r
 
 # place the data after the code, resolve every reference, write the ELF image (one RWX segment at 0x400000)
+func code_all():
+    flush_code()
+    let all = typed.u8(cbase)
+    for i in range(len(cchunks)):
+        all.set_from(cchunks[i], cstarts[i])
+    return all
+
+# place the data after the code, resolve every reference, write the ELF image (one RWX segment at 0x400000)
 func link():
+    let all = code_all()
     let base = 0x400000
     let hdr = 120
     let code_base = base + hdr
-    let data_off = align_up(len(code), 16)
+    let data_off = align_up(len(all), 16)
     let data_base = code_base + data_off
     let str_off = align_up(len(dbytes), 16)
     let str_base = data_base + str_off
-    let i = 0
-    while i < len(fixl):
-        let pos = fixl[i]
-        let target = labpos[fixl[i + 1]]
-        if target < 0:
-            fail("a label is used but never defined (goto?)")
-        put32(code, pos, target - (pos + 4))
-        i += 2
     for f in fixs:
         if not has(syms, f[1]):
             fail("undefined symbol '" .. f[1] .. "'")
         let ent = syms[f[1]]
         let ad = sym_addr(ent, code_base, data_base, str_base)
-        put32(code, f[0], ad - (code_base + f[0] + 4))
+        put32(all, f[0], ad - (code_base + f[0] + 4))
     for f in dfix:
         if not has(syms, f[1]):
             fail("undefined symbol '" .. f[1] .. "'")
@@ -3556,21 +3594,16 @@ func link():
         for k in range(8):
             dbytes[f[0] + k] = (ad >> (8 * k)) & 255
     let filesz = hdr + data_off + str_off + len(sbytes)
-    let elf = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let head = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for part in [le(2, 2), le(0x3e, 2), le(1, 4), le(code_base + syms["_start"][1], 8), le(64, 8), le(0, 8), le(0, 4), le(64, 2), le(56, 2), le(1, 2), le(64, 2), le(0, 2), le(0, 2),
                  le(1, 4), le(7, 4), le(0, 8), le(base, 8), le(base, 8), le(filesz, 8), le(filesz, 8), le(0x1000, 8)]:
         for b in part:
-            elf.append(b)
-    for b in code:
-        elf.append(b)
-    for k in range(data_off - len(code)):
-        elf.append(0)
-    for b in dbytes:
-        elf.append(b)
-    for k in range(str_off - len(dbytes)):
-        elf.append(0)
-    for b in sbytes:
-        elf.append(b)
+            head.append(b)
+    let elf = typed.u8(filesz)
+    elf.set_from(head, 0)
+    elf.set_from(all, hdr)
+    elf.set_from(dbytes, hdr + data_off)
+    elf.set_from(sbytes, hdr + data_off + str_off)
     return elf
 
 # ---- relocatable object (ELF64 .o) for linking with other objects and libraries (System V ABI, position independent)
@@ -3586,14 +3619,7 @@ func append_all(dst, src_):
         dst.append(b)
 
 func link_obj():
-    let i = 0
-    while i < len(fixl):
-        let pos = fixl[i]
-        let target = labpos[fixl[i + 1]]
-        if target < 0:
-            fail("a label is used but never defined (goto?)")
-        put32(code, pos, target - (pos + 4))
-        i += 2
+    let all = code_all()
     let str_off = align_up(len(dbytes), 16)
     let data = []
     append_all(data, dbytes)
@@ -3636,7 +3662,7 @@ func link_obj():
         if has(syms, nm):
             let ent = syms[nm]
             if ent[0] == "t":
-                put32(code, f[0], ent[1] - (f[0] + 4))
+                put32(all, f[0], ent[1] - (f[0] + 4))
             else:
                 rt.append([f[0], 2, 2, (ent[1] if ent[0] == "d" else str_off + ent[1]) - 4])
         else:
@@ -3644,7 +3670,7 @@ func link_obj():
             if f[2] == 0:
                 rt.append([f[0], symidx[nm], 4, -4])
             else:
-                code[f[0] - 2] = 0x8B               # lea -> mov r, [rip + got]
+                all[f[0] - 2] = 0x8B               # lea -> mov r, [rip + got]
                 rt.append([f[0], symidx[nm], 42, -4])
     let rd = []
     for f in dfix:
@@ -3686,39 +3712,38 @@ func link_obj():
     let n_sym = shname(".symtab")
     let n_str = shname(".strtab")
     let n_shs = shname(".shstrtab")
-    # file layout
-    let out = []
-    for k in range(64):
-        out.append(0)
+    # file layout: the pieces are collected and copied into one byte buffer at the end
+    let parts = []           # [offset, bytes]
+    let pos = 64
     let offs = {}
     let sizes = {}
     func put_sec(nm, bytes, al):
-        pad_to(out, al)
-        offs[nm] = len(out)
+        pos = align_up(pos, al)
+        offs[nm] = pos
         sizes[nm] = len(bytes)
-        append_all(out, bytes)
-    put_sec("text", code, 16)
+        parts.append([pos, bytes])
+        pos += len(bytes)
+    put_sec("text", all, 16)
     put_sec("data", data, 16)
     put_sec("rt", rela_t, 8)
     put_sec("rd", rela_d, 8)
     put_sec("sym", symtab, 8)
     put_sec("str", strtab, 1)
     put_sec("shs", shstr, 1)
-    pad_to(out, 8)
-    let shoff = len(out)
+    pos = align_up(pos, 8)
+    let shoff = pos
+    let shdrs = []
     func sh(name, ty, flags, nm, link, info, al, entsz):
-        let o = []
         if nm == nil:
             for k in range(64):
-                o.append(0)
+                shdrs.append(0)
         else:
-            append_all(o, le(name, 4) + le(ty, 4) + le8(flags) + le8(0) + le8(offs[nm]) + le8(sizes[nm]) + le(link, 4) + le(info, 4) + le8(al) + le8(entsz))
-        append_all(out, o)
+            append_all(shdrs, le(name, 4) + le(ty, 4) + le8(flags) + le8(0) + le8(offs[nm]) + le8(sizes[nm]) + le(link, 4) + le(info, 4) + le8(al) + le8(entsz))
     sh(0, 0, 0, nil, 0, 0, 0, 0)
     sh(n_text, 1, 6, "text", 0, 0, 16, 0)
     sh(n_data, 1, 3, "data", 0, 0, 16, 0)
     # .note.GNU-stack: empty, no flags (the stack stays non-executable)
-    append_all(out, le(n_note, 4) + le(1, 4) + le8(0) + le8(0) + le8(len(out)) + le8(0) + le(0, 4) + le(0, 4) + le8(1) + le8(0))
+    append_all(shdrs, le(n_note, 4) + le(1, 4) + le8(0) + le8(0) + le8(pos) + le8(0) + le(0, 4) + le(0, 4) + le8(1) + le8(0))
     sh(n_rt, 4, 0x40, "rt", 6, 1, 8, 24)
     sh(n_rd, 4, 0x40, "rd", 6, 2, 8, 24)
     sh(n_sym, 2, 0, "sym", 7, nloc, 8, 24)
@@ -3726,8 +3751,11 @@ func link_obj():
     sh(n_shs, 3, 0, "shs", 0, 0, 1, 0)
     let hdr = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     append_all(hdr, le(1, 2) + le(0x3e, 2) + le(1, 4) + le8(0) + le8(0) + le8(shoff) + le(0, 4) + le(64, 2) + le(0, 2) + le(0, 2) + le(64, 2) + le(9, 2) + le(8, 2))
-    for k in range(64):
-        out[k] = hdr[k]
+    let out = typed.u8(shoff + len(shdrs))
+    out.set_from(hdr, 0)
+    for pr in parts:
+        out.set_from(pr[1], pr[0])
+    out.set_from(shdrs, shoff)
     return out
 
 func sym_addr(ent, code_base, data_base, str_base):
@@ -3765,5 +3793,6 @@ export func compile(src, name = "a.c", opts = {}):
     if not obj and not has(syms, "f_main"):
         fail("no main function")
     let t_front = time.monotonic()
+    let csize = cpos()
     let elf = link_obj() if obj else link()
-    return {elf: elf, size: len(elf), code_size: len(code), asm: "", front_ms: (t_front - t_start) * 1000, link_ms: (time.monotonic() - t_front) * 1000}
+    return {elf: elf, size: len(elf), code_size: csize, asm: "", front_ms: (t_front - t_start) * 1000, link_ms: (time.monotonic() - t_front) * 1000}
