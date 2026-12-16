@@ -258,6 +258,9 @@ func cps(a):
         r = r .. str.from_codepoint(c)
     return r
 let pp_headers = {}
+let inc_read = nil
+let inc_dirs = [""]
+let inc_depth = 0
 
 func line_of(toks, i):
     # the tokens of the directive that starts at toks[i] ('#'): up to the next token that begins a line
@@ -541,7 +544,30 @@ export func preprocess(toks):
                     if len(rest) > 0:
                         macros[rest[0].v] = nil
                 elif name == "include":
-                    pass           # the built-in headers are always there
+                    # <...> headers are the built-in ones; "file" is read through opts.read (the command line gives it the file system)
+                    if len(rest) > 0 and rest[0].k == "str" and inc_read != nil:
+                        if inc_depth > 40:
+                            fail("#include nested too deeply", t.l)
+                        let path = str.from_bytes(rest[0].v)
+                        let text = nil
+                        for dir in inc_dirs:
+                            if text == nil:
+                                text = inc_read(path if dir == "" else dir .. "/" .. path)
+                        if text == nil:
+                            fail("cannot open #include \"" .. path .. "\"", t.l)
+                        let it = lex(text)
+                        let ne = toks.slice(0, j)
+                        let q = 0
+                        while q < len(it) - 1:
+                            ne.append(it[q])
+                            q += 1
+                        let tail = toks.slice(j, len(toks))
+                        for x in tail:
+                            ne.append(x)
+                        toks = ne
+                        inc_depth += 1
+                        i = j
+                        continue
                 elif name == "error":
                     fail("#error", t.l)
                 elif name == "pragma" or name == "line" or name == "":
@@ -2644,6 +2670,9 @@ func put32(arr, pos, v):
 export func compile(src, name = "a.c", opts = {}):
     let t_start = time.monotonic()
     reset()
+    inc_read = opts.read if has(opts, "read") else nil
+    inc_dirs = opts.dirs if has(opts, "dirs") else [""]
+    inc_depth = 0
     entry_code()
     compile_unit(PRELUDE_HEAD)
     let user = preprocess(lex(src))

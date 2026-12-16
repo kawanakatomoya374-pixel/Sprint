@@ -8,6 +8,12 @@ let a = sys.args
 let src = nil
 let outp = "a.out"
 let asmp = nil
+let dirs = [""]
+func rd(p):
+    try:
+        return fs.read_file(p)
+    catch e:
+        return nil
 let i = 0
 while i < len(a):
     if a[i] == "-o" and i + 1 < len(a):
@@ -16,14 +22,21 @@ while i < len(a):
     elif a[i] == "-S" and i + 1 < len(a):
         asmp = a[i + 1]
         i += 2
+    elif a[i].starts_with("-I"):
+        dirs.append(a[i].slice(2, len(a[i])) if len(a[i]) > 2 else "")
+        i += 1
     else:
         src = a[i]
         i += 1
 if src == nil:
     print("usage: lpcc prog.c [-o out] [-S out.s]")
     sys.exit(2)
+if src.contains("/"):
+    let parts = src.split("/")
+    parts.pop()
+    dirs.append(parts.join("/"))
 try:
-    let r = lpcc.compile(fs.read_file(src), src)
+    let r = lpcc.compile(fs.read_file(src), src, {read: rd, dirs: dirs})
     fs.write_bytes(outp, r.elf)
     if asmp != nil:
         fs.write_file(asmp, "# LPCC emits machine code directly; no assembly is produced\n")
