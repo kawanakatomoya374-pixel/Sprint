@@ -80,12 +80,15 @@ Measured (4096-element float multiply + int add, 200 000 rounds): LPCC 3.76 s, L
 
 | program | gcc -O2 | TCC | LPCC | LPCC speed relative to gcc -O2 |
 |---|---|---|---|---|
-| quicksort 5 x 2M ints | 0.67 s | 1.17 s | 0.99 s | ~68 % |
-| sieve of Eratosthenes 5e7 | 0.30 s | 0.55 s | 0.35 s | ~86 % |
-| hash table probing + string hashing | 0.65 s | 0.98 s | 0.96 s | ~68 % |
-| 300x300 double matrix multiply | 0.024 s | 0.163 s | 0.167 s | ~14 % (gcc vectorises; LPCC keeps floats in rax/memory) |
+| quicksort 5 x 2M ints | 0.66 s | 1.17 s | 0.89 s | ~74 % |
+| sieve of Eratosthenes 5e7 | 0.31 s | 0.55 s | 0.32 s | ~99 % |
+| hash table probing + string hashing | 0.56 s | 0.98 s | 0.93 s | ~60 % (about half of it is `sprintf`) |
+| 300x300 double matrix multiply | 0.026 s | 0.163 s | 0.086 s | ~30 % (gcc vectorises and hoists the row address; LPCC does neither) |
+| string hash loop | 0.149 s | | 0.281 s | ~53 % |
 
-Instruction counts (valgrind, small inputs, millions): quicksort 62 / TCC 112 / gcc 41, sieve 56 / 116 / 28, hash 1350 / 1441 / 838, matrix 841 / 951 / 109, string hash 106 / 123 / 60.
-Compile time of the 3000-line big.c: LPCC ~12 ms, TCC ~11 ms (limit set for this work: at most 2x TCC).
+Instruction counts (valgrind, small inputs, millions): quicksort 62 / TCC 112 / gcc 41, sieve 34 / 116 / 28, hash 1228 / 1441 / 838, matrix 463 / 951 / 109, string hash 93 / 123 / 60.
+Compile time: the 57 test programs together take 0.062 s with LPCC and 0.109 s with TCC (limit set for this work: at most 2x TCC).
 
-Integer / pointer code is at 65-85 % of gcc -O2; floating point is the remaining weak spot and needs real xmm register allocation (two earlier attempts without an IR were slower and were reverted).
+Floating point expressions are evaluated in xmm8-xmm13 and hot `float`/`double` locals live in xmm14/xmm15 (stored around calls); array indexing keeps the base in r8-r10; dense `switch` statements use a jump table.
+
+Integer / pointer code is at 60-100 % of gcc -O2. What is left needs an IR: hoisting loop invariants, inlining small functions, allocating registers across calls and vectorising floating point loops.
