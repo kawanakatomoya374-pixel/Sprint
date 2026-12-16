@@ -198,7 +198,10 @@ static void lex(const char *src, size_t n, TokVec *out) {
         Tok t;
         memset(&t, 0, sizeof t);
         t.line = line; t.bol = (u8)bol; t.sp = (u8)sp;
-        if (is_idst(c)) {
+        int pw = 0;                          /* width of a u8 / u / U / L prefix: 0 none, 1 u8, 2 u, 4 U and L */
+        if ((c == 'u' || c == 'U' || c == 'L') && (s[i + 1] == '"' || s[i + 1] == '\'')) { pw = c == 'u' ? 2 : 4; i++; c = s[i]; }
+        else if (c == 'u' && s[i + 1] == '8' && s[i + 2] == '"') { pw = 1; i += 2; c = s[i]; }
+        if (!pw && is_idst(c)) {
             size_t st = i++;
             while (is_idst(s[i]) || is_dig(s[i])) i++;
             t.k = T_ID;
@@ -208,7 +211,22 @@ static void lex(const char *src, size_t n, TokVec *out) {
             u64 v = 0;
             int isfloat = 0;
             int hex = (c == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'));
-            if (hex) { i += 2; while (is_hexd(s[i])) { v = v * 16 + (u64)hexv(s[i]); i++; } }
+            if (hex) {
+                i += 2; while (is_hexd(s[i])) { v = v * 16 + (u64)hexv(s[i]); i++; }
+                if (s[i] == '.' || s[i] == 'p' || s[i] == 'P') {       /* hexadecimal floating constant */
+                    if (s[i] == '.') { i++; while (is_hexd(s[i])) i++; }
+                    if (s[i] == 'p' || s[i] == 'P') { i++; if (s[i] == '+' || s[i] == '-') i++; while (is_dig(s[i])) i++; }
+                    char buf[128];
+                    size_t len = i - ns;
+                    if (len >= sizeof buf) len = sizeof buf - 1;
+                    memcpy(buf, s + ns, len);
+                    buf[len] = 0;
+                    t.k = T_FLT; t.u.d = strtod(buf, NULL);
+                    if (s[i] == 'f' || s[i] == 'F') { t.f = 1; i++; }
+                    else if (s[i] == 'l' || s[i] == 'L') i++;
+                    isfloat = 1;
+                }
+            }
             else if (c == '0') { while (is_dig(s[i])) { v = v * 8 + (u64)(s[i] - '0'); i++; } }
             else { while (is_dig(s[i])) { v = v * 10 + (u64)(s[i] - '0'); i++; } }
             if (!hex && (s[i] == '.' || s[i] == 'e' || s[i] == 'E')) {
@@ -253,9 +271,15 @@ static void lex(const char *src, size_t n, TokVec *out) {
                 else tmp[cnt++] = s[i++];
             }
             i++;
-            buf = xalloc((size_t)cnt + 1);
-            memcpy(buf, tmp, (size_t)cnt);
-            t.k = T_STR; t.u.s = buf; t.n = cnt;
+            if (pw > 1) {                  /* wide string: every character becomes pw bytes (code points above 255 are not decoded) */
+                buf = xalloc((size_t)cnt * (size_t)pw + 1);
+                for (int q = 0; q < cnt; q++) { buf[q * pw] = tmp[q]; for (int z = 1; z < pw; z++) buf[q * pw + z] = 0; }
+                t.k = T_STR; t.u.s = buf; t.n = cnt * pw; t.lg = (u8)pw;
+            } else {
+                buf = xalloc((size_t)cnt + 1);
+                memcpy(buf, tmp, (size_t)cnt);
+                t.k = T_STR; t.u.s = buf; t.n = cnt;
+            }
         } else if (c == '\'') {
             i++;
             i64 v;
@@ -838,7 +862,7 @@ static CV cx_primary(void) {
     if (t->k == T_STR && cx_mode) {
         /* adjacent literals are joined */
         int total = t->n;
-        u8 *buf = malloc((size_t)total + 1);
+        u8 *buf = malloc((size_t)total + 8);
         memcpy(buf, t->u.s, (size_t)total);
         while (toks[tp].k == T_STR) {
             buf = realloc(buf, (size_t)(total + toks[tp].n + 1));
@@ -1179,7 +1203,9 @@ static Type *struct_spec(int is_union);
 static Type *enum_spec(void);
 
 /* declspec: the type; *storage gets KW_STATIC, KW_EXTERN, KW_TYPEDEF or 0 */
+static int spec_align;      /* _Alignas of the declaration just parsed */
 static Type *declspec(int *storage) {
+    spec_align = 0;
     int sign = 0, size = 0, seen = 0;   /* sign 1 signed 2 unsigned; size 1 short 2 long 3 long long */
     Type *base = NULL;
     *storage = 0;
@@ -1191,7 +1217,15 @@ static Type *declspec(int *storage) {
         case KW_STATIC: case KW_EXTERN: case KW_TYPEDEF: *storage = id->kw; tp++; continue;
         case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_INLINE: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ATOMIC:
             tp++; continue;
-        case KW_ALIGNAS: tp++; skip_parens(); continue;
+        case KW_ALIGNAS: {
+            tp++;
+            expect(P1('('));
+            int al;
+            if (type_start_at(tp)) al = type_name()->al; else al = (int)const_int();
+            expect(P1(')'));
+            if (al > spec_align) spec_align = al;
+            continue;
+        }
         case KW_SIGNED: sign = 1; seen = 1; tp++; continue;
         case KW_UNSIGNED: sign = 2; seen = 1; tp++; continue;
         case KW_SHORT: size = 1; seen = 1; tp++; continue;
@@ -2530,12 +2564,15 @@ static V primary(void) {
     if (t->k == T_STR) {
         int total = 0;
         for (int k = tp; toks[k].k == T_STR; k++) total += toks[k].n;
-        u8 *buf = malloc((size_t)total + 1);
+        u8 *buf = malloc((size_t)total + 8);
         int n = 0;
         while (toks[tp].k == T_STR) { memcpy(buf + n, toks[tp].u.s, (size_t)toks[tp].n); n += toks[tp].n; tp++; }
+        int w = toks[tp - 1].lg;
+        if (w > 1) { memset(buf + n, 0, (size_t)w - 1); n += w - 1; }
         Id *l = new_str(buf, n);
         free(buf);
         i_mov_sym(RAX, l);
+        if (w > 1) return mkv(arr_of(w == 2 ? &tUSHORT : &tINT, (n + 1) / w), 1);
         return mkv(arr_of(&tCHAR, n + 1), 1);
     }
     if (t->k == T_P && t->u.p == P1('(')) {
@@ -2607,6 +2644,12 @@ static V primary(void) {
         }
         tp++;
         Sym *s = id->sym;
+        if (!s && cur_fn && (!strcmp(id->s, "__func__") || !strcmp(id->s, "__FUNCTION__") || !strcmp(id->s, "__PRETTY_FUNCTION__"))) {
+            const char *fnm = cur_fn->name ? cur_fn->name->s : "";
+            Id *l = new_str((u8 *)fnm, (int)strlen(fnm));
+            i_mov_sym(RAX, l);
+            return mkv(arr_of(&tCHAR, (int)strlen(fnm) + 1), 1);
+        }
         if (!s) err("'%s' is not declared", id->s);
         switch (s->kind) {
         case SK_LOCAL: {
@@ -3237,6 +3280,7 @@ static void local_decl(void) {
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
     Type *base = declspec(&storage);
+    int decl_align = spec_align;
     if (accept(P1(';'))) return;
     for (;;) {
         Decl d = declarator(base);
@@ -3293,7 +3337,7 @@ static void local_decl(void) {
                 if (!accept(P1(','))) break;
                 continue;
             }
-            int off = alloc(imax(ty->sz, 1), ty->al);
+            int off = alloc(imax(ty->sz, 1), imax(ty->al, decl_align));
             Sym *s = declare(d.name, SK_LOCAL, ty);
             s->off = off;
             if (accept(P1('='))) {
@@ -3313,7 +3357,9 @@ static void local_decl(void) {
     expect(P1(';'));
 }
 
+static void skip_pragma_op(void);
 static void statement(void) {
+    skip_pragma_op();
     Tok *t = &toks[tp];
     if (t->k == T_P) {
         if (t->u.p == P1('{')) { tp++; block_items(); return; }
@@ -3525,11 +3571,12 @@ static void statement(void) {
 
 /* ---------------------------------------------------------------- top level */
 /* ---- register variables: the scalar locals that are used most (and never have their address taken) live in rbx / r12-r15 */
+int lpcc_opt = 1;                       /* 0: no register variables (-O0), 1: everything (-O1, the default) */
 static int fn_serial, fn_noregs, reg_used;
 static int reg_slot[16];
 static void prescan_function(void) {      /* tp is at the '{' of the body */
     fn_serial++;
-    fn_noregs = 0;
+    fn_noregs = lpcc_opt < 1;
     int depth = 0;
     for (int k = tp; toks[k].k != T_EOF; k++) {
         Tok *t = &toks[k];
@@ -3654,7 +3701,12 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     end_function();
 }
 
+static void skip_pragma_op(void) {      /* _Pragma("...") is accepted and ignored */
+    while (toks[tp].k == T_ID && !strcmp(toks[tp].u.id->s, "_Pragma")) { tp++; expect(P1('(')); while (toks[tp].k == T_STR) tp++; expect(P1(')')); }
+}
 static void external_decl(void) {
+    skip_pragma_op();
+    if (toks[tp].k == T_EOF) return;
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
     Type *base = declspec(&storage);
@@ -3964,6 +4016,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     scope_mark.n = 0; scope_vla.n = 0; symstack.n = 0;
     push_scope();
     if (!obj) entry_code();
+    if (obj) compile_text("#define __LPCC_OBJ 1\n", 21);
     compile_text(PRELUDE_HEAD, strlen(PRELUDE_HEAD));
     int head_macros = defined_ids.n;
     /* the user's file */

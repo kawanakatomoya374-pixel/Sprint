@@ -15,7 +15,7 @@ for f in lpcc/tests/*.c; do
     chmod +x "$T/$b.lp"
     "$T/$b.lp" > "$T/$b.out.lp" 2>&1; rc1=$?
     if command -v gcc >/dev/null 2>&1; then
-        gcc -w -std=gnu99 -o "$T/$b.gcc" "$f" 2>/dev/null && "$T/$b.gcc" > "$T/$b.out.gcc" 2>&1; rc2=$?
+        gcc -w -std=gnu11 -o "$T/$b.gcc" "$f" 2>/dev/null && "$T/$b.gcc" > "$T/$b.out.gcc" 2>&1; rc2=$?
         if [ "$rc1" = "$rc2" ] && cmp -s "$T/$b.out.lp" "$T/$b.out.gcc"; then pass=$((pass+1)); else echo "FAIL $b (rc $rc1 vs $rc2)"; diff "$T/$b.out.lp" "$T/$b.out.gcc" | head -5; fail=$((fail+1)); fi
     else
         pass=$((pass+1))

@@ -15,6 +15,7 @@
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
+extern int lpcc_opt;
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 extern int (*lpcc_read_hook)(const char *path);
 
@@ -49,6 +50,8 @@ static int lp_compile(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     const char *dirs = NULL;
     if (argc > 3 && IS_STR(argv[3])) dirs = AS_STR(argv[3])->dp;
+    int64_t optl = 1;
+    if (argc > 4 && need_int(vm, argv[4], "opt", &optl)) return 1;
     SString *src = AS_STR(argv[0]);
     int fds[2];
     if (pipe(fds)) return vm_set_error(vm, E_VALUE, "lpcc: pipe failed");
@@ -58,6 +61,7 @@ static int lp_compile(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (pid == 0) {
         close(fds[0]);
         hook_vm = vm;
+        lpcc_opt = (int)optl;
         lpcc_read_hook = allowed;
         unsigned char *out = NULL;
         size_t outn = 0;

@@ -155,6 +155,8 @@ VMEXTRA ?= -fcf-protection=none
 $(BUILD)/rel/src/runtime/vm.o: CFLAGS_REL += -fstrict-overflow $(VMEXTRA)
 
 # the native C compiler is a self-contained file with its own style: the strict interpreter warnings do not apply to it
+$(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc
+$(BUILD)/dbg/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc
 $(BUILD)/rel/lpcc/cc/lpcc.o: CFLAGS_REL += -w
 $(BUILD)/dbg/lpcc/cc/lpcc.o: CFLAGS_DBG += -w
 
@@ -212,6 +214,11 @@ check-deps:
 	@if [ -d os/drivers ]; then python3 tools/check_deps.py os/drivers uio typed str math; fi
 
 # LPCC, the C compiler (lpcc/cc/lpcc.c, as fast as TCC): the command line build/lpcc, and the Sprint module `lpcc` (lpcc/c/lpcc_mod.c)
+# the built-in headers and libc are plain C text (libc_head.h, libc_lib.c); prelude.inc is those two turned into string constants
+lpcc/cc/prelude.inc: lpcc/cc/libc_head.h lpcc/cc/libc_lib.c
+	{ echo '/* generated from libc_head.h and libc_lib.c by make; do not edit */'; \
+	  echo 'static const char PRELUDE_HEAD[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' lpcc/cc/libc_head.h; echo ';'; \
+	  echo 'static const char PRELUDE_LIB[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' lpcc/cc/libc_lib.c; echo ';'; } > $@
 $(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c

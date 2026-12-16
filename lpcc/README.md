@@ -32,3 +32,13 @@ small built-in assembler: mov add sub and or xor cmp test lea imul mul div idiv 
 | code size | 445 KB | 404 KB | 555 KB |
 
 Code generation optimizations (no -O2, single pass): register variables (rbx, r12-r15) for hot int/pointer locals and parameters, direct `cmp/add/sub reg, imm|reg` operands, call arguments moved straight into argument registers, 16-byte call alignment tracked at compile time (no stack save/restore), `mov eax, n` only for variadic/unprototyped callees, jump-to-next elimination, constant folding and strength reduction.
+
+## C11 and the built-in headers
+
+Supported on top of C99: `_Static_assert` / `static_assert`, `_Generic`, `_Alignof` / `alignof`, `_Alignas` / `alignas` (on local variables), `_Noreturn` / `noreturn`, anonymous structs and unions, `u8""` / `u""` / `U""` / `L""` strings (characters above 255 are not decoded) and `u'' U'' L''` constants, hexadecimal floating constants, `__func__`, `_Pragma(...)` (ignored), `_Atomic` / `_Thread_local` (accepted; single-threaded semantics).
+Built-in (no files needed): `stdint.h` types and limits, `inttypes.h` `PRI*` macros, `stdbool.h`, `stdalign.h`, `stdnoreturn.h`, `stdatomic.h` (`atomic_int` ..., `atomic_load/store/fetch_add/fetch_sub`), `uchar.h`, `assert.h`, and a small libc (`printf` family with `- + 0 * .prec h l z` and `FILE *` output: `printf fprintf sprintf snprintf vprintf vfprintf vsnprintf fputs fputc fwrite fgets fgetc`, string and ctype functions, `strtol atol rand qsort strdup`...). Not supported: `long double` precision (`sizeof` is 8), complex numbers, wide-character library functions.
+
+## Optimisation levels
+
+`-O1` (the default; `-O2`/`-O3`/`-Os` are accepted and mean the same): register variables, direct operands, argument registers, 32-bit division, jump layout. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
+The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s, LPCC -O1 0.13-0.16 s, gcc -O1 0.12 s, gcc -O2 0.06 s. Floating point code is about 1.5-2x slower than TCC / gcc -O1.
