@@ -2761,6 +2761,27 @@ static V call(V fv) {
     int n = 0, pushend = -1;
     Type *atys[256];
     int bases[256];
+    char done[256];                          /* the argument is already in its register */
+    int simple_args = direct != NULL && !lpcc_san && !(ft->ret->k == K_STRUCT && ft->ret->sz > 16), ni_so = 0, broke = 0;
+    if (simple_args) {                       /* no call, division, shift, ++ or assignment in the arguments: evaluating one cannot disturb rdi, rsi, rdx */
+        int pd = 0;
+        for (int k = tp; simple_args; k++) {
+            Tok *x = &toks[k];
+            if (x->k == T_EOF) { simple_args = 0; break; }
+            if (x->k == T_NUM || x->k == T_STR) continue;
+            if (x->k == T_ID) { if (x->u.id->kw || (toks[k + 1].k == T_P && toks[k + 1].u.p == P1('('))) simple_args = 0; continue; }
+            if (x->k != T_P) { simple_args = 0; break; }
+            int q = x->u.p;
+            if (q == P1('(')) { if (k > tp && ((toks[k - 1].k == T_ID && !toks[k - 1].u.id->kw) || (toks[k - 1].k == T_P && (toks[k - 1].u.p == P1(')') || toks[k - 1].u.p == P1(']'))))) simple_args = 0; pd++; continue; }
+            if (q == P1(')')) { if (pd == 0) break; pd--; continue; }
+            switch (q) {
+            case P1(','): case P1('+'): case P1('-'): case P1('*'): case P1('&'): case P1('|'): case P1('^'): case P1('['): case P1(']'): case P1('.'): case P2('-', '>'):
+            case P1('~'): case P1('!'): case P1('<'): case P1('>'): case P2('<', '='): case P2('>', '='): case P2('=', '='): case P2('!', '='): case P2('&', '&'): case P2('|', '|'): case P1('?'): case P1(':'):
+                break;
+            default: simple_args = 0;
+            }
+        }
+    }
     if (!is_p(P1(')'))) {
         for (;;) {
             if (n >= 256) err("too many arguments");
@@ -2771,10 +2792,20 @@ static V call(V fv) {
                 if (m > 0) {
                     sdepth += m;
                     i_alu_ri(A_SUB, RSP, 8 * m);
-                    i_mov_rr(RSI, RAX);
-                    i_mov_rr(RDI, RSP);
-                    i_mov_ri(RCX, at->sz);
-                    i_rep(REP_MOVSB);
+                    int anyd = 0;
+                    for (int q = 0; q < n; q++) if (done[q]) anyd = 1;
+                    if (anyd) {             /* arguments already sit in rdi/rsi/rdx: copy without rep movsb */
+                        int off = 0;
+                        for (; off + 8 <= at->sz; off += 8) { i_ld(R11, RAX, off, LD_Q); i_st(RSP, off, R11, 8); }
+                        if (off + 4 <= at->sz) { i_ld(R11, RAX, off, LD_D); i_st(RSP, off, R11, 4); off += 4; }
+                        if (off + 2 <= at->sz) { i_ld(R11, RAX, off, LD_WZ); i_st(RSP, off, R11, 2); off += 2; }
+                        if (off + 1 <= at->sz) { i_ld(R11, RAX, off, LD_BZ); i_st(RSP, off, R11, 1); }
+                    } else {
+                        i_mov_rr(RSI, RAX);
+                        i_mov_rr(RDI, RSP);
+                        i_mov_ri(RCX, at->sz);
+                        i_rep(REP_MOVSB);
+                    }
                 }
                 bases[n] = T;
                 T += m;
@@ -2782,11 +2813,16 @@ static V call(V fv) {
                 if (n < ft->np) {
                     if (ft->params[n]->c == 1 || ft->params[n]->c == 2) { conv(a.ty, ft->params[n]); at = ft->params[n]; }
                 } else if (at->k == K_FLOAT) { conv(at, &tDOUBLE); at = &tDOUBLE; }
-                i_push(RAX);
-                pushend = clen;
-                bases[n] = T;
-                T++;
+                int rn = -1;
+                if (simple_args && !broke && at->c != 2 && at->k != K_STRUCT && ni_so < 6) {
+                    int lastarg = !is_p(P1(','));
+                    if (ni_so <= 2 || lastarg) rn = ni_so;
+                }
+                if (at->c != 2 && at->k != K_STRUCT) ni_so++;
+                if (rn >= 0) { i_mov_rr(ARG_REGS[rn], RAX); done[n] = 1; bases[n] = T; }
+                else { i_push(RAX); pushend = clen; bases[n] = T; T++; done[n] = 0; }
             }
+            if (at->k == K_STRUCT) { broke = 1; done[n] = 0; }
             atys[n++] = at;
             if (!accept(P1(','))) break;
         }
@@ -2800,6 +2836,7 @@ static V call(V fv) {
     }
     Plan plan = abi_plan(atys, n, hid);
     int anymem = 0, fast = direct && T == n && n > 0;
+    for (int k = 0; k < n; k++) if (done[k]) fast = 0;
     for (int k = 0; k < n; k++) {
         Item *it = &plan.items[k];
         if (it->mem) anymem = 1;
@@ -2815,7 +2852,7 @@ static V call(V fv) {
     for (int k = 0; k < n; k++) {
         Item *it = &plan.items[k];
         int low = 8 * (T - bases[k] - it->m);
-        if (it->mem) continue;
+        if (it->mem || done[k]) continue;
         for (int j = 0; j < it->nregs; j++) {
             if (it->rkind[j] == 1) { B(0xF2); rm_mem(0, 0x0F10, it->rno[j], RSP, low + 8 * j); }
             else i_ld(ARG_REGS[it->rno[j]], RSP, low + 8 * j, LD_Q);
