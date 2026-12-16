@@ -2044,12 +2044,19 @@ static V cast_expr(void) {
     return unary();
 }
 
+static int discard_at = -1, stmt_tok = -1;
 static V incdec(V a, int plus, int post) {
     if (!a.lv) err("++ and -- need an lvalue");
     int step = a.ty->k == K_PTR ? a.ty->b->sz : 1;
     if (a.lv == 4) {
         int reg = a.reg;
-        if (a.ty->sz == 8) {
+        int unused = post && tp - 2 == stmt_tok && (is_p(P1(';')) || tp == discard_at);
+        if (unused && a.ty->sz == 8) {
+            i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
+        } else if (unused && a.ty->k != K_PTR && a.ty->sz == 4) {
+            i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
+            i_ext(32, a.ty->un, reg);
+        } else if (a.ty->sz == 8) {
             if (post) i_mov_rr(RAX, reg);
             i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
             if (!post) i_mov_rr(RAX, reg);
@@ -3320,7 +3327,18 @@ static void statement(void) {
             expect(P1(';'));
             i_jmp(lbody);
             lab(lstep);
-            if (!is_p(P1(')'))) ld(expr());
+            if (!is_p(P1(')'))) {
+                int dd = 0, q = tp;
+                for (; toks[q].k != T_EOF; q++) {
+                    if (toks[q].k != T_P) continue;
+                    int pp = toks[q].u.p;
+                    if (pp == P1('(') || pp == P1('[') || pp == P1('{')) dd++;
+                    else if (pp == P1(')') || pp == P1(']') || pp == P1('}')) { if (dd == 0) break; dd--; }
+                }
+                discard_at = q;
+                stmt_tok = tp;
+                ld(expr());
+            }
             i_jmp(ltest);
             expect(P1(')'));
             lab(lbody);
@@ -3435,6 +3453,7 @@ static void statement(void) {
         }
         if (is_type_start()) { local_decl(); return; }
     }
+    stmt_tok = tp;
     ld(expr());
     expect(P1(';'));
 }
