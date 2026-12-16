@@ -30,18 +30,19 @@ WLEGL = bool(os.environ.get("SP_WLEGL")) or FFWL or WLDMA or WLVIRGL or PIGLIT  
 WLPLAY = bool(os.environ.get("SP_WLPLAY"))   # SP_WLPLAY=1: like SP_WLTEST, with the FFmpeg video player sp-wlplay playing /usr/share/sp-test/clip.mp4 (tools/wayland/testclip.mp4)
 WLTEST = bool(os.environ.get("SP_WLTEST")) or FFWL or (WLEGL and not PIGLIT) or WLPLAY   # SP_WLTEST=1: no Firefox; /etc/xstart.sh runs tools/wayland sp-wlcomp and sp-wlclient (the compositor shows its 640x400 screen as a desktop game window, /dev/shm/glwin1)
 PROBE = bool(os.environ.get("SP_PROBE")) or WRTEST or (WLTEST and not FFWL) or PIGLIT   # SP_PROBE=1: no Firefox, Xvfb + sp-xprobe only (checks the input path; FIREFOX_DIR may be any directory)
-if not PROBE: shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
-for exe in [] if PROBE else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
+GCCPACK = bool(os.environ.get("SP_GCC"))   # SP_GCC=1: the GCC pack brings its own glibc 2.31, dash and ld.so: no host libraries, no Firefox, no Xvfb on this disk
+if not PROBE and not GCCPACK: shutil.copytree(ff, os.path.join(stage, "firefox"), symlinks=False, ignore=shutil.ignore_patterns("crashreporter*", "updater*", "pingsender", "gfxtest", "*.sig"))
+for exe in [] if PROBE or GCCPACK else ["firefox", "firefox-bin", "libxul.so", "libmozgtk.so", "libmozsandbox.so", "libgkcodecs.so", "libmozavcodec.so"]:
     closure(os.path.join(ff, exe), env)
-for exe in ["/usr/bin/Xvfb", "/usr/bin/xkbcomp", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
+for exe in [] if GCCPACK else ["/usr/bin/Xvfb", "/usr/bin/xkbcomp", "/usr/bin/dash", "/usr/bin/sleep", "/usr/bin/cp", "/usr/bin/rm", "/usr/bin/mkdir", "/usr/bin/cat"]:
     put(exe, exe); closure(exe, os.environ)
 WM = bool(os.environ.get("SP_WM"))   # SP_WM=1: openbox runs before Firefox (focus handling; Xvfb has no window manager)
 if WM:
     put("/usr/bin/openbox", "/usr/bin/openbox"); closure("/usr/bin/openbox", os.environ)
     for d in ["/etc/xdg/openbox", "/usr/share/themes/Clearlooks", "/usr/share/themes/Default"]:
         if os.path.isdir(d): shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
-put("/usr/bin/dash", "/bin/sh")    # Xvfb starts xkbcomp through popen(), i.e. /bin/sh
-put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
+if not GCCPACK: put("/usr/bin/dash", "/bin/sh")    # Xvfb starts xkbcomp through popen(), i.e. /bin/sh
+if not GCCPACK: put("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")
 # GTK/pango/gdk-pixbuf runtime data and fonts
 for d in ["/etc/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/opentype/ipafont-gothic", "/usr/share/X11/xkb", "/usr/share/glib-2.0/schemas"]:
     if os.path.isdir(d): shutil.copytree(d, os.path.join(stage, d.lstrip("/")), symlinks=False, dirs_exist_ok=True)
@@ -153,10 +154,11 @@ if os.environ.get("SP_STUDIO"):     # SP_STUDIO=1: C-OS Studio (the IDE) and Tin
     shutil.copytree(os.path.join(sd, "sdk"), os.path.join(stage, "system", "sdk"), dirs_exist_ok=True)
     os.makedirs(os.path.join(stage, "C-OS Studio", "deliverables"), exist_ok=True)
     open(os.path.join(stage, "C-OS Studio", "deliverables", "hello.c"), "w").write('#include <stdio.h>\n\nint main(void) {\n    printf("Hello from SprintOS!\\n");\n    return 0;\n}\n')
-    for name, body in (("tcc", '#!/bin/sh\nexec /usr/bin/sp-cosrun /bin/tcc.c-os "$@"\n'), ("cosrun", '#!/bin/sh\nexec /usr/bin/sp-cosrun "$@"\n')):
+    SHEBANG_SH = "/usr/bin/dash" if os.environ.get("SP_GCC") else "/bin/sh"      # (the GCC pack has no /bin/sh, but /usr/bin/dash)
+    for name, body in (("tcc", '#!%s\nexec /usr/bin/sp-cosrun /bin/tcc.c-os "$@"\n' % SHEBANG_SH), ("cosrun", '#!%s\nexec /usr/bin/sp-cosrun "$@"\n' % SHEBANG_SH)):
         wp = os.path.join(stage, "usr", "bin", name); os.makedirs(os.path.dirname(wp), exist_ok=True); open(wp, "w").write(body); os.chmod(wp, 0o755)
 if os.environ.get("SP_STUDIOTEST"):   # SP_STUDIOTEST=1 (with SP_STUDIO=1): /etc/xstart.sh compiles C-OS Studio's hello.c with tcc and runs it (prints "tcc rc=" and "hello rc=")
-    xs = "#!/bin/dash\nexport PATH=/usr/bin:/bin\nmkdir -p /dev/shm /root /tmp\ncd '/C-OS Studio/deliverables'\ntcc -I/system/sdk/include hello.c -o /tmp/hello\necho \"tcc rc=$?\"\nls -l /tmp/hello\ncosrun /tmp/hello\necho \"hello rc=$?\"\nsleep 100000\n"
+    xs = "#!/bin/dash\nexport PATH=/usr/bin:/bin\nmkdir -p /dev/shm /root /tmp\ncd '/C-OS Studio/deliverables'\ntcc -I/system/sdk/include hello.c -o /tmp/hello\necho \"tcc rc=$?\"\ncosrun /tmp/hello\necho \"hello rc=$?\"\nCOS_STDOUT=/tmp/c.log cosrun /tmp/hello\necho \"cosstdout: $(cat /tmp/c.log)\"\n" + ("gcc hello.c -o /tmp/hellog\necho \"gcc rc=$?\"\n/tmp/hellog\necho \"hellog rc=$?\"\n" if os.environ.get("SP_GCC") else "") + "sleep 100000\n"
 if WRTEST: xs = "#!/bin/dash\nmkdir -p /root/Downloads\n/usr/bin/sp-wrtest\necho wrtest done\nsleep 100000\n"
 p = os.path.join(stage, "etc", "xstart.sh"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(xs); os.chmod(p, 0o755)
 cfg = '"autostart": "%s"' % os.environ.get("SP_AUTOSTART", "Linux display")
@@ -179,11 +181,22 @@ size = subprocess.run(["du", "-sm", stage], capture_output=True, text=True).stdo
 print("staged %s MB in %s" % (size, stage)); sys.stdout.flush()
 if os.path.exists(out): os.remove(out)
 def tool(*a):
-    r = subprocess.run([SP, "run", "--max-heap", "12884901888", "--allow-read=" + stage, "--allow-read=" + os.path.dirname(out), "--allow-write=" + os.path.dirname(out), "tools/sprintfs.sp", out] + list(a), capture_output=True, text=True)
+    r = subprocess.run([SP, "run", "--max-heap", "12884901888", "--allow-read=" + stage, "--allow-read=" + os.path.dirname(out), "--allow-read=" + os.environ.get("SP_GCCDIR", "/tmp/gccb/out"), "--allow-write=" + os.path.dirname(out), "tools/sprintfs.sp", out] + list(a), capture_output=True, text=True)
     if r.returncode: print(r.stdout[-500:], r.stderr[-500:]); sys.exit(1)
     return r.stdout
 tool("mkfs", mb)
 for d in sorted(os.listdir(stage)):
     p = os.path.join(stage, d)
     if os.path.isdir(p): tool("putdir", p, "/" + d)
+if os.environ.get("SP_GCC"):     # SP_GCC=1: GCC 14 (the C-OS app store's pack, SP_GCCPACK = its folder, default $COS_APPS/apps/gcc) with its driver, cc1, cc1plus and collect2 replaced by the static-PIE ones of tools/linux/build_gcc_pie.sh (SP_GCCDIR/out)
+    pack = os.environ.get("SP_GCCPACK", os.path.join(os.environ.get("COS_APPS", "/home/user/C-OS-APPS"), "apps", "gcc")); pie = os.environ.get("SP_GCCDIR", "/tmp/gccb/out")
+    r = subprocess.run([SP, "run", "--max-heap", "8589934592", "--allow-read=" + os.path.dirname(out), "--allow-write=" + os.path.dirname(out), "--allow-read=" + os.path.dirname(pack), "tools/packinstall.sp", out, pack, "/"], capture_output=True, text=True)
+    print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:])
+    if r.returncode: sys.exit(1)
+    L = "/usr/libexec/gcc/x86_64-linux-gnu/14/"
+    for name, dest in (("gcc", "/usr/bin/x86_64-linux-gnu-gcc-14"), ("g++", "/usr/bin/x86_64-linux-gnu-g++-14"), ("cpp", "/usr/bin/x86_64-linux-gnu-cpp-14"), ("cc1", L + "cc1"), ("cc1plus", L + "cc1plus"), ("collect2", L + "collect2")):
+        try: tool("rm", dest)
+        except SystemExit: pass
+        tool("put", os.path.join(pie, name), dest)
+    tool("ln-s", "../../x86_64-linux-gnu/c++/14", "/usr/include/c++/14/x86_64-linux-gnu")      # (the pack's C++ headers keep bits/c++config.h under /usr/include/x86_64-linux-gnu; this GCC looks for it below /usr/include/c++/14/<target>)
 print(tool("info"))
