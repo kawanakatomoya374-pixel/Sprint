@@ -1,5 +1,5 @@
 # lpcc: the command line of LPCC, the Low Power C Compiler.
-#   sprint run --allow-read=. --allow-write=DIR tools/lpcc.sp prog.c -o prog [-S prog.s]
+#   sprint run --allow-read=. --allow-write=DIR lpcc/tools/lpcc.sp prog.c -o prog [-S prog.s]
 import lpcc
 import sys
 import fs

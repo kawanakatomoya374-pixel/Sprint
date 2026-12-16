@@ -1,13 +1,13 @@
 #!/bin/sh
-# Compiles every tests/lpcc/*.c with LPCC (run by build/sprint) and with the system gcc, and compares what the two programs print.
+# Compiles every lpcc/tests/*.c with LPCC (run by build/sprint) and with the system gcc, and compares what the two programs print.
 cd "$(dirname "$0")/../.."
 SP=${SPRINT:-build/sprint}
 T=${TMPDIR:-/tmp}/lpcc-test.$$
 mkdir -p "$T"
 pass=0; fail=0
-for f in tests/lpcc/*.c; do
+for f in lpcc/tests/*.c; do
     b=$(basename "$f" .c)
-    if ! "$SP" run --allow-read=. --allow-write="$T" tools/lpcc.sp "$f" -o "$T/$b.lp" 2> "$T/$b.err"; then
+    if ! "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$f" -o "$T/$b.lp" 2> "$T/$b.err"; then
         echo "FAIL $b: compile: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); continue
     fi
     chmod +x "$T/$b.lp"

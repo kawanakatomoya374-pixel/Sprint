@@ -16,7 +16,7 @@ BUILD    ?= build
 HOSTCC   ?= $(CC)          # builds the code generator: a cross build (CC=aarch64-linux-gnu-gcc) sets HOSTCC=cc
 .DEFAULT_GOAL := all
 GEN      := $(BUILD)/gen
-STDSRC   := $(wildcard stdlib/*.sp) $(wildcard sprintssl/sp/*.sp)
+STDSRC   := $(wildcard stdlib/*.sp) $(wildcard sprintssl/sp/*.sp) $(wildcard lpcc/sp/*.sp)
 # gui is kept as ordered parts (stdlib/gui/NN_*.sp) and embedded as one module
 GUIPARTS := $(sort $(wildcard stdlib/gui/*.sp))
 
@@ -210,7 +210,7 @@ check-deps:
 # LPCC (the C compiler written in Sprint): compile the C programs of tests/lpcc and compare them with gcc
 .PHONY: lpcc-test
 lpcc-test: $(BUILD)/sprint
-	sh tests/lpcc/run.sh
+	sh lpcc/tests/run.sh
 
 test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
