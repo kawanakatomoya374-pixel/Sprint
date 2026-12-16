@@ -6,10 +6,10 @@
 
 enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
-typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab; i64 imm; Id *sym; } IrIns;
+typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab, *ainfo; i64 imm; Id *sym; } IrIns;
 typedef struct { Id *id; Type *ty; int v; int slot; } IrVar;
-typedef struct { int size, al, off; } IrSlot;
-static IrSlot ir_slots[64];
+typedef struct { int size, al, off, fixed; } IrSlot;
+static IrSlot ir_slots[128];
 static int ir_nslots;
 static Id *ir_atk[256];
 static int ir_natk;
@@ -21,6 +21,8 @@ static int ir_n, ir_cap, ir_nv, ir_lret, ir_nlv;
 static IrVar ir_lv[512];
 static int ir_brk[64], ir_cnt[64], ir_ld;
 static Type *ir_ret;
+static int ir_hv = -1, ir_rcls[2], ir_rnc;
+static int ir_pvv[40], ir_pvcls[40], ir_pvidx[40], ir_npv;
 typedef struct { i64 val[256]; int lab[256], n, dflt; } IrSw;
 static IrSw ir_sw[8];
 static int ir_nsw;
@@ -332,13 +334,50 @@ static IrE ir_ident(void) {
     return e;
 }
 
+static int ir_newslot(int size, int al) {
+    if (ir_nslots >= 120) ir_bail();
+    ir_slots[ir_nslots].size = size; ir_slots[ir_nslots].al = al; ir_slots[ir_nslots].fixed = 0;
+    return ir_nslots++;
+}
+static int ir_addrslot(int slot) {
+    int d = ir_vr();
+    IrIns *x = ir_new(IR_ADDRSLOT);
+    x->d = d; x->imm = slot;
+    return d;
+}
+static int ir_piece_load(int addr, int off, int bytes, int sse) {
+    if (sse) { int d = ir_vrf(); IrIns *l = ir_new(IR_FLOAD); l->d = d; l->a = addr; l->imm = off; return d; }
+    int r = -1, pos = 0;
+    static const int szs[3] = {4, 2, 1};
+    if (bytes >= 8) { int d = ir_vr(); IrIns *l = ir_new(IR_LOAD); l->d = d; l->a = addr; l->imm = off; l->k = LD_Q; return d; }
+    for (int q = 0; q < 3; q++) while (bytes - pos >= szs[q]) {
+        int d = ir_vr();
+        IrIns *l = ir_new(IR_LOAD);
+        l->d = d; l->a = addr; l->imm = off + pos; l->k = (u8)(szs[q] == 4 ? LD_D : szs[q] == 2 ? LD_WZ : LD_BZ);
+        if (pos) d = ir_bin(B_SHL, d, ir_const(pos * 8), 64);
+        r = r < 0 ? d : ir_bin(B_OR, r, d, 64);
+        pos += szs[q];
+    }
+    return r;
+}
+static void ir_piece_store(int addr, int off, int bytes, int v, int sse) {
+    if (sse) { IrIns *st = ir_new(IR_FSTORE); st->a = addr; st->b = v; st->w = 8; st->imm = off; return; }
+    int pos = 0;
+    static const int szs[4] = {8, 4, 2, 1};
+    for (int q = 0; q < 4; q++) while (bytes - pos >= szs[q]) {
+        int val = pos ? ir_bin(B_SHR, v, ir_const(pos * 8), 64) : v;
+        IrIns *st = ir_new(IR_STORE);
+        st->a = addr; st->b = val; st->w = (u8)szs[q]; st->imm = off + pos;
+        pos += szs[q];
+    }
+}
 /* small straight-line functions are kept so that later calls can paste them in */
 typedef struct { Id *label; IrIns *a; int n, nv, np; u8 *fl; Type *ret; } IrInl;
 static IrInl ir_inl[64];
 static int ir_ninl;
 static void ir_inl_reset(void) { for (int i = 0; i < ir_ninl; i++) { free(ir_inl[i].a); free(ir_inl[i].fl); } ir_ninl = 0; }
 static void ir_inl_save(Id *label, Type *ft) {
-    if (ir_ninl >= 64 || ir_n > 40 || ft->va) return;
+    if (ir_ninl >= 64 || ir_n > 40 || ft->va || ir_hv >= 0 || ir_npv != ft->np || ir_ret->k == K_STRUCT) return;
     for (int i = 0; i < ir_n; i++) {
         int op = ir_a[i].op;
         if (op == IR_ADDRSLOT || op == IR_COPY || op == IR_CALL || op == IR_LABEL || op == IR_JMP || op == IR_CJMP) return;
@@ -356,32 +395,69 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
     Sym *s = fid->sym;
     if (!s || s->kind != SK_FUNC) ir_bail();
     Type *ft = s->ty;
-    if (!ft->proto || ft->np > 6) ir_bail();
-    if (ft->ret->k != K_VOID) ir_ty_ok(ft->ret);
-    for (int i = 0; i < ft->np; i++) ir_ty_ok(ft->params[i]);
+    if (!ft->proto) ir_bail();
+    int rcls[2], rnc = 0, hid = 0;
+    if (ft->ret->k == K_STRUCT) { rnc = struct_classes(ft->ret, rcls); if (rnc < 0) hid = 1; if (ft->ret->sz <= 0) ir_bail(); }
+    else if (ft->ret->k != K_VOID) ir_ty_ok(ft->ret);
+    for (int i = 0; i < ft->np; i++) if (ft->params[i]->k != K_STRUCT) ir_ty_ok(ft->params[i]);
     expect(P1('('));
-    int *args = malloc(sizeof(int) * 32);
-    int n = 0, nint = 0, nflt = 0;
+    IrE aE[32];
+    int n = 0;
     if (!is_p(P1(')'))) {
         for (;;) {
-            IrE a = ir_assign();
-            if (n >= 30 || (n >= ft->np && !ft->va)) { free(args); ir_bail(); }
-            if (n < ft->np) args[n] = ir_conv(ir_rv(a), a.ty, ft->params[n]);
-            else { if (a.kind == 3 || !ir_scalar(a.ty)) ir_bail(); args[n] = ir_rv(a); }
-            if (ir_fl[args[n]]) nflt++; else nint++;
+            if (n >= 30 || (n >= ft->np && !ft->va)) ir_bail();
+            aE[n] = ir_assign();
             n++;
             if (!accept(P1(','))) break;
         }
     }
     expect(P1(')'));
-    if (n < ft->np) { free(args); ir_bail(); }
+    if (n < ft->np) ir_bail();
+    Type *tys[32];
+    for (int k = 0; k < n; k++) {
+        if (k < ft->np) {
+            tys[k] = ft->params[k];
+            if (tys[k]->k == K_STRUCT && (aE[k].kind != 2 || aE[k].ty->k != K_STRUCT || aE[k].ty->sz != tys[k]->sz)) ir_bail();
+        } else { if (aE[k].kind == 3 || !ir_scalar(aE[k].ty)) ir_bail(); tys[k] = aE[k].ty; }
+    }
+    Plan plan = abi_plan(tys, n, hid);
+    int *args = malloc(sizeof(int) * 48), *ainfo = malloc(sizeof(int) * 48), na = 0;
+    if (!args || !ainfo) ir_bail();
+    int rslot = -1;
+    if (ft->ret->k == K_STRUCT) rslot = ir_newslot((ft->ret->sz + 7) & ~7, 8);
+    if (hid) { args[na] = ir_addrslot(rslot); ainfo[na] = 0; na++; }
+    for (int k = 0; k < n; k++) {
+        Item *it = &plan.items[k];
+        if (tys[k]->k == K_STRUCT) {
+            if (it->mem) { args[na] = aE[k].v; ainfo[na] = 4 | (it->soff << 4) | (tys[k]->sz << 12); na++; }
+            else {
+                int cls[2];
+                struct_classes(tys[k], cls);
+                for (int c = 0; c < it->nregs; c++) {
+                    int bytes = tys[k]->sz - 8 * c;
+                    args[na] = ir_piece_load(aE[k].v, 8 * c, bytes > 8 ? 8 : bytes, it->rkind[c]);
+                    ainfo[na] = it->rkind[c] | (it->rno[c] << 4); na++;
+                }
+            }
+            continue;
+        }
+        int v = k < ft->np ? ir_conv(ir_rv(aE[k]), aE[k].ty, ft->params[k]) : ir_rv(aE[k]);
+        args[na] = v;
+        ainfo[na] = it->mem ? ((ir_fl[v] ? 3 : 2) | (it->soff << 4)) : (it->rkind[0] | (it->rno[0] << 4));
+        na++;
+    }
+    int nargs_final = na;
+    n = nargs_final;
+    int allscalar = !hid && ft->ret->k != K_STRUCT;
+    for (int k = 0; k < ft->np; k++) if (ft->params[k]->k == K_STRUCT) allscalar = 0;
+    if (n != ft->np) allscalar = 0;
     for (int q = 0; q < ir_ninl; q++) {
         IrInl *t = &ir_inl[q];
-        if (t->label != s->label || ft->va || n != t->np) continue;
+        if (!allscalar || t->label != s->label || ft->va || n != t->np) continue;
         int base = ir_nv;
         for (int v = 0; v < t->nv; v++) { if (t->fl[v]) ir_vrf(); else ir_vr(); }
         for (int k = 0; k < n; k++) ir_mov(base + k, args[k]);
-        free(args);
+        free(args); free(ainfo);
         int res = -1;
         for (int k = 0; k < t->n; k++) {
             IrIns x = t->a[k];
@@ -396,11 +472,20 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
         if (ft->ret->k == K_VOID || res < 0) { IrE e = {3, -1, &tVOID}; return e; }
         return ir_val(res, ft->ret);
     }
+    int d0 = -1, d1 = -1;
+    if (ft->ret->k == K_STRUCT && rnc > 0) { d0 = rcls[0] == 2 ? ir_vrf() : ir_vr(); if (rnc > 1) d1 = rcls[1] == 2 ? ir_vrf() : ir_vr(); }
+    else if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT) d0 = ir_isfl(ft->ret) ? ir_vrf() : ir_vr();
     IrIns *i = ir_new(IR_CALL);
-    i->sym = s->label; i->args = args; i->nargs = n; i->k = (u8)ft->va;
+    i->sym = s->label; i->args = args; i->ainfo = ainfo; i->nargs = n; i->k = (u8)ft->va;
+    i->imm = plan.ns; i->d = d0; i->c = d1;
     if (ft->ret->k == K_VOID) { IrE e = {3, -1, &tVOID}; return e; }
-    i->d = ir_isfl(ft->ret) ? ir_vrf() : ir_vr();
-    return ir_val(i->d, ft->ret);
+    if (ft->ret->k == K_STRUCT) {
+        int addr = ir_addrslot(rslot);
+        if (rnc > 0) for (int c = 0; c < rnc; c++) { int bytes = ft->ret->sz - 8 * c; ir_piece_store(addr, 8 * c, bytes > 8 ? 8 : bytes, c ? d1 : d0, rcls[c] == 2); }
+        IrE e = {2, addr, ft->ret};
+        return e;
+    }
+    return ir_val(d0, ft->ret);
 }
 
 static IrE ir_incdec(IrE lv, int delta, int post) {
@@ -768,11 +853,11 @@ static void ir_decl(void) {
         if (dt->k == K_ARR || dt->k == K_STRUCT) {
             if (dt->sz <= 0 || dt->vtp || dt->n < -1 || (dt->k == K_ARR && dt->n <= 0) || dt->sz > 4096) ir_bail();
             for (Type *z = dt; z->k == K_ARR; z = z->b) if (z->n <= 0 || z->b->vtp) ir_bail();
-            if (ir_nslots >= 60) ir_bail();
+            if (ir_nslots >= 120) ir_bail();
             slot = ir_nslots++; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->al > 16 ? 16 : dt->al < 1 ? 1 : dt->al;
         } else {
             ir_ty_ok(dt);
-            if (atk) { if (ir_nslots >= 60) ir_bail(); slot = ir_nslots++; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->sz; }
+            if (atk) { if (ir_nslots >= 120) ir_bail(); slot = ir_nslots++; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->sz; }
             else v = ir_isfl(dt) ? ir_vrf() : ir_vr();
         }
         ir_lv[ir_nlv].id = d.name; ir_lv[ir_nlv].ty = dt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot;
@@ -975,6 +1060,21 @@ static void ir_stmt(void) {
             IrE e = ir_expr();
             expect(P1(';'));
             if (ir_ret->k == K_VOID || e.kind == 3) ir_bail();
+            if (ir_ret->k == K_STRUCT) {
+                if (e.kind != 2 || e.ty->k != K_STRUCT || e.ty->sz != ir_ret->sz) ir_bail();
+                if (ir_hv >= 0) {
+                    IrIns *cp = ir_new(IR_COPY);
+                    cp->a = ir_hv; cp->b = e.v; cp->imm = ir_ret->sz;
+                    i = ir_new(IR_RET);
+                    i->a = ir_hv;
+                    return;
+                }
+                int p0 = ir_piece_load(e.v, 0, ir_ret->sz > 8 ? 8 : ir_ret->sz, ir_rcls[0] == 2), p1 = -1;
+                if (ir_rnc > 1) p1 = ir_piece_load(e.v, 8, ir_ret->sz - 8, ir_rcls[1] == 2);
+                i = ir_new(IR_RET);
+                i->a = p0; i->c = p1;
+                return;
+            }
             int v = ir_conv(ir_rv(e), e.ty, ir_ret);
             i = ir_new(IR_RET);
             i->a = v;
@@ -1020,7 +1120,7 @@ static void ir_uses(IrIns *i, int *u, int *n) {
     case IR_CJMP: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
     case IR_JTAB: u[(*n)++] = i->a; break;
     case IR_COPY: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
-    case IR_RET: if (i->a >= 0) u[(*n)++] = i->a; break;
+    case IR_RET: if (i->a >= 0) u[(*n)++] = i->a; if (i->c >= 0) u[(*n)++] = i->c; break;
     }
 }
 static int ir_imm_slot(IrIns *i, int which);
@@ -1360,6 +1460,7 @@ static void ir_alloc(void) {
         for (int k = 0; k < nu; k++) ir_use(u[k], p);
         for (int k = 0; k < x->nargs; k++) ir_use(x->args[k], p);
         if (x->d >= 0) { ir_use(x->d, p); ir_nd[x->d]++; }
+        if (x->op == IR_CALL && x->c >= 0) { ir_use(x->c, p); ir_nd[x->c]++; }
         if (x->op == IR_CONST && x->d >= 0) { ir_cv[x->d] = x->imm; }
         cross[p] = cross[p - 1] + (x->op == IR_CALL);
     }
@@ -1398,6 +1499,7 @@ static void ir_alloc(void) {
         }
         for (int k = 0; k < x->nargs; k++) { ir_wt[x->args[k]] += w; ir_need[x->args[k]] = 1; }
         if (x->d >= 0) ir_wt[x->d] += w;
+        if (x->op == IR_CALL && x->c >= 0) ir_wt[x->c] += w;
     }
     /* uses of the b operand that cannot be immediates */
     for (int i = 0; i < n; i++) {
@@ -1778,38 +1880,46 @@ static void ir_emit(IrIns *i, int lret, int last) {
     }
     case IR_ADDRSYM: { int rd = ir_dst(i->d); i_mov_sym(rd, i->sym); ir_fin(i->d, rd); break; }
     case IR_CALL: {
-        int dst[8], src[8], ni = 0, nf = 0, stk[32], ns = 0;
+        int words = (int)i->imm, total = words + (words & 1), nsse = 0;
+        if (total) i_alu_ri(A_SUB, RSP, 8 * total);
         for (int k = 0; k < i->nargs; k++) {
-            int f = ir_fl[i->args[k]];
-            if (f ? nf < 8 : ni < 6) { if (f) nf++; else ni++; } else stk[ns++] = i->args[k];
+            int cls = i->ainfo[k] & 15, idx = (i->ainfo[k] >> 4) & 255, size = i->ainfo[k] >> 12, v = i->args[k];
+            if (cls == 2) { int r = ir_src(v, RAX); i_st(RSP, 8 * idx, r, 8); }
+            else if (cls == 3) { int x = ir_fsrc(v, 0); B(0xF2); rm_mem(0, 0x0F11, x, RSP, 8 * idx); }
+            else if (cls == 4) {
+                int rs = ir_src(v, RAX);
+                int o = 0;
+                while (size - o >= 8) { i_ld(RDX, rs, o, LD_Q); i_st(RSP, 8 * idx + o, RDX, 8); o += 8; }
+                if (size - o >= 4) { i_ld(RDX, rs, o, LD_D); i_st(RSP, 8 * idx + o, RDX, 4); o += 4; }
+                if (size - o >= 2) { i_ld(RDX, rs, o, LD_WZ); i_st(RSP, 8 * idx + o, RDX, 2); o += 2; }
+                if (size - o >= 1) { i_ld(RDX, rs, o, LD_BZ); i_st(RSP, 8 * idx + o, RDX, 1); }
+            }
         }
-        if (ns & 1) i_alu_ri(A_SUB, RSP, 8);
-        for (int k = ns - 1; k >= 0; k--) {
-            int v = stk[k];
-            if (ir_fl[v]) { i_alu_ri(A_SUB, RSP, 8); int x = ir_fsrc(v, 0); B(0xF2); rm_mem(0, 0x0F11, x, RSP, 0); }
-            else if (ir_loc[v] >= 0) { B(ir_loc[v] >= 8 ? 0x41 : 0x40); B(0x50 + (ir_loc[v] & 7)); }
-            else { ir_to(RAX, v); B(0x50); }
-        }
-        ni = 0; nf = 0;
-        for (int k = 0; k < i->nargs; k++) {
-            int v = i->args[k];
-            if (ir_fl[v]) { if (nf < 8) nf++; continue; }
-            if (ni < 6) { dst[ni] = -2 - ARG_REGS[ni]; src[ni] = v; ni++; }
-        }
+        for (int k = 0; k < i->nargs; k++) if ((i->ainfo[k] & 15) == 1) { int idx = (i->ainfo[k] >> 4) & 255; ir_fto(idx, i->args[k]); if (idx + 1 > nsse) nsse = idx + 1; }
+        int dst[8], src[8], ni = 0;
+        for (int k = 0; k < i->nargs; k++) if ((i->ainfo[k] & 15) == 0) { dst[ni] = -2 - ARG_REGS[(i->ainfo[k] >> 4) & 255]; src[ni] = i->args[k]; ni++; }
         ir_pmove(ni, dst, src);
-        nf = 0;
-        for (int k = 0; k < i->nargs; k++) if (ir_fl[i->args[k]] && nf < 8) ir_fto(nf++, i->args[k]);
-        if (i->k) i_mov_ri(RAX, nf);
+        if (i->k) i_mov_ri(RAX, nsse);
         i_call_sym(i->sym);
-        if (ns) i_alu_ri(A_ADD, RSP, 8 * (ns + (ns & 1)));
-        if (i->d >= 0) {
-            if (ir_fl[i->d]) { int x = ir_fdst(i->d); if (x != 0) ir_fx(0, 0x28, x, 0); ir_ffin(i->d, x); }
-            else { int rd = ir_dst(i->d); if (rd != RAX) i_mov_rr(rd, RAX); ir_fin(i->d, rd); }
+        if (total) i_alu_ri(A_ADD, RSP, 8 * total);
+        int nint = 0, nfl = 0;
+        for (int q = 0; q < 2; q++) {
+            int v = q ? i->c : i->d;
+            if (v < 0) continue;
+            if (ir_fl[v]) { int x = nfl++; if (ir_loc[v] >= 0) { if (ir_loc[v] != x) ir_fx(0, 0x28, ir_loc[v], x); } else { B(0xF2); rm_mem(0, 0x0F11, x, RBP, ir_slot(v)); } }
+            else { int r = nint++ ? RDX : RAX; if (ir_loc[v] >= 0) i_mov_rr(ir_loc[v], r); else ir_stv(v, r); }
         }
         break;
     }
     case IR_RET:
-        if (i->a >= 0) { if (ir_fl[i->a]) ir_fto(0, i->a); else ir_to(RAX, i->a); }
+        if (i->a >= 0) {
+            int nint = 0, nfl = 0;
+            for (int q = 0; q < 2; q++) {
+                int v = q ? i->c : i->a;
+                if (v < 0) continue;
+                if (ir_fl[v]) ir_fto(nfl++, v); else ir_to(nint++ ? RDX : RAX, v);
+            }
+        }
         if (!last) i_jmp(lret);
         break;
     }
@@ -1819,8 +1929,8 @@ static void ir_emit(IrIns *i, int lret, int last) {
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0'); }
-    if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 6) return 0;
-    if (ft->ret->k != K_VOID && !ir_scalar(ft->ret)) return 0;
+    if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
+    if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT && !ir_scalar(ft->ret)) return 0;
     if (!ir_subset_ok(tp)) return 0;
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_name = name->s;
@@ -1833,7 +1943,6 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         return 0;
     }
     ir_err_jb = &ir_jb;
-    ir_np = ft->np;
     {   /* names whose address is taken (after a unary &) live in memory */
         int depth = 0;
         ir_natk = 0; ir_nslots = 0;
@@ -1850,29 +1959,62 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
             }
         }
     }
-    for (int i = 0; i < ft->np; i++) {
-        ir_ty_ok(ft->params[i]);
-        int v = ir_isfl(ft->params[i]) ? ir_vrf() : ir_vr();
-        if (pnames[i]) { ir_lv[ir_nlv].id = pnames[i]; ir_lv[ir_nlv].ty = ft->params[i]; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = -1; ir_nlv++; }
-    }
-    for (int i = 0; i < ft->np; i++) {
-        Type *pt = ft->params[i];
-        if (pt->k != K_PTR && pt->sz < 4) { IrIns *x = ir_new(IR_EXT); x->d = i; x->a = i; x->w = (u8)(pt->sz * 8); x->sg = (u8)!pt->un; }
-    }
-    for (int i = 0; i < ft->np; i++) {                  /* parameters whose address is taken are copied to the frame */
-        if (!pnames[i]) continue;
-        int atk = 0;
-        for (int q = 0; q < ir_natk; q++) if (ir_atk[q] == pnames[i]) atk = 1;
-        if (!atk) continue;
-        if (ir_nslots >= 60) ir_bail();
-        int slot = ir_nslots++;
-        ir_slots[slot].size = ft->params[i]->sz; ir_slots[slot].al = ft->params[i]->sz;
-        for (int q = ir_nlv - 1; q >= 0; q--) if (ir_lv[q].id == pnames[i]) { ir_lv[q].slot = slot; break; }
-        int a = ir_vr();
-        IrIns *x = ir_new(IR_ADDRSLOT);
-        x->d = a; x->imm = slot;
-        IrE lhs = {2, a, ft->params[i]};
-        ir_store(lhs, ir_val(i, ft->params[i]));
+    {
+        ir_hv = -1; ir_rnc = 0; ir_npv = 0;
+        int hid = 0;
+        if (ft->ret->k == K_STRUCT) { ir_rnc = struct_classes(ft->ret, ir_rcls); if (ir_rnc < 0) { hid = 1; ir_rnc = 0; } }
+        Plan plan = abi_plan(ft->params, ft->np, hid);
+        if (hid) { ir_hv = ir_vr(); ir_pvv[ir_npv] = ir_hv; ir_pvcls[ir_npv] = 0; ir_pvidx[ir_npv] = 0; ir_npv++; }
+        int pv[32][2];                                  /* parameter registers: one or two pseudo registers each */
+        for (int i = 0; i < ft->np; i++) {
+            Item *it = &plan.items[i];
+            Type *pt = ft->params[i];
+            if (pt->k != K_STRUCT) ir_ty_ok(pt);
+            pv[i][0] = pv[i][1] = -1;
+            if (it->mem) continue;
+            for (int c = 0; c < it->nregs; c++) {
+                int v = it->rkind[c] ? ir_vrf() : ir_vr();
+                pv[i][c] = v;
+                if (ir_npv >= 38) ir_bail();
+                ir_pvv[ir_npv] = v; ir_pvcls[ir_npv] = it->rkind[c]; ir_pvidx[ir_npv] = it->rno[c]; ir_npv++;
+            }
+        }
+        ir_np = ir_npv;
+        for (int i = 0; i < ft->np; i++) {
+            Item *it = &plan.items[i];
+            Type *pt = ft->params[i];
+            int atk = 0, slot = -1, v = -1;
+            for (int q = 0; q < ir_natk; q++) if (pnames[i] && ir_atk[q] == pnames[i]) atk = 1;
+            if (pt->k == K_STRUCT) {
+                if (pt->sz <= 0) ir_bail();
+                slot = ir_newslot((pt->sz + 7) & ~7, 8);
+                if (it->mem) { ir_slots[slot].fixed = 1; ir_slots[slot].off = 16 + 8 * it->soff; }
+                else {
+                    int addr = ir_addrslot(slot);
+                    for (int c = 0; c < it->nregs; c++) { int bytes = pt->sz - 8 * c; ir_piece_store(addr, 8 * c, bytes > 8 ? 8 : bytes, pv[i][c], it->rkind[c]); }
+                }
+            } else if (it->mem) {
+                slot = ir_newslot(8, 8);
+                ir_slots[slot].fixed = 1; ir_slots[slot].off = 16 + 8 * it->soff;
+                if (!atk) {
+                    int addr = ir_addrslot(slot);
+                    IrE m = {2, addr, pt};
+                    v = ir_rv(m);
+                    slot = -1;
+                }
+            } else {
+                v = pv[i][0];
+                if (pt->k != K_PTR && pt->sz < 4 && pt->c == 1) { IrIns *x = ir_new(IR_EXT); x->d = v; x->a = v; x->w = (u8)(pt->sz * 8); x->sg = (u8)!pt->un; }
+                if (atk) {
+                    slot = ir_newslot(pt->sz, pt->sz);
+                    int addr = ir_addrslot(slot);
+                    IrE lhs = {2, addr, pt};
+                    ir_store(lhs, ir_val(v, pt));
+                    v = -1;
+                }
+            }
+            if (pnames[i]) { ir_lv[ir_nlv].id = pnames[i]; ir_lv[ir_nlv].ty = pt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot; ir_nlv++; }
+        }
     }
     tp++;                                   /* the '{' */
     ir_block();
@@ -1898,12 +2040,12 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int sv = ir_nsl;
     for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_st(RBP, -8 * sv++, r, 8);
     int fbytes = 8 * (sv - 1);
-    for (int q = 0; q < ir_nslots; q++) { fbytes += ir_slots[q].size; fbytes = align_up(fbytes, ir_slots[q].al); ir_slots[q].off = -fbytes; }
+    for (int q = 0; q < ir_nslots; q++) { if (ir_slots[q].fixed) continue; fbytes += ir_slots[q].size; fbytes = align_up(fbytes, ir_slots[q].al); ir_slots[q].off = -fbytes; }
     {
-        int dst[8], src[8], ni = 0, nf = 0;
-        for (int i = 0; i < ft->np; i++) if (!ir_fl[i]) { dst[ni] = i; src[ni] = -2 - ARG_REGS[ni]; ni++; }
+        int dst[8], src[8], ni = 0;
+        for (int i = 0; i < ir_npv; i++) if (!ir_pvcls[i]) { dst[ni] = ir_pvv[i]; src[ni] = -2 - ARG_REGS[ir_pvidx[i]]; ni++; }
         ir_pmove(ni, dst, src);
-        for (int i = 0; i < ft->np; i++) if (ir_fl[i]) { if (ir_loc[i] >= 0) { if (ir_loc[i] != nf) ir_fx(0, 0x28, ir_loc[i], nf); } else { B(0xF2); rm_mem(0, 0x0F11, nf, RBP, ir_slot(i)); } nf++; }
+        for (int i = 0; i < ir_npv; i++) if (ir_pvcls[i]) { int v = ir_pvv[i], x = ir_pvidx[i]; if (ir_loc[v] >= 0) { if (ir_loc[v] != x) ir_fx(0, 0x28, ir_loc[v], x); } else { B(0xF2); rm_mem(0, 0x0F11, x, RBP, ir_slot(v)); } }
     }
     for (int i = 0; i < ir_n; i++) ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET);
     lab(lret);
