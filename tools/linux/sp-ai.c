@@ -66,6 +66,19 @@ static int has_avx2(void) {
 }
 
 
+static int has_sse42(void) {                          /* the "base" build needs SSE4.2 and POPCNT; older CPUs get the "generic" build */
+    unsigned a, b, c, d; if (!__get_cpuid(1, &a, &b, &c, &d)) return 0;
+    return ((c >> 20) & 1) && ((c >> 23) & 1);
+}
+/* logical processors per physical core (1 without SMT): CPUID 0xB (Intel, new AMD) or 0x8000001E (AMD) */
+static int smt_width(void) {
+    unsigned a, b, c, d; if (!__get_cpuid(0, &a, &b, &c, &d)) return 1;
+    unsigned maxl = a; int amd = (b == 0x68747541);
+    if (amd && __get_cpuid_max(0x80000000, NULL) >= 0x8000001E) { __cpuid(0x8000001E, a, b, c, d); int w = (int)((b >> 8) & 0xff) + 1; return w < 1 ? 1 : (w > 8 ? 1 : w); }
+    if (maxl >= 0xB) { for (unsigned i = 0; i < 4; ++i) { __cpuid_count(0xB, i, a, b, c, d); if (((c >> 8) & 0xff) == 1) { int w = (int)(b & 0xffff); return w < 1 ? 1 : (w > 8 ? 1 : w); } if (((c >> 8) & 0xff) == 0) break; } }
+    return 1;
+}
+
 /* ---- SHA-256 (for `sp-ai --verify FILE HASH`: the check of a downloaded model, at native speed) ---- */
 static const uint32_t K256[64] = {0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
@@ -127,17 +140,20 @@ int main(int argc, char **argv) {
     if (ctx < 512) { fprintf(stderr, "sp-ai: not enough memory (%lld MiB free) for %s\n", (long long)(avail >> 20), model); return 3; }
     ctx &= ~127LL; if (ctx < 512) ctx = 512;
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN); if (ncpu < 1) ncpu = 1; if (ncpu > 16) ncpu = 16;
-    int avx2 = has_avx2();
+    int avx2 = has_avx2(), sse42 = has_sse42();
+    const char *tier = avx2 ? "avx2" : (sse42 ? "base" : "generic"), *tname = avx2 ? "AVX2" : (sse42 ? "SSE4.2" : "x86-64");
+    /* threads = physical cores: SMT siblings share the vector units, so the extra threads only add contention and memory use */
+    { int w = smt_width(); long phys = ncpu / w; if (phys < 1) phys = 1; const char *e = getenv("SPAI_THREADS"); if (e && atol(e) > 0) phys = atol(e); ncpu = phys; }
     char bin[128], sctx[24], sthr[16], snp[16], sub[16], sbt[16], cache[256], logp[256];
-    { const char *bd = getenv("SPAI_BIN"); snprintf(bin, sizeof bin, "%sllama-completion-%s", bd ? bd : BIN_DIR, avx2 ? "avx2" : "base"); }
+    { const char *bd = getenv("SPAI_BIN"); snprintf(bin, sizeof bin, "%sllama-completion-%s", bd ? bd : BIN_DIR, tier); }
     snprintf(sctx, sizeof sctx, "%lld", (long long)ctx); snprintf(sthr, sizeof sthr, "%ld", ncpu); snprintf(snp, sizeof snp, "%d", npred);
     /* the compute buffers grow with the micro-batch: 32 when short of memory, 64 below 1.5 GiB, else 128 */
     int ubv = low ? 32 : (avail < (1536LL << 20) ? 64 : 128);
     snprintf(sub, sizeof sub, "%d", ubv); snprintf(sbt, sizeof sbt, "%d", low ? 128 : (avail < (1536LL << 20) ? 256 : 512));
     snprintf(cache, sizeof cache, "%s.cache", out); snprintf(logp, sizeof logp, "%s.log", out);
-    fprintf(stderr, "[sp-ai] %s ctx %lld kv %s free %lld MiB, starting %s\n", avx2 ? "AVX2" : "SSE4.2", (long long)ctx, kv, (long long)(avail >> 20), bin);
+    fprintf(stderr, "[sp-ai] %s ctx %lld kv %s free %lld MiB, starting %s\n", tname, (long long)ctx, kv, (long long)(avail >> 20), bin);
     FILE *lf = fopen(logp, "w");
-    if (lf) { fprintf(lf, "[sp-ai] %s, ctx %lld (wanted %lld), kv %s/%s, threads %ld, batch %s/%s, free %lld MiB of %lld MiB, model %lld MiB%s\n", avx2 ? "AVX2" : "SSE4.2", (long long)ctx, (long long)want, kv, vv, ncpu, sbt, sub, (long long)(avail >> 20), (long long)(total >> 20), (long long)(st.st_size >> 20), known ? "" : " (no GGUF dims)"); fclose(lf); }
+    if (lf) { fprintf(lf, "[sp-ai] %s, ctx %lld (wanted %lld), kv %s/%s, threads %ld, batch %s/%s, free %lld MiB of %lld MiB, model %lld MiB%s\n", tname, (long long)ctx, (long long)want, kv, vv, ncpu, sbt, sub, (long long)(avail >> 20), (long long)(total >> 20), (long long)(st.st_size >> 20), known ? "" : " (no GGUF dims)"); fclose(lf); }
     int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd < 0) return 4;
     int lg = open(logp, O_WRONLY | O_APPEND);
     pid_t p = fork();
