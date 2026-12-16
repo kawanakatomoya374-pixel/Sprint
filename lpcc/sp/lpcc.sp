@@ -40,7 +40,7 @@ let cnt_l = []
 let case_l = []
 let nstr = 0
 let cx_mode = false
-let TYPE_WORDS = ["void", "char", "short", "int", "long", "signed", "unsigned", "struct", "union", "enum", "const", "volatile", "static", "extern", "typedef", "register", "auto", "inline", "restrict", "_Bool", "float", "double"]
+let TYPE_WORDS = ["void", "char", "short", "int", "long", "signed", "unsigned", "struct", "union", "enum", "const", "volatile", "static", "extern", "typedef", "register", "auto", "inline", "restrict", "_Bool", "float", "double", "_Static_assert", "_Noreturn", "_Thread_local", "_Alignas", "_Atomic"]
 let TYPE_SET = {}
 for w in TYPE_WORDS:
     TYPE_SET[w] = 1
@@ -977,6 +977,98 @@ func const_expr():
 func const_int():
     return cx_num(const_expr())
 
+func skip_parens():
+    expect("(")
+    let d = 1
+    while d > 0:
+        if toks[tp].k == "eof":
+            err("missing ')'")
+        if is_p("("):
+            d += 1
+        elif is_p(")"):
+            d -= 1
+        tp += 1
+
+# _Static_assert(constant, "message");
+func static_assert():
+    tp += 1
+    expect("(")
+    let v = const_int()
+    let msg = "static assertion failed"
+    if accept(","):
+        msg = msg .. ": " .. asm_str_text()
+    expect(")")
+    expect(";")
+    if v == 0:
+        err(msg)
+
+func asm_str_text():
+    return asm_string()
+
+# does the type a match the type b (for _Generic)?
+func ty_same(a, b):
+    if a.k != b.k or a.un != b.un:
+        return false
+    if a.k == "ptr" or a.k == "arr":
+        return ty_same(a.b, b.b)
+    if a.k == "struct" or a.k == "union":
+        return a == b
+    return true
+
+# skip one association expression of _Generic: up to a ',' or ')' outside parentheses
+func skip_assoc():
+    let d = 0
+    while true:
+        if toks[tp].k == "eof":
+            err("unterminated _Generic")
+        if d == 0 and (is_p(",") or is_p(")")):
+            return nil
+        if is_p("(") or is_p("[") or is_p("{"):
+            d += 1
+        elif is_p(")") or is_p("]") or is_p("}"):
+            d -= 1
+        tp += 1
+
+func generic_select():
+    tp += 1
+    expect("(")
+    let mark = [len(code), len(fixl), len(fixs)]
+    let cv = assign()
+    snapshot_restore(mark)
+    let ct = cv.ty
+    if ct.k == "arr":
+        ct = ptr(ct.b)
+    expect(",")
+    let chosen = -1
+    let dflt = -1
+    while true:
+        let isd = false
+        let ok = false
+        if is_id("default"):
+            tp += 1
+            isd = true
+        else:
+            let ty = type_name()
+            ok = ty_same(ct, ty)
+        expect(":")
+        if isd:
+            dflt = tp
+        elif ok and chosen < 0:
+            chosen = tp
+        skip_assoc()
+        if not accept(","):
+            break
+    let endp = tp
+    if chosen < 0:
+        chosen = dflt
+    if chosen < 0:
+        err("_Generic: no association matches")
+    tp = chosen
+    let v = assign()
+    tp = endp
+    expect(")")
+    return v
+
 func type_start_at(i):
     let t = toks[i]
     if t.k != "id":
@@ -1032,8 +1124,12 @@ func declspec():
         if v == "static" or v == "extern" or v == "typedef":
             storage = v
             tp += 1
-        elif v == "const" or v == "volatile" or v == "register" or v == "auto" or v == "inline" or v == "restrict":
+        elif v == "const" or v == "volatile" or v == "register" or v == "auto" or v == "inline" or v == "restrict" or v == "_Noreturn" or v == "_Thread_local" or v == "_Atomic":
             tp += 1
+        elif v == "_Alignas":
+            # accepted, but alignment stays natural (the stack and data are 16-byte aligned anyway)
+            tp += 1
+            skip_parens()
         elif v == "signed":
             sign = 1
             seen = true
@@ -2331,6 +2427,13 @@ func unary():
             tp += 1
             let a = unary()
             return incdec(a, v == "++", false)
+    if t.k == "id" and t.v == "_Alignof":
+        tp += 1
+        expect("(")
+        let ty = type_name()
+        expect(")")
+        emit_lit(ty.al, T_ULONG)
+        return {ty: T_ULONG, lv: false}
     if t.k == "id" and t.v == "sizeof":
         tp += 1
         let ty = nil
@@ -2629,6 +2732,8 @@ const VA_NAMES = {"va_start": 1, "va_arg": 1, "va_end": 1}
 
 func primary():
     let t = toks[tp]
+    if t.k == "id" and t.v == "_Generic":
+        return generic_select()
     if t.k == "num":
         tp += 1
         let nty = (T_ULONG if t.un else T_LONG) if t.lg else (T_UINT if t.un else T_INT)
@@ -3037,6 +3142,9 @@ func block_items():
     pop_scope()
 
 func local_decl():
+    if is_id("_Static_assert"):
+        static_assert()
+        return nil
     let ds = declspec()
     let base = ds[0]
     let storage = ds[1]
@@ -3583,6 +3691,9 @@ func function_body(name, ft, pnames, storage):
     end_function()
 
 func external_decl():
+    if is_id("_Static_assert"):
+        static_assert()
+        return nil
     let ds = declspec()
     let base = ds[0]
     let storage = ds[1]

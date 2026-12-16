@@ -28,3 +28,7 @@ fs.write_bytes("prog", r.elf)
 - Inline asm: `asm [volatile] ("template" : outputs : inputs : clobbers);` in **Intel syntax** (NASM style, `;` separates instructions, `%0`/`%[name]` operands). Constraints `r a c d S D m i` and digits, `=`/`+` modifiers. It needs the assembler module, so use `lpcc/tools/lpcc_asm.sp` (about 40 ms extra startup); the plain `lpcc.sp` tool reports a clear error. Tests: `lpcc/tests/asm/`.
 - Measured: folding did not reduce compile time (callgrind 392M → 401M Ir on med.c, the checks cost about what they save); it only makes the generated code smaller/faster.
 - Not done: converting tokens to int-coded records. The profile shows string comparison at ~0.6% and field access ~8%, so the gain would be small versus the rewrite risk.
+
+## C11 subset
+
+`_Static_assert` (file and block scope), `_Generic` (type-based selection, only the chosen branch is compiled), `_Alignof`, `_Noreturn`, `_Thread_local` / `_Atomic` / `_Alignas` (accepted and ignored: single-threaded, natural alignment), plus anonymous struct/union members. Test: `lpcc/tests/t_c11.c`.
