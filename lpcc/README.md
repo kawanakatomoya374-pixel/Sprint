@@ -73,15 +73,16 @@ in front of the ordinary scalar loop: 8 elements per step, then the scalar loop 
 flag (`-mavx2` / `-march=native`; Sprint module level 2). Only this one loop shape is recognised; everything else compiles as before.
 Measured (4096-element float multiply + int add, 200 000 rounds): LPCC 3.76 s, LPCC `-mavx2` 0.27 s, gcc -O2 (no vectoriser) 0.63 s.
 
-## Where LPCC stands against gcc -O2 (run-time, min of 7 runs, noisy shared machine)
+## Where LPCC stands against gcc -O2 and TCC (run-time, min of 7 runs, noisy shared machine)
 
-| program | gcc -O2 | LPCC | LPCC speed relative to gcc |
-|---|---|---|---|
-| quicksort 5 x 2M ints | 0.66 s | 1.06 s | ~62 % |
-| sieve of Eratosthenes 5e7 | 0.34 s | 0.48 s | ~70 % |
-| hash table + string hashing | 0.69 s | 1.49 s | ~46 % |
-| 300x300 double matrix multiply | 0.027 s | 0.16 s | ~17 % (gcc vectorises; LPCC float code keeps values in rax/memory) |
+| program | gcc -O2 | TCC | LPCC | LPCC speed relative to gcc -O2 |
+|---|---|---|---|---|
+| quicksort 5 x 2M ints | 0.67 s | 1.17 s | 0.99 s | ~68 % |
+| sieve of Eratosthenes 5e7 | 0.30 s | 0.55 s | 0.35 s | ~86 % |
+| hash table probing + string hashing | 0.65 s | 0.98 s | 0.96 s | ~68 % |
+| 300x300 double matrix multiply | 0.024 s | 0.163 s | 0.167 s | ~14 % (gcc vectorises; LPCC keeps floats in rax/memory) |
 
-Integer / pointer code with few hot variables is at 60-70 % of gcc -O2; floating point and register-hungry code is the weak spot. The register
-allocation is still "5 callee-saved registers for the 10 most used names, uses inside loops weigh 8x"; going further needs an IR with a real
-register allocator (see the plan above).
+Instruction counts (valgrind, small inputs, millions): quicksort 62 / TCC 112 / gcc 41, sieve 56 / 116 / 28, hash 1350 / 1441 / 838, matrix 841 / 951 / 109, string hash 106 / 123 / 60.
+Compile time of the 3000-line big.c: LPCC ~12 ms, TCC ~11 ms (limit set for this work: at most 2x TCC).
+
+Integer / pointer code is at 65-85 % of gcc -O2; floating point is the remaining weak spot and needs real xmm register allocation (two earlier attempts without an IR were slower and were reverted).

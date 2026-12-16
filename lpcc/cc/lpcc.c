@@ -1896,13 +1896,16 @@ static V assign(void) {
             i_st(RBP, off, RAX, sz);
             return mkv(l.ty, 0);
         }
-        if (l.lv == 1 && !lpcc_san && ad_end == cpos() && last_lab != cpos() && !ad_post && l.ty->k != K_STRUCT && l.ty->k != K_ARR && l.ty->k != K_FUNC
-            && (ad_base == RBX || ad_base >= 12) && (ad_idx < 0 || ad_idx == RBX || ad_idx >= 12)) {
+        if (l.lv == 1 && !lpcc_san && last_lab != cpos() && l.ty->k != K_STRUCT && l.ty->k != K_ARR && l.ty->k != K_FUNC
+            && ((ad_end == cpos() && !ad_post && (ad_base == RBX || ad_base >= 12) && (ad_idx < 0 || ad_idx == RBX || ad_idx >= 12))
+                || (ldr_end == cpos() && (ldr_reg == RBX || ldr_reg >= 12)))) {
             /* the address is [reg + reg*s + disp] of registers that stay put: no need to save it, store straight to it */
-            int base = ad_base, idx = ad_idx, sc = ad_sc;
-            i64 disp = ad_disp;
+            int base, idx = -1, sc = 1;
+            i64 disp = 0;
+            if (ad_end == cpos()) { base = ad_base; idx = ad_idx; sc = ad_sc; disp = ad_disp; clen = ad_start; }
+            else { base = ldr_reg; clen = ldr_pos; }
             int sz = l.ty->sz == 1 ? 1 : l.ty->sz == 2 ? 2 : l.ty->sz == 4 ? 4 : 8;
-            clen = ad_start; ad_end = -1;
+            ad_end = -1; ldr_end = -2;
             if (op == P1('=')) {
                 int unused = tp - 1 > stmt_tok && chain_ok(stmt_tok, tp - 1);
                 if (unused && l.ty->c == 1 && toks[tp].k == T_NUM && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p)) {
