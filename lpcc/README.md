@@ -32,3 +32,15 @@ fs.write_bytes("prog", r.elf)
 ## C11 subset
 
 `_Static_assert` (file and block scope), `_Generic` (type-based selection, only the chosen branch is compiled), `_Alignof`, `_Noreturn`, `_Thread_local` / `_Atomic` / `_Alignas` (accepted and ignored: single-threaded, natural alignment), plus anonymous struct/union members. Test: `lpcc/tests/t_c11.c`.
+
+## Native version (lpcc/cc/lpcc.c)
+
+The same compiler written in C (one file, no dependencies): `make build/lpcc`, then `build/lpcc prog.c -o prog [-c] [-Idir]`.
+It has the same design and output as the Sprint version (one pass, direct x86-64, System V ABI, built-in lazy libc, `.o` output) and passes the same test programs
+(`make lpcc-test` runs both). Not in the native version: inline `asm` (use `lpcc/tools/lpcc_asm.sp`).
+
+| 3062 line program (395 KB) | native LPCC | TCC 0.9.27 | Sprint LPCC | gcc -O0 |
+|---|---|---|---|---|
+| compile time | 17 ms | 17 ms | 400 ms | 1900 ms |
+| generated program (fib + 1e8 loop) | 0.30 s | 0.30 s | 0.31 s | 0.34 s |
+| code size | 678 KB | 404 KB | 678 KB | 555 KB |

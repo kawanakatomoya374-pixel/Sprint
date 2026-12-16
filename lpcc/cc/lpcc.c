@@ -63,6 +63,7 @@ struct Id {
     int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string */
     i64 loff;
     int lstatic;
+    int chunk;              /* 1 + index of the built-in library function of this name */
     Id *next;
 };
 static Id **idtab;
@@ -138,8 +139,8 @@ enum { T_EOF, T_ID, T_NUM, T_FLT, T_STR, T_P };
 #define P3(a, b, c) ((int)(a) | ((int)(b) << 8) | ((int)(c) << 16))
 typedef struct {
     u8 k, bol, sp, un, lg, f;
-    int line;
-    union { Id *id; i64 v; double d; struct { u8 *s; int n; } str; int p; } u;
+    int line, n;            /* n: length of a string */
+    union { Id *id; i64 v; double d; u8 *s; int p; } u;
 } Tok;
 typedef VEC(Tok) TokVec;
 
@@ -175,7 +176,6 @@ static int esc_seq(const u8 *s, size_t n, size_t *i) {
     return c;
 }
 
-static const char *const PUN2[] = {"->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "##", NULL};
 
 static void lex(const char *src, size_t n, TokVec *out) {
     u8 *s = malloc(n + 4);
@@ -247,7 +247,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
             i++;
             buf = xalloc((size_t)cnt + 1);
             memcpy(buf, tmp, (size_t)cnt);
-            t.k = T_STR; t.u.str.s = buf; t.u.str.n = cnt;
+            t.k = T_STR; t.u.s = buf; t.n = cnt;
         } else if (c == '\'') {
             i++;
             i64 v;
@@ -259,10 +259,16 @@ static void lex(const char *src, size_t n, TokVec *out) {
         } else {
             int plen = 1;
             int c1 = s[i + 1], c2 = s[i + 2];
-            if ((c == '<' && c1 == '<' && c2 == '=') || (c == '>' && c1 == '>' && c2 == '=') || (c == '.' && c1 == '.' && c2 == '.')) plen = 3;
-            else if (c1) {
-                for (int k = 0; PUN2[k]; k++)
-                    if ((u8)PUN2[k][0] == c && (u8)PUN2[k][1] == c1) { plen = 2; break; }
+            switch (c) {
+            case '<': if (c1 == '<') plen = c2 == '=' ? 3 : 2; else if (c1 == '=') plen = 2; break;
+            case '>': if (c1 == '>') plen = c2 == '=' ? 3 : 2; else if (c1 == '=') plen = 2; break;
+            case '.': if (c1 == '.' && c2 == '.') plen = 3; break;
+            case '-': if (c1 == '>' || c1 == '-' || c1 == '=') plen = 2; break;
+            case '+': if (c1 == '+' || c1 == '=') plen = 2; break;
+            case '&': if (c1 == '&' || c1 == '=') plen = 2; break;
+            case '|': if (c1 == '|' || c1 == '=') plen = 2; break;
+            case '=': case '!': case '*': case '/': case '%': case '^': if (c1 == '=') plen = 2; break;
+            case '#': if (c1 == '#') plen = 2; break;
             }
             t.k = T_P;
             t.u.p = plen == 1 ? P1(c) : plen == 2 ? P2(c, c1) : P3(c, c1, c2);
@@ -306,9 +312,9 @@ static void tok_spell(const Tok *t, Str *b) {
     case T_FLT: sadd(b, tmp, snprintf(tmp, sizeof tmp, "%.17g", t->u.d)); break;
     case T_STR:
         sadd(b, "\"", 1);
-        for (int i = 0; i < t->u.str.n; i++) {
-            if (t->u.str.s[i] == '"' || t->u.str.s[i] == '\\') sadd(b, "\\", 1);
-            sadd(b, (const char *)t->u.str.s + i, 1);
+        for (int i = 0; i < t->n; i++) {
+            if (t->u.s[i] == '"' || t->u.s[i] == '\\') sadd(b, "\\", 1);
+            sadd(b, (const char *)t->u.s + i, 1);
         }
         sadd(b, "\"", 1);
         break;
@@ -334,9 +340,9 @@ static Tok stringify(const Tok *a, int n, int line) {
         tok_spell(&a[k], &b);
     }
     Tok t = mk_tok(T_STR, line, 0);
-    t.u.str.s = xalloc((size_t)b.n + 1);
-    if (b.n) memcpy(t.u.str.s, b.s, (size_t)b.n);
-    t.u.str.n = b.n;
+    t.u.s = xalloc((size_t)b.n + 1);
+    if (b.n) memcpy(t.u.s, b.s, (size_t)b.n);
+    t.n = b.n;
     free(b.s);
     return t;
 }
@@ -450,9 +456,9 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                     if (m->special == 1) { Tok x = mk_tok(T_NUM, line, t->sp); x.u.v = line; VPUSH(*out, x); i++; continue; }
                     if (m->special == 2) {
                         Tok x = mk_tok(T_STR, line, t->sp);
-                        x.u.str.n = (int)strlen(cur_file);
-                        x.u.str.s = xalloc((size_t)x.u.str.n + 1);
-                        memcpy(x.u.str.s, cur_file, (size_t)x.u.str.n);
+                        x.n = (int)strlen(cur_file);
+                        x.u.s = xalloc((size_t)x.n + 1);
+                        memcpy(x.u.s, cur_file, (size_t)x.n);
                         VPUSH(*out, x); i++; continue;
                     }
                     TokVec body = {0};
@@ -787,13 +793,13 @@ static CV cx_primary(void) {
     if (t->k == T_NUM) return cvn(t->u.v);
     if (t->k == T_STR && cx_mode) {
         /* adjacent literals are joined */
-        int total = t->u.str.n;
+        int total = t->n;
         u8 *buf = malloc((size_t)total + 1);
-        memcpy(buf, t->u.str.s, (size_t)total);
+        memcpy(buf, t->u.s, (size_t)total);
         while (toks[tp].k == T_STR) {
-            buf = realloc(buf, (size_t)(total + toks[tp].u.str.n + 1));
-            memcpy(buf + total, toks[tp].u.str.s, (size_t)toks[tp].u.str.n);
-            total += toks[tp].u.str.n;
+            buf = realloc(buf, (size_t)(total + toks[tp].n + 1));
+            memcpy(buf + total, toks[tp].u.s, (size_t)toks[tp].n);
+            total += toks[tp].n;
             tp++;
         }
         Id *l = new_str(buf, total);
@@ -996,18 +1002,18 @@ static void pp_define(Tok *rest, int n, int line) {
 
 typedef struct { int taken, active, parent; } Cond;
 static void pp_file(Tok *in, int nin, const char *dir) {
-    TokVec pend = {0};
     VEC(Cond) stack = {0};
     int active = 1;
     int i = 0;
-#define FLUSH() do { if (pend.n) { expand(pend.a, pend.n, &pp_out, NULL, 0); pend.n = 0; } } while (0)
+    int rs = 0;           /* start of the run of tokens that is waiting to be macro expanded (-1: inactive) */
+#define FLUSH(upto) do { if (active && rs >= 0 && (upto) > rs) expand(in + rs, (upto) - rs, &pp_out, NULL, 0); } while (0)
     while (i < nin) {
         Tok *t = &in[i];
         if (t->k == T_EOF) break;
         if (t->bol && is_pp(t, P1('#'))) {
             int j = i + 1;
             while (j < nin && !in[j].bol) j++;
-            FLUSH();
+            FLUSH(i);
             Tok *d = &in[i + 1];
             int dn = j - i - 1;
             const char *name = dn > 0 && d[0].k == T_ID ? d[0].u.id->s : "";
@@ -1044,7 +1050,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                     if (rn > 0 && rest[0].k == T_STR) {
                         if (inc_depth > 40) fail(line, "#include nested too deeply");
                         char path[1024];
-                        snprintf(path, sizeof path, "%.*s", rest[0].u.str.n, (const char *)rest[0].u.str.s);
+                        snprintf(path, sizeof path, "%.*s", rest[0].n, (const char *)rest[0].u.s);
                         char *text = NULL;
                         size_t tl = 0;
                         char full[2048];
@@ -1071,14 +1077,14 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                 else fail(line, "unknown directive #%s", name);
             }
             i = j;
+            rs = active ? j : -1;
             continue;
         }
-        if (active) VPUSH(pend, *t);
         i++;
     }
-    FLUSH();
+    FLUSH(i);
     if (stack.n) fail(0, "unterminated #if");
-    free(pend.a); free(stack.a);
+    free(stack.a);
 }
 
 static void preprocess(TokVec *raw, const char *dir) {
@@ -2296,7 +2302,7 @@ static void static_assert_decl(void) {
     if (accept(P1(','))) {
         int n = snprintf(msg, sizeof msg, "static assertion failed: ");
         while (toks[tp].k == T_STR) {
-            for (int i = 0; i < toks[tp].u.str.n && n < 250; i++) msg[n++] = (char)toks[tp].u.str.s[i];
+            for (int i = 0; i < toks[tp].n && n < 250; i++) msg[n++] = (char)toks[tp].u.s[i];
             tp++;
         }
         msg[n] = 0;
@@ -2325,10 +2331,10 @@ static V primary(void) {
     }
     if (t->k == T_STR) {
         int total = 0;
-        for (int k = tp; toks[k].k == T_STR; k++) total += toks[k].u.str.n;
+        for (int k = tp; toks[k].k == T_STR; k++) total += toks[k].n;
         u8 *buf = malloc((size_t)total + 1);
         int n = 0;
-        while (toks[tp].k == T_STR) { memcpy(buf + n, toks[tp].u.str.s, (size_t)toks[tp].u.str.n); n += toks[tp].u.str.n; tp++; }
+        while (toks[tp].k == T_STR) { memcpy(buf + n, toks[tp].u.s, (size_t)toks[tp].n); n += toks[tp].n; tp++; }
         Id *l = new_str(buf, n);
         free(buf);
         i_mov_sym(RAX, l);
@@ -2428,7 +2434,7 @@ static V primary(void) {
 static int init_count(void) {
     int save = tp, n = 0;
     if (toks[tp].k == T_STR) {
-        while (toks[tp].k == T_STR) { n += toks[tp].u.str.n; tp++; }
+        while (toks[tp].k == T_STR) { n += toks[tp].n; tp++; }
         tp = save;
         return n + 1;
     }
@@ -2481,7 +2487,7 @@ static void init_local(Type *ty, int off) {
     if (ty->k == K_ARR) {
         if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
             VEC(u8) bytes = {0};
-            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].u.str.n; i++) VPUSH(bytes, toks[tp].u.str.s[i]); tp++; }
+            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].n; i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
             VPUSH(bytes, 0);
             int n = ty->n >= 0 ? (int)ty->n : bytes.n;
             for (int i = 0; i < imin(n, bytes.n); i++) { rm_mem(0, 0xC6, 0, RBP, off + i); B(bytes.a[i]); }
@@ -2566,7 +2572,7 @@ static void init_data(Type *ty, int pos) {
     if (ty->k == K_ARR) {
         if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
             VEC(u8) bytes = {0};
-            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].u.str.n; i++) VPUSH(bytes, toks[tp].u.str.s[i]); tp++; }
+            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].n; i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
             VPUSH(bytes, 0);
             int n = ty->n >= 0 ? (int)ty->n : bytes.n;
             for (int i = 0; i < n; i++) dput(pos + i, i < bytes.n ? bytes.a[i] : 0, 1);
@@ -3076,11 +3082,11 @@ static void need_chunk(int i) {
 }
 static void compile_lib(Tok *user, int n) {
     parse_chunks();
-    for (int c = 0; c < chunks.n; c++) {
-        int used = 0;
-        for (int i = 0; i < n && !used; i++) if (user[i].k == T_ID && user[i].u.id == chunks.a[c].id) used = 1;
-        if (used) need_chunk(c);
-    }
+    for (int c = 0; c < chunks.n; c++) chunks.a[c].id->chunk = c + 1;
+    char *used = calloc((size_t)chunks.n + 1, 1);
+    for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].u.id->chunk) used[user[i].u.id->chunk - 1] = 1;
+    for (int c = 0; c < chunks.n; c++) if (used[c]) need_chunk(c);
+    free(used);
     for (int i = 0; i < want.n; i++) compile_text(chunks.a[want.a[i]].src, chunks.a[want.a[i]].len);
 }
 
@@ -3304,6 +3310,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     char *sl = strrchr(dir, '/');
     if (sl) *sl = 0; else dir[0] = 0;
     preprocess(&raw, dir);
+    free(raw.a);
     Tok *user = pp_out.a;
     int nuser = pp_out.n;
     memset(&pp_out, 0, sizeof pp_out);
