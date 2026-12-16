@@ -776,10 +776,149 @@ static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = 
 /* IR clean-up before allocation: dead definitions go, and `t = a op b; v = t` becomes `v = a op b` */
 static int ir_pure(IrIns *x) { return x->op == IR_FCONST || x->op == IR_FMOV || x->op == IR_FBIN || x->op == IR_FLOAD || x->op == IR_I2F || x->op == IR_F2I || x->op == IR_CONST || x->op == IR_MOV || x->op == IR_EXT || x->op == IR_SETCC || x->op == IR_ADDRSYM || x->op == IR_LOAD ||
     (x->op == IR_BIN && x->k != B_DIV && x->k != B_UDIV && x->k != B_MOD && x->k != B_UMOD); }
+/* ---- induction variables: `k*2400`, `sext(k)` and `base + k*8` inside a loop become registers that are bumped once per iteration ---- */
+static void ir_insert(int at, IrIns x) {
+    IrIns *t = ir_new(IR_JMP);
+    (void)t;
+    memmove(&ir_a[at + 1], &ir_a[at], sizeof(IrIns) * (size_t)(ir_n - 1 - at));
+    ir_a[at] = x;
+}
+static void ir_subst(int from, int to) {
+    for (int i = 0; i < ir_n; i++) {
+        IrIns *x = &ir_a[i];
+        if (x->a == from && x->op != IR_CONST && x->op != IR_LABEL) x->a = to;
+        if (x->b == from && x->op != IR_CONST && x->op != IR_LABEL && x->op != IR_CALL) x->b = to;
+        if (x->c == from) x->c = to;
+        for (int k = 0; k < x->nargs; k++) if (x->args[k] == from) x->args[k] = to;
+    }
+}
+static int ir_iv_try(void) {
+    int nv = ir_nv, n = ir_n;
+    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    if (!defs || !di) ir_bail();
+    for (int v = 0; v < nv; v++) di[v] = -1;
+    for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
+    int done = 0;
+    for (int jx = 0; jx < n && !done; jx++) {
+        IrIns *jmp = &ir_a[jx];
+        if (jmp->op != IR_JMP && jmp->op != IR_CJMP) continue;
+        int L = -1;
+        for (int i = 0; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == jmp->lab) L = i;
+        if (L < 0) continue;
+        int lplab = jmp->lab;
+        int at = L;
+        if (L > 0 && ir_a[L - 1].op == IR_JMP)
+            for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
+        for (int a = L + 1; a <= jx && !done; a++) {
+            IrIns *r = &ir_a[a];
+            if (r->op != IR_BIN || r->k != B_ADD || r->d != r->a || ir_fl[r->d] || r->sg == 2) continue;
+            if (defs[r->b] != 1 || di[r->b] < 0 || ir_a[di[r->b]].op != IR_CONST || !ir_fits(ir_a[di[r->b]].imm)) continue;
+            int rv = r->d, rw = r->w, indef = 0;
+            for (int m = L; m <= jx; m++) if (ir_a[m].d == rv) indef++;
+            if (indef != 1) continue;
+            i64 rstep = ir_a[di[r->b]].imm;
+            int ge = a;
+            while (ge + 1 <= jx && ir_a[ge + 1].op == IR_BIN && ir_a[ge + 1].sg == 2) ge++;
+            int ivv[16], nivs = 0;
+            i64 ivs[16];
+            if (rw == 64) { ivv[nivs] = rv; ivs[nivs++] = rstep; }
+            for (int g = a + 1; g <= ge && nivs < 16; g++) {
+                IrIns *q = &ir_a[g];
+                if (defs[q->b] == 1 && di[q->b] >= 0 && ir_a[di[q->b]].op == IR_CONST) { ivv[nivs] = q->d; ivs[nivs++] = ir_a[di[q->b]].imm; }
+            }
+            for (int e = L + 1; e <= jx && !done; e++) {
+                if (e >= a && e <= ge) continue;
+                IrIns *y = &ir_a[e];
+                if (y->d < 0 || defs[y->d] != 1 || ir_fl[y->d]) continue;
+                int kind = 0, src = -1, other = -1;
+                i64 step = 0, K = 0;
+                if (y->op == IR_EXT && y->w == 32 && y->sg && y->a == rv && rw == 32) { kind = 1; step = rstep; }
+                else if (y->op == IR_BIN && y->w == 64 && (y->k == B_MUL || y->k == B_SHL) && defs[y->b] == 1 && di[y->b] >= 0 && ir_a[di[y->b]].op == IR_CONST) {
+                    for (int q = 0; q < nivs; q++) if (ivv[q] == y->a) { src = q; }
+                    if (src >= 0) {
+                        K = ir_a[di[y->b]].imm;
+                        if (y->k == B_SHL) { if (K < 0 || K > 20) continue; K = 1LL << K; }
+                        if (!ir_fits(K) || !ir_fits(ivs[src] * K)) continue;
+                        kind = 2; step = ivs[src] * K;
+                    }
+                } else if (y->op == IR_BIN && y->k == B_ADD && y->w == 64) {
+                    for (int q = 0; q < nivs; q++) {
+                        if (ivv[q] == y->a) { src = q; other = y->b; }
+                        else if (ivv[q] == y->b) { src = q; other = y->a; }
+                    }
+                    if (src >= 0) {
+                        int inv = 1;
+                        for (int m = L; m <= jx; m++) if (ir_a[m].d == other) inv = 0;
+                        for (int q = 0; q < nivs; q++) if (ivv[q] == other) inv = 0;
+                        if (!inv) continue;
+                        kind = 3; step = ivs[src];
+                    }
+                }
+                if (!kind || !ir_fits(step)) continue;
+                int ok = 1;
+                for (int i = 0; i < n && ok; i++) {
+                    IrIns *x = &ir_a[i];
+                    int u[3], nu, usesd = 0;
+                    ir_uses(x, u, &nu);
+                    for (int k = 0; k < nu; k++) if (u[k] == y->d) usesd = 1;
+                    for (int k = 0; k < x->nargs; k++) if (x->args[k] == y->d) usesd = 1;
+                    if (!usesd) continue;
+                    if (e < a) ok = i > e && i < a; else ok = i > e && i <= jx && i > ge;
+                }
+                if (!ok) continue;
+                {                                   /* the same derived value may already have an induction variable */
+                    int same = -1;
+                    for (int q = 0; q < nivs && same < 0; q++) {
+                        if (ivv[q] == rv) continue;
+                        for (int m = 0; m < L; m++) {
+                            IrIns *in = &ir_a[m];
+                            if (in->d != ivv[q] || in->op != y->op || in->k != y->k || in->w != y->w || in->sg != y->sg || in->a != y->a) continue;
+                            if (in->b == y->b) { same = ivv[q]; break; }
+                            if (in->b >= 0 && y->b >= 0 && defs[y->b] == 1 && di[y->b] >= 0 && ir_a[di[y->b]].op == IR_CONST) {
+                                i64 yv = ir_a[di[y->b]].imm;
+                                for (int z = 0; z < L; z++) if (ir_a[z].d == in->b && ir_a[z].op == IR_CONST && ir_a[z].imm == yv) { same = ivv[q]; break; }
+                                if (same >= 0) break;
+                            }
+                        }
+                    }
+                    if (same >= 0) { int old2 = y->d; y->op = IR_JMP; y->lab = -1; y->d = -1; ir_subst(old2, same); done = 1; break; }
+                }
+                int N = ir_vr();
+                IrIns init = *y;
+                init.d = N;
+                if (kind == 2) { int cvr = ir_vr(); IrIns c; memset(&c, 0, sizeof c); c.op = IR_CONST; c.d = cvr; c.a = c.b = c.c = -1; c.imm = ir_a[di[y->b]].imm; ir_insert(at, c); at++; jx++; a++; ge++; e++; y = &ir_a[e]; init.b = cvr; }
+                IrIns sc; memset(&sc, 0, sizeof sc);
+                int svr = ir_vr();
+                sc.op = IR_CONST; sc.d = svr; sc.a = sc.b = sc.c = -1; sc.imm = step;
+                IrIns inc; memset(&inc, 0, sizeof inc);
+                inc.op = IR_BIN; inc.k = B_ADD; inc.w = 64; inc.sg = 2; inc.d = N; inc.a = N; inc.b = svr; inc.c = -1; inc.lab = lplab;
+                int old = y->d;
+                y->op = IR_JMP; y->lab = -1; y->d = -1;
+                ir_insert(ge + 1, inc);
+                ir_insert(at, init);
+                ir_insert(at, sc);
+                ir_subst(old, N);
+                done = 1;
+            }
+        }
+    }
+    free(defs); free(di);
+    return done;
+}
+static void ir_ivsr(void) { for (int t = 0; t < 40 && ir_iv_try(); t++) {} }
+
 static void ir_opt(void) {
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
     if (!uses || !defs) ir_bail();
+    for (int phase = 0; phase < 2; phase++) {
+    if (phase == 1) {
+        ir_ivsr();
+        nv = ir_nv;
+        free(uses); free(defs);
+        uses = calloc((size_t)(nv ? nv : 1), sizeof(int)); defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
+        if (!uses || !defs) ir_bail();
+    }
     for (int pass = 0; pass < 3; pass++) {
         memset(uses, 0, sizeof(int) * (size_t)(nv ? nv : 1)); memset(defs, 0, sizeof(int) * (size_t)(nv ? nv : 1));
         for (int i = 0; i < ir_n; i++) {
@@ -855,6 +994,18 @@ static void ir_opt(void) {
         for (int i = 0; i < ir_n; i++) {
             IrIns *x = &ir_a[i];
             if (x->op == IR_JMP && x->lab == -1) { changed = 1; continue; }
+            if (x->op == IR_BIN && x->sg == 2 && x->d == x->a) {
+                int l0 = 0, inuse = 0;
+                for (int m = 0; m < ir_n; m++) if (ir_a[m].op == IR_LABEL && ir_a[m].lab == x->lab) { l0 = m; break; }
+                for (int m = l0; m < ir_n; m++) {
+                    if (m == i) continue;
+                    int u[3], nu;
+                    ir_uses(&ir_a[m], u, &nu);
+                    for (int k = 0; k < nu; k++) if (u[k] == x->d) inuse = 1;
+                    for (int k = 0; k < ir_a[m].nargs; k++) if (ir_a[m].args[k] == x->d) inuse = 1;
+                }
+                if (!inuse) { changed = 1; continue; }
+            }
             if (x->d >= 0 && ir_pure(x) && uses[x->d] == 0 && x->d >= ir_np) { changed = 1; continue; }
             if ((x->op == IR_MOV || x->op == IR_FMOV) && j > 0) {
                 IrIns *pv = &ir_a[j - 1];
@@ -866,6 +1017,7 @@ static void ir_opt(void) {
         }
         ir_n = j;
         if (!changed) break;
+    }
     }
     /* loop-invariant code motion for side-effect-free instructions */
     for (int round = 0; round < 2000; round++) {
