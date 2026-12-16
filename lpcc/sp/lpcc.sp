@@ -40,6 +40,9 @@ let case_l = []
 let nstr = 0
 let cx_mode = false
 let TYPE_WORDS = ["void", "char", "short", "int", "long", "signed", "unsigned", "struct", "union", "enum", "const", "volatile", "static", "extern", "typedef", "register", "auto", "inline", "restrict", "_Bool", "float", "double"]
+let TYPE_SET = {}
+for w in TYPE_WORDS:
+    TYPE_SET[w] = 1
 
 func fail(msg, line = 0):
     throw error("LpccError", ("line " .. to_string(line) .. ": " if line > 0 else "") .. msg)
@@ -787,9 +790,9 @@ func arr(t, n):
 func is_int(t):
     return t.c == 1
 func is_scalar(t):
-    return is_int(t) or is_flt(t) or t.k == "ptr"
+    return (t.c == 1) or (t.c == 2) or t.k == "ptr"
 func promote(t):
-    return T_INT if is_int(t) and t.sz < 4 else t
+    return T_INT if (t.c == 1) and t.sz < 4 else t
 func arith(a, b):
     a = promote(a)
     b = promote(b)
@@ -863,7 +866,7 @@ func is_type_start():
     let t = toks[tp]
     if t.k != "id":
         return false
-    if TYPE_WORDS.contains(t.v):
+    if (t.v in TYPE_SET):
         return true
     let s = find(t.v)
     return s != nil and s.kind == "typedef"
@@ -928,7 +931,7 @@ func cx_primary_cast(ty):
     if type(v) == "table":
         return v
     # truncate to the size of the type
-    if is_int(ty) and ty.sz < 8:
+    if (ty.c == 1) and ty.sz < 8:
         let m = (1 << (ty.sz * 8))
         v = v % m
         if not ty.un and v >= m // 2:
@@ -965,7 +968,7 @@ func type_start_at(i):
     let t = toks[i]
     if t.k != "id":
         return false
-    if TYPE_WORDS.contains(t.v):
+    if (t.v in TYPE_SET):
         return true
     let s = find(t.v)
     return s != nil and s.kind == "typedef"
@@ -1220,7 +1223,7 @@ func declarator(base):
         tp = endp
         return r
     let name = nil
-    if toks[tp].k == "id" and not TYPE_WORDS.contains(toks[tp].v):
+    if toks[tp].k == "id" and not (toks[tp].v in TYPE_SET):
         name = toks[tp].v
         tp += 1
     let ty = decl_suffix(base)
@@ -1514,14 +1517,47 @@ func i_test_rax():
     code.append(0x85)
     code.append(0xC0)
 const CCS = {e: 4, ne: 5, b: 2, ae: 3, be: 6, a: 7, l: 12, ge: 13, le: 14, g: 15}
+let set_cc = ""
+let set_pos = -1
+let set_end = -1
+let last_lab = -1
 func i_setcc(cc):
     code.append(0x0F)
     code.append(0x90 + CCS[cc])
     code.append(0xC0)
+    set_cc = cc
+    set_pos = cpos()
 func i_movzx_al():
     code.append(0x0F)
     code.append(0xB6)
     code.append(0xC0)
+    set_end = cpos() if set_pos == cpos() - 3 else -1
+
+const CC_INV = {e: "ne", ne: "e", b: "ae", ae: "b", be: "a", a: "be", l: "ge", ge: "l", le: "g", g: "le"}
+
+# branch when the value in rax is zero (jz) / not zero (jnz); a comparison that was just turned into 0 / 1 is branched on directly
+func i_jz(l):
+    if cpos() == set_end and last_lab != set_end:
+        code.pop()
+        code.pop()
+        code.pop()
+        code.pop()
+        code.pop()
+        code.pop()
+        i_jcc(CC_INV[set_cc], l)
+        return nil
+    i_test_rax()
+    i_jcc("e", l)
+func i_jnz(l):
+    if cpos() == set_end and last_lab != set_end:
+        let k = 0
+        while k < 6:
+            code.pop()
+            k += 1
+        i_jcc(set_cc, l)
+        return nil
+    i_test_rax()
+    i_jcc("ne", l)
 func i_zero_eax():
     code.append(0x31)
     code.append(0xC0)
@@ -1557,6 +1593,7 @@ func nl():
     return len(labpos) - 1
 func lab(l):
     labpos[l] = cpos()
+    last_lab = cpos()
 func i_jmp(l):
     code.append(0xE9)
     fixl.append(cpos())
@@ -1681,14 +1718,14 @@ func store_ty(t, r):
 
 # value in rax converted from type a to type b
 func conv(a, b):
-    if is_flt(b):
+    if (b.c == 2):
         let dbl = b.k == "double"
-        if is_flt(a):
+        if (a.c == 2):
             if a.k != b.k:
                 to_x(0, RAX, a.k == "double")
                 sse(0xF3 if a.k == "float" else 0xF2, 0x5A, 0, 0, false)
                 from_x(RAX, 0, dbl)
-        elif is_int(a):
+        elif (a.c == 1):
             if a.un and a.sz == 8:
                 # unsigned 64 bit: values with the top bit set are halved (keeping the low bit sticky), converted and doubled
                 let lneg = nl()
@@ -1709,11 +1746,11 @@ func conv(a, b):
                 sse(0xF2 if dbl else 0xF3, 0x2A, 0, RAX, true)
             from_x(RAX, 0, dbl)
         return nil
-    if is_flt(a) and is_int(b):
+    if (a.c == 2) and (b.c == 1):
         to_x(0, RAX, a.k == "double")
         sse(0xF2 if a.k == "double" else 0xF3, 0x2C, RAX, 0, true)
         a = T_LONG
-    if not is_int(b):
+    if not (b.c == 1):
         return nil
     if b.sz > a.sz and (a.sz < 8):
         return nil
@@ -1727,7 +1764,7 @@ func conv(a, b):
         i_ext(32, b.un, RAX)
 
 func norm(t):
-    if t.sz == 4 and is_int(t):
+    if t.sz == 4 and (t.c == 1):
         i_ext(32, t.un, RAX)
 
 # store rax into the bit-field of type t whose unit is at [rdx]; leaves the stored (truncated) value in rax
@@ -1794,7 +1831,11 @@ func find_member(st, name):
 # ===================================================================== expressions
 func expr():
     let v = assign()
-    while accept(","):
+    while true:
+        let t = toks[tp]
+        if t.k != "p" or t.v != ",":
+            break
+        tp += 1
         ld(v)
         v = assign()
     return v
@@ -1859,13 +1900,13 @@ func assign():
 
 func ternary():
     let c = binary(1)
-    if is_p("?"):
+    let qt = toks[tp]
+    if qt.k == "p" and qt.v == "?":
         tp += 1
         ld(c)
         let le = nl()
         let lend = nl()
-        i_test_rax()
-        i_jcc("e", le)
+        i_jz(le)
         let a = ld(expr())
         let lca = nl()
         i_jmp(lca)
@@ -1873,9 +1914,9 @@ func ternary():
         lab(le)
         let b = ld(ternary())
         let rt = nil
-        if is_flt(a.ty) or is_flt(b.ty):
+        if (a.ty.c == 2) or (b.ty.c == 2):
             rt = T_DOUBLE if (a.ty.k == "double" or b.ty.k == "double") else T_FLOAT
-        elif is_int(a.ty) and is_int(b.ty):
+        elif (a.ty.c == 1) and (b.ty.c == 1):
             rt = arith(a.ty, b.ty)
         else:
             rt = a.ty if a.ty.k == "ptr" else b.ty
@@ -1905,8 +1946,10 @@ func binary(minp):
             ld(l)
             let lend = nl()
             let lshort = nl()
-            i_test_rax()
-            i_jcc("e" if op == "&&" else "ne", lshort)
+            if op == "&&":
+                i_jz(lshort)
+            else:
+                i_jnz(lshort)
             ld(binary(prec + 1))
             i_test_rax()
             i_setcc("ne")
@@ -1980,8 +2023,8 @@ func binop_regs(op, a, b):
             i_imul_ri(RAX, RAX, sz)
         i_alu("add", RAX, RCX)
         return {ty: b.ty, lv: false}
-    if (is_flt(a.ty) or is_flt(b.ty)) and not pa and not pb:
-        if not (is_flt(a.ty) or is_int(a.ty)) or not (is_flt(b.ty) or is_int(b.ty)):
+    if ((a.ty.c == 2) or (b.ty.c == 2)) and not pa and not pb:
+        if not ((a.ty.c == 2) or (a.ty.c == 1)) or not ((b.ty.c == 2) or (b.ty.c == 1)):
             err("invalid operands to '" .. op .. "'")
         let fct = T_DOUBLE if (a.ty.k == "double" or b.ty.k == "double") else T_FLOAT
         let dbl = fct.k == "double"
@@ -2024,7 +2067,7 @@ func binop_regs(op, a, b):
         i_setcc(cc)
         i_movzx_al()
         return {ty: T_INT, lv: false}
-    if not is_int(a.ty) or not is_int(b.ty):
+    if not (a.ty.c == 1) or not (b.ty.c == 1):
         err("invalid operands to '" .. op .. "'")
     if op == "<<" or op == ">>":
         let rt = promote(a.ty)
@@ -2080,7 +2123,8 @@ func need_fix(ft, ct):
     return ct.un and not ft.un
 
 func cast_expr():
-    if is_p("(") and type_start_at(tp + 1):
+    let ct = toks[tp]
+    if ct.k == "p" and ct.v == "(" and type_start_at(tp + 1):
         let save = tp
         tp += 1
         let ty = type_name()
@@ -2100,7 +2144,7 @@ func cast_expr():
         let v = ld(cast_expr())
         if ty.k == "void":
             return {ty: T_VOID, lv: false}
-        if is_int(ty) or is_flt(ty):
+        if (ty.c == 1) or (ty.c == 2):
             if v.ty.k == "struct":
                 err("cannot cast a struct")
             conv(v.ty, ty)
@@ -2114,7 +2158,7 @@ func unary():
         if v == "-" or v == "+" or v == "~" or v == "!":
             tp += 1
             let a = ld(cast_expr())
-            if v == "-" and is_flt(a.ty):
+            if v == "-" and (a.ty.c == 2):
                 i_mov_ri(RCX, -9223372036854775807 - 1 if a.ty.k == "double" else 2147483648)
                 i_alu("xor", RAX, RCX)
                 return {ty: a.ty, lv: false}
@@ -2185,7 +2229,7 @@ func incdec(a, plus, post):
     load_ty(a.ty)
     if post:
         i_mov_rr(R8, RAX)
-    if is_flt(a.ty):
+    if (a.ty.c == 2):
         let dbl = a.ty.k == "double"
         to_x(0, RAX, dbl)
         i_mov_ri(RCX, f64_bits(1.0) if dbl else f32_bits(1.0))
@@ -2262,7 +2306,7 @@ func leaf_cls(ty, base, cls):
             leaf_cls(ty.b, base + i * ty.b.sz, cls)
     else:
         let j = base // 8
-        let c = 2 if is_flt(ty) else 1
+        let c = 2 if (ty.c == 2) else 1
         if j < len(cls) and (cls[j] == 0 or (cls[j] == 2 and c == 1)):
             cls[j] = c
 
@@ -2302,7 +2346,7 @@ func abi_plan(types, ni0):
                             ni += 1
                 else:
                     it.mem = true
-        elif is_flt(t):
+        elif (t.c == 2):
             if nx < 8:
                 it.regs.append([1, nx])
                 nx += 1
@@ -2361,7 +2405,7 @@ func call(fv):
                 T += m
             else:
                 if n < len(ft.params):
-                    if is_int(ft.params[n]) or is_flt(ft.params[n]):
+                    if (ft.params[n].c == 1) or (ft.params[n].c == 2):
                         conv(a.ty, ft.params[n])
                         at = ft.params[n]
                 elif at.k == "float":
@@ -2423,9 +2467,9 @@ func call(fv):
         i_call_r(R10)
     i_ld(RSP, RBP, -8, "q")
     i_alu_ri("add", RSP, 8 * T)
-    if is_int(rt):
+    if (rt.c == 1):
         norm(rt) if rt.sz == 4 else conv(T_LONG, rt)
-    elif is_flt(rt):
+    elif (rt.c == 2):
         from_x(RAX, 0, rt.k == "double")
     elif rt.k == "struct":
         if rt.sz <= 16:
@@ -2443,6 +2487,8 @@ func call(fv):
         i_lea(RAX, RBP, rtmp)
         return {ty: rt, lv: true}
     return {ty: rt, lv: false}
+
+const VA_NAMES = {"va_start": 1, "va_arg": 1, "va_end": 1}
 
 func primary():
     let t = toks[tp]
@@ -2475,7 +2521,7 @@ func primary():
         return v
     if t.k == "id":
         let name = t.v
-        if name == "va_start":
+        if (name in VA_NAMES) and name == "va_start":
             tp += 1
             expect("(")
             ld(assign())
@@ -2492,14 +2538,14 @@ func primary():
             i_lea(RAX, RBP, -184)
             i_st(RDX, 16, RAX, 8)
             return {ty: T_VOID, lv: false}
-        if name == "va_arg":
+        if (name in VA_NAMES) and name == "va_arg":
             tp += 1
             expect("(")
             ld(assign())
             expect(",")
             let ty = type_name()
             expect(")")
-            let fp = is_flt(ty)
+            let fp = (ty.c == 2)
             let vm = 1
             let vlim = 0
             if ty.k == "struct":
@@ -2530,7 +2576,7 @@ func primary():
             i_st(RDX, 8, RCX, 8)
             lab(ldone)
             return {ty: ty, lv: true}
-        if name == "va_end":
+        if (name in VA_NAMES) and name == "va_end":
             tp += 1
             expect("(")
             assign()
@@ -2815,7 +2861,7 @@ func init_data(ty, pos):
         accept(",")
         expect("}")
         return nil
-    if is_flt(ty):
+    if (ty.c == 2):
         let neg = accept("-")
         let ft = toks[tp]
         tp += 1
@@ -2926,6 +2972,8 @@ func local_decl():
             break
     expect(";")
 
+const STMT_KW = {"if": 1, "while": 1, "do": 1, "for": 1, "return": 1, "break": 1, "continue": 1, "goto": 1, "switch": 1, "case": 1, "default": 1}
+
 func statement():
     let t = toks[tp]
     if t.k == "p":
@@ -2938,14 +2986,14 @@ func statement():
             return nil
     if t.k == "id":
         let v = t.v
-        if v == "if":
+        let kw = v in STMT_KW
+        if kw and v == "if":
             tp += 1
             expect("(")
             ld(expr())
             expect(")")
             let lelse = nl()
-            i_test_rax()
-            i_jcc("e", lelse)
+            i_jz(lelse)
             statement()
             if is_id("else"):
                 tp += 1
@@ -2957,7 +3005,7 @@ func statement():
             else:
                 lab(lelse)
             return nil
-        if v == "while":
+        if kw and v == "while":
             tp += 1
             let ltop = nl()
             let lend = nl()
@@ -2965,8 +3013,7 @@ func statement():
             expect("(")
             ld(expr())
             expect(")")
-            i_test_rax()
-            i_jcc("e", lend)
+            i_jz(lend)
             brk_l.append(lend)
             cnt_l.append(ltop)
             statement()
@@ -2975,7 +3022,7 @@ func statement():
             i_jmp(ltop)
             lab(lend)
             return nil
-        if v == "do":
+        if kw and v == "do":
             tp += 1
             let ltop = nl()
             let lcont = nl()
@@ -2994,11 +3041,10 @@ func statement():
             ld(expr())
             expect(")")
             expect(";")
-            i_test_rax()
-            i_jcc("ne", ltop)
+            i_jnz(ltop)
             lab(lend)
             return nil
-        if v == "for":
+        if kw and v == "for":
             tp += 1
             expect("(")
             push_scope()
@@ -3018,8 +3064,7 @@ func statement():
             lab(ltest)
             if not is_p(";"):
                 ld(expr())
-                i_test_rax()
-                i_jcc("e", lend)
+                i_jz(lend)
             expect(";")
             i_jmp(lbody)
             lab(lstep)
@@ -3037,7 +3082,7 @@ func statement():
             lab(lend)
             pop_scope()
             return nil
-        if v == "return":
+        if kw and v == "return":
             tp += 1
             if not is_p(";"):
                 let r = ld(expr())
@@ -3063,32 +3108,32 @@ func statement():
                                 i_ld(RAX if ri == 0 else RDX, RCX, 8 * j, "q")
                                 ri += 1
                 conv(r.ty, cur_fn.ret)
-                if is_flt(cur_fn.ret):
+                if (cur_fn.ret.c == 2):
                     to_x(0, RAX, cur_fn.ret.k == "double")
             expect(";")
             i_jmp(cur_fn.lret)
             return nil
-        if v == "break":
+        if kw and v == "break":
             tp += 1
             expect(";")
             if len(brk_l) == 0:
                 err("break outside a loop or switch")
             i_jmp(brk_l[len(brk_l) - 1])
             return nil
-        if v == "continue":
+        if kw and v == "continue":
             tp += 1
             expect(";")
             if len(cnt_l) == 0:
                 err("continue outside a loop")
             i_jmp(cnt_l[len(cnt_l) - 1])
             return nil
-        if v == "goto":
+        if kw and v == "goto":
             tp += 1
             let name = ident()
             expect(";")
             i_jmp(goto_label(name))
             return nil
-        if v == "switch":
+        if kw and v == "switch":
             tp += 1
             expect("(")
             ld(expr())
@@ -3113,7 +3158,7 @@ func statement():
             i_jmp(sw.dflt if sw.dflt != nil else lend)
             lab(lend)
             return nil
-        if v == "case":
+        if kw and v == "case":
             tp += 1
             let val = const_int()
             expect(":")
@@ -3124,7 +3169,7 @@ func statement():
             lab(l)
             statement()
             return nil
-        if v == "default":
+        if kw and v == "default":
             tp += 1
             expect(":")
             if len(case_l) == 0:
@@ -3134,7 +3179,8 @@ func statement():
             lab(l)
             statement()
             return nil
-        if peek2().k == "p" and peek2().v == ":" and not TYPE_WORDS.contains(v):
+        let pk = toks[tp + 1]
+        if pk.k == "p" and pk.v == ":" and not (v in TYPE_SET):
             tp += 2
             lab(goto_label(v))
             statement()
