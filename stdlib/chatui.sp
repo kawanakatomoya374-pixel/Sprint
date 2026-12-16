@@ -44,6 +44,8 @@ export class ChatView extends gui.Widget:
     let scroll = 0
     let busy = false
     let dots = 0
+    let live_head = ""
+    let live_body = ""
     let notice = ""
     let title = "AI Chat"
     let on_send = nil
@@ -152,6 +154,14 @@ export class ChatView extends gui.Widget:
         self.busy = b
         self.lay_w = -1
         self.to_end()
+    # what the model has written so far (its thoughts): shown under "Thinking ..." while the answer is not there yet
+    func set_live(self, head, body):
+        if head == self.live_head and body == self.live_body:
+            return nil
+        self.live_head = head
+        self.live_body = body
+        self.lay_w = -1
+        self.to_end()
     func set_notice(self, t):
         self.notice = t
         self.dirty()
@@ -179,7 +189,10 @@ export class ChatView extends gui.Widget:
                 let lines = gui.wrap_lines(m.text, self.text_cols(cw - AV - 14))
                 self.lay.append([lines, imax(len(lines) * LH, AV), 0])
         if self.busy:
-            self.lay.append([["Thinking"], AV, 0])
+            let tl = gui.wrap_lines(self.live_body, self.text_cols(cw - AV - 14)) if self.live_body != "" else []
+            if len(tl) > 8:
+                tl = tl.slice(len(tl) - 8, len(tl))
+            self.lay.append([["Thinking"], AV + (len(tl) * LH + 8 if len(tl) > 0 else 0), 0, tl])
         let total = 14
         for l in self.lay:
             total += l[1] + 14
@@ -401,7 +414,9 @@ export class ChatView extends gui.Widget:
                         if i < len(self.msgs):
                             self.draw_text_lines(c, cx + AV + 12, y + (AV - LH) // 2 + 1, l[0], ink)
                         else:
-                            c.text(cx + AV + 12, y + AV // 2 - 4, "Thinking" .. ".".repeat(self.dots), dim)
+                            c.text(cx + AV + 12, y + AV // 2 - 4, "Thinking" .. ".".repeat(self.dots) .. (" " .. self.live_head if self.live_head != "" else ""), dim)
+                            if len(l) > 3 and len(l[3]) > 0:
+                                self.draw_text_lines(c, cx + AV + 12, y + AV + 6, l[3], dim)
                 y += l[1] + 14
             c.clear_clip()
             if self.max_scroll > 0:
