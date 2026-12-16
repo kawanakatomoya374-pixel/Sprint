@@ -2,12 +2,18 @@
  * values live in rax, SysV ABI), but running natively: this is what makes it as fast as TCC.
  *   cc -O2 -o lpcc lpcc/cc/lpcc.c        lpcc prog.c -o prog [-c] [-Idir]
  * Not supported here (use the Sprint version lpcc/tools/lpcc_asm.sp): inline asm. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <setjmp.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 
 typedef int64_t i64;
@@ -16,7 +22,18 @@ typedef uint8_t u8;
 
 /* ---------------------------------------------------------------- memory and errors */
 #define VEC(T) struct { T *a; int n, cap; }
-#define VPUSH(v, x) do { if ((v).n == (v).cap) { (v).cap = (v).cap ? (v).cap * 2 : 16; (v).a = realloc((v).a, (size_t)(v).cap * sizeof(*(v).a)); if (!(v).a) abort(); } (v).a[(v).n++] = (x); } while (0)
+#define VPUSH(v, x) do { if ((v).n == (v).cap) { (v).cap = (v).cap ? (v).cap + ((v).cap >> 1) + 8 : 16; (v).a = realloc((v).a, (size_t)(v).cap * sizeof(*(v).a)); if (!(v).a) abort(); } (v).a[(v).n++] = (x); } while (0)
+
+/* give the memory of an array prefix that has been consumed back to the system (only whole pages inside the array) */
+static void release_prefix(const void *base, size_t total, size_t used) {
+#if defined(__linux__) && defined(MADV_DONTNEED)
+    uintptr_t b = (uintptr_t)base, a = (b + 4095) & ~(uintptr_t)4095, e = (b + used) & ~(uintptr_t)4095;
+    if (total < 65536 || e <= a || e > b + total) return;
+    madvise((void *)a, (size_t)(e - a), MADV_DONTNEED);
+#else
+    (void)base; (void)total; (void)used;
+#endif
+}
 
 static char *xstrdup(const char *s) {
     size_t n = strlen(s) + 1;
@@ -146,10 +163,14 @@ enum { T_EOF, T_ID, T_NUM, T_FLT, T_STR, T_P };
 #define P2(a, b) ((int)(a) | ((int)(b) << 8))
 #define P3(a, b, c) ((int)(a) | ((int)(b) << 8) | ((int)(c) << 16))
 typedef struct {
-    u8 k, bol, sp, un, lg, f;
-    int line, n;            /* n: length of a string */
+    u8 k : 3, bol : 1, sp : 1, un : 1, lg : 1, f : 1;     /* the length of a string is kept in front of its characters (TLEN) */
+    int line;
     union { Id *id; i64 v; double d; u8 *s; int p; } u;
 } Tok;
+#define TLEN(t) (((int *)(t)->u.s)[-1])
+#define TSTR_NEW(n) ((u8 *)((int *)xalloc((size_t)(n) + 1 + 8) + 2))        /* room for the length in front, 8 keeps the alignment */
+#define TLEN_SET(p, n) (((int *)(p))[-1] = (n))
+#define STRW(t) ((t)->lg ? ((t)->un ? 4 : 2) : 1)
 typedef VEC(Tok) TokVec;
 
 static int is_idst(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80; }
@@ -272,13 +293,13 @@ static void lex(const char *src, size_t n, TokVec *out) {
             }
             i++;
             if (pw > 1) {                  /* wide string: every character becomes pw bytes (code points above 255 are not decoded) */
-                buf = xalloc((size_t)cnt * (size_t)pw + 1);
+                buf = TSTR_NEW(cnt * pw);
                 for (int q = 0; q < cnt; q++) { buf[q * pw] = tmp[q]; for (int z = 1; z < pw; z++) buf[q * pw + z] = 0; }
-                t.k = T_STR; t.u.s = buf; t.n = cnt * pw; t.lg = (u8)pw;
+                t.k = T_STR; t.u.s = buf; TLEN_SET(buf, cnt * pw); t.lg = 1; t.un = pw == 4;
             } else {
-                buf = xalloc((size_t)cnt + 1);
+                buf = TSTR_NEW(cnt);
                 memcpy(buf, tmp, (size_t)cnt);
-                t.k = T_STR; t.u.s = buf; t.n = cnt;
+                t.k = T_STR; t.u.s = buf; TLEN_SET(buf, cnt);
             }
         } else if (c == '\'') {
             i++;
@@ -344,7 +365,7 @@ static void tok_spell(const Tok *t, Str *b) {
     case T_FLT: sadd(b, tmp, snprintf(tmp, sizeof tmp, "%.17g", t->u.d)); break;
     case T_STR:
         sadd(b, "\"", 1);
-        for (int i = 0; i < t->n; i++) {
+        for (int i = 0; i < TLEN(t); i++) {
             if (t->u.s[i] == '"' || t->u.s[i] == '\\') sadd(b, "\\", 1);
             sadd(b, (const char *)t->u.s + i, 1);
         }
@@ -372,9 +393,9 @@ static Tok stringify(const Tok *a, int n, int line) {
         tok_spell(&a[k], &b);
     }
     Tok t = mk_tok(T_STR, line, 0);
-    t.u.s = xalloc((size_t)b.n + 1);
+    t.u.s = TSTR_NEW(b.n);
     if (b.n) memcpy(t.u.s, b.s, (size_t)b.n);
-    t.n = b.n;
+    TLEN_SET(t.u.s, b.n);
     free(b.s);
     return t;
 }
@@ -488,9 +509,10 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                     if (m->special == 1) { Tok x = mk_tok(T_NUM, line, t->sp); x.u.v = line; VPUSH(*out, x); i++; continue; }
                     if (m->special == 2) {
                         Tok x = mk_tok(T_STR, line, t->sp);
-                        x.n = (int)strlen(cur_file);
-                        x.u.s = xalloc((size_t)x.n + 1);
-                        memcpy(x.u.s, cur_file, (size_t)x.n);
+                        int fl = (int)strlen(cur_file);
+                        x.u.s = TSTR_NEW(fl);
+                        memcpy(x.u.s, cur_file, (size_t)fl);
+                        TLEN_SET(x.u.s, fl);
                         VPUSH(*out, x); i++; continue;
                     }
                     TokVec body = {0};
@@ -582,13 +604,16 @@ static VEC(Sym *) symstack;
 static VEC(int) scope_mark;
 static VEC(int) scope_vla;
 static void push_scope(void) { VPUSH(scope_mark, symstack.n); VPUSH(scope_vla, 0); }
+static Sym *sym_free;                 /* symbols of closed scopes, reused by the next declarations */
 static void pop_scope(void) {
     int m = scope_mark.a[--scope_mark.n];
     scope_vla.n--;
-    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; if (s->kind == SK_REG) reg_free |= 1 << s->reg; }
+    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; if (s->kind == SK_REG) reg_free |= 1 << s->reg; s->prev = sym_free; sym_free = s; }
 }
 static Sym *declare(Id *id, int kind, Type *ty) {
-    Sym *s = xalloc(sizeof(Sym));
+    Sym *s;
+    if (sym_free) { s = sym_free; sym_free = s->prev; memset(s, 0, sizeof *s); }
+    else s = xalloc(sizeof(Sym));
     s->kind = kind; s->ty = ty; s->id = id; s->prev = id->sym;
     id->sym = s;
     VPUSH(symstack, s);
@@ -861,13 +886,13 @@ static CV cx_primary(void) {
     if (t->k == T_NUM) return cvn(t->u.v);
     if (t->k == T_STR && cx_mode) {
         /* adjacent literals are joined */
-        int total = t->n;
+        int total = TLEN(t);
         u8 *buf = malloc((size_t)total + 8);
         memcpy(buf, t->u.s, (size_t)total);
         while (toks[tp].k == T_STR) {
-            buf = realloc(buf, (size_t)(total + toks[tp].n + 1));
-            memcpy(buf + total, toks[tp].u.s, (size_t)toks[tp].n);
-            total += toks[tp].n;
+            buf = realloc(buf, (size_t)(total + TLEN(&toks[tp]) + 1));
+            memcpy(buf + total, toks[tp].u.s, (size_t)TLEN(&toks[tp]));
+            total += TLEN(&toks[tp]);
             tp++;
         }
         Id *l = new_str(buf, total);
@@ -1077,9 +1102,15 @@ static void pp_file(Tok *in, int nin, const char *dir) {
     int i = 0;
     int rs = 0;           /* start of the run of tokens that is waiting to be macro expanded (-1: inactive) */
 #define FLUSH(upto) do { if (active && rs >= 0 && (upto) > rs) expand(in + rs, (upto) - rs, &pp_out, NULL, 0); } while (0)
+    int rel_mark = 0, pd = 0;
     while (i < nin) {
         Tok *t = &in[i];
         if (t->k == T_EOF) break;
+        if (inc_depth == 0 && i - rel_mark > 16384) {      /* the consumed part of the program's own tokens is not needed any more */
+            int upto = rs >= 0 && rs < i ? rs : i;
+            release_prefix(in, (size_t)nin * sizeof(Tok), (size_t)upto * sizeof(Tok));
+            rel_mark = i;
+        }
         if (t->bol && is_pp(t, P1('#'))) {
             int j = i + 1;
             while (j < nin && !in[j].bol) j++;
@@ -1120,7 +1151,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                     if (rn > 0 && rest[0].k == T_STR) {
                         if (inc_depth > 40) fail(line, "#include nested too deeply");
                         char path[1024];
-                        snprintf(path, sizeof path, "%.*s", rest[0].n, (const char *)rest[0].u.s);
+                        snprintf(path, sizeof path, "%.*s", TLEN(&rest[0]), (const char *)rest[0].u.s);
                         char *text = NULL;
                         size_t tl = 0;
                         char full[2048];
@@ -1148,7 +1179,14 @@ static void pp_file(Tok *in, int nin, const char *dir) {
             }
             i = j;
             rs = active ? j : -1;
+            pd = 0;
             continue;
+        }
+        if (t->k == T_P) {            /* a long run is expanded in pieces, cut where no macro call can be open (outside parentheses) */
+            int pp = t->u.p;
+            if (pp == P1('(')) pd++;
+            else if (pp == P1(')')) pd--;
+            else if (pd == 0 && (pp == P1(';') || pp == P1('}')) && active && rs >= 0 && i + 1 - rs > 4096) { FLUSH(i + 1); rs = i + 1; }
         }
         i++;
     }
@@ -2534,7 +2572,7 @@ static void static_assert_decl(void) {
     if (accept(P1(','))) {
         int n = snprintf(msg, sizeof msg, "static assertion failed: ");
         while (toks[tp].k == T_STR) {
-            for (int i = 0; i < toks[tp].n && n < 250; i++) msg[n++] = (char)toks[tp].u.s[i];
+            for (int i = 0; i < TLEN(&toks[tp]) && n < 250; i++) msg[n++] = (char)toks[tp].u.s[i];
             tp++;
         }
         msg[n] = 0;
@@ -2563,11 +2601,11 @@ static V primary(void) {
     }
     if (t->k == T_STR) {
         int total = 0;
-        for (int k = tp; toks[k].k == T_STR; k++) total += toks[k].n;
+        for (int k = tp; toks[k].k == T_STR; k++) total += TLEN(&toks[k]);
         u8 *buf = malloc((size_t)total + 8);
         int n = 0;
-        while (toks[tp].k == T_STR) { memcpy(buf + n, toks[tp].u.s, (size_t)toks[tp].n); n += toks[tp].n; tp++; }
-        int w = toks[tp - 1].lg;
+        while (toks[tp].k == T_STR) { memcpy(buf + n, toks[tp].u.s, (size_t)TLEN(&toks[tp])); n += TLEN(&toks[tp]); tp++; }
+        int w = STRW(&toks[tp - 1]);
         if (w > 1) { memset(buf + n, 0, (size_t)w - 1); n += w - 1; }
         Id *l = new_str(buf, n);
         free(buf);
@@ -2676,7 +2714,7 @@ static V primary(void) {
 static int init_count(void) {
     int save = tp, n = 0;
     if (toks[tp].k == T_STR) {
-        while (toks[tp].k == T_STR) { n += toks[tp].n; tp++; }
+        while (toks[tp].k == T_STR) { n += TLEN(&toks[tp]); tp++; }
         tp = save;
         return n + 1;
     }
@@ -2729,7 +2767,7 @@ static void init_local(Type *ty, int off) {
     if (ty->k == K_ARR) {
         if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
             VEC(u8) bytes = {0};
-            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].n; i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
+            while (toks[tp].k == T_STR) { for (int i = 0; i < TLEN(&toks[tp]); i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
             VPUSH(bytes, 0);
             int n = ty->n >= 0 ? (int)ty->n : bytes.n;
             for (int i = 0; i < imin(n, bytes.n); i++) { rm_mem(0, 0xC6, 0, RBP, off + i); B(bytes.a[i]); }
@@ -2814,7 +2852,7 @@ static void init_data(Type *ty, int pos) {
     if (ty->k == K_ARR) {
         if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
             VEC(u8) bytes = {0};
-            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].n; i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
+            while (toks[tp].k == T_STR) { for (int i = 0; i < TLEN(&toks[tp]); i++) VPUSH(bytes, toks[tp].u.s[i]); tp++; }
             VPUSH(bytes, 0);
             int n = ty->n >= 0 ? (int)ty->n : bytes.n;
             for (int i = 0; i < n; i++) dput(pos + i, i < bytes.n ? bytes.a[i] : 0, 1);
@@ -3129,7 +3167,7 @@ static void asm_assemble(const char *text, int line) {
 typedef struct { Id *name; char con[16]; int out, reg, off, mem, hasimm; i64 imm; Type *ty; } AsmOp;
 static void asm_string(Str *b) {
     if (toks[tp].k != T_STR) err("a string literal is expected");
-    while (toks[tp].k == T_STR) { sadd(b, (const char *)toks[tp].u.s, toks[tp].n); tp++; }
+    while (toks[tp].k == T_STR) { sadd(b, (const char *)toks[tp].u.s, TLEN(&toks[tp])); tp++; }
 }
 static const char *regname_sz(int r, int sz) { return sz >= 8 ? R64N[r] : sz == 4 ? R32N[r] : sz == 2 ? R16N[r] : R8N[r]; }
 static void inline_asm(void) {
@@ -4025,8 +4063,11 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     char *dir = xstrdup(name);
     char *sl = strrchr(dir, '/');
     if (sl) *sl = 0; else dir[0] = 0;
+    raw.a = realloc(raw.a, (size_t)(raw.n ? raw.n : 1) * sizeof(Tok));
+    if (!pp_out.a) { pp_out.cap = raw.n + (raw.n >> 2) + 64; pp_out.a = malloc((size_t)pp_out.cap * sizeof(Tok)); if (!pp_out.a) abort(); }   /* address space only: untouched pages cost nothing */
     preprocess(&raw, dir);
     free(raw.a);
+    pp_out.a = realloc(pp_out.a, (size_t)(pp_out.n ? pp_out.n : 1) * sizeof(Tok));
     Tok *user = pp_out.a;
     int nuser = pp_out.n;
     memset(&pp_out, 0, sizeof pp_out);
@@ -4039,7 +4080,14 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     if (!obj) compile_lib(user, nuser);
     for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = final[i];
     toks = user; ntoks = nuser; tp = 0;
-    while (toks[tp].k != T_EOF) external_decl();
+    {
+        int rel_mark = 0;
+        size_t tbytes = (size_t)ntoks * sizeof(Tok);
+        while (toks[tp].k != T_EOF) {
+            external_decl();
+            if (tp - rel_mark > 16384) { release_prefix(toks, tbytes, (size_t)tp * sizeof(Tok)); rel_mark = tp; }
+        }
+    }
     if (!obj && !ID_main->flab) fail(0, "no main function");
     if (!obj && !lab_f(ID_main)->ltype) fail(0, "no main function");
     res->code_size = clen;

@@ -42,3 +42,14 @@ Built-in (no files needed): `stdint.h` types and limits, `inttypes.h` `PRI*` mac
 
 `-O1` (the default; `-O2`/`-O3`/`-Os` are accepted and mean the same): register variables, direct operands, argument registers, 32-bit division, jump layout. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
 The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s, LPCC -O1 0.13-0.16 s, gcc -O1 0.12 s, gcc -O2 0.06 s. Floating point code is about 1.5-2x slower than TCC / gcc -O1.
+
+## Memory and CPU (measured with a tiny fork/exec launcher, max RSS and user+sys time, best of 15)
+
+| | LPCC | TCC 0.9.27 |
+|---|---|---|
+| 3062-line file: max RSS | 5.9 MB | 4.9 MB |
+| 3062-line file: CPU time | 10.2 ms | 9.1 ms |
+| small program (hello): max RSS | 2.1 MB | 3.0 MB |
+| small program (hello): CPU time | 1.2 ms | 3.1 ms |
+
+LPCC uses less memory and CPU than TCC for small programs (no libc to link, no crt files), and about 10-20% more for a big file. How it got from 10.8 MB / 13.2 ms down: 16-byte tokens (string length kept in front of the characters), the program's own token array is handed back to the OS (`madvise`) while it is preprocessed and parsed, long token runs are macro-expanded in pieces, the output vector is reserved instead of grown, closed scopes reuse their symbols.
