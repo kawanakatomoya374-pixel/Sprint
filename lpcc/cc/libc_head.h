@@ -1,9 +1,19 @@
+#define __STDC__ 1
+#define __STDC_VERSION__ 201112L
+#define __STDC_HOSTED__ 1
+#define __STDC_UTF_16__ 1
+#define __STDC_UTF_32__ 1
+#define __STDC_NO_COMPLEX__ 0
+#define __LPCC__ 1
+#define __x86_64__ 1
+#define __linux__ 1
+#define __CHAR_BIT__ 8
 typedef unsigned long size_t;
 typedef long ssize_t;
 typedef long intptr_t;
 typedef unsigned long uintptr_t;
 typedef long va_list[3];
-typedef int bool;
+#define bool _Bool
 #define NULL ((void *)0)
 #define EOF (-1)
 #define true 1
@@ -97,6 +107,7 @@ void qsort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void 
 #define assert(e) ((e) ? (void)0 : __assert_fail(#e, __FILE__, __LINE__))
 #endif
 #define static_assert _Static_assert
+typedef struct { _Alignas(16) char __c; } max_align_t;
 #define alignas _Alignas
 #define alignof _Alignof
 #define noreturn _Noreturn

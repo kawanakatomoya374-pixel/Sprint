@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <setjmp.h>
@@ -232,6 +233,9 @@ static void lex(const char *src, size_t n, TokVec *out) {
             u64 v = 0;
             int isfloat = 0;
             int hex = (c == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'));
+            if (c == '0' && (s[i + 1] == 'b' || s[i + 1] == 'B') && (s[i + 2] == '0' || s[i + 2] == '1')) {      /* 0b101 (GNU, C23) */
+                i += 2; while (s[i] == '0' || s[i] == '1') { v = v * 2 + (u64)(s[i] - '0'); i++; }
+            } else
             if (hex) {
                 i += 2; while (is_hexd(s[i])) { v = v * 16 + (u64)hexv(s[i]); i++; }
                 if (s[i] == '.' || s[i] == 'p' || s[i] == 'P') {       /* hexadecimal floating constant */
@@ -567,11 +571,14 @@ struct Type {
     Type *ret; Type **params; Id **pnames; int np, va, proto;
     Member *mem; int nmem, done, isunion;
     int bw, bs;             /* bit-field width and shift */
+    int isb;                /* _Bool: conversions to it give 0 or 1 */
+    int dynoff;             /* a variable-length array type: the frame slot that holds its size in bytes */
     Type *ptrto;
 };
 static Type tVOID = {K_VOID, 0, 1, 1, 0}, tCHAR = {K_CHAR, 1, 1, 1, 0}, tUCHAR = {K_CHAR, 1, 1, 1, 1}, tSHORT = {K_SHORT, 1, 2, 2, 0}, tUSHORT = {K_SHORT, 1, 2, 2, 1},
     tINT = {K_INT, 1, 4, 4, 0}, tUINT = {K_INT, 1, 4, 4, 1}, tLONG = {K_LONG, 1, 8, 8, 0}, tULONG = {K_LONG, 1, 8, 8, 1},
     tFLOAT = {K_FLOAT, 2, 4, 4, 0}, tDOUBLE = {K_DOUBLE, 2, 8, 8, 0};
+static Type tBOOL = {.k = K_CHAR, .c = 1, .sz = 1, .al = 1, .un = 1, .isb = 1};
 
 static Type *ptr_to(Type *t) {
     if (t->ptrto) return t->ptrto;
@@ -1291,7 +1298,7 @@ static Type *declspec(int *storage) {
         case KW_VOID: base = &tVOID; seen = 1; tp++; continue;
         case KW_CHAR: base = &tCHAR; seen = 1; tp++; continue;
         case KW_INT: base = &tINT; seen = 1; tp++; continue;
-        case KW_BOOL: base = &tUCHAR; seen = 1; tp++; continue;
+        case KW_BOOL: base = &tBOOL; seen = 1; tp++; continue;
         case KW_FLOAT: base = &tFLOAT; seen = 1; tp++; continue;
         case KW_DOUBLE: base = &tDOUBLE; seen = 1; tp++; continue;
         case KW_STRUCT: case KW_UNION: tp++; base = struct_spec(id->kw == KW_UNION); seen = 1; continue;
@@ -1470,6 +1477,12 @@ static int is_vla_dim(void) {
     return 0;
 }
 
+static int in_params;                   /* parsing a parameter list: an array dimension that is not a constant is a run-time one */
+static int dim_not_const(void) {
+    for (int k = tp; toks[k].k != T_EOF && !(toks[k].k == T_P && toks[k].u.p == P1(']')); k++)
+        if (toks[k].k == T_ID && toks[k].u.id->kw != KW_SIZEOF && !(toks[k].u.id->sym && (toks[k].u.id->sym->kind == SK_CONST || toks[k].u.id->sym->kind == SK_TYPEDEF))) return 1;
+    return 0;
+}
 static Type *decl_suffix(Type *ty) {
     if (is_p(P1('['))) {
         i64 dims[16];
@@ -1478,7 +1491,7 @@ static Type *decl_suffix(Type *ty) {
             if (nd >= 16) err("too many dimensions");
             vtps[nd] = 0;
             if (is_p(P1(']'))) dims[nd] = -1;
-            else if (cur_fn && is_vla_dim()) {
+            else if ((cur_fn && is_vla_dim()) || (in_params && dim_not_const())) {
                 dims[nd] = -4;
                 vtps[nd] = tp;
                 while (!is_p(P1(']'))) tp++;
@@ -1505,7 +1518,9 @@ static Type *decl_suffix(Type *ty) {
                 if (accept(P3('.', '.', '.'))) { ft->va = 1; break; }
                 int storage;
                 Type *b = declspec(&storage);
+                in_params++;
                 Decl d = declarator(b);
+                in_params--;
                 Type *pt = d.ty;
                 if (pt->k == K_ARR) pt = ptr_to(pt->b);
                 else if (pt->k == K_FUNC) pt = ptr_to(pt);
@@ -1549,6 +1564,14 @@ static void load_ty(Type *t, int dst, int base, i64 disp) {
 static void store_ty(Type *t, int r) { i_st(r, 0, RAX, t->sz == 1 ? 1 : t->sz == 2 ? 2 : t->sz == 4 ? 4 : 8); }
 
 static void conv(Type *a, Type *b) {
+    if (b->isb) {
+        if (a->isb || !(a->c == 1 || a->c == 2 || a->k == K_PTR)) return;
+        if (a->c == 2) i_shift_imm(S_SHL, RAX, a->k == K_DOUBLE ? 1 : 33);     /* drop the sign bit: -0.0 is false too */
+        i_test_rax();
+        i_setcc(CC_NE);
+        i_movzx_al();
+        return;
+    }
     if (b->c == 2) {
         int dbl = b->k == K_DOUBLE;
         if (a->c == 2) {
@@ -2587,6 +2610,7 @@ static V unary(void) {
         else {
             vla_last = 0;
             ty = expr_type_unary();
+            if (ty->dynoff) { i_ld(RAX, RBP, ty->dynoff, LD_Q); return mkv(&tULONG, 0); }
             if (vla_last != 0 && ty->k == K_ARR) {
                 i_ld(RAX, RBP, vla_last, LD_Q);
                 return mkv(&tULONG, 0);
@@ -2651,7 +2675,8 @@ static V postfix(V *v0) {
             expect(P1(']'));
             if (lpcc_san && bound > 0) { i_alu_ri(A_CMP, RAX, bound); san_ok(CC_B, UB_INDEX); }
             int sz = a.ty->b->sz;
-            if (sz > 1) i_imul_ri(RAX, RAX, sz);
+            if (a.ty->b->dynoff) { i_ld(RCX, RBP, a.ty->b->dynoff, LD_Q); i_imul(RAX, RCX); }
+            else if (sz > 1) i_imul_ri(RAX, RAX, sz);
             i_pop(RCX);
             i_alu(A_ADD, RAX, RCX);
             v = mkv(a.ty->b, 1);
@@ -3743,7 +3768,7 @@ static void inline_asm(void) {
 }
 
 /* ---------------------------------------------------------------- statements */
-typedef struct { i64 val; int lab; } Case;
+typedef struct { i64 val; int lab; i64 hi; int range; } Case;
 typedef struct { VEC(Case) cases; int dflt; } Switch;
 static VEC(int) brk_l, cnt_l;
 static VEC(Switch *) case_l;
@@ -3771,6 +3796,30 @@ static void block_items(void) {
     pop_scope();
 }
 
+/* a type with run-time dimensions: evaluate them now (the expressions are re-read from their tokens) and keep each sub-array's size in a frame slot.
+   Returns the type to use; *dyn says whether the result has a run-time size, which is then in rax. */
+static int vla_has(Type *t) { return t->k == K_ARR && (t->n == -4 || vla_has(t->b)); }
+static Type *vla_resolve(Type *t, int *dyn) {
+    if (t->k != K_ARR || !vla_has(t)) { *dyn = 0; return t; }
+    int d;
+    Type *in = vla_resolve(t->b, &d);
+    int islot = 0;
+    if (d) { islot = alloc(8, 8); i_st(RBP, islot, RAX, 8); }
+    if (t->n == -4) {
+        int sv = tp;
+        tp = t->vtp;
+        ld(expr());
+        tp = sv;
+    } else i_mov_ri(RAX, t->n);
+    if (d) { i_ld(RCX, RBP, islot, LD_Q); i_imul(RAX, RCX); }
+    else if (in->sz != 1) i_imul_ri(RAX, RAX, in->sz);
+    int slot = alloc(8, 8);
+    i_st(RBP, slot, RAX, 8);
+    Type *nt = xalloc(sizeof(Type));
+    nt->k = K_ARR; nt->al = in->al; nt->b = in; nt->n = -4; nt->dynoff = slot;
+    *dyn = 1;
+    return nt;
+}
 static void local_decl(void) {
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
@@ -3793,23 +3842,18 @@ static void local_decl(void) {
             s->label = label;
             if (accept(P1('='))) init_data_top(d.ty);
             else dzero(imax(d.ty->sz, 1));
-        } else if (d.ty->k == K_ARR && d.ty->n == -4) {
+        } else if (vla_has(d.ty)) {
             int *sv = &scope_vla.a[scope_vla.n - 1];
             if (!*sv) { int o = alloc(8, 8); i_st(RBP, o, RSP, 8); *sv = o; }
-            int after = tp;
-            tp = d.ty->vtp;
-            ld(expr());
-            tp = after;
-            int esz = d.ty->b->sz;
-            if (esz != 1) i_imul_ri(RAX, RAX, esz);
-            int szs = alloc(8, 8);
-            i_st(RBP, szs, RAX, 8);
+            int dyn;
+            Type *vt = vla_resolve(d.ty, &dyn);
+            int szs = vt->dynoff;
             i_alu_ri(A_ADD, RAX, 15);
             i_alu_ri(A_AND, RAX, -16);
             i_alu(A_SUB, RSP, RAX);
             int ps = alloc(8, 8);
             i_st(RBP, ps, RSP, 8);
-            Sym *s = declare(d.name, SK_VLA, arr_of(d.ty->b, 0));
+            Sym *s = declare(d.name, SK_VLA, arr_of(vt->b, 0));
             s->off = ps; s->szoff = szs;
         } else {
             Type *ty = d.ty;
@@ -4134,6 +4178,13 @@ static void statement(void) {
             lab(ltest);
             i_ld(RAX, RBP, slot, LD_Q);
             for (int i = 0; i < sw->cases.n; i++) {
+                if (sw->cases.a[i].range) {
+                    i_mov_rr(RCX, RAX);
+                    i_alu_ri(A_SUB, RCX, sw->cases.a[i].val);
+                    i_alu_ri(A_CMP, RCX, sw->cases.a[i].hi - sw->cases.a[i].val);
+                    i_jcc(CC_BE, sw->cases.a[i].lab);
+                    continue;
+                }
                 i_alu_ri(A_CMP, RAX, sw->cases.a[i].val);
                 i_jcc(CC_E, sw->cases.a[i].lab);
             }
@@ -4143,11 +4194,13 @@ static void statement(void) {
         }
         case KW_CASE: {
             tp++;
-            i64 val = const_int();
+            i64 val = const_int(), hi = val;
+            int range = 0;
+            if (is_p(P3('.', '.', '.'))) { tp++; hi = const_int(); range = 1; }      /* case lo ... hi: (GNU) */
             expect(P1(':'));
             if (!case_l.n) err("case outside a switch");
             int l = nl();
-            Case c = {val, l};
+            Case c = {val, l, hi, range};
             VPUSH(case_l.a[case_l.n - 1]->cases, c);
             lab(l);
             statement();
@@ -4327,6 +4380,13 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
             }
         }
         if (pnames[i]) { Sym *s = declare(pnames[i], SK_LOCAL, ft->params[i]); s->off = off; }
+    }
+    for (int i = 0; i < ft->np; i++) {                  /* int a[n][m] parameters: the inner dimensions are run-time values */
+        Type *pt = ft->params[i];
+        if (!pnames[i] || pt->k != K_PTR || !vla_has(pt->b) || !pnames[i]->sym) continue;
+        int dyn;
+        Type *rt = vla_resolve(pt->b, &dyn);
+        pnames[i]->sym->ty = ptr_to(rt);
     }
     brk_l.n = cnt_l.n = case_l.n = 0;
     expect(P1('{'));
@@ -4681,6 +4741,15 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     push_scope();
     if (!obj) entry_code();
     if (obj) { lpcc_san = 0; compile_text("#define __LPCC_OBJ 1\n", 21); }
+    {
+        time_t now = time(NULL);
+        struct tm tmv;
+        char dl[96];
+        gmtime_r(&now, &tmv);
+        static const char *const mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        int dn = snprintf(dl, sizeof dl, "#define __DATE__ \"%s %2d %d\"\n#define __TIME__ \"%02d:%02d:%02d\"\n", mon[tmv.tm_mon], tmv.tm_mday, tmv.tm_year + 1900, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+        compile_text(dl, (size_t)dn);
+    }
     compile_text(PRELUDE_HEAD, strlen(PRELUDE_HEAD));
     int head_macros = defined_ids.n;
     /* the user's file */
