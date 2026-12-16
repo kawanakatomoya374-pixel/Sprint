@@ -1622,7 +1622,7 @@ static Type *type_name(void) {
 }
 
 /* ---------------------------------------------------------------- code generation helpers */
-typedef struct { Type *ty; int lv; Id *label; int reg; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea), 4 register variable */
+typedef struct { Type *ty; int lv; Id *label; int reg; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea), 4 register variable, 5 float value in an xmm register */
 static V mkv(Type *t, int lv) { V v = {t, lv, NULL, 0}; return v; }
 
 static int frame, vla_last;
@@ -1774,6 +1774,7 @@ static V ld(V v) {
     if (t->k == K_FUNC) return mkv(ptr_to(t), 0);
     if (t->k == K_STRUCT) return v;
     if (!v.lv) return v;
+    if (v.lv == 5) { from_x(RAX, v.reg, t->k == K_DOUBLE); return mkv(t, 0); }       /* value kept in an xmm register by the floating point fast path */
     if (v.lv == 4) { ldr_pos = clen; i_mov_rr(RAX, v.reg); ldr_end = clen; ldr_reg = v.reg; return mkv(t, 0); }
     if (v.lv == 3 && cpos() == last_lea_end) {
         clen = last_lea_start;
@@ -1803,6 +1804,33 @@ static V ld(V v) {
         return mkv((t->sz <= 4 && (!t->un || t->bw < 32)) ? &tINT : t, 0);
     }
     return mkv(t, 0);
+}
+
+
+/* ---- floating point expressions kept in xmm8..xmm15 (no calls inside; xmm0/xmm1 stay free for the slow path) */
+static int xdepth;
+#define XB 8
+static void xmem(Type *t, int op, int x, int base, i64 disp) { B(t->k == K_DOUBLE ? 0xF2 : 0xF3); rm_mem(0, op, x, base, disp); }     /* op 0x0F10 load, 0x0F11 store */
+static int fx_ok(Type *t) { return t->c == 2 || (t->c == 1 && t->k != K_PTR && !(t->sz == 8 && t->un)); }
+/* loads a floating or integer value into xmm x as type want (float or double) */
+static void fx_leaf(V v, int x, Type *want) {
+    Type *t = v.ty;
+    if (v.lv == 5) { if (v.reg != x) sse(0, 0x28, x, v.reg, 0); }
+    else if (t->c == 1) {
+        v = ld(v);
+        sse(want->k == K_DOUBLE ? 0xF2 : 0xF3, 0x2A, x, RAX, 1);
+        return;
+    } else if (v.lv == 3 && cpos() == last_lea_end) { clen = last_lea_start; xmem(t, 0x0F10, x, RBP, last_lea_off); }
+    else if (v.lv == 1 && last_lab != cpos() && ad_end == cpos()) {
+        clen = ad_start; ad_end = -1;
+        m_idx = ad_idx; m_sc = ad_sc;
+        xmem(t, 0x0F10, x, ad_base, ad_disp);
+        m_idx = -1;
+        if (ad_post) i_alu_ri(A_ADD, ad_base, ad_post);
+    } else if (v.lv == 1 && last_lab != cpos() && ldr_end == cpos()) { clen = ldr_pos; ldr_end = -2; xmem(t, 0x0F10, x, ldr_reg, 0); }
+    else if (v.lv == 1) xmem(t, 0x0F10, x, RAX, 0);
+    else { v = ld(v); to_x(x, RAX, t->k == K_DOUBLE); }
+    if (t->k != want->k) sse(t->k == K_FLOAT ? 0xF3 : 0xF2, 0x5A, x, x, 0);       /* cvtss2sd / cvtsd2ss */
 }
 
 static void san_ok(int cc, int kind) {        /* continue when condition cc holds, otherwise report the undefined behaviour and stop */
@@ -1903,6 +1931,8 @@ static int chain_ok(int from, int to) {      /* tokens [from, to) are  name(.nam
     }
     return bd == 0;
 }
+static int fx_basic(int op) { int b = base_op(op); return b == P1('+') || b == P1('-') || b == P1('*') || b == P1('/'); }
+static void fx_op(Type *t, int op, int x, int y) { sse(t->k == K_DOUBLE ? 0xF2 : 0xF3, op == P1('+') ? 0x58 : op == P1('-') ? 0x5C : op == P1('*') ? 0x59 : 0x5E, x, y, 0); }
 static V assign(void) {
     V l = ternary();
     Tok *t = &toks[tp];
@@ -1992,11 +2022,21 @@ static V assign(void) {
             int off = last_lea_off;       /* a plain local: address it from rbp directly */
             clen = last_lea_start;
             int sz = l.ty->sz == 1 ? 1 : l.ty->sz == 2 ? 2 : l.ty->sz == 4 ? 4 : 8;
+            int stmt_lhs = l.ty->c == 2 && chain_ok(stmt_tok, tp - 1);
+            V r0 = assign();
+            if (!lpcc_san && l.ty->c == 2 && fx_ok(r0.ty) && (op == P1('=') ? r0.lv == 5 : fx_basic(op))) {
+                int xr_ = XB + xdepth, xres = xr_;
+                fx_leaf(r0, xr_, l.ty);
+                if (op != P1('=')) { xres = xr_ + 1; xmem(l.ty, 0x0F10, xres, RBP, off); fx_op(l.ty, base_op(op), xres, xr_); }
+                xmem(l.ty, 0x0F11, xres, RBP, off);
+                if (!(stmt_lhs && (is_p(P1(';')) || tp == discard_at))) from_x(RAX, xres, l.ty->k == K_DOUBLE);
+                return mkv(l.ty, 0);
+            }
             if (op == P1('=')) {
-                V r = ld(assign());
+                V r = ld(r0);
                 conv(r.ty, l.ty);
             } else {
-                V r = ld(assign());
+                V r = ld(r0);
                 i_mov_rr(RCX, RAX);
                 load_ty(l.ty, RAX, RBP, off);
                 V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
@@ -2011,6 +2051,7 @@ static V assign(void) {
             /* the address is [reg + reg*s + disp] of registers that stay put: no need to save it, store straight to it */
             int base, idx = -1, sc = 1;
             i64 disp = 0;
+            int stmt_lhs_b = l.ty->c == 2 && chain_ok(stmt_tok, tp - 1);
             if (ad_end == cpos()) { base = ad_base; idx = ad_idx; sc = ad_sc; disp = ad_disp; clen = ad_start; }
             else { base = ldr_reg; clen = ldr_pos; }
             int sz = l.ty->sz == 1 ? 1 : l.ty->sz == 2 ? 2 : l.ty->sz == 4 ? 4 : 8;
@@ -2026,14 +2067,37 @@ static V assign(void) {
                     if (sz == 1) B((int)(iv & 255)); else if (sz == 2) { B((int)(iv & 255)); B((int)((iv >> 8) & 255)); } else B4(iv);
                     return mkv(l.ty, 0);
                 }
-                V r = ld(assign());
+                V r0 = assign();
+                if (l.ty->c == 2 && r0.lv == 5 && fx_ok(r0.ty)) {
+                    fx_leaf(r0, XB + xdepth, l.ty);
+                    m_idx = idx; m_sc = sc;
+                    xmem(l.ty, 0x0F11, XB + xdepth, base, disp);
+                    m_idx = -1;
+                    if (!(unused && (is_p(P1(';')) || tp == discard_at))) from_x(RAX, XB + xdepth, l.ty->k == K_DOUBLE);
+                    return mkv(l.ty, 0);
+                }
+                V r = ld(r0);
                 conv(r.ty, l.ty);
                 m_idx = idx; m_sc = sc;
                 i_st(base, disp, RAX, sz);
                 m_idx = -1;
                 return mkv(l.ty, 0);
             }
-            V r = ld(assign());
+            V r0 = assign();
+            if (l.ty->c == 2 && fx_ok(r0.ty) && fx_basic(op)) {
+                int xr_ = XB + xdepth, xc = xr_ + 1;
+                fx_leaf(r0, xr_, l.ty);
+                m_idx = idx; m_sc = sc;
+                xmem(l.ty, 0x0F10, xc, base, disp);
+                m_idx = -1;
+                fx_op(l.ty, base_op(op), xc, xr_);
+                m_idx = idx; m_sc = sc;
+                xmem(l.ty, 0x0F11, xc, base, disp);
+                m_idx = -1;
+                if (!(stmt_lhs_b && (is_p(P1(';')) || tp == discard_at))) from_x(RAX, xc, l.ty->k == K_DOUBLE);
+                return mkv(l.ty, 0);
+            }
+            V r = ld(r0);
             i_mov_rr(RCX, RAX);
             m_idx = idx; m_sc = sc;
             load_ty(l.ty, RAX, base, disp);
@@ -2047,7 +2111,15 @@ static V assign(void) {
         }
         if (op == P1('=')) {
             i_push(RAX);
-            V r = ld(assign());
+            V r0 = assign();
+            if (!lpcc_san && l.ty->c == 2 && r0.lv == 5 && fx_ok(r0.ty)) {
+                fx_leaf(r0, XB + xdepth, l.ty);
+                i_pop(RDX);
+                xmem(l.ty, 0x0F11, XB + xdepth, RDX, 0);
+                from_x(RAX, XB + xdepth, l.ty->k == K_DOUBLE);
+                return mkv(l.ty, 0);
+            }
+            V r = ld(r0);
             if (l.ty->k == K_STRUCT) {
                 i_mov_rr(RSI, RAX);
                 i_pop(RDI);
@@ -2060,6 +2132,30 @@ static V assign(void) {
             conv(r.ty, l.ty);
             i_pop(RDX);
             san_nonnull(RDX);
+            store_ty(l.ty, RDX);
+            return mkv(l.ty, 0);
+        }
+        if (!lpcc_san && l.ty->c == 2 && fx_basic(op)) {
+            i_push(RAX);
+            V r0 = assign();
+            if (fx_ok(r0.ty)) {
+                int xr_ = XB + xdepth, xc = xr_ + 1;
+                fx_leaf(r0, xr_, l.ty);
+                i_pop(RDX);
+                xmem(l.ty, 0x0F10, xc, RDX, 0);
+                fx_op(l.ty, base_op(op), xc, xr_);
+                xmem(l.ty, 0x0F11, xc, RDX, 0);
+                from_x(RAX, xc, l.ty->k == K_DOUBLE);
+                return mkv(l.ty, 0);
+            }
+            V r = ld(r0);
+            i_mov_rr(RCX, RAX);
+            i_pop(RDX);
+            load_ty(l.ty, RAX, RDX, 0);
+            i_push(RDX);
+            V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
+            conv(res.ty, l.ty);
+            i_pop(RDX);
             store_ty(l.ty, RDX);
             return mkv(l.ty, 0);
         }
@@ -2321,6 +2417,27 @@ static V binary(int minp) {
             i_mov_ri(RAX, op == P2('&', '&') ? 0 : 1);
             lab(lend);
             l = mkv(&tINT, 0);
+            continue;
+        }
+        if (!lpcc_san && l.ty->c == 2 && xdepth < 6 && (op == P1('+') || op == P1('-') || op == P1('*') || op == P1('/')) && rhs_clean()) {
+            int xl = XB + xdepth;
+            Type *lt = l.ty;
+            fx_leaf(l, xl, lt);
+            xdepth++;
+            V r = binary(prec + 1);
+            xdepth--;
+            if (fx_ok(r.ty)) {
+                Type *ct = (lt->k == K_DOUBLE || (r.ty->c == 2 && r.ty->k == K_DOUBLE)) ? &tDOUBLE : &tFLOAT;
+                if (ct->k != lt->k) sse(0xF3, 0x5A, xl, xl, 0);                         /* left float -> double */
+                fx_leaf(r, xl + 1, ct);
+                sse(ct->k == K_DOUBLE ? 0xF2 : 0xF3, op == P1('+') ? 0x58 : op == P1('-') ? 0x5C : op == P1('*') ? 0x59 : 0x5E, xl, xl + 1, 0);
+                l = mkv(ct, 5); l.reg = xl;
+                continue;
+            }
+            V rv = ld(r);
+            i_mov_rr(RCX, RAX);
+            from_x(RAX, xl, lt->k == K_DOUBLE);
+            l = binop_regs(op, mkv(lt, 0), rv);
             continue;
         }
         V a = ld(l);
@@ -2760,15 +2877,20 @@ static V postfix(V *v0) {
                 v = mkv(a.ty->b, 1);
                 continue;
             }
-            i_push(RAX);
+            int xreg = !lpcc_san && xr < 3 && rhs_clean() ? 8 + xr : -1;      /* the base waits in r8-r10 instead of on the stack */
+            if (xreg >= 0) { i_mov_rr(xreg, RAX); xr++; } else i_push(RAX);
             ld(expr());
             expect(P1(']'));
+            if (xreg >= 0) xr--;
             if (lpcc_san && bound > 0) { i_alu_ri(A_CMP, RAX, bound); san_ok(CC_B, UB_INDEX); }
             int sz = a.ty->b->sz;
-            if (a.ty->b->dynoff) { i_ld(RCX, RBP, a.ty->b->dynoff, LD_Q); i_imul(RAX, RCX); }
-            else if (sz > 1) i_imul_ri(RAX, RAX, sz);
-            i_pop(RCX);
-            i_alu(A_ADD, RAX, RCX);
+            if (xreg >= 0 && !a.ty->b->dynoff && (sz == 1 || sz == 2 || sz == 4 || sz == 8)) i_lea_sib(RAX, xreg, RAX, sz);
+            else {
+                if (a.ty->b->dynoff) { i_ld(RCX, RBP, a.ty->b->dynoff, LD_Q); i_imul(RAX, RCX); }
+                else if (sz > 1) i_imul_ri(RAX, RAX, sz);
+                if (xreg >= 0) rr(1, 0x01, xreg, RAX);
+                else { i_pop(RCX); i_alu(A_ADD, RAX, RCX); }
+            }
             v = mkv(a.ty->b, 1);
         } else if (pv == P1('(')) {
             tp++;
