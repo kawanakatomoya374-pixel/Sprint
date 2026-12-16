@@ -695,8 +695,9 @@ static void def_label(Id *id, int type, i64 off) {
 
 enum { RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7, R8 = 8, R9 = 9, R10 = 10, R11 = 11 };
 
+static int m_idx = -1, m_sc = 1;        /* when set, the memory operand is [base + m_idx*m_sc + disp] */
 static void rexop(int w, int reg, int rm, int force) {
-    int v = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (rm >= 8 ? 1 : 0);
+    int v = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (rm >= 8 ? 1 : 0) | (m_idx >= 8 ? 2 : 0);
     if (v || force) B(0x40 | v);
 }
 static void rr(int w, int op, int reg, int rm) {
@@ -706,7 +707,6 @@ static void rr(int w, int op, int reg, int rm) {
     B(op & 255);
     B(0xC0 | ((reg & 7) << 3) | (rm & 7));
 }
-static int m_idx = -1, m_sc = 1;        /* when set, the memory operand is [base + m_idx*m_sc + disp] */
 static void modrm_tail(int reg, int base, i64 disp) {
     int mod;
     if (disp == 0 && (base & 7) != 5) mod = 0;
@@ -729,6 +729,7 @@ static void rm_mem(int w, int op, int reg, int base, i64 disp) {
     B(op & 255);
     modrm_tail(reg, base, disp);
 }
+static int zext_end = -1;               /* a mov eax,eax (32-bit zero extension) ends here */
 static int movi_end = -1, movi_reg;     /* a "mov r32, imm" of a non-negative int constant ends here */
 static i64 movi_val;
 static void i_mov_ri(int r, i64 imm) {
@@ -780,6 +781,7 @@ static void load_ty(Type *t, int dst, int base, i64 disp);
 static int ldr_pos = -1, ldr_end = -2, ldr_reg;
 static int ad_end = -1, ad_start, ad_base, ad_idx, ad_sc;      /* rax = [ad_base + ad_idx*ad_sc + ad_disp] was just computed (code from ad_start) */
 static i64 ad_disp;
+static int ad_post;                 /* ... and the base register was advanced by this much afterwards (p++) */
 static Type *sop_ty;
 static int sop_off;
 static int sop_end = -1, sop_kind, sop_r;   /* tail `mov rcx, imm|reg` of a simple operand */
@@ -844,7 +846,7 @@ static void i_ext(int bits, int un, int r) {
     if (bits == 8) rr(!un, un ? 0x0FB6 : 0x0FBE, r, r);
     else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, r, r);
     else if (movi_end == cpos() && movi_reg == r && last_lab != cpos()) return;   /* a small constant is already extended */
-    else if (un) rr(0, 0x89, r, r);
+    else if (un) { rr(0, 0x89, r, r); if (r == RAX) zext_end = cpos(); }
     else rr(1, 0x63, r, r);
 }
 static void i_call_sym(Id *name) { B(0xE8); Fix f = {cpos(), name, 0, 0}; VPUSH(fixs, f); B4(0); }
@@ -1682,6 +1684,7 @@ static V ld(V v) {
             m_idx = ad_idx; m_sc = ad_sc;
             load_ty(t, RAX, ad_base, ad_disp);
             m_idx = -1;
+            if (ad_post) i_alu_ri(A_ADD, ad_base, ad_post);
             return mkv(t, 0);
         }
         if (ldr_end == cpos()) {
@@ -1773,11 +1776,24 @@ static int is_assign_op(int p) {
 }
 static int discard_at = -1, stmt_tok = -1;
 static V binop_regs(int op, V a, V b);
+static int need_fix(Type *ft, Type *ct);
+static void i_cmp_cc(int cc);
 static int xr;
 static int is_end_tok(int p);
 static int rhs_clean(void);
 static int simple_operand(int prec, V *out);
 
+static int chain_ok(int from, int to) {      /* tokens [from, to) are  name(.name | ->name | [expr])*  : an lvalue that is a whole statement's target */
+    if (from < 0 || from >= to) return 0;
+    int bd = 0;
+    for (int k = from; k < to; k++) {
+        Tok *x = &toks[k];
+        if (x->k == T_P && x->u.p == P1('[')) bd++;
+        else if (x->k == T_P && x->u.p == P1(']')) bd--;
+        else if (bd == 0 && !((x->k == T_ID && !x->u.id->kw) || (x->k == T_P && (x->u.p == P1('.') || x->u.p == P2('-', '>'))))) return 0;
+    }
+    return bd == 0;
+}
 static V assign(void) {
     V l = ternary();
     Tok *t = &toks[tp];
@@ -1788,7 +1804,16 @@ static V assign(void) {
         if (l.ty->k == K_ARR || l.ty->k == K_FUNC) err("cannot assign to an array or function");
         if (l.lv == 4) {
             int reg = l.reg;
-            if (op == P1('=')) { V r = ld(assign()); conv(r.ty, l.ty); i_mov_rr(reg, RAX); return mkv(l.ty, 0); }
+            if (op == P1('=')) {
+                int was_stmt = tp - 2 == stmt_tok;
+                V r = ld(assign());
+                conv(r.ty, l.ty);
+                int unused = was_stmt && (is_p(P1(';')) || tp == discard_at) && last_lab != cpos();
+                if (unused && l.ty->c == 1 && movi_end == cpos() && movi_reg == RAX) { clen -= 5; i_mov_ri(reg, movi_val); }                 /* mov reg32, imm */
+                else if (unused && l.ty->sz == 4 && l.ty->un && zext_end == cpos()) { clen -= 2; if (reg >= 8) B(0x41); B(0x89); B(0xC0 | (reg & 7)); }   /* mov reg32, eax */
+                else i_mov_rr(reg, RAX);
+                return mkv(l.ty, 0);
+            }
             int bop = base_op(op);
             if ((bop == P1('+') || bop == P1('-') || bop == P1('&') || bop == P1('|') || bop == P1('^'))
                 && l.ty->c == 1 && l.ty->k != K_PTR && (l.ty->sz == 4 || l.ty->sz == 8)) {
@@ -1805,7 +1830,9 @@ static V assign(void) {
                 (void)sb2;
                 V r2 = ld(assign());
                 if (r2.ty->c == 1 && r2.ty->k != K_PTR) {
-                    i_alu(bop == P1('+') ? A_ADD : bop == P1('-') ? A_SUB : bop == P1('&') ? A_AND : bop == P1('|') ? A_OR : A_XOR, reg, RAX);
+                    int srcr = RAX;
+                    if (ldr_end == cpos() && last_lab != cpos() && ldr_reg != reg && r2.ty->sz == l.ty->sz) { clen = ldr_pos; ldr_end = -2; srcr = ldr_reg; }
+                    i_alu(bop == P1('+') ? A_ADD : bop == P1('-') ? A_SUB : bop == P1('&') ? A_AND : bop == P1('|') ? A_OR : A_XOR, reg, srcr);
                     if (l.ty->sz == 4) i_ext(32, l.ty->un, reg);
                     if (!(was_stmt && (is_p(P1(';')) || tp == discard_at))) i_mov_rr(RAX, reg);
                     return mkv(l.ty, 0);
@@ -1867,6 +1894,43 @@ static V assign(void) {
                 conv(res.ty, l.ty);
             }
             i_st(RBP, off, RAX, sz);
+            return mkv(l.ty, 0);
+        }
+        if (l.lv == 1 && !lpcc_san && ad_end == cpos() && last_lab != cpos() && !ad_post && l.ty->k != K_STRUCT && l.ty->k != K_ARR && l.ty->k != K_FUNC
+            && (ad_base == RBX || ad_base >= 12) && (ad_idx < 0 || ad_idx == RBX || ad_idx >= 12)) {
+            /* the address is [reg + reg*s + disp] of registers that stay put: no need to save it, store straight to it */
+            int base = ad_base, idx = ad_idx, sc = ad_sc;
+            i64 disp = ad_disp;
+            int sz = l.ty->sz == 1 ? 1 : l.ty->sz == 2 ? 2 : l.ty->sz == 4 ? 4 : 8;
+            clen = ad_start; ad_end = -1;
+            if (op == P1('=')) {
+                int unused = tp - 1 > stmt_tok && chain_ok(stmt_tok, tp - 1);
+                if (unused && l.ty->c == 1 && toks[tp].k == T_NUM && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p)) {
+                    i64 iv = toks[tp++].u.v;
+                    m_idx = idx; m_sc = sc;
+                    if (sz == 2) B(0x66);
+                    rm_mem(sz == 8, sz == 1 ? 0xC6 : 0xC7, 0, base, disp);
+                    m_idx = -1;
+                    if (sz == 1) B((int)(iv & 255)); else if (sz == 2) { B((int)(iv & 255)); B((int)((iv >> 8) & 255)); } else B4(iv);
+                    return mkv(l.ty, 0);
+                }
+                V r = ld(assign());
+                conv(r.ty, l.ty);
+                m_idx = idx; m_sc = sc;
+                i_st(base, disp, RAX, sz);
+                m_idx = -1;
+                return mkv(l.ty, 0);
+            }
+            V r = ld(assign());
+            i_mov_rr(RCX, RAX);
+            m_idx = idx; m_sc = sc;
+            load_ty(l.ty, RAX, base, disp);
+            m_idx = -1;
+            V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
+            conv(res.ty, l.ty);
+            m_idx = idx; m_sc = sc;
+            i_st(base, disp, RAX, sz);
+            m_idx = -1;
             return mkv(l.ty, 0);
         }
         if (op == P1('=')) {
@@ -1933,6 +1997,38 @@ static void cond_jf(int lf) {
             if (i < nor) { i_jnz(lt); tp++; } else i_jz(lf);
         }
         lab(lt);
+    }
+}
+/* the same for a loop test at the bottom: jump to lt when true, fall through when false */
+static void cond_jt(int lt) {
+    int pd = 0, nand = 0, nor = 0, other = 0;
+    for (int k = tp; toks[k].k != T_EOF; k++) {
+        Tok *t = &toks[k];
+        if (t->k != T_P) continue;
+        int p = t->u.p;
+        if (p == P1('(') || p == P1('[') || p == P1('{')) pd++;
+        else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (pd == 0) break; pd--; }
+        else if (pd == 0) {
+            if (p == P1(';')) break;
+            if (p == P2('&', '&')) nand++;
+            else if (p == P2('|', '|')) nor++;
+            else if (p == P1(',') || p == P1('?') || is_assign_op(p)) other++;
+        }
+    }
+    if (other || (nand && nor) || (!nand && !nor)) { ld(expr()); i_jnz(lt); return; }
+    if (nand) {
+        int lf = nl();
+        for (int i = 0; i <= nand; i++) {
+            ld(binary(3));
+            if (i < nand) { i_jz(lf); tp++; } else i_jnz(lt);
+        }
+        lab(lf);
+    } else {
+        for (int i = 0; i <= nor; i++) {
+            ld(binary(2));
+            i_jnz(lt);
+            if (i < nor) tp++;
+        }
     }
 }
 static V ternary(void) {
@@ -2154,6 +2250,41 @@ static V binary(int minp) {
             xr++;
             V b = ld(binary(prec + 1));
             xr--;
+            if (!lpcc_san && a.ty->c == 1 && b.ty->c == 1 && a.ty->k != K_PTR && b.ty->k != K_PTR
+                && (op == P1('+') || op == P1('-') || op == P1('*') || op == P1('&') || op == P1('|') || op == P1('^')
+                    || op == P2('=', '=') || op == P2('!', '=') || op == P1('<') || op == P1('>') || op == P2('<', '=') || op == P2('>', '='))) {
+                /* left in xreg, right in rax: operate without shuffling them into rax/rcx */
+                Type *ct = arith(a.ty, b.ty);
+                if (ct->sz == 4) {
+                    if (need_fix(b.ty, ct)) i_ext(32, ct->un, RAX);
+                    if (need_fix(a.ty, ct)) i_ext(32, ct->un, xreg);
+                }
+                if (op == P1('+')) rr(1, 0x01, xreg, RAX);
+                else if (op == P1('*')) i_imul(RAX, xreg);
+                else if (op == P1('&')) rr(1, 0x21, xreg, RAX);
+                else if (op == P1('|')) rr(1, 0x09, xreg, RAX);
+                else if (op == P1('^')) rr(1, 0x31, xreg, RAX);
+                else if (op == P1('-')) { rr(1, 0x29, RAX, xreg); i_mov_rr(RAX, xreg); }
+                else {
+                    rr(1, 0x39, RAX, xreg);                 /* cmp xreg, rax */
+                    int un = ct->un, cc;
+                    switch (op) {
+                    case P2('=', '='): cc = CC_E; break;
+                    case P2('!', '='): cc = CC_NE; break;
+                    case P1('<'): cc = un ? CC_B : CC_L; break;
+                    case P1('>'): cc = un ? CC_A : CC_G; break;
+                    case P2('<', '='): cc = un ? CC_BE : CC_LE; break;
+                    default: cc = un ? CC_AE : CC_GE; break;
+                    }
+                    i_cmp_cc(cc);
+                    l = mkv(&tINT, 0);
+                    continue;
+                }
+                if (!(ct->sz == 4 && !ct->un && (op == P1('+') || op == P1('-') || op == P1('*'))) && !(op == P1('&') || op == P1('|') || op == P1('^')))
+                    norm(ct);
+                l = mkv(ct, 0);
+                continue;
+            }
             i_mov_rr(RCX, RAX);
             i_mov_rr(RAX, xreg);
             l = binop_regs(op, a, b);
@@ -2252,7 +2383,12 @@ static V binop_regs(int op, V a, V b) {
     case P1('+'): i_alu(A_ADD, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('-'): i_alu(A_SUB, RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('*'):
-        if (movi_end == cpos() && movi_reg == RCX && last_lab != cpos()) { clen -= 5; i_imul_ri(RAX, RAX, movi_val); }
+        if (movi_end == cpos() && movi_reg == RCX && last_lab != cpos()) {
+            clen -= 5;
+            if (ldr_end == cpos() && last_lab != cpos()) { clen = ldr_pos; ldr_end = -2; i_imul_ri(RAX, ldr_reg, movi_val); }   /* imul rax, reg, imm */
+            else i_imul_ri(RAX, RAX, movi_val);
+        }
+        else if (sop_end == cpos() && sop_kind == 2 && last_lab != cpos()) { clen = sop_pos; sop_end = -1; i_imul(RAX, sop_r); }
         else i_imul(RAX, RCX); if (lpcc_san && !ct->un) san_overflow(ct); break;
     case P1('/'): case P1('%'):
         if (lpcc_san) { i_alu_ri(A_CMP, RCX, 0); san_ok(CC_NE, UB_DIV0); }
@@ -2331,9 +2467,11 @@ static V incdec(V a, int plus, int post) {
             i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
             if (a.ty->un) i_ext(32, 1, reg);       /* signed int overflow is undefined */
         } else if (a.ty->sz == 8) {
+            int st0 = clen;
             if (post) i_mov_rr(RAX, reg);
             i_alu_ri(plus ? A_ADD : A_SUB, reg, step);
             if (!post) i_mov_rr(RAX, reg);
+            if (post && a.ty->k == K_PTR && !lpcc_san) { ad_start = st0; ad_base = reg; ad_idx = -1; ad_sc = 1; ad_disp = 0; ad_post = plus ? step : -step; ad_end = clen; }
         } else {
             i_mov_rr(RAX, reg);
             if (post) i_mov_rr(RDX, RAX);
@@ -2458,7 +2596,7 @@ static V unary(void) {
 }
 
 static void i_lea_sib(int d, int base, int idx, int scale) {     /* lea d, [base + idx*scale] */
-    ad_start = clen; ad_base = base; ad_idx = idx; ad_sc = scale; ad_disp = 0;
+    ad_start = clen; ad_base = base; ad_idx = idx; ad_sc = scale; ad_disp = 0; ad_post = 0;
     B(0x48 | (d >= 8 ? 4 : 0) | (idx >= 8 ? 2 : 0) | (base >= 8 ? 1 : 0));
     B(0x8D);
     int ss = scale == 8 ? 3 : scale == 4 ? 2 : scale == 2 ? 1 : 0, z = (base & 7) == 5;
@@ -2469,12 +2607,12 @@ static void i_lea_sib(int d, int base, int idx, int scale) {     /* lea d, [base
 }
 static void addr_add(i64 off) {         /* rax += off after an address: member offset */
     if (off <= 0) return;
-    int rec = ad_end == cpos() && last_lab != cpos();
+    int rec = ad_end == cpos() && last_lab != cpos() && !ad_post;
     int rl = ldr_end == cpos() && last_lab != cpos();
     int rs = ldr_pos, rg = ldr_reg;
     i_alu_ri(A_ADD, RAX, off);
     if (rec) { ad_disp += off; ad_end = cpos(); }
-    else if (rl) { ad_start = rs; ad_base = rg; ad_idx = -1; ad_sc = 1; ad_disp = off; ad_end = cpos(); }
+    else if (rl) { ad_start = rs; ad_base = rg; ad_idx = -1; ad_sc = 1; ad_disp = off; ad_post = 0; ad_end = cpos(); }
 }
 static V postfix(V *v0) {
     V v = v0 ? *v0 : primary();
@@ -2490,7 +2628,8 @@ static V postfix(V *v0) {
                 int br = v.reg;                         /* base in a register: index into rax, then lea */
                 ld(expr());
                 expect(P1(']'));
-                i_lea_sib(RAX, br, RAX, esz);
+                if (ldr_end == cpos() && last_lab != cpos() && ldr_reg != RAX) { clen = ldr_pos; ldr_end = -2; i_lea_sib(RAX, br, ldr_reg, esz); }
+                else i_lea_sib(RAX, br, RAX, esz);
                 v = mkv(v.ty->b, 1);
                 continue;
             }
@@ -3796,15 +3935,25 @@ static void statement(void) {
         }
         case KW_WHILE: {
             tp++;
-            int ltop = nl(), lend = nl();
-            lab(ltop);
             expect(P1('('));
-            cond_jf(lend);
+            int cs = tp, pd = 0;                    /* the test is emitted after the body (one jump per iteration) */
+            for (; toks[tp].k != T_EOF; tp++) {
+                if (toks[tp].k != T_P) continue;
+                if (toks[tp].u.p == P1('(')) pd++;
+                else if (toks[tp].u.p == P1(')')) { if (pd == 0) break; pd--; }
+            }
             expect(P1(')'));
-            VPUSH(brk_l, lend); VPUSH(cnt_l, ltop);
+            int lbody = nl(), lcond = nl(), lend = nl();
+            i_jmp(lcond);
+            lab(lbody);
+            VPUSH(brk_l, lend); VPUSH(cnt_l, lcond);
             statement();
             brk_l.n--; cnt_l.n--;
-            i_jmp(ltop);
+            int after = tp;
+            lab(lcond);
+            tp = cs;
+            cond_jt(lbody);
+            tp = after;
             lab(lend);
             return;
         }
@@ -3836,10 +3985,21 @@ static void statement(void) {
                 if (is_type_start()) { local_decl(); if (vec) vec_emit(&vl); }
                 else { ld(expr()); expect(P1(';')); }
             } else tp++;
-            int ltest = nl(), lstep = nl(), lend = nl();
-            lab(ltest);
-            if (!is_p(P1(';'))) cond_jf(lend);
+            int ltest = nl(), lstep = nl(), lend = nl(), lbody = nl();
+            int cs = tp, has_cond = !is_p(P1(';'));
+            for (; toks[tp].k != T_EOF && !is_p(P1(';')); tp++) {         /* skip the test: it is emitted after the body */
+                if (toks[tp].k == T_P && (toks[tp].u.p == P1('(') || toks[tp].u.p == P1('['))) {
+                    int dd = 0;
+                    for (; toks[tp].k != T_EOF; tp++) {
+                        if (toks[tp].k != T_P) continue;
+                        if (toks[tp].u.p == P1('(') || toks[tp].u.p == P1('[')) dd++;
+                        else if (toks[tp].u.p == P1(')') || toks[tp].u.p == P1(']')) { if (--dd == 0) break; }
+                    }
+                }
+            }
             expect(P1(';'));
+            if (has_cond) i_jmp(ltest);
+            lab(lbody);
             int upd = tp, has_upd = !is_p(P1(')'));
             {
                 int dd = 0;
@@ -3864,7 +4024,8 @@ static void statement(void) {
                 ld(expr());
                 tp = after;
             }
-            i_jmp(ltest);
+            lab(ltest);
+            if (has_cond) { int sv = tp; tp = cs; cond_jt(lbody); tp = sv; } else i_jmp(lbody);
             lab(lend);
             pop_scope();
             return;
