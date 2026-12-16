@@ -5,9 +5,11 @@ SP=${SPRINT:-build/sprint}
 T=${TMPDIR:-/tmp}/lpcc-test.$$
 mkdir -p "$T"
 pass=0; fail=0
+# LPCC_NATIVE=build/lpcc tests the native compiler, otherwise the Sprint version runs
+lpcc_run() { if [ -n "$LPCC_NATIVE" ]; then "$LPCC_NATIVE" "$@"; else "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$@"; fi; }
 for f in lpcc/tests/*.c; do
     b=$(basename "$f" .c)
-    if ! "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$f" -o "$T/$b.lp" 2> "$T/$b.err"; then
+    if ! lpcc_run "$f" -o "$T/$b.lp" 2> "$T/$b.err"; then
         echo "FAIL $b: compile: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); continue
     fi
     chmod +x "$T/$b.lp"
@@ -20,7 +22,7 @@ for f in lpcc/tests/*.c; do
     fi
     # the same program as a relocatable object, linked by gcc against the system libc
     if command -v gcc >/dev/null 2>&1; then
-        if "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc.sp "$f" -c -o "$T/$b.o" 2> "$T/$b.err" && gcc -o "$T/$b.ol" "$T/$b.o" 2>> "$T/$b.err"; then
+        if lpcc_run "$f" -c -o "$T/$b.o" 2> "$T/$b.err" && gcc -o "$T/$b.ol" "$T/$b.o" 2>> "$T/$b.err"; then
             "$T/$b.ol" > "$T/$b.out.ol" 2>&1; rc3=$?
             if [ "$rc3" = "$rc2" ] && cmp -s "$T/$b.out.ol" "$T/$b.out.gcc"; then pass=$((pass+1)); else echo "FAIL $b as object (rc $rc3 vs $rc2)"; diff "$T/$b.out.ol" "$T/$b.out.gcc" | head -5; fail=$((fail+1)); fi
         else
@@ -30,6 +32,7 @@ for f in lpcc/tests/*.c; do
 done
 # inline assembly (Intel syntax, so gcc cannot be the reference): compare with the stored expected output
 for f in lpcc/tests/asm/*.c; do
+    [ -n "$LPCC_NATIVE" ] && continue
     b=$(basename "$f" .c)
     if "$SP" run --allow-read=. --allow-write="$T" lpcc/tools/lpcc_asm.sp "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
 done

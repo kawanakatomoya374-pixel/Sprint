@@ -1,0 +1,3350 @@
+/* lpcc.c: LPCC in C.  The same one-pass design as lpcc/sp/lpcc.sp (no syntax tree, x86-64 machine code is emitted while the parser reads,
+ * values live in rax, SysV ABI), but running natively: this is what makes it as fast as TCC.
+ *   cc -O2 -o lpcc lpcc/cc/lpcc.c        lpcc prog.c -o prog [-c] [-Idir]
+ * Not supported here (use the Sprint version lpcc/tools/lpcc_asm.sp): inline asm. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <setjmp.h>
+#include <sys/stat.h>
+
+typedef int64_t i64;
+typedef uint64_t u64;
+typedef uint8_t u8;
+
+/* ---------------------------------------------------------------- memory and errors */
+#define VEC(T) struct { T *a; int n, cap; }
+#define VPUSH(v, x) do { if ((v).n == (v).cap) { (v).cap = (v).cap ? (v).cap * 2 : 16; (v).a = realloc((v).a, (size_t)(v).cap * sizeof(*(v).a)); if (!(v).a) abort(); } (v).a[(v).n++] = (x); } while (0)
+
+static void *xalloc(size_t n) {
+    static char *cur;
+    static size_t left;
+    n = (n + 15) & ~(size_t)15;
+    if (n > left) {
+        size_t sz = n > (1u << 20) ? n : (1u << 20);
+        cur = calloc(1, sz);
+        if (!cur) { fprintf(stderr, "lpcc: out of memory\n"); exit(1); }
+        left = sz;
+    }
+    void *p = cur;
+    cur += n;
+    left -= n;
+    return p;
+}
+
+static jmp_buf err_jmp;
+static char err_msg[512];
+static const char *cur_file = "";
+static void fail(int line, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = line > 0 ? snprintf(err_msg, sizeof err_msg, "line %d: ", line) : 0;
+    vsnprintf(err_msg + n, sizeof err_msg - (size_t)n, fmt, ap);
+    va_end(ap);
+    longjmp(err_jmp, 1);
+}
+
+/* ---------------------------------------------------------------- identifiers (interned; they also carry the macro, the symbol binding and the label) */
+typedef struct Macro Macro;
+typedef struct Sym Sym;
+typedef struct Type Type;
+typedef struct Id Id;
+struct Id {
+    const char *s;
+    int len;
+    unsigned h;
+    int kw;                 /* keyword code, 0 for a plain name */
+    Macro *macro;
+    Sym *sym;
+    Type *tag;
+    Id *flab, *glab;        /* "f_name", "g_name" */
+    int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string */
+    i64 loff;
+    int lstatic;
+    Id *next;
+};
+static Id **idtab;
+static unsigned idcap, idcnt;
+
+static unsigned hash_str(const char *s, int n) {
+    unsigned h = 2166136261u;
+    for (int i = 0; i < n; i++) h = (h ^ (u8)s[i]) * 16777619u;
+    return h;
+}
+static Id *intern(const char *s, int n) {
+    if (!idtab) { idcap = 4096; idtab = calloc(idcap, sizeof(Id *)); }
+    unsigned h = hash_str(s, n);
+    for (Id *e = idtab[h & (idcap - 1)]; e; e = e->next)
+        if (e->h == h && e->len == n && memcmp(e->s, s, (size_t)n) == 0) return e;
+    Id *e = xalloc(sizeof(Id));
+    char *c = xalloc((size_t)n + 1);
+    memcpy(c, s, (size_t)n);
+    e->s = c; e->len = n; e->h = h;
+    if (++idcnt > idcap) {
+        unsigned nc = idcap * 2;
+        Id **nt = calloc(nc, sizeof(Id *));
+        for (unsigned i = 0; i < idcap; i++)
+            for (Id *x = idtab[i], *nx; x; x = nx) { nx = x->next; x->next = nt[x->h & (nc - 1)]; nt[x->h & (nc - 1)] = x; }
+        free(idtab); idtab = nt; idcap = nc;
+    }
+    e->next = idtab[h & (idcap - 1)];
+    idtab[h & (idcap - 1)] = e;
+    return e;
+}
+static Id *intern_s(const char *s) { return intern(s, (int)strlen(s)); }
+static Id *prefixed(const char *pre, Id *id) {
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "%s%s", pre, id->s);
+    return intern(buf, n);
+}
+static Id *lab_f(Id *id) { return id->flab ? id->flab : (id->flab = prefixed("f_", id)); }
+static Id *lab_g(Id *id) { return id->glab ? id->glab : (id->glab = prefixed("g_", id)); }
+
+enum { KW_NONE, KW_AUTO, KW_BREAK, KW_CASE, KW_CHAR, KW_CONST, KW_CONTINUE, KW_DEFAULT, KW_DO, KW_DOUBLE, KW_ELSE, KW_ENUM, KW_EXTERN, KW_FLOAT, KW_FOR, KW_GOTO,
+       KW_IF, KW_INLINE, KW_INT, KW_LONG, KW_REGISTER, KW_RESTRICT, KW_RETURN, KW_SHORT, KW_SIGNED, KW_SIZEOF, KW_STATIC, KW_STRUCT, KW_SWITCH, KW_TYPEDEF,
+       KW_UNION, KW_UNSIGNED, KW_VOID, KW_VOLATILE, KW_WHILE, KW_BOOL, KW_STATIC_ASSERT, KW_NORETURN, KW_THREAD_LOCAL, KW_ALIGNAS, KW_ALIGNOF, KW_ATOMIC,
+       KW_GENERIC, KW_ASM, KW_DEFINED };
+static const char *const KWNAMES[] = {"", "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
+       "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+       "union", "unsigned", "void", "volatile", "while", "_Bool", "_Static_assert", "_Noreturn", "_Thread_local", "_Alignas", "_Alignof", "_Atomic",
+       "_Generic", "asm", "defined"};
+/* words that start a declaration */
+static int is_type_kw(int k) {
+    switch (k) {
+    case KW_CHAR: case KW_CONST: case KW_DOUBLE: case KW_ENUM: case KW_EXTERN: case KW_FLOAT: case KW_INLINE: case KW_INT: case KW_LONG: case KW_REGISTER:
+    case KW_RESTRICT: case KW_SHORT: case KW_SIGNED: case KW_STATIC: case KW_STRUCT: case KW_TYPEDEF: case KW_UNION: case KW_UNSIGNED: case KW_VOID:
+    case KW_VOLATILE: case KW_BOOL: case KW_STATIC_ASSERT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ALIGNAS: case KW_ATOMIC: case KW_AUTO:
+        return 1;
+    }
+    return 0;
+}
+static Id *ID_main, *ID_va_start, *ID_va_arg, *ID_va_end, *ID_va_args, *ID_line, *ID_file, *ID_volatile2, *ID_inline2, *ID_asm2, *ID_asm3, *ID_default;
+static void init_ids(void) {
+    for (int i = 1; i < (int)(sizeof KWNAMES / sizeof *KWNAMES); i++) intern_s(KWNAMES[i])->kw = i;
+    ID_main = intern_s("main"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
+    ID_va_args = intern_s("__VA_ARGS__"); ID_line = intern_s("__LINE__"); ID_file = intern_s("__FILE__");
+    intern_s("__asm__")->kw = KW_ASM; intern_s("__asm")->kw = KW_ASM;
+    intern_s("__inline__")->kw = KW_INLINE; intern_s("__inline")->kw = KW_INLINE;
+    intern_s("__volatile__")->kw = KW_VOLATILE; intern_s("__restrict")->kw = KW_RESTRICT; intern_s("__restrict__")->kw = KW_RESTRICT;
+    ID_default = intern_s("default");
+}
+
+/* ---------------------------------------------------------------- tokens */
+enum { T_EOF, T_ID, T_NUM, T_FLT, T_STR, T_P };
+#define P1(a) ((int)(a))
+#define P2(a, b) ((int)(a) | ((int)(b) << 8))
+#define P3(a, b, c) ((int)(a) | ((int)(b) << 8) | ((int)(c) << 16))
+typedef struct {
+    u8 k, bol, sp, un, lg, f;
+    int line;
+    union { Id *id; i64 v; double d; struct { u8 *s; int n; } str; int p; } u;
+} Tok;
+typedef VEC(Tok) TokVec;
+
+static int is_idst(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80; }
+static int is_dig(int c) { return c >= '0' && c <= '9'; }
+static int is_hexd(int c) { return is_dig(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+static int hexv(int c) { return is_dig(c) ? c - '0' : (c | 32) - 'a' + 10; }
+
+static int esc_seq(const u8 *s, size_t n, size_t *i) {
+    int c = s[*i];
+    switch (c) {
+    case 'n': (*i)++; return 10;
+    case 't': (*i)++; return 9;
+    case 'r': (*i)++; return 13;
+    case 'a': (*i)++; return 7;
+    case 'b': (*i)++; return 8;
+    case 'f': (*i)++; return 12;
+    case 'v': (*i)++; return 11;
+    case 'e': (*i)++; return 27;
+    }
+    if (c >= '0' && c <= '7') {
+        int v = 0, k = 0;
+        while (*i < n && k < 3 && s[*i] >= '0' && s[*i] <= '7') { v = v * 8 + (s[*i] - '0'); (*i)++; k++; }
+        return v & 255;
+    }
+    if (c == 'x') {
+        int v = 0;
+        (*i)++;
+        while (*i < n && is_hexd(s[*i])) { v = v * 16 + hexv(s[*i]); (*i)++; }
+        return v & 255;
+    }
+    (*i)++;
+    return c;
+}
+
+static const char *const PUN2[] = {"->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "##", NULL};
+
+static void lex(const char *src, size_t n, TokVec *out) {
+    u8 *s = malloc(n + 4);
+    memcpy(s, src, n);
+    s[n] = s[n + 1] = s[n + 2] = s[n + 3] = 0;
+    size_t i = 0;
+    int line = 1, bol = 1, sp = 0;
+    while (i < n) {
+        int c = s[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') { sp = 1; i++; continue; }
+        if (c == '\n') { line++; bol = 1; sp = 0; i++; continue; }
+        Tok t;
+        memset(&t, 0, sizeof t);
+        t.line = line; t.bol = (u8)bol; t.sp = (u8)sp;
+        if (is_idst(c)) {
+            size_t st = i++;
+            while (is_idst(s[i]) || is_dig(s[i])) i++;
+            t.k = T_ID;
+            t.u.id = intern((const char *)s + st, (int)(i - st));
+        } else if (is_dig(c) || (c == '.' && is_dig(s[i + 1]))) {
+            size_t ns = i;
+            u64 v = 0;
+            int isfloat = 0;
+            int hex = (c == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'));
+            if (hex) { i += 2; while (is_hexd(s[i])) { v = v * 16 + (u64)hexv(s[i]); i++; } }
+            else if (c == '0') { while (is_dig(s[i])) { v = v * 8 + (u64)(s[i] - '0'); i++; } }
+            else { while (is_dig(s[i])) { v = v * 10 + (u64)(s[i] - '0'); i++; } }
+            if (!hex && (s[i] == '.' || s[i] == 'e' || s[i] == 'E')) {
+                isfloat = 1;
+                if (s[i] == '.') i++;
+                while (is_dig(s[i])) i++;
+                if (s[i] == 'e' || s[i] == 'E') { i++; if (s[i] == '+' || s[i] == '-') i++; while (is_dig(s[i])) i++; }
+                char buf[128];
+                size_t len = i - ns;
+                if (len >= sizeof buf) len = sizeof buf - 1;
+                memcpy(buf, s + ns, len);
+                buf[len] = 0;
+                t.k = T_FLT;
+                t.u.d = strtod(buf, NULL);
+                if (s[i] == 'f' || s[i] == 'F') { t.f = 1; i++; }
+                else if (s[i] == 'l' || s[i] == 'L') i++;
+            }
+            if (!isfloat) {
+                int un = 0, lg = 0;
+                while (s[i] == 'u' || s[i] == 'U' || s[i] == 'l' || s[i] == 'L') { if (s[i] == 'u' || s[i] == 'U') un = 1; else lg = 1; i++; }
+                t.k = T_NUM; t.u.v = (i64)v; t.un = (u8)un; t.lg = (u8)(lg || v > 2147483647u);
+            }
+        } else if (c == '\\' && s[i + 1] == '\n') {
+            line++; i += 2; continue;
+        } else if (c == '/' && s[i + 1] == '*') {
+            i += 2;
+            while (i < n && !(s[i] == '*' && s[i + 1] == '/')) { if (s[i] == '\n') line++; i++; }
+            i += 2; sp = 1; continue;
+        } else if (c == '/' && s[i + 1] == '/') {
+            while (i < n && s[i] != '\n') i++;
+            continue;
+        } else if (c == '"') {
+            size_t st = ++i;
+            u8 *buf = xalloc(1);
+            int cnt = 0;
+            (void)st;
+            /* the length is not known before the escapes are read: collect in a temporary */
+            static u8 *tmp; static size_t tcap;
+            if (tcap < n + 1) { tmp = realloc(tmp, n + 1); tcap = n + 1; }
+            while (i < n && s[i] != '"') {
+                if (s[i] == '\\') { size_t j = i + 1; tmp[cnt++] = (u8)esc_seq(s, n, &j); i = j; }
+                else tmp[cnt++] = s[i++];
+            }
+            i++;
+            buf = xalloc((size_t)cnt + 1);
+            memcpy(buf, tmp, (size_t)cnt);
+            t.k = T_STR; t.u.str.s = buf; t.u.str.n = cnt;
+        } else if (c == '\'') {
+            i++;
+            i64 v;
+            if (s[i] == '\\') { size_t j = i + 1; v = esc_seq(s, n, &j); i = j; }
+            else v = s[i++];
+            if (i >= n || s[i] != '\'') { free(s); fail(line, "unterminated character constant"); }
+            i++;
+            t.k = T_NUM; t.u.v = v;
+        } else {
+            int plen = 1;
+            int c1 = s[i + 1], c2 = s[i + 2];
+            if ((c == '<' && c1 == '<' && c2 == '=') || (c == '>' && c1 == '>' && c2 == '=') || (c == '.' && c1 == '.' && c2 == '.')) plen = 3;
+            else if (c1) {
+                for (int k = 0; PUN2[k]; k++)
+                    if ((u8)PUN2[k][0] == c && (u8)PUN2[k][1] == c1) { plen = 2; break; }
+            }
+            t.k = T_P;
+            t.u.p = plen == 1 ? P1(c) : plen == 2 ? P2(c, c1) : P3(c, c1, c2);
+            i += (size_t)plen;
+        }
+        VPUSH(*out, t);
+        bol = 0;
+        sp = 0;
+    }
+    Tok e;
+    memset(&e, 0, sizeof e);
+    e.k = T_EOF; e.line = line; e.bol = 1;
+    VPUSH(*out, e);
+    free(s);
+}
+
+/* ---------------------------------------------------------------- preprocessor */
+struct Macro {
+    int fn;                 /* function-like */
+    int np;
+    Id *params[32];
+    int va;
+    Tok *body;
+    int nbody;
+    int special;            /* 1 __LINE__, 2 __FILE__ */
+};
+
+typedef struct { char *s; int n, cap; } Str;
+static void sadd(Str *b, const char *p, int n) {
+    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2; b->s = realloc(b->s, (size_t)b->cap); }
+    memcpy(b->s + b->n, p, (size_t)n);
+    b->n += n;
+    b->s[b->n] = 0;
+}
+
+static void tok_spell(const Tok *t, Str *b) {
+    char tmp[64];
+    switch (t->k) {
+    case T_ID: sadd(b, t->u.id->s, t->u.id->len); break;
+    case T_NUM: sadd(b, tmp, snprintf(tmp, sizeof tmp, "%lld", (long long)t->u.v)); break;
+    case T_FLT: sadd(b, tmp, snprintf(tmp, sizeof tmp, "%.17g", t->u.d)); break;
+    case T_STR:
+        sadd(b, "\"", 1);
+        for (int i = 0; i < t->u.str.n; i++) {
+            if (t->u.str.s[i] == '"' || t->u.str.s[i] == '\\') sadd(b, "\\", 1);
+            sadd(b, (const char *)t->u.str.s + i, 1);
+        }
+        sadd(b, "\"", 1);
+        break;
+    case T_P:
+        tmp[0] = (char)(t->u.p & 255); tmp[1] = (char)((t->u.p >> 8) & 255); tmp[2] = (char)((t->u.p >> 16) & 255);
+        sadd(b, tmp, tmp[2] ? 3 : tmp[1] ? 2 : 1);
+        break;
+    }
+}
+
+static int is_pp(const Tok *t, int p) { return t->k == T_P && t->u.p == p; }
+static Tok mk_tok(int k, int line, int sp) {
+    Tok t;
+    memset(&t, 0, sizeof t);
+    t.k = (u8)k; t.line = line; t.sp = (u8)sp;
+    return t;
+}
+
+static Tok stringify(const Tok *a, int n, int line) {
+    Str b = {0};
+    for (int k = 0; k < n; k++) {
+        if (k > 0 && a[k].sp) sadd(&b, " ", 1);
+        tok_spell(&a[k], &b);
+    }
+    Tok t = mk_tok(T_STR, line, 0);
+    t.u.str.s = xalloc((size_t)b.n + 1);
+    if (b.n) memcpy(t.u.str.s, b.s, (size_t)b.n);
+    t.u.str.n = b.n;
+    free(b.s);
+    return t;
+}
+
+static int param_index(Macro *m, Id *id) {
+    if (!m->fn) return -1;
+    for (int i = 0; i < m->np; i++) if (m->params[i] == id) return i;
+    if (m->va && id == ID_va_args) return m->np;
+    return -1;
+}
+
+/* the tokens of parameter h (the variable arguments for h == np), unexpanded */
+static void arg_tokens(Macro *m, TokVec *args, int nargs, int h, int line, TokVec *res) {
+    if (h < m->np) {
+        if (h < nargs) for (int i = 0; i < args[h].n; i++) VPUSH(*res, args[h].a[i]);
+        return;
+    }
+    for (int k = m->np; k < nargs; k++) {
+        if (k > m->np) { Tok c = mk_tok(T_P, line, 0); c.u.p = P1(','); VPUSH(*res, c); }
+        for (int i = 0; i < args[k].n; i++) VPUSH(*res, args[k].a[i]);
+    }
+}
+
+static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh);
+
+static Tok copy_tok(const Tok *b, int line) {
+    Tok t = *b;
+    t.line = line; t.bol = 0;
+    return t;
+}
+
+static void subst(Macro *m, TokVec *args, int nargs, int line, Id **hide, int nh, TokVec *body) {
+    const Tok *mb = m->body;
+    int n = m->nbody, k = 0;
+    while (k < n) {
+        const Tok *b = &mb[k];
+        if (m->fn && is_pp(b, P1('#')) && k + 1 < n && mb[k + 1].k == T_ID && param_index(m, mb[k + 1].u.id) >= 0) {
+            TokVec raw = {0};
+            arg_tokens(m, args, nargs, param_index(m, mb[k + 1].u.id), line, &raw);
+            VPUSH(*body, stringify(raw.a, raw.n, line));
+            free(raw.a);
+            k += 2;
+            continue;
+        }
+        if (is_pp(b, P2('#', '#')) && body->n > 0 && k + 1 < n) {
+            const Tok *r = &mb[k + 1];
+            int h = r->k == T_ID ? param_index(m, r->u.id) : -1;
+            TokVec rt = {0};
+            if (h >= 0) arg_tokens(m, args, nargs, h, line, &rt);
+            else VPUSH(rt, copy_tok(r, line));
+            Tok left = body->a[--body->n];
+            int lcomma = is_pp(&left, P1(','));
+            if (rt.n == 0) {
+                if (!(lcomma && h == m->np && h >= 0)) VPUSH(*body, left);
+                free(rt.a);
+                k += 2;
+                continue;
+            }
+            if (lcomma && h == m->np && h >= 0) {
+                VPUSH(*body, left);
+                for (int q = 0; q < rt.n; q++) VPUSH(*body, rt.a[q]);
+                free(rt.a);
+                k += 2;
+                continue;
+            }
+            Str sb = {0};
+            tok_spell(&left, &sb);
+            tok_spell(&rt.a[0], &sb);
+            TokVec pasted = {0};
+            lex(sb.s, (size_t)sb.n, &pasted);
+            for (int q = 0; q < pasted.n - 1; q++) VPUSH(*body, copy_tok(&pasted.a[q], line));
+            for (int q = 1; q < rt.n; q++) VPUSH(*body, rt.a[q]);
+            free(sb.s); free(pasted.a); free(rt.a);
+            k += 2;
+            continue;
+        }
+        int h = b->k == T_ID ? param_index(m, b->u.id) : -1;
+        if (h >= 0) {
+            TokVec raw = {0};
+            arg_tokens(m, args, nargs, h, line, &raw);
+            if (k + 1 < n && is_pp(&mb[k + 1], P2('#', '#'))) {
+                if (raw.n == 0) { free(raw.a); k += 2; continue; }
+                for (int q = 0; q < raw.n; q++) VPUSH(*body, raw.a[q]);
+            } else {
+                expand(raw.a, raw.n, body, hide, nh);
+            }
+            free(raw.a);
+        } else {
+            VPUSH(*body, copy_tok(b, line));
+        }
+        k++;
+    }
+}
+
+static int expand_depth;
+static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
+    if (++expand_depth > 200) fail(n > 0 ? in[0].line : 0, "macro expansion nested too deeply");
+    for (int i = 0; i < n;) {
+        const Tok *t = &in[i];
+        Id *id;
+        if (t->k == T_ID && (id = t->u.id)->macro) {
+            int hidden = 0;
+            for (int q = 0; q < nh; q++) if (hide[q] == id) hidden = 1;
+            if (!hidden) {
+                Macro *m = id->macro;
+                int line = t->line;
+                Id *h2[nh + 1];
+                for (int q = 0; q < nh; q++) h2[q] = hide[q];
+                h2[nh] = id;
+                if (!m->fn) {
+                    if (m->special == 1) { Tok x = mk_tok(T_NUM, line, t->sp); x.u.v = line; VPUSH(*out, x); i++; continue; }
+                    if (m->special == 2) {
+                        Tok x = mk_tok(T_STR, line, t->sp);
+                        x.u.str.n = (int)strlen(cur_file);
+                        x.u.str.s = xalloc((size_t)x.u.str.n + 1);
+                        memcpy(x.u.str.s, cur_file, (size_t)x.u.str.n);
+                        VPUSH(*out, x); i++; continue;
+                    }
+                    TokVec body = {0};
+                    subst(m, NULL, 0, line, hide, nh, &body);
+                    expand(body.a, body.n, out, h2, nh + 1);
+                    free(body.a);
+                    i++;
+                    continue;
+                }
+                if (i + 1 < n && is_pp(&in[i + 1], P1('('))) {
+                    int j = i + 2, depth = 1, nargs = 1;
+                    TokVec args[64];
+                    memset(args, 0, sizeof args);
+                    while (j < n) {
+                        const Tok *a = &in[j];
+                        if (is_pp(a, P1('('))) depth++;
+                        else if (is_pp(a, P1(')'))) { depth--; if (depth == 0) break; }
+                        if (is_pp(a, P1(',')) && depth == 1) {
+                            if (nargs >= 64) fail(line, "too many macro arguments");
+                            nargs++;
+                        } else VPUSH(args[nargs - 1], *a);
+                        j++;
+                    }
+                    if (m->np == 0 && nargs == 1 && args[0].n == 0) nargs = 0;
+                    if (nargs < m->np || (nargs > m->np && !m->va)) fail(line, "macro %s got the wrong number of arguments", id->s);
+                    TokVec body = {0};
+                    subst(m, args, nargs, line, hide, nh, &body);
+                    expand(body.a, body.n, out, h2, nh + 1);
+                    free(body.a);
+                    for (int q = 0; q < 64; q++) free(args[q].a);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        VPUSH(*out, *t);
+        i++;
+    }
+    expand_depth--;
+}
+
+/* ---------------------------------------------------------------- types */
+enum { K_VOID, K_CHAR, K_SHORT, K_INT, K_LONG, K_FLOAT, K_DOUBLE, K_PTR, K_ARR, K_FUNC, K_STRUCT };
+typedef struct Member Member;
+struct Member { Id *name; Type *ty; int off, bf; };
+struct Type {
+    int k, c;               /* c: 1 integer, 2 floating, 0 other */
+    int sz, al, un;
+    Type *b;                /* pointer / array element */
+    i64 n;                  /* array length (-1 unknown, -4 variable) */
+    int vtp;
+    Type *ret; Type **params; Id **pnames; int np, va, proto;
+    Member *mem; int nmem, done, isunion;
+    int bw, bs;             /* bit-field width and shift */
+    Type *ptrto;
+};
+static Type tVOID = {K_VOID, 0, 1, 1, 0}, tCHAR = {K_CHAR, 1, 1, 1, 0}, tUCHAR = {K_CHAR, 1, 1, 1, 1}, tSHORT = {K_SHORT, 1, 2, 2, 0}, tUSHORT = {K_SHORT, 1, 2, 2, 1},
+    tINT = {K_INT, 1, 4, 4, 0}, tUINT = {K_INT, 1, 4, 4, 1}, tLONG = {K_LONG, 1, 8, 8, 0}, tULONG = {K_LONG, 1, 8, 8, 1},
+    tFLOAT = {K_FLOAT, 2, 4, 4, 0}, tDOUBLE = {K_DOUBLE, 2, 8, 8, 0};
+
+static Type *ptr_to(Type *t) {
+    if (t->ptrto) return t->ptrto;
+    Type *p = xalloc(sizeof(Type));
+    p->k = K_PTR; p->c = 0; p->sz = 8; p->al = 8; p->un = 1; p->b = t;
+    t->ptrto = p;
+    return p;
+}
+static Type *arr_of(Type *t, i64 n) {
+    Type *a = xalloc(sizeof(Type));
+    a->k = K_ARR; a->c = 0; a->sz = n >= 0 ? (int)(t->sz * n) : 0; a->al = t->al; a->b = t; a->n = n;
+    return a;
+}
+static Type *promote(Type *t) { return t->c == 1 && t->sz < 4 ? &tINT : t; }
+static Type *arith(Type *a, Type *b) {
+    a = promote(a); b = promote(b);
+    if (a->sz > b->sz) return a;
+    if (b->sz > a->sz) return b;
+    return a->un ? a : b;
+}
+static int align_up(int n, int a) { return (n + a - 1) / a * a; }
+static int imax(int a, int b) { return a > b ? a : b; }
+static int imin(int a, int b) { return a < b ? a : b; }
+
+/* ---------------------------------------------------------------- symbols and parser state */
+enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA };
+struct Sym { int kind; Type *ty; int off, szoff; i64 val; Id *label; Sym *prev; Id *id; };
+static VEC(Sym *) symstack;
+static VEC(int) scope_mark;
+static VEC(int) scope_vla;
+static void push_scope(void) { VPUSH(scope_mark, symstack.n); VPUSH(scope_vla, 0); }
+static void pop_scope(void) {
+    int m = scope_mark.a[--scope_mark.n];
+    scope_vla.n--;
+    while (symstack.n > m) { Sym *s = symstack.a[--symstack.n]; s->id->sym = s->prev; }
+}
+static Sym *declare(Id *id, int kind, Type *ty) {
+    Sym *s = xalloc(sizeof(Sym));
+    s->kind = kind; s->ty = ty; s->id = id; s->prev = id->sym;
+    id->sym = s;
+    VPUSH(symstack, s);
+    return s;
+}
+
+static Tok *toks;
+static int ntoks, tp;
+static int cur_line(void) { return toks[tp < ntoks ? tp : ntoks - 1].line; }
+static void err(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char buf[400];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    fail(cur_line(), "%s", buf);
+}
+static int is_p(int p) { return toks[tp].k == T_P && toks[tp].u.p == p; }
+static int is_kw(int kw) { return toks[tp].k == T_ID && toks[tp].u.id->kw == kw; }
+static int accept(int p) { if (is_p(p)) { tp++; return 1; } return 0; }
+static void expect(int p) {
+    if (!is_p(p)) {
+        char c[4] = {(char)(p & 255), (char)((p >> 8) & 255), (char)((p >> 16) & 255), 0};
+        err("expected '%s'", c);
+    }
+    tp++;
+}
+static Id *ident(void) {
+    if (toks[tp].k != T_ID) err("expected a name");
+    return toks[tp++].u.id;
+}
+
+/* ---------------------------------------------------------------- code buffer, labels, data */
+static u8 *code;
+static int clen, ccap;
+static void B(int x) {
+    if (clen == ccap) { ccap = ccap ? ccap * 2 : 1 << 16; code = realloc(code, (size_t)ccap); if (!code) abort(); }
+    code[clen++] = (u8)x;
+}
+static void B4(i64 x) { B((int)(x & 255)); B((int)((x >> 8) & 255)); B((int)((x >> 16) & 255)); B((int)((x >> 24) & 255)); }
+static int cpos(void) { return clen; }
+
+static u8 *dbytes, *sbytes;
+static int dlen, dcap, slen, scap;
+static void dB(int x) {
+    if (dlen == dcap) { dcap = dcap ? dcap * 2 : 4096; dbytes = realloc(dbytes, (size_t)dcap); }
+    dbytes[dlen++] = (u8)x;
+}
+static void sB(int x) {
+    if (slen == scap) { scap = scap ? scap * 2 : 4096; sbytes = realloc(sbytes, (size_t)scap); }
+    sbytes[slen++] = (u8)x;
+}
+typedef struct { int pos; Id *lab; int kind; i64 off; } Fix;       /* kind 0 call (rel32), 2 lea rip-relative; for data: absolute 64-bit + off */
+static VEC(Fix) fixs, dfix;
+static VEC(int) fixl;           /* pairs: position, label */
+static VEC(int) labpos;
+static VEC(Id *) deflabels;     /* every label with a definition (for the object file) */
+static int lbl_count;
+
+static int nl(void) { VPUSH(labpos, -1); return labpos.n - 1; }
+static int last_lab = -1;
+static void lab(int l) { labpos.a[l] = cpos(); last_lab = cpos(); }
+static void def_label(Id *id, int type, i64 off) {
+    if (!id->ltype) VPUSH(deflabels, id);
+    id->ltype = type; id->loff = off;
+}
+
+enum { RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7, R8 = 8, R9 = 9, R10 = 10, R11 = 11 };
+
+static void rexop(int w, int reg, int rm, int force) {
+    int v = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (rm >= 8 ? 1 : 0);
+    if (v || force) B(0x40 | v);
+}
+static void rr(int w, int op, int reg, int rm) {
+    int rv = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (rm >= 8 ? 1 : 0);
+    if (rv) B(0x40 | rv);
+    if (op > 255) B(op >> 8);
+    B(op & 255);
+    B(0xC0 | ((reg & 7) << 3) | (rm & 7));
+}
+static void modrm_tail(int reg, int base, i64 disp) {
+    int mod;
+    if (disp == 0 && (base & 7) != 5) mod = 0;
+    else if (disp >= -128 && disp <= 127) mod = 1;
+    else mod = 2;
+    B((mod << 6) | ((reg & 7) << 3) | (base & 7));
+    if ((base & 7) == 4) B(0x24);
+    if (mod == 1) B((int)(disp & 255));
+    else if (mod == 2) B4(disp);
+}
+static void rm_mem(int w, int op, int reg, int base, i64 disp) {
+    int rv = (w ? 8 : 0) | (reg >= 8 ? 4 : 0) | (base >= 8 ? 1 : 0);
+    if (rv) B(0x40 | rv);
+    if (op > 255) B(op >> 8);
+    B(op & 255);
+    modrm_tail(reg, base, disp);
+}
+static void i_mov_ri(int r, i64 imm) {
+    if (imm >= 0 && imm <= 0xffffffffLL) {
+        if (r >= 8) B(0x41);
+        B(0xB8 + (r & 7));
+        B4(imm);
+    } else if (imm >= -2147483648LL && imm < 0) {
+        rexop(1, 0, r, 0);
+        B(0xC7);
+        B(0xC0 | (r & 7));
+        B4(imm);
+    } else {
+        B(0x48 | (r >= 8 ? 1 : 0));
+        B(0xB8 + (r & 7));
+        B4(imm);
+        B4(imm >> 32);
+    }
+}
+static void i_mov_rr(int d, int s) { rr(1, 0x89, s, d); }
+enum { LD_Q, LD_D, LD_SD, LD_BZ, LD_BS, LD_WZ, LD_WS };
+static void i_ld(int r, int base, i64 disp, int kind) {
+    switch (kind) {
+    case LD_Q: rm_mem(1, 0x8B, r, base, disp); break;
+    case LD_D: rm_mem(0, 0x8B, r, base, disp); break;
+    case LD_SD: rm_mem(1, 0x63, r, base, disp); break;
+    case LD_BZ: rm_mem(0, 0x0FB6, r, base, disp); break;
+    case LD_BS: rm_mem(1, 0x0FBE, r, base, disp); break;
+    case LD_WZ: rm_mem(0, 0x0FB7, r, base, disp); break;
+    default: rm_mem(1, 0x0FBF, r, base, disp); break;
+    }
+}
+static void i_st(int base, i64 disp, int r, int size) {
+    if (size == 1) { rexop(0, r, base, r >= 4); B(0x88); modrm_tail(r, base, disp); }
+    else if (size == 2) { B(0x66); rm_mem(0, 0x89, r, base, disp); }
+    else if (size == 4) rm_mem(0, 0x89, r, base, disp);
+    else rm_mem(1, 0x89, r, base, disp);
+}
+static void i_lea(int r, int base, i64 disp) { rm_mem(1, 0x8D, r, base, disp); }
+static void i_push(int r) { if (r >= 8) B(0x41); B(0x50 + (r & 7)); }
+static void i_pop(int r) { if (r >= 8) B(0x41); B(0x58 + (r & 7)); }
+enum { A_ADD, A_OR, A_AND, A_SUB, A_XOR, A_CMP };
+static const int ALU_OPS[] = {0x01, 0x09, 0x21, 0x29, 0x31, 0x39};
+static const int ALU_EXT[] = {0, 1, 4, 5, 6, 7};
+static void i_alu(int op, int d, int s) { rr(1, ALU_OPS[op], s, d); }
+static void i_alu_ri(int op, int r, i64 imm) {
+    rexop(1, 0, r, 0);
+    if (imm >= -128 && imm <= 127) { B(0x83); B(0xC0 | (ALU_EXT[op] << 3) | (r & 7)); B((int)(imm & 255)); }
+    else { B(0x81); B(0xC0 | (ALU_EXT[op] << 3) | (r & 7)); B4(imm); }
+}
+static void i_imul(int d, int s) { rr(1, 0x0FAF, d, s); }
+static void i_imul_ri(int d, int s, i64 imm) { rr(1, 0x69, d, s); B4(imm); }
+enum { S_SHL = 4, S_SHR = 5, S_SAR = 7 };
+static void i_shift_imm(int kind, int r, int n) { rexop(1, 0, r, 0); B(0xC1); B(0xC0 | (kind << 3) | (r & 7)); B(n); }
+static void i_shift(int kind) { B(0x48); B(0xD3); B(0xC0 | (kind << 3)); }
+enum { U_NOT = 2, U_NEG = 3, U_DIV = 6, U_IDIV = 7 };
+static void i_unary(int kind, int r) { rexop(1, 0, r, 0); B(0xF7); B(0xC0 | (kind << 3) | (r & 7)); }
+static void i_cqo(void) { B(0x48); B(0x99); }
+static void i_test_rax(void) { B(0x48); B(0x85); B(0xC0); }
+enum { CC_E = 4, CC_NE = 5, CC_B = 2, CC_AE = 3, CC_BE = 6, CC_A = 7, CC_L = 12, CC_GE = 13, CC_LE = 14, CC_G = 15 };
+static int cc_inv(int cc) { return cc ^ 1; }
+static int set_cc, set_pos = -1, set_end = -1;
+static void i_setcc(int cc) { B(0x0F); B(0x90 + cc); B(0xC0); set_cc = cc; set_pos = cpos(); }
+static void i_movzx_al(void) { B(0x0F); B(0xB6); B(0xC0); set_end = set_pos == cpos() - 3 ? cpos() : -1; }
+static void i_jcc(int cc, int l) { B(0x0F); B(0x80 + cc); VPUSH(fixl, cpos()); VPUSH(fixl, l); B4(0); }
+static void i_jmp(int l) { B(0xE9); VPUSH(fixl, cpos()); VPUSH(fixl, l); B4(0); }
+static void i_jz(int l) {
+    if (cpos() == set_end && last_lab != set_end) { clen -= 6; i_jcc(cc_inv(set_cc), l); return; }
+    i_test_rax(); i_jcc(CC_E, l);
+}
+static void i_jnz(int l) {
+    if (cpos() == set_end && last_lab != set_end) { clen -= 6; i_jcc(set_cc, l); return; }
+    i_test_rax(); i_jcc(CC_NE, l);
+}
+static void i_zero_eax(void) { B(0x31); B(0xC0); }
+static void i_syscall(void) { B(0x0F); B(0x05); }
+static void i_ret(void) { B(0xC3); }
+enum { REP_MOVSB, REP_STOSB };
+static void i_rep(int kind) { B(0xF3); B(kind == REP_MOVSB ? 0xA4 : 0xAA); }
+static void i_ext(int bits, int un, int r) {
+    if (bits == 8) rr(!un, un ? 0x0FB6 : 0x0FBE, r, r);
+    else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, r, r);
+    else if (un) rr(0, 0x89, r, r);
+    else rr(1, 0x63, r, r);
+}
+static void i_call_sym(Id *name) { B(0xE8); Fix f = {cpos(), name, 0, 0}; VPUSH(fixs, f); B4(0); }
+static void i_call_r(int r) { if (r >= 8) B(0x41); B(0xFF); B(0xD0 | (r & 7)); }
+static void i_mov_sym(int r, Id *name) {
+    rexop(1, r, 0, 0); B(0x8D); B(((r & 7) << 3) | 5);
+    Fix f = {cpos(), name, 2, 0}; VPUSH(fixs, f); B4(0);
+}
+static void put32(u8 *a, int pos, i64 v) { a[pos] = (u8)v; a[pos + 1] = (u8)(v >> 8); a[pos + 2] = (u8)(v >> 16); a[pos + 3] = (u8)(v >> 24); }
+static void end_function(void) {
+    for (int i = 0; i < fixl.n; i += 2) {
+        int pos = fixl.a[i], target = labpos.a[fixl.a[i + 1]];
+        if (target < 0) fail(0, "a label is used but never defined (goto?)");
+        put32(code, pos, target - (pos + 4));
+    }
+    fixl.n = 0;
+}
+
+static void dlabel(Id *name, int al) { while (dlen % al) dB(0); def_label(name, 2, dlen); }
+static void dzero(i64 n) { for (i64 i = 0; i < n; i++) dB(0); }
+static void dext(int n) { while (dlen < n) dB(0); }
+static void dput(int pos, i64 v, int size) {
+    dext(pos + size);
+    for (int i = 0; i < size; i++) dbytes[pos + i] = (u8)(v >> (8 * i));
+}
+
+/* ---------------------------------------------------------------- floating point (values are IEEE bit patterns in rax) */
+static i64 f64_bits(double x) { i64 r; memcpy(&r, &x, 8); return r; }
+static i64 f32_bits(double x) { float f = (float)x; uint32_t r; memcpy(&r, &f, 4); return r; }
+static void sse(int pre, int op, int x, int y, int w) {
+    if (pre) B(pre);
+    rexop(w, x, y, 0);
+    B(0x0F); B(op);
+    B(0xC0 | ((x & 7) << 3) | (y & 7));
+}
+static void to_x(int x, int r, int dbl) { sse(0x66, 0x6E, x, r, dbl); }
+static void from_x(int r, int x, int dbl) { sse(0x66, 0x7E, x, r, dbl); }
+
+/* ---------------------------------------------------------------- constant expressions (#if and C constants: one evaluator over toks / tp) */
+typedef struct { i64 v; Id *lbl; } CV;
+static int cx_mode;
+static Type *type_name(void);
+static int type_start_at(int i);
+static int is_type_start(void);
+static Type *expr_type_unary(void);
+static Id *new_str(const u8 *s, int n);
+
+static i64 cx_num(CV v) {
+    if (v.lbl) err("not an integer constant");
+    return v.v;
+}
+static CV cvn(i64 v) { CV c = {v, NULL}; return c; }
+static CV cx_cond(void);
+
+static CV cx_primary(void) {
+    Tok *t = &toks[tp++];
+    if (t->k == T_NUM) return cvn(t->u.v);
+    if (t->k == T_STR && cx_mode) {
+        /* adjacent literals are joined */
+        int total = t->u.str.n;
+        u8 *buf = malloc((size_t)total + 1);
+        memcpy(buf, t->u.str.s, (size_t)total);
+        while (toks[tp].k == T_STR) {
+            buf = realloc(buf, (size_t)(total + toks[tp].u.str.n + 1));
+            memcpy(buf + total, toks[tp].u.str.s, (size_t)toks[tp].u.str.n);
+            total += toks[tp].u.str.n;
+            tp++;
+        }
+        Id *l = new_str(buf, total);
+        free(buf);
+        CV c = {0, l};
+        return c;
+    }
+    if (t->k == T_P) {
+        switch (t->u.p) {
+        case P1('('):
+            if (cx_mode && is_type_start()) {
+                Type *ty = type_name();
+                expect(P1(')'));
+                CV v = cx_primary();
+                if (v.lbl) return v;
+                if (ty->c == 1 && ty->sz < 8) {
+                    u64 m = 1ULL << (ty->sz * 8), x = (u64)v.v & (m - 1);
+                    v.v = (!ty->un && x >= m / 2) ? (i64)x - (i64)m : (i64)x;
+                }
+                return v;
+            } else {
+                CV v = cx_cond();
+                if (is_p(P1(')'))) tp++;
+                return v;
+            }
+        case P1('!'): return cvn(cx_num(cx_primary()) == 0);
+        case P1('-'): return cvn((i64)(0 - (u64)cx_num(cx_primary())));
+        case P1('+'): return cx_primary();
+        case P1('~'): return cvn(~cx_num(cx_primary()));
+        case P1('&'):
+            if (cx_mode) {
+                Tok *n = &toks[tp++];
+                Sym *s = n->k == T_ID ? n->u.id->sym : NULL;
+                if (!s || s->kind == SK_LOCAL) err("not a constant address");
+                CV c = {0, s->label};
+                return c;
+            }
+            break;
+        }
+    }
+    if (t->k == T_ID) {
+        Id *id = t->u.id;
+        if (cx_mode) {
+            if (id->kw == KW_SIZEOF) {
+                Type *ty;
+                if (is_p(P1('(')) && type_start_at(tp + 1)) { tp++; ty = type_name(); expect(P1(')')); }
+                else ty = expr_type_unary();
+                return cvn(ty->sz);
+            }
+            if (id->kw == KW_ALIGNOF) {
+                expect(P1('('));
+                Type *ty = type_name();
+                expect(P1(')'));
+                return cvn(ty->al);
+            }
+            Sym *s = id->sym;
+            if (!s) err("'%s' is not a constant", id->s);
+            if (s->kind == SK_CONST) return cvn(s->val);
+            if (s->kind == SK_GLOBAL || s->kind == SK_FUNC) { CV c = {0, s->label}; return c; }
+            err("'%s' is not a constant", id->s);
+        }
+        return cvn(0);          /* an unknown identifier is 0 in #if */
+    }
+    if (cx_mode) err("not a constant expression");
+    return cvn(0);
+}
+
+static const int CX_LEVELS[][5] = {{P2('|', '|')}, {P2('&', '&')}, {P1('|')}, {P1('^')}, {P1('&')}, {P2('=', '='), P2('!', '=')},
+    {P1('<'), P1('>'), P2('<', '='), P2('>', '=')}, {P2('<', '<'), P2('>', '>')}, {P1('+'), P1('-')}, {P1('*'), P1('/'), P1('%')}};
+#define NLEVELS 10
+static CV cx_bin(int level) {
+    if (level >= NLEVELS) return cx_primary();
+    CV l = cx_bin(level + 1);
+    for (;;) {
+        if (toks[tp].k != T_P) break;
+        int op = toks[tp].u.p, found = 0;
+        for (int k = 0; k < 5 && CX_LEVELS[level][k]; k++) if (CX_LEVELS[level][k] == op) found = 1;
+        if (!found) break;
+        tp++;
+        CV r = cx_bin(level + 1);
+        if (op == P1('+') || op == P1('-')) {
+            int sg = op == P1('+') ? 1 : -1;
+            if (l.lbl) { l.v += sg * cx_num(r); continue; }
+            if (r.lbl) { if (sg < 0) err("not a constant expression"); r.v += l.v; l = r; continue; }
+            l.v = (i64)((u64)l.v + (u64)(sg * r.v));
+            continue;
+        }
+        i64 a = cx_num(l), b = cx_num(r), v;
+        switch (op) {
+        case P2('|', '|'): v = a != 0 || b != 0; break;
+        case P2('&', '&'): v = a != 0 && b != 0; break;
+        case P1('|'): v = a | b; break;
+        case P1('^'): v = a ^ b; break;
+        case P1('&'): v = a & b; break;
+        case P2('=', '='): v = a == b; break;
+        case P2('!', '='): v = a != b; break;
+        case P1('<'): v = a < b; break;
+        case P1('>'): v = a > b; break;
+        case P2('<', '='): v = a <= b; break;
+        case P2('>', '='): v = a >= b; break;
+        case P2('<', '<'): v = (i64)((u64)a << (b & 63)); break;
+        case P2('>', '>'): v = a >> (b & 63); break;
+        case P1('*'): v = (i64)((u64)a * (u64)b); break;
+        case P1('/'): if (b == 0) { if (cx_mode) err("division by zero in a constant"); v = 0; } else v = (b == -1) ? (i64)(0 - (u64)a) : a / b; break;
+        default: if (b == 0) { if (cx_mode) err("division by zero in a constant"); v = 0; } else v = (b == -1) ? 0 : a % b; break;
+        }
+        l = cvn(v);
+    }
+    return l;
+}
+static CV cx_cond(void) {
+    CV c = cx_bin(0);
+    if (is_p(P1('?'))) {
+        tp++;
+        CV a = cx_cond();
+        if (is_p(P1(':'))) tp++;
+        CV b = cx_cond();
+        return cx_num(c) != 0 ? a : b;
+    }
+    return c;
+}
+static CV const_expr(void) {
+    cx_mode = 1;
+    CV v = cx_cond();
+    cx_mode = 0;
+    return v;
+}
+static i64 const_int(void) { return cx_num(const_expr()); }
+
+/* ---------------------------------------------------------------- the preprocessor driver */
+static VEC(const char *) inc_dirs;
+static int inc_depth;
+static TokVec pp_out;
+
+static i64 pp_eval(Tok *rest, int n, int line) {
+    TokVec pre = {0}, ex = {0};
+    for (int i = 0; i < n;) {
+        Tok *t = &rest[i];
+        if (t->k == T_ID && t->u.id->kw == KW_DEFINED) {
+            Id *name = NULL;
+            if (i + 1 < n && is_pp(&rest[i + 1], P1('('))) { if (i + 2 < n && rest[i + 2].k == T_ID) name = rest[i + 2].u.id; i += 4; }
+            else { if (i + 1 < n && rest[i + 1].k == T_ID) name = rest[i + 1].u.id; i += 2; }
+            Tok r = mk_tok(T_NUM, line, 0);
+            r.u.v = name && name->macro ? 1 : 0;
+            VPUSH(pre, r);
+            continue;
+        }
+        VPUSH(pre, *t);
+        i++;
+    }
+    expand(pre.a, pre.n, &ex, NULL, 0);
+    Tok e = mk_tok(T_EOF, line, 0);
+    VPUSH(ex, e);
+    Tok *st = toks; int sn = ntoks, sp = tp;
+    toks = ex.a; ntoks = ex.n; tp = 0;
+    int save = cx_mode;
+    cx_mode = 0;
+    CV v = cx_cond();
+    cx_mode = save;
+    toks = st; ntoks = sn; tp = sp;
+    free(pre.a); free(ex.a);
+    return v.v;
+}
+
+static char *read_file(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)n + 1);
+    size_t got = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    buf[got] = 0;
+    *len = got;
+    return buf;
+}
+
+static VEC(Id *) defined_ids;
+static void pp_define(Tok *rest, int n, int line) {
+    if (n == 0 || rest[0].k != T_ID) fail(line, "#define needs a name");
+    Macro *m = xalloc(sizeof(Macro));
+    int k = 1;
+    if (n > 1 && is_pp(&rest[1], P1('(')) && !rest[1].sp) {
+        m->fn = 1;
+        k = 2;
+        while (k < n && !is_pp(&rest[k], P1(')'))) {
+            if (rest[k].k == T_ID) { if (m->np >= 32) fail(line, "too many macro parameters"); m->params[m->np++] = rest[k].u.id; }
+            else if (is_pp(&rest[k], P3('.', '.', '.'))) m->va = 1;
+            k++;
+        }
+        k++;
+    }
+    m->nbody = n > k ? n - k : 0;
+    m->body = xalloc((size_t)(m->nbody ? m->nbody : 1) * sizeof(Tok));
+    if (m->nbody) memcpy(m->body, rest + k, (size_t)m->nbody * sizeof(Tok));
+    rest[0].u.id->macro = m;
+    VPUSH(defined_ids, rest[0].u.id);
+}
+
+typedef struct { int taken, active, parent; } Cond;
+static void pp_file(Tok *in, int nin, const char *dir) {
+    TokVec pend = {0};
+    VEC(Cond) stack = {0};
+    int active = 1;
+    int i = 0;
+#define FLUSH() do { if (pend.n) { expand(pend.a, pend.n, &pp_out, NULL, 0); pend.n = 0; } } while (0)
+    while (i < nin) {
+        Tok *t = &in[i];
+        if (t->k == T_EOF) break;
+        if (t->bol && is_pp(t, P1('#'))) {
+            int j = i + 1;
+            while (j < nin && !in[j].bol) j++;
+            FLUSH();
+            Tok *d = &in[i + 1];
+            int dn = j - i - 1;
+            const char *name = dn > 0 && d[0].k == T_ID ? d[0].u.id->s : "";
+            Tok *rest = d + 1;
+            int rn = dn > 0 ? dn - 1 : 0;
+            int line = t->line;
+            if (!strcmp(name, "if") || !strcmp(name, "ifdef") || !strcmp(name, "ifndef")) {
+                int v = 0;
+                if (active) {
+                    if (name[2] == 0) v = pp_eval(rest, rn, line) != 0;
+                    else if (!strcmp(name, "ifdef")) v = rn > 0 && rest[0].k == T_ID && rest[0].u.id->macro;
+                    else v = rn > 0 && rest[0].k == T_ID && !rest[0].u.id->macro;
+                }
+                Cond c = {v, active && v, active};
+                VPUSH(stack, c);
+                active = active && v;
+            } else if (!strcmp(name, "elif")) {
+                if (!stack.n) fail(line, "#elif without #if");
+                Cond *top = &stack.a[stack.n - 1];
+                if (top->taken || !top->parent) active = 0;
+                else { int v = pp_eval(rest, rn, line) != 0; top->taken = v; active = v; }
+            } else if (!strcmp(name, "else")) {
+                if (!stack.n) fail(line, "#else without #if");
+                Cond *top = &stack.a[stack.n - 1];
+                active = top->parent && !top->taken;
+                top->taken = 1;
+            } else if (!strcmp(name, "endif")) {
+                if (!stack.n) fail(line, "#endif without #if");
+                active = stack.a[--stack.n].parent;
+            } else if (active) {
+                if (!strcmp(name, "define")) pp_define(rest, rn, line);
+                else if (!strcmp(name, "undef")) { if (rn > 0 && rest[0].k == T_ID) { rest[0].u.id->macro = NULL; VPUSH(defined_ids, rest[0].u.id); } }
+                else if (!strcmp(name, "include")) {
+                    if (rn > 0 && rest[0].k == T_STR) {
+                        if (inc_depth > 40) fail(line, "#include nested too deeply");
+                        char path[1024];
+                        snprintf(path, sizeof path, "%.*s", rest[0].u.str.n, (const char *)rest[0].u.str.s);
+                        char *text = NULL;
+                        size_t tl = 0;
+                        char full[2048];
+                        for (int q = -1; q < inc_dirs.n && !text; q++) {
+                            const char *dd = q < 0 ? dir : inc_dirs.a[q];
+                            if (path[0] == '/' || !dd || !*dd) snprintf(full, sizeof full, "%s", path);
+                            else snprintf(full, sizeof full, "%s/%s", dd, path);
+                            text = read_file(full, &tl);
+                        }
+                        if (!text) fail(line, "cannot open #include \"%s\"", path);
+                        TokVec it = {0};
+                        lex(text, tl, &it);
+                        free(text);
+                        char *ndir = strdup(full);
+                        char *sl = strrchr(ndir, '/');
+                        if (sl) *sl = 0; else { free(ndir); ndir = strdup(""); }
+                        inc_depth++;
+                        pp_file(it.a, it.n, ndir);
+                        inc_depth--;
+                        /* the tokens of the included file are kept alive: their strings live in the arena, the vector itself too */
+                    }
+                } else if (!strcmp(name, "error")) fail(line, "#error");
+                else if (!strcmp(name, "pragma") || !strcmp(name, "line") || !strcmp(name, "warning") || !*name) { }
+                else fail(line, "unknown directive #%s", name);
+            }
+            i = j;
+            continue;
+        }
+        if (active) VPUSH(pend, *t);
+        i++;
+    }
+    FLUSH();
+    if (stack.n) fail(0, "unterminated #if");
+    free(pend.a); free(stack.a);
+}
+
+static void preprocess(TokVec *raw, const char *dir) {
+    pp_out.n = 0;
+    pp_file(raw->a, raw->n, dir);
+    Tok e = mk_tok(T_EOF, 0, 0);
+    e.bol = 1;
+    VPUSH(pp_out, e);
+}
+
+/* ---------------------------------------------------------------- declarations */
+typedef struct { Id *name; Type *ret; int lret, vgp, vfp, vst, hret; } Fn;
+static Fn *cur_fn;
+static int nstr;
+
+static Id *new_str(const u8 *s, int n) {
+    Id *l = xalloc(sizeof(Id));
+    l->ltype = 3; l->loff = slen;
+    for (int i = 0; i < n; i++) sB(s[i]);
+    sB(0);
+    return l;
+}
+
+static int type_start_at(int i) {
+    Tok *t = &toks[i];
+    if (t->k != T_ID) return 0;
+    if (is_type_kw(t->u.id->kw)) return 1;
+    return t->u.id->sym && t->u.id->sym->kind == SK_TYPEDEF;
+}
+static int is_type_start(void) { return type_start_at(tp); }
+
+static void skip_parens(void) {
+    expect(P1('('));
+    int d = 1;
+    while (d > 0) {
+        if (toks[tp].k == T_EOF) err("missing ')'");
+        if (is_p(P1('('))) d++;
+        else if (is_p(P1(')'))) d--;
+        tp++;
+    }
+}
+
+typedef struct { Id *name; Type *ty; } Decl;
+static Decl declarator(Type *base);
+static Type *struct_spec(int is_union);
+static Type *enum_spec(void);
+
+/* declspec: the type; *storage gets KW_STATIC, KW_EXTERN, KW_TYPEDEF or 0 */
+static Type *declspec(int *storage) {
+    int sign = 0, size = 0, seen = 0;   /* sign 1 signed 2 unsigned; size 1 short 2 long 3 long long */
+    Type *base = NULL;
+    *storage = 0;
+    for (;;) {
+        Tok *t = &toks[tp];
+        if (t->k != T_ID) break;
+        Id *id = t->u.id;
+        switch (id->kw) {
+        case KW_STATIC: case KW_EXTERN: case KW_TYPEDEF: *storage = id->kw; tp++; continue;
+        case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_INLINE: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ATOMIC:
+            tp++; continue;
+        case KW_ALIGNAS: tp++; skip_parens(); continue;
+        case KW_SIGNED: sign = 1; seen = 1; tp++; continue;
+        case KW_UNSIGNED: sign = 2; seen = 1; tp++; continue;
+        case KW_SHORT: size = 1; seen = 1; tp++; continue;
+        case KW_LONG: size = size == 0 ? 2 : 3; seen = 1; tp++; continue;
+        case KW_VOID: base = &tVOID; seen = 1; tp++; continue;
+        case KW_CHAR: base = &tCHAR; seen = 1; tp++; continue;
+        case KW_INT: base = &tINT; seen = 1; tp++; continue;
+        case KW_BOOL: base = &tUCHAR; seen = 1; tp++; continue;
+        case KW_FLOAT: base = &tFLOAT; seen = 1; tp++; continue;
+        case KW_DOUBLE: base = &tDOUBLE; seen = 1; tp++; continue;
+        case KW_STRUCT: case KW_UNION: tp++; base = struct_spec(id->kw == KW_UNION); seen = 1; continue;
+        case KW_ENUM: tp++; base = enum_spec(); seen = 1; continue;
+        }
+        if (!seen && id->sym && id->sym->kind == SK_TYPEDEF) { base = id->sym->ty; seen = 1; tp++; continue; }
+        break;
+    }
+    if (!seen) err("expected a type");
+    Type *ty = base;
+    if (size == 1) ty = sign == 2 ? &tUSHORT : &tSHORT;
+    else if (size >= 2 && base == &tDOUBLE) ty = &tDOUBLE;
+    else if (size >= 2) ty = sign == 2 ? &tULONG : &tLONG;
+    else if (!base || base == &tINT || base == &tCHAR) {
+        if (base == &tCHAR) ty = sign == 2 ? &tUCHAR : &tCHAR;
+        else ty = sign == 2 ? &tUINT : &tINT;
+    }
+    return ty;
+}
+
+static Member *find_member_opt(Type *st, Id *name, int *off) {
+    for (int i = 0; i < st->nmem; i++) {
+        Member *m = &st->mem[i];
+        if (m->name == name) { *off = m->off; return m; }
+        if (!m->name && m->ty->k == K_STRUCT) {
+            int o2;
+            Member *r = find_member_opt(m->ty, name, &o2);
+            if (r) { *off = m->off + o2; return r; }
+        }
+    }
+    return NULL;
+}
+
+static void add_member(Type *st, Id *name, Type *ty, int off, int bf) {
+    st->mem = realloc(st->mem, (size_t)(st->nmem + 1) * sizeof(Member));
+    st->mem[st->nmem].name = name; st->mem[st->nmem].ty = ty; st->mem[st->nmem].off = off; st->mem[st->nmem].bf = bf;
+    st->nmem++;
+}
+
+static Type *struct_spec(int is_union) {
+    Id *tag = NULL;
+    if (toks[tp].k == T_ID) tag = toks[tp++].u.id;
+    Type *st = NULL;
+    if (tag && tag->tag) st = tag->tag;
+    else {
+        st = xalloc(sizeof(Type));
+        st->k = K_STRUCT; st->c = 0; st->al = 1; st->isunion = is_union;
+        if (tag) tag->tag = st;
+    }
+    if (accept(P1('{'))) {
+        if (st->done) err("redefinition of struct %s", tag ? tag->s : "");
+        int off = 0, bo = 0, al = 1;
+        while (!is_p(P1('}'))) {
+            int storage;
+            Type *base = declspec(&storage);
+            if (is_p(P1(';'))) {
+                if (base->k != K_STRUCT) err("a member needs a name");
+                int a2 = base->al;
+                if (is_union) { add_member(st, NULL, base, 0, 0); off = imax(off, base->sz); }
+                else {
+                    bo = align_up((bo + 7) / 8, a2) * 8;
+                    add_member(st, NULL, base, bo / 8, 0);
+                    bo += base->sz * 8;
+                }
+                al = imax(al, a2);
+            }
+            while (!is_p(P1(';'))) {
+                Decl d = declarator(base);
+                int w = -1;
+                if (accept(P1(':'))) w = (int)const_int();
+                if (!d.name && w < 0) err("a member needs a name");
+                int a = d.ty->al;
+                Type *ut = d.ty;
+                if (w >= 0) {
+                    int u = ut->sz * 8;
+                    if (w > u) err("bit-field wider than its type");
+                    Type *bt = xalloc(sizeof(Type));
+                    *bt = *ut;
+                    bt->ptrto = NULL; bt->bw = w;
+                    if (is_union) {
+                        bt->bs = 0;
+                        if (d.name) add_member(st, d.name, bt, 0, 1);
+                        off = imax(off, ut->sz);
+                    } else if (w == 0) bo = align_up(bo, u);
+                    else {
+                        if (bo / u != (bo + w - 1) / u) bo = align_up(bo, u);
+                        int uoff = (bo / u) * ut->sz;
+                        bt->bs = bo - uoff * 8;
+                        if (d.name) add_member(st, d.name, bt, uoff, 1);
+                        bo += w;
+                    }
+                    if (w > 0) al = imax(al, a);
+                } else {
+                    if (is_union) { add_member(st, d.name, d.ty, 0, 0); off = imax(off, d.ty->sz); }
+                    else {
+                        bo = align_up((bo + 7) / 8, a) * 8;
+                        add_member(st, d.name, d.ty, bo / 8, 0);
+                        bo += d.ty->sz * 8;
+                    }
+                    al = imax(al, a);
+                }
+                if (!accept(P1(','))) break;
+            }
+            expect(P1(';'));
+        }
+        if (!is_union) off = (bo + 7) / 8;
+        expect(P1('}'));
+        st->sz = align_up(off, al);
+        st->al = al;
+        st->done = 1;
+    }
+    return st;
+}
+
+static Type *enum_spec(void) {
+    if (toks[tp].k == T_ID) tp++;
+    if (accept(P1('{'))) {
+        i64 v = 0;
+        while (!is_p(P1('}'))) {
+            Id *name = ident();
+            if (accept(P1('='))) v = const_int();
+            Sym *s = declare(name, SK_CONST, &tINT);
+            s->val = v;
+            v++;
+            if (!accept(P1(','))) break;
+        }
+        expect(P1('}'));
+    }
+    return &tINT;
+}
+
+static Type *decl_suffix(Type *ty);
+static Decl declarator(Type *base) {
+    while (is_p(P1('*'))) {
+        tp++;
+        base = ptr_to(base);
+        while (is_kw(KW_CONST) || is_kw(KW_VOLATILE) || is_kw(KW_RESTRICT)) tp++;
+    }
+    if (is_p(P1('(')) && toks[tp + 1].k == T_P && (toks[tp + 1].u.p == P1('*') || toks[tp + 1].u.p == P1('('))) {
+        int save = tp;
+        tp++;
+        int depth = 1;
+        while (depth > 0) {
+            if (toks[tp].k == T_EOF) err("missing ')'");
+            if (is_p(P1('('))) depth++;
+            else if (is_p(P1(')'))) depth--;
+            tp++;
+        }
+        Type *ty = decl_suffix(base);
+        int endp = tp;
+        tp = save + 1;
+        Decl r = declarator(ty);
+        expect(P1(')'));
+        tp = endp;
+        return r;
+    }
+    Decl d = {NULL, NULL};
+    if (toks[tp].k == T_ID && !is_type_kw(toks[tp].u.id->kw)) d.name = toks[tp++].u.id;
+    d.ty = decl_suffix(base);
+    return d;
+}
+
+static int is_vla_dim(void) {
+    int k = tp, depth = 0;
+    while (!(toks[k].k == T_P && toks[k].u.p == P1(']') && depth == 0)) {
+        Tok *t = &toks[k];
+        if (t->k == T_EOF) return 0;
+        if (t->k == T_P && (t->u.p == P1('[') || t->u.p == P1('('))) depth++;
+        else if (t->k == T_P && (t->u.p == P1(']') || t->u.p == P1(')'))) depth--;
+        else if (t->k == T_ID && t->u.id->kw != KW_SIZEOF) {
+            Sym *sy = t->u.id->sym;
+            if (sy && (sy->kind == SK_LOCAL || sy->kind == SK_GLOBAL || sy->kind == SK_VLA)) return 1;
+        }
+        k++;
+    }
+    return 0;
+}
+
+static Type *decl_suffix(Type *ty) {
+    if (is_p(P1('['))) {
+        i64 dims[16];
+        int vtps[16], nd = 0;
+        while (accept(P1('['))) {
+            if (nd >= 16) err("too many dimensions");
+            vtps[nd] = 0;
+            if (is_p(P1(']'))) dims[nd] = -1;
+            else if (cur_fn && is_vla_dim()) {
+                dims[nd] = -4;
+                vtps[nd] = tp;
+                while (!is_p(P1(']'))) tp++;
+            } else dims[nd] = const_int();
+            nd++;
+            expect(P1(']'));
+        }
+        for (int i = nd - 1; i >= 0; i--) {
+            ty = arr_of(ty, dims[i]);
+            if (dims[i] == -4) ty->vtp = vtps[i];
+        }
+        return ty;
+    }
+    if (is_p(P1('('))) {
+        tp++;
+        Type *ft = xalloc(sizeof(Type));
+        ft->k = K_FUNC; ft->c = 0; ft->sz = 1; ft->al = 1; ft->ret = ty;
+        VEC(Type *) ps = {0};
+        VEC(Id *) ns = {0};
+        if (is_kw(KW_VOID) && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1(')')) { tp++; ft->proto = 1; }
+        else if (!is_p(P1(')'))) {
+            ft->proto = 1;
+            for (;;) {
+                if (accept(P3('.', '.', '.'))) { ft->va = 1; break; }
+                int storage;
+                Type *b = declspec(&storage);
+                Decl d = declarator(b);
+                Type *pt = d.ty;
+                if (pt->k == K_ARR) pt = ptr_to(pt->b);
+                else if (pt->k == K_FUNC) pt = ptr_to(pt);
+                VPUSH(ps, pt);
+                VPUSH(ns, d.name);
+                if (!accept(P1(','))) break;
+            }
+        }
+        expect(P1(')'));
+        ft->params = ps.a; ft->pnames = ns.a; ft->np = ps.n;
+        return ft;
+    }
+    return ty;
+}
+
+static Type *type_name(void) {
+    int storage;
+    Type *b = declspec(&storage);
+    return declarator(b).ty;
+}
+
+/* ---------------------------------------------------------------- code generation helpers */
+typedef struct { Type *ty; int lv; Id *label; } V;       /* lv: 0 value, 1 lvalue (address in rax), 2 bit-field, 3 local (just addressed by a lea) */
+static V mkv(Type *t, int lv) { V v = {t, lv, NULL}; return v; }
+
+static int frame, vla_last;
+static int lit_start, lit_end = -1, sop_start, last_lea_start, last_lea_end = -1, last_lea_off;
+static i64 lit_val, sop_val;
+static Type *lit_ty;
+static int sop_lit;
+
+static void load_ty(Type *t, int dst, int base, i64 disp) {
+    switch (t->k) {
+    case K_CHAR: i_ld(dst, base, disp, t->un ? LD_BZ : LD_BS); break;
+    case K_SHORT: i_ld(dst, base, disp, t->un ? LD_WZ : LD_WS); break;
+    case K_INT: i_ld(dst, base, disp, t->un ? LD_D : LD_SD); break;
+    case K_FLOAT: i_ld(dst, base, disp, LD_D); break;
+    default: i_ld(dst, base, disp, LD_Q); break;
+    }
+}
+static void store_ty(Type *t, int r) { i_st(r, 0, RAX, t->sz == 1 ? 1 : t->sz == 2 ? 2 : t->sz == 4 ? 4 : 8); }
+
+static void conv(Type *a, Type *b) {
+    if (b->c == 2) {
+        int dbl = b->k == K_DOUBLE;
+        if (a->c == 2) {
+            if (a->k != b->k) {
+                to_x(0, RAX, a->k == K_DOUBLE);
+                sse(a->k == K_FLOAT ? 0xF3 : 0xF2, 0x5A, 0, 0, 0);
+                from_x(RAX, 0, dbl);
+            }
+        } else if (a->c == 1) {
+            if (a->un && a->sz == 8) {
+                int lneg = nl(), lend = nl();
+                i_test_rax();
+                i_jcc(CC_L, lneg);
+                sse(dbl ? 0xF2 : 0xF3, 0x2A, 0, RAX, 1);
+                i_jmp(lend);
+                lab(lneg);
+                i_mov_rr(RCX, RAX);
+                i_shift_imm(S_SHR, RAX, 1);
+                i_alu_ri(A_AND, RCX, 1);
+                i_alu(A_OR, RAX, RCX);
+                sse(dbl ? 0xF2 : 0xF3, 0x2A, 0, RAX, 1);
+                sse(dbl ? 0xF2 : 0xF3, 0x58, 0, 0, 0);
+                lab(lend);
+            } else sse(dbl ? 0xF2 : 0xF3, 0x2A, 0, RAX, 1);
+            from_x(RAX, 0, dbl);
+        }
+        return;
+    }
+    if (a->c == 2 && b->c == 1) {
+        to_x(0, RAX, a->k == K_DOUBLE);
+        sse(a->k == K_DOUBLE ? 0xF2 : 0xF3, 0x2C, RAX, 0, 1);
+        a = &tLONG;
+    }
+    if (b->c != 1) return;
+    if (b->sz > a->sz && a->sz < 8) return;
+    if (b->sz == a->sz && b->un == a->un) return;
+    if (b->sz == 1) i_ext(8, b->un, RAX);
+    else if (b->sz == 2) i_ext(16, b->un, RAX);
+    else if (b->sz == 4) i_ext(32, b->un, RAX);
+}
+
+static void emit_lit(i64 v, Type *ty) {
+    lit_start = clen;
+    i_mov_ri(RAX, v);
+    lit_end = cpos();
+    lit_val = v; lit_ty = ty;
+}
+
+/* v as a value of the integer type t (0 when it cannot be represented here) */
+static int wrap_to(i64 v, Type *t, i64 *out) {
+    if (t->sz == 4) {
+        i64 x = v & 0xffffffffLL;
+        if (!t->un && x >= 2147483648LL) x -= 4294967296LL;
+        *out = x;
+        return 1;
+    }
+    if (t->sz == 8 && t->un && v < 0) return 0;
+    *out = v;
+    return 1;
+}
+static i64 absl(i64 a) { return a < 0 ? -a : a; }
+
+static int fold(int op, i64 av, Type *at, i64 bv, Type *bt, i64 *rv, Type **rty) {
+    const i64 LIM = 4611686018427387904LL;
+    if (av > LIM || av < -LIM || bv > LIM || bv < -LIM) return 0;
+    i64 x, y, r;
+    if (op == P2('<', '<') || op == P2('>', '>')) {
+        Type *rt = promote(at);
+        if (!wrap_to(av, rt, &x) || bv < 0 || bv > 31) return 0;
+        i64 res = op == P2('<', '<') ? (i64)((u64)x << bv) : x >> bv;
+        if (op == P2('<', '<') && !wrap_to(res, rt, &res)) return 0;
+        *rv = res; *rty = rt;
+        return 1;
+    }
+    Type *ct = arith(at, bt);
+    if (!wrap_to(av, ct, &x) || !wrap_to(bv, ct, &y)) return 0;
+    switch (op) {
+    case P1('+'): r = x + y; break;
+    case P1('-'): r = x - y; break;
+    case P1('*'): if (absl(x) > 2147483647 || absl(y) > 2147483647) return 0; r = x * y; break;
+    case P1('/'): if (y == 0) return 0; r = x / y; break;
+    case P1('%'): if (y == 0) return 0; r = x % y; break;
+    case P1('&'): r = x & y; break;
+    case P1('|'): r = x | y; break;
+    case P1('^'): r = x ^ y; break;
+    case P2('=', '='): *rv = x == y; *rty = &tINT; return 1;
+    case P2('!', '='): *rv = x != y; *rty = &tINT; return 1;
+    case P1('<'): *rv = x < y; *rty = &tINT; return 1;
+    case P1('>'): *rv = x > y; *rty = &tINT; return 1;
+    case P2('<', '='): *rv = x <= y; *rty = &tINT; return 1;
+    case P2('>', '='): *rv = x >= y; *rty = &tINT; return 1;
+    default: return 0;
+    }
+    if (!wrap_to(r, ct, &r)) return 0;
+    *rv = r; *rty = ct;
+    return 1;
+}
+
+static void norm(Type *t) { if (t->sz == 4 && t->c == 1) i_ext(32, t->un, RAX); }
+
+/* store rax into the bit-field of type t whose unit is at [rdx]; leaves the stored (truncated) value in rax */
+static void bf_store(Type *t) {
+    i64 mask = (t->bw >= 64) ? -1 : (1LL << t->bw) - 1;
+    i_mov_rr(RCX, RAX);
+    i_mov_ri(R8, mask);
+    i_alu(A_AND, RAX, R8);
+    if (t->bs > 0) i_shift_imm(S_SHL, RAX, t->bs);
+    i_ld(R9, RDX, 0, t->sz == 1 ? LD_BZ : t->sz == 2 ? LD_WZ : t->sz == 4 ? LD_D : LD_Q);
+    i_mov_ri(R10, ~(mask << t->bs));
+    i_alu(A_AND, R9, R10);
+    i_alu(A_OR, R9, RAX);
+    i_st(RDX, 0, R9, t->sz);
+    i_mov_rr(RAX, RCX);
+    i_shift_imm(S_SHL, RAX, 64 - t->bw);
+    i_shift_imm(t->un ? S_SHR : S_SAR, RAX, 64 - t->bw);
+}
+
+static V ld(V v) {
+    Type *t = v.ty;
+    if (t->k == K_ARR) return mkv(ptr_to(t->b), 0);
+    if (t->k == K_FUNC) return mkv(ptr_to(t), 0);
+    if (t->k == K_STRUCT) return v;
+    if (!v.lv) return v;
+    if (v.lv == 3 && cpos() == last_lea_end) {
+        clen = last_lea_start;
+        load_ty(t, RAX, RBP, last_lea_off);
+        return mkv(t, 0);
+    }
+    load_ty(t, RAX, RAX, 0);
+    if (v.lv == 2) {
+        i_shift_imm(S_SHL, RAX, 64 - t->bs - t->bw);
+        i_shift_imm(t->un ? S_SHR : S_SAR, RAX, 64 - t->bw);
+        return mkv((t->sz <= 4 && (!t->un || t->bw < 32)) ? &tINT : t, 0);
+    }
+    return mkv(t, 0);
+}
+
+static int alloc(int size, int al) {
+    frame = align_up(frame + size, al);
+    return -frame;
+}
+
+static void snapshot_restore(int c, int fl, int fs) {
+    clen = c;
+    fixl.n = fl;
+    fixs.n = fs;
+}
+
+/* ---------------------------------------------------------------- expressions */
+static V expr(void);
+static V assign(void);
+static V ternary(void);
+static V binary(int minp);
+static V cast_expr(void);
+static V unary(void);
+static V postfix(V *v0);
+static V primary(void);
+static V call(V fv);
+static int init_count(void);
+static void init_local(Type *ty, int off);
+
+static Type *expr_type_unary(void) {
+    int c = clen, fl = fixl.n, fs = fixs.n;
+    V v = unary();
+    snapshot_restore(c, fl, fs);
+    return v.ty;
+}
+
+static V expr(void) {
+    V v = assign();
+    while (is_p(P1(','))) {
+        tp++;
+        ld(v);
+        v = assign();
+    }
+    return v;
+}
+
+static int base_op(int p) {          /* "+=" -> '+', "<<=" -> "<<" */
+    if (p > 0xffff) return p & 0xffff;
+    return p & 255;
+}
+static int is_assign_op(int p) {
+    switch (p) {
+    case P1('='): case P2('+', '='): case P2('-', '='): case P2('*', '='): case P2('/', '='): case P2('%', '='): case P2('&', '='): case P2('|', '='): case P2('^', '='):
+    case P3('<', '<', '='): case P3('>', '>', '='):
+        return 1;
+    }
+    return 0;
+}
+static V binop_regs(int op, V a, V b);
+
+static V assign(void) {
+    V l = ternary();
+    Tok *t = &toks[tp];
+    if (t->k == T_P && is_assign_op(t->u.p)) {
+        tp++;
+        if (!l.lv) err("the left side of an assignment must be an lvalue");
+        int op = t->u.p;
+        if (l.ty->k == K_ARR || l.ty->k == K_FUNC) err("cannot assign to an array or function");
+        if (l.lv == 2) {
+            Type *bt = l.ty;
+            i_push(RAX);
+            if (op != P1('=')) {
+                V cur = ld(l);
+                i_push(RAX);
+                V r2 = ld(assign());
+                i_mov_rr(RCX, RAX);
+                i_pop(RAX);
+                V res2 = binop_regs(base_op(op), cur, r2);
+                conv(res2.ty, bt);
+            } else {
+                V r3 = ld(assign());
+                conv(r3.ty, bt);
+            }
+            i_pop(RDX);
+            bf_store(bt);
+            return mkv((bt->sz <= 4 && (!bt->un || bt->bw < 32)) ? &tINT : bt, 0);
+        }
+        if (op == P1('=')) {
+            i_push(RAX);
+            V r = ld(assign());
+            if (l.ty->k == K_STRUCT) {
+                i_mov_rr(RSI, RAX);
+                i_pop(RDI);
+                i_mov_ri(RCX, l.ty->sz);
+                i_mov_rr(RDX, RDI);
+                i_rep(REP_MOVSB);
+                i_mov_rr(RAX, RDX);
+                return mkv(l.ty, 1);
+            }
+            conv(r.ty, l.ty);
+            i_pop(RDX);
+            store_ty(l.ty, RDX);
+            return mkv(l.ty, 0);
+        }
+        i_push(RAX);
+        load_ty(l.ty, RAX, RAX, 0);
+        i_push(RAX);
+        V r = ld(assign());
+        i_mov_rr(RCX, RAX);
+        i_pop(RAX);
+        V res = binop_regs(base_op(op), mkv(l.ty, 0), r);
+        conv(res.ty, l.ty);
+        i_pop(RDX);
+        store_ty(l.ty, RDX);
+        return mkv(l.ty, 0);
+    }
+    return l;
+}
+
+static V ternary(void) {
+    V c = binary(1);
+    if (is_p(P1('?'))) {
+        tp++;
+        ld(c);
+        int le = nl(), lend = nl();
+        i_jz(le);
+        V a = ld(expr());
+        int lca = nl();
+        i_jmp(lca);
+        expect(P1(':'));
+        lab(le);
+        V b = ld(ternary());
+        Type *rt;
+        if (a.ty->c == 2 || b.ty->c == 2) rt = (a.ty->k == K_DOUBLE || b.ty->k == K_DOUBLE) ? &tDOUBLE : &tFLOAT;
+        else if (a.ty->c == 1 && b.ty->c == 1) rt = arith(a.ty, b.ty);
+        else rt = a.ty->k == K_PTR ? a.ty : b.ty;
+        conv(b.ty, rt);
+        i_jmp(lend);
+        lab(lca);
+        conv(a.ty, rt);
+        lab(lend);
+        return mkv(rt, 0);
+    }
+    return c;
+}
+
+static int prec_of(const Tok *t) {
+    if (t->k != T_P) return 0;
+    switch (t->u.p) {
+    case P2('|', '|'): return 1;
+    case P2('&', '&'): return 2;
+    case P1('|'): return 3;
+    case P1('^'): return 4;
+    case P1('&'): return 5;
+    case P2('=', '='): case P2('!', '='): return 6;
+    case P1('<'): case P1('>'): case P2('<', '='): case P2('>', '='): return 7;
+    case P2('<', '<'): case P2('>', '>'): return 8;
+    case P1('+'): case P1('-'): return 9;
+    case P1('*'): case P1('/'): case P1('%'): return 10;
+    }
+    return 0;
+}
+static int is_end_tok(int p) {
+    return p == P1(')') || p == P1(';') || p == P1(',') || p == P1(']') || p == P1('}') || p == P1(':') || p == P1('?');
+}
+
+static void fix_operands(Type *a, Type *b, Type *ct);
+
+/* the right operand of a binary operator when it is a constant or a plain local variable and nothing binds tighter after it: it goes straight into rcx */
+static int simple_operand(int prec, V *out) {
+    Tok *t = &toks[tp], *nx = &toks[tp + 1];
+    if (nx->k != T_P) return 0;
+    if (!is_end_tok(nx->u.p)) {
+        int np = prec_of(nx);
+        if (!np || np > prec) return 0;
+    }
+    sop_lit = 0;
+    if (t->k == T_NUM) {
+        tp++;
+        sop_start = clen;
+        i_mov_ri(RCX, t->u.v);
+        sop_lit = 1;
+        sop_val = t->u.v;
+        *out = mkv(t->lg ? (t->un ? &tULONG : &tLONG) : (t->un ? &tUINT : &tINT), 0);
+        return 1;
+    }
+    if (t->k == T_ID) {
+        Sym *sy = t->u.id->sym;
+        if (sy && sy->kind == SK_LOCAL && sy->ty->k != K_ARR && sy->ty->k != K_STRUCT && sy->ty->k != K_FUNC) {
+            tp++;
+            load_ty(sy->ty, RCX, RBP, sy->off);
+            *out = mkv(sy->ty, 0);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static V binary(int minp) {
+    V l = cast_expr();
+    for (;;) {
+        Tok *t = &toks[tp];
+        int prec = prec_of(t);
+        if (!prec || prec < minp) break;
+        int op = t->u.p;
+        tp++;
+        if (op == P2('&', '&') || op == P2('|', '|')) {
+            ld(l);
+            int lend = nl(), lshort = nl();
+            if (op == P2('&', '&')) i_jz(lshort); else i_jnz(lshort);
+            ld(binary(prec + 1));
+            i_test_rax();
+            i_setcc(CC_NE);
+            i_movzx_al();
+            i_jmp(lend);
+            lab(lshort);
+            i_mov_ri(RAX, op == P2('&', '&') ? 0 : 1);
+            lab(lend);
+            l = mkv(&tINT, 0);
+            continue;
+        }
+        V a = ld(l);
+        int lhs_lit = cpos() == lit_end && a.ty->c == 1;
+        int l_start = lit_start;
+        i64 l_val = lit_val;
+        V sb;
+        if (simple_operand(prec, &sb)) {
+            if (sop_lit && sb.ty->c == 1 && a.ty->c == 1) {
+                if (lhs_lit) {
+                    i64 fv; Type *ft;
+                    if (fold(op, l_val, a.ty, sop_val, sb.ty, &fv, &ft)) {
+                        clen = l_start;
+                        emit_lit(fv, ft);
+                        l = mkv(ft, 0);
+                        continue;
+                    }
+                } else if (op == P1('*') || ((op == P1('/') || op == P1('%')) && arith(a.ty, sb.ty)->un)) {
+                    int k = 0;
+                    while (((i64)1 << k) < sop_val && k < 40) k++;
+                    if (sop_val > 1 && ((i64)1 << k) == sop_val && k < 31) {
+                        clen = sop_start;
+                        Type *sct = arith(a.ty, sb.ty);
+                        fix_operands(a.ty, sb.ty, sct);
+                        if (op == P1('*')) { i_shift_imm(S_SHL, RAX, k); norm(sct); }
+                        else if (op == P1('/')) i_shift_imm(S_SHR, RAX, k);
+                        else i_alu_ri(A_AND, RAX, sop_val - 1);
+                        l = mkv(sct, 0);
+                        continue;
+                    }
+                }
+            }
+            l = binop_regs(op, a, sb);
+            continue;
+        }
+        i_push(RAX);
+        V b = ld(binary(prec + 1));
+        i_mov_rr(RCX, RAX);
+        i_pop(RAX);
+        l = binop_regs(op, a, b);
+    }
+    return l;
+}
+
+static void i_cmp_cc(int cc) { i_setcc(cc); i_movzx_al(); }
+
+/* left in rax, right in rcx, both rvalues; returns the result descriptor */
+static V binop_regs(int op, V a, V b) {
+    int pa = a.ty->k == K_PTR, pb = b.ty->k == K_PTR;
+    if ((op == P1('+') || op == P1('-')) && (pa || pb)) {
+        if (pa && pb) {
+            if (op == P1('+')) err("cannot add two pointers");
+            i_alu(A_SUB, RAX, RCX);
+            int sz = a.ty->b->sz;
+            if (sz > 1) { i_cqo(); i_mov_ri(RCX, sz); i_unary(U_IDIV, RCX); }
+            return mkv(&tLONG, 0);
+        }
+        if (pa) {
+            int sz = a.ty->b->sz;
+            if (sz > 1) i_imul_ri(RCX, RCX, sz);
+            i_alu(op == P1('+') ? A_ADD : A_SUB, RAX, RCX);
+            return mkv(a.ty, 0);
+        }
+        int sz = b.ty->b->sz;
+        if (sz > 1) i_imul_ri(RAX, RAX, sz);
+        i_alu(A_ADD, RAX, RCX);
+        return mkv(b.ty, 0);
+    }
+    if ((a.ty->c == 2 || b.ty->c == 2) && !pa && !pb) {
+        if (!(a.ty->c == 2 || a.ty->c == 1) || !(b.ty->c == 2 || b.ty->c == 1)) err("invalid operands to an operator");
+        Type *fct = (a.ty->k == K_DOUBLE || b.ty->k == K_DOUBLE) ? &tDOUBLE : &tFLOAT;
+        int dbl = fct->k == K_DOUBLE;
+        conv(a.ty, fct);
+        i_mov_rr(RDX, RAX);
+        i_mov_rr(RAX, RCX);
+        conv(b.ty, fct);
+        i_mov_rr(RCX, RAX);
+        i_mov_rr(RAX, RDX);
+        to_x(0, RAX, dbl);
+        to_x(1, RCX, dbl);
+        int pre = dbl ? 0x66 : 0;
+        if (op == P1('+') || op == P1('-') || op == P1('*') || op == P1('/')) {
+            int o = op == P1('+') ? 0x58 : op == P1('-') ? 0x5C : op == P1('*') ? 0x59 : 0x5E;
+            sse(dbl ? 0xF2 : 0xF3, o, 0, 1, 0);
+            from_x(RAX, 0, dbl);
+            return mkv(fct, 0);
+        }
+        if (op == P2('=', '=') || op == P2('!', '=')) { sse(pre, 0x2E, 0, 1, 0); i_setcc(op == P2('=', '=') ? CC_E : CC_NE); }
+        else if (op == P1('<') || op == P2('<', '=')) { sse(pre, 0x2E, 1, 0, 0); i_setcc(op == P1('<') ? CC_A : CC_AE); }
+        else if (op == P1('>') || op == P2('>', '=')) { sse(pre, 0x2E, 0, 1, 0); i_setcc(op == P1('>') ? CC_A : CC_AE); }
+        else err("invalid operands to an operator");
+        i_movzx_al();
+        return mkv(&tINT, 0);
+    }
+    if (op == P2('=', '=') || op == P2('!', '=') || op == P1('<') || op == P1('>') || op == P2('<', '=') || op == P2('>', '=')) {
+        Type *ct;
+        if (pa || pb) ct = &tULONG;
+        else { ct = arith(a.ty, b.ty); fix_operands(a.ty, b.ty, ct); }
+        i_alu(A_CMP, RAX, RCX);
+        int un = ct->un, cc;
+        switch (op) {
+        case P2('=', '='): cc = CC_E; break;
+        case P2('!', '='): cc = CC_NE; break;
+        case P1('<'): cc = un ? CC_B : CC_L; break;
+        case P1('>'): cc = un ? CC_A : CC_G; break;
+        case P2('<', '='): cc = un ? CC_BE : CC_LE; break;
+        default: cc = un ? CC_AE : CC_GE; break;
+        }
+        i_cmp_cc(cc);
+        return mkv(&tINT, 0);
+    }
+    if (a.ty->c != 1 || b.ty->c != 1) err("invalid operands to an operator");
+    if (op == P2('<', '<') || op == P2('>', '>')) {
+        Type *rt = promote(a.ty);
+        conv(a.ty, rt);
+        if (op == P2('<', '<')) i_shift(S_SHL); else i_shift(rt->un ? S_SHR : S_SAR);
+        norm(rt);
+        return mkv(rt, 0);
+    }
+    Type *ct = arith(a.ty, b.ty);
+    fix_operands(a.ty, b.ty, ct);
+    switch (op) {
+    case P1('+'): i_alu(A_ADD, RAX, RCX); break;
+    case P1('-'): i_alu(A_SUB, RAX, RCX); break;
+    case P1('*'): i_imul(RAX, RCX); break;
+    case P1('/'): case P1('%'):
+        if (ct->un) { rr(0, 0x31, RDX, RDX); i_unary(U_DIV, RCX); }
+        else { i_cqo(); i_unary(U_IDIV, RCX); }
+        if (op == P1('%')) i_mov_rr(RAX, RDX);
+        break;
+    case P1('&'): i_alu(A_AND, RAX, RCX); break;
+    case P1('|'): i_alu(A_OR, RAX, RCX); break;
+    case P1('^'): i_alu(A_XOR, RAX, RCX); break;
+    default: err("unknown operator");
+    }
+    norm(ct);
+    return mkv(ct, 0);
+}
+
+static int need_fix(Type *ft, Type *ct) {
+    if (ft->sz > 4) return 1;
+    if (ft->sz == 4) return ft->un != ct->un;
+    return ct->un && !ft->un;
+}
+static void fix_operands(Type *a, Type *b, Type *ct) {
+    if (ct->sz != 4) return;
+    if (need_fix(a, ct)) i_ext(32, ct->un, RAX);
+    if (need_fix(b, ct)) i_ext(32, ct->un, RCX);
+}
+
+static Type *vla_type_dummy;
+
+static V cast_expr(void) {
+    Tok *ct = &toks[tp];
+    if (ct->k == T_P && ct->u.p == P1('(') && type_start_at(tp + 1)) {
+        tp++;
+        Type *ty = type_name();
+        expect(P1(')'));
+        if (is_p(P1('{'))) {
+            /* compound literal: an unnamed object in the frame */
+            if (ty->k == K_ARR && ty->n < 0) ty = arr_of(ty->b, init_count());
+            int off = alloc(imax(ty->sz, 1), ty->al);
+            i_lea(RDI, RBP, off);
+            i_zero_eax();
+            i_mov_ri(RCX, ty->sz);
+            i_rep(REP_STOSB);
+            init_local(ty, off);
+            i_lea(RAX, RBP, off);
+            V cl = mkv(ty, 1);
+            return postfix(&cl);
+        }
+        V v = ld(cast_expr());
+        if (ty->k == K_VOID) return mkv(&tVOID, 0);
+        if (ty->c == 1 || ty->c == 2) {
+            if (v.ty->k == K_STRUCT) err("cannot cast a struct");
+            conv(v.ty, ty);
+        }
+        return mkv(ty, 0);
+    }
+    return unary();
+}
+
+static V incdec(V a, int plus, int post) {
+    if (!a.lv) err("++ and -- need an lvalue");
+    int step = a.ty->k == K_PTR ? a.ty->b->sz : 1;
+    i_mov_rr(RDX, RAX);
+    if (a.lv == 2) {
+        Type *bt = a.ty;
+        ld(a);
+        if (post) i_mov_rr(RSI, RAX);
+        i_alu_ri(plus ? A_ADD : A_SUB, RAX, 1);
+        bf_store(bt);
+        if (post) i_mov_rr(RAX, RSI);
+        return mkv(&tINT, 0);
+    }
+    load_ty(a.ty, RAX, RAX, 0);
+    if (post) i_mov_rr(R8, RAX);
+    if (a.ty->c == 2) {
+        int dbl = a.ty->k == K_DOUBLE;
+        to_x(0, RAX, dbl);
+        i_mov_ri(RCX, dbl ? f64_bits(1.0) : f32_bits(1.0));
+        to_x(1, RCX, dbl);
+        sse(dbl ? 0xF2 : 0xF3, plus ? 0x58 : 0x5C, 0, 1, 0);
+        from_x(RAX, 0, dbl);
+    } else i_alu_ri(plus ? A_ADD : A_SUB, RAX, step);
+    store_ty(a.ty, RDX);
+    if (post) i_mov_rr(RAX, R8);
+    return mkv(a.ty, 0);
+}
+
+static V unary(void) {
+    Tok *t = &toks[tp];
+    if (t->k == T_P) {
+        int v = t->u.p;
+        if (v == P1('-') || v == P1('+') || v == P1('~') || v == P1('!')) {
+            tp++;
+            V a = ld(cast_expr());
+            if (v == P1('-') && a.ty->c == 2) {
+                i_mov_ri(RCX, a.ty->k == K_DOUBLE ? (i64)0x8000000000000000ULL : 2147483648LL);
+                i_alu(A_XOR, RAX, RCX);
+                return mkv(a.ty, 0);
+            }
+            if ((v == P1('-') || v == P1('~')) && cpos() == lit_end && a.ty->c == 1) {
+                Type *rt0 = promote(a.ty);
+                i64 fv;
+                if (wrap_to(v == P1('-') ? -lit_val : ~lit_val, rt0, &fv)) {
+                    clen = lit_start;
+                    emit_lit(fv, rt0);
+                    return mkv(rt0, 0);
+                }
+            }
+            if (v == P1('-')) { i_unary(U_NEG, RAX); Type *rt = promote(a.ty); norm(rt); return mkv(rt, 0); }
+            if (v == P1('~')) { i_unary(U_NOT, RAX); Type *rt = promote(a.ty); norm(rt); return mkv(rt, 0); }
+            if (v == P1('!')) { i_test_rax(); i_setcc(CC_E); i_movzx_al(); return mkv(&tINT, 0); }
+            return mkv(promote(a.ty), 0);
+        }
+        if (v == P1('*')) {
+            tp++;
+            V a = ld(cast_expr());
+            if (a.ty->k != K_PTR) err("cannot dereference a non-pointer");
+            return mkv(a.ty->b, 1);
+        }
+        if (v == P1('&')) {
+            tp++;
+            V a = cast_expr();
+            if (!a.lv || a.lv == 2) err("cannot take the address of a value");
+            return mkv(ptr_to(a.ty), 0);
+        }
+        if (v == P2('+', '+') || v == P2('-', '-')) {
+            tp++;
+            V a = unary();
+            return incdec(a, v == P2('+', '+'), 0);
+        }
+    }
+    if (t->k == T_ID && t->u.id->kw == KW_ALIGNOF) {
+        tp++;
+        expect(P1('('));
+        Type *ty = type_name();
+        expect(P1(')'));
+        emit_lit(ty->al, &tULONG);
+        return mkv(&tULONG, 0);
+    }
+    if (t->k == T_ID && t->u.id->kw == KW_SIZEOF) {
+        tp++;
+        Type *ty;
+        if (is_p(P1('(')) && type_start_at(tp + 1)) { tp++; ty = type_name(); expect(P1(')')); }
+        else {
+            vla_last = 0;
+            ty = expr_type_unary();
+            if (vla_last != 0 && ty->k == K_ARR) {
+                i_ld(RAX, RBP, vla_last, LD_Q);
+                return mkv(&tULONG, 0);
+            }
+        }
+        emit_lit(ty->sz, &tULONG);
+        return mkv(&tULONG, 0);
+    }
+    return postfix(NULL);
+}
+
+static V postfix(V *v0) {
+    V v = v0 ? *v0 : primary();
+    for (;;) {
+        Tok *pt = &toks[tp];
+        if (pt->k != T_P) break;
+        int pv = pt->u.p;
+        if (pv == P1('[')) {
+            tp++;
+            V a = ld(v);
+            if (a.ty->k != K_PTR) err("subscripted value is not an array or pointer");
+            i_push(RAX);
+            ld(expr());
+            expect(P1(']'));
+            int sz = a.ty->b->sz;
+            if (sz > 1) i_imul_ri(RAX, RAX, sz);
+            i_pop(RCX);
+            i_alu(A_ADD, RAX, RCX);
+            v = mkv(a.ty->b, 1);
+        } else if (pv == P1('(')) {
+            tp++;
+            v = call(v);
+        } else if (pv == P1('.')) {
+            tp++;
+            Id *name = ident();
+            if (v.ty->k != K_STRUCT) err("request for member '%s' in something that is not a struct", name->s);
+            int off;
+            Member *m = find_member_opt(v.ty, name, &off);
+            if (!m) err("no member '%s'", name->s);
+            if (off > 0) i_alu_ri(A_ADD, RAX, off);
+            v = mkv(m->ty, m->bf ? 2 : 1);
+        } else if (pv == P2('-', '>')) {
+            tp++;
+            Id *name = ident();
+            V a = ld(v);
+            if (a.ty->k != K_PTR || a.ty->b->k != K_STRUCT) err("-> needs a pointer to a struct");
+            int off;
+            Member *m = find_member_opt(a.ty->b, name, &off);
+            if (!m) err("no member '%s'", name->s);
+            if (off > 0) i_alu_ri(A_ADD, RAX, off);
+            v = mkv(m->ty, m->bf ? 2 : 1);
+        } else if (pv == P2('+', '+') || pv == P2('-', '-')) {
+            tp++;
+            v = incdec(v, pv == P2('+', '+'), 1);
+        } else break;
+    }
+    return v;
+}
+
+/* ---- System V argument classification */
+static const int ARG_REGS[6] = {7, 6, 2, 1, 8, 9};
+static void leaf_cls(Type *ty, int base, int *cls, int ncls) {
+    if (ty->k == K_STRUCT) {
+        for (int i = 0; i < ty->nmem; i++) leaf_cls(ty->mem[i].ty, base + ty->mem[i].off, cls, ncls);
+    } else if (ty->k == K_ARR) {
+        for (i64 i = 0; i < ty->n; i++) leaf_cls(ty->b, base + (int)i * ty->b->sz, cls, ncls);
+    } else {
+        int j = base / 8, c = ty->c == 2 ? 2 : 1;
+        if (j < ncls && (cls[j] == 0 || (cls[j] == 2 && c == 1))) cls[j] = c;
+    }
+}
+/* the class of every eightbyte (1 integer, 2 sse); returns their number, -1 when the struct goes to memory */
+static int struct_classes(Type *ty, int *cls) {
+    if (ty->sz > 16) return -1;
+    int n = (ty->sz + 7) / 8;
+    cls[0] = cls[1] = 0;
+    leaf_cls(ty, 0, cls, n);
+    return n;
+}
+
+typedef struct { Type *t; int nregs, rkind[2], rno[2], m, mem, soff; } Item;
+typedef struct { Item *items; int ni, nx, ns; } Plan;
+static Plan abi_plan(Type **types, int n, int ni0) {
+    Plan p;
+    p.items = xalloc((size_t)(n ? n : 1) * sizeof(Item));
+    int ni = ni0, nx = 0, ns = 0;
+    for (int i = 0; i < n; i++) {
+        Type *t = types[i];
+        Item *it = &p.items[i];
+        it->t = t; it->m = 1;
+        if (t->k == K_STRUCT) {
+            it->m = (t->sz + 7) / 8;
+            int cls[2];
+            int nc = struct_classes(t, cls);
+            if (nc < 0) it->mem = 1;
+            else {
+                int need_x = 0;
+                for (int c = 0; c < nc; c++) if (cls[c] == 2) need_x++;
+                if (ni + (nc - need_x) <= 6 && nx + need_x <= 8) {
+                    for (int c = 0; c < nc; c++) {
+                        if (cls[c] == 2) { it->rkind[it->nregs] = 1; it->rno[it->nregs++] = nx++; }
+                        else { it->rkind[it->nregs] = 0; it->rno[it->nregs++] = ni++; }
+                    }
+                } else it->mem = 1;
+            }
+        } else if (t->c == 2) {
+            if (nx < 8) { it->rkind[0] = 1; it->rno[0] = nx++; it->nregs = 1; }
+            else it->mem = 1;
+        } else if (ni < 6) { it->rkind[0] = 0; it->rno[0] = ni++; it->nregs = 1; }
+        else it->mem = 1;
+        if (it->mem) { it->soff = ns; ns += it->m; }
+    }
+    p.ni = ni; p.nx = nx; p.ns = ns;
+    return p;
+}
+
+static V call(V fv) {
+    Type *ft;
+    Id *direct = NULL;
+    int T = 0;
+    if (fv.ty->k == K_FUNC) {
+        ft = fv.ty;
+        direct = fv.label;
+        int nf = fixs.n;
+        if (nf > 0 && fixs.a[nf - 1].pos == cpos() - 4 && fixs.a[nf - 1].lab == direct && fixs.a[nf - 1].kind == 2) {
+            fixs.n--;
+            clen -= 7;
+        } else if (!direct) { i_push(RAX); T = 1; }
+    } else {
+        V p = ld(fv);
+        if (p.ty->k != K_PTR || p.ty->b->k != K_FUNC) err("called object is not a function");
+        ft = p.ty->b;
+        i_push(RAX);
+        T = 1;
+    }
+    int n = 0;
+    Type *atys[256];
+    int bases[256];
+    if (!is_p(P1(')'))) {
+        for (;;) {
+            if (n >= 256) err("too many arguments");
+            V a = ld(assign());
+            Type *at = a.ty;
+            if (at->k == K_STRUCT) {
+                int m = (at->sz + 7) / 8;
+                if (m > 0) {
+                    i_alu_ri(A_SUB, RSP, 8 * m);
+                    i_mov_rr(RSI, RAX);
+                    i_mov_rr(RDI, RSP);
+                    i_mov_ri(RCX, at->sz);
+                    i_rep(REP_MOVSB);
+                }
+                bases[n] = T;
+                T += m;
+            } else {
+                if (n < ft->np) {
+                    if (ft->params[n]->c == 1 || ft->params[n]->c == 2) { conv(a.ty, ft->params[n]); at = ft->params[n]; }
+                } else if (at->k == K_FLOAT) { conv(at, &tDOUBLE); at = &tDOUBLE; }
+                i_push(RAX);
+                bases[n] = T;
+                T++;
+            }
+            atys[n++] = at;
+            if (!accept(P1(','))) break;
+        }
+    }
+    expect(P1(')'));
+    Type *rt = ft->ret;
+    int hid = 0, rtmp = 0;
+    if (rt->k == K_STRUCT) {
+        rtmp = alloc(imax(rt->sz, 16), 8);
+        if (rt->sz > 16) hid = 1;
+    }
+    Plan plan = abi_plan(atys, n, hid);
+    for (int k = 0; k < n; k++) {
+        Item *it = &plan.items[k];
+        int low = 8 * (T - bases[k] - it->m);
+        if (it->mem) continue;
+        for (int j = 0; j < it->nregs; j++) {
+            if (it->rkind[j] == 1) { B(0xF2); rm_mem(0, 0x0F10, it->rno[j], RSP, low + 8 * j); }
+            else i_ld(ARG_REGS[it->rno[j]], RSP, low + 8 * j, LD_Q);
+        }
+    }
+    if (!direct) i_ld(R10, RSP, 8 * (T - 1), LD_Q);
+    if (hid) i_lea(RDI, RBP, rtmp);
+    i_mov_rr(R11, RSP);
+    i_st(RBP, -8, R11, 8);
+    i_alu_ri(A_AND, RSP, -16);
+    if (plan.ns % 2 == 1) i_alu_ri(A_SUB, RSP, 8);
+    for (int q = n - 1; q >= 0; q--) {
+        Item *it = &plan.items[q];
+        if (it->mem) {
+            int low = 8 * (T - bases[q] - it->m);
+            for (int j = it->m - 1; j >= 0; j--) { i_ld(RAX, R11, low + 8 * j, LD_Q); i_push(RAX); }
+        }
+    }
+    i_mov_ri(RAX, plan.nx);
+    if (direct) i_call_sym(direct); else i_call_r(R10);
+    i_ld(RSP, RBP, -8, LD_Q);
+    i_alu_ri(A_ADD, RSP, 8 * T);
+    if (rt->c == 1) { if (rt->sz == 4) norm(rt); else conv(&tLONG, rt); }
+    else if (rt->c == 2) from_x(RAX, 0, rt->k == K_DOUBLE);
+    else if (rt->k == K_STRUCT) {
+        if (rt->sz <= 16) {
+            int ri = 0, rx = 0, cls[2];
+            int nc = struct_classes(rt, cls);
+            for (int j = 0; j < nc; j++) {
+                if (cls[j] == 2) { B(0xF2); rm_mem(0, 0x0F11, rx, RBP, rtmp + 8 * j); rx++; }
+                else { i_st(RBP, rtmp + 8 * j, ri == 0 ? RAX : RDX, 8); ri++; }
+            }
+        }
+        i_lea(RAX, RBP, rtmp);
+        return mkv(rt, 1);
+    }
+    return mkv(rt, 0);
+}
+
+/* ---- _Generic, _Static_assert */
+static int ty_same(Type *a, Type *b) {
+    if (a->k != b->k || a->un != b->un) return 0;
+    if (a->k == K_PTR || a->k == K_ARR) return ty_same(a->b, b->b);
+    if (a->k == K_STRUCT) return a == b;
+    return 1;
+}
+static void skip_assoc(void) {
+    int d = 0;
+    for (;;) {
+        if (toks[tp].k == T_EOF) err("unterminated _Generic");
+        if (d == 0 && (is_p(P1(',')) || is_p(P1(')')))) return;
+        if (is_p(P1('(')) || is_p(P1('[')) || is_p(P1('{'))) d++;
+        else if (is_p(P1(')')) || is_p(P1(']')) || is_p(P1('}'))) d--;
+        tp++;
+    }
+}
+static V generic_select(void) {
+    tp++;
+    expect(P1('('));
+    int c = clen, fl = fixl.n, fs = fixs.n;
+    V cv = assign();
+    snapshot_restore(c, fl, fs);
+    Type *ct = cv.ty;
+    if (ct->k == K_ARR) ct = ptr_to(ct->b);
+    expect(P1(','));
+    int chosen = -1, dflt = -1;
+    for (;;) {
+        int isd = 0, ok = 0;
+        if (toks[tp].k == T_ID && toks[tp].u.id == ID_default) { tp++; isd = 1; }
+        else ok = ty_same(ct, type_name());
+        expect(P1(':'));
+        if (isd) dflt = tp;
+        else if (ok && chosen < 0) chosen = tp;
+        skip_assoc();
+        if (!accept(P1(','))) break;
+    }
+    int endp = tp;
+    if (chosen < 0) chosen = dflt;
+    if (chosen < 0) err("_Generic: no association matches");
+    tp = chosen;
+    V v = assign();
+    tp = endp;
+    expect(P1(')'));
+    return v;
+}
+static void static_assert_decl(void) {
+    tp++;
+    expect(P1('('));
+    i64 v = const_int();
+    char msg[256] = "static assertion failed";
+    if (accept(P1(','))) {
+        int n = snprintf(msg, sizeof msg, "static assertion failed: ");
+        while (toks[tp].k == T_STR) {
+            for (int i = 0; i < toks[tp].u.str.n && n < 250; i++) msg[n++] = (char)toks[tp].u.str.s[i];
+            tp++;
+        }
+        msg[n] = 0;
+    }
+    expect(P1(')'));
+    expect(P1(';'));
+    if (v == 0) err("%s", msg);
+}
+
+static Id *goto_labels_find(Id *name);
+
+static V primary(void) {
+    Tok *t = &toks[tp];
+    if (t->k == T_ID && t->u.id->kw == KW_GENERIC) return generic_select();
+    if (t->k == T_NUM) {
+        tp++;
+        Type *nty = t->lg ? (t->un ? &tULONG : &tLONG) : (t->un ? &tUINT : &tINT);
+        emit_lit(t->u.v, nty);
+        return mkv(nty, 0);
+    }
+    if (t->k == T_FLT) {
+        tp++;
+        if (t->f) { i_mov_ri(RAX, f32_bits(t->u.d)); return mkv(&tFLOAT, 0); }
+        i_mov_ri(RAX, f64_bits(t->u.d));
+        return mkv(&tDOUBLE, 0);
+    }
+    if (t->k == T_STR) {
+        int total = 0;
+        for (int k = tp; toks[k].k == T_STR; k++) total += toks[k].u.str.n;
+        u8 *buf = malloc((size_t)total + 1);
+        int n = 0;
+        while (toks[tp].k == T_STR) { memcpy(buf + n, toks[tp].u.str.s, (size_t)toks[tp].u.str.n); n += toks[tp].u.str.n; tp++; }
+        Id *l = new_str(buf, n);
+        free(buf);
+        i_mov_sym(RAX, l);
+        return mkv(arr_of(&tCHAR, n + 1), 1);
+    }
+    if (t->k == T_P && t->u.p == P1('(')) {
+        tp++;
+        V v = expr();
+        expect(P1(')'));
+        return v;
+    }
+    if (t->k == T_ID) {
+        Id *id = t->u.id;
+        if (id == ID_va_start) {
+            tp++;
+            expect(P1('('));
+            ld(assign());
+            expect(P1(','));
+            ident();
+            expect(P1(')'));
+            i_mov_rr(RDX, RAX);
+            rm_mem(0, 0xC7, 0, RDX, 0); B4(8 * cur_fn->vgp);
+            rm_mem(0, 0xC7, 0, RDX, 4); B4(48 + 16 * cur_fn->vfp);
+            i_lea(RAX, RBP, 16 + 8 * cur_fn->vst);
+            i_st(RDX, 8, RAX, 8);
+            i_lea(RAX, RBP, -184);
+            i_st(RDX, 16, RAX, 8);
+            return mkv(&tVOID, 0);
+        }
+        if (id == ID_va_arg) {
+            tp++;
+            expect(P1('('));
+            ld(assign());
+            expect(P1(','));
+            Type *ty = type_name();
+            expect(P1(')'));
+            int fp = ty->c == 2, vm = 1, vlim = 0;
+            if (ty->k == K_STRUCT) {
+                vm = (ty->sz + 7) / 8;
+                int cls[2];
+                int nc = struct_classes(ty, cls);
+                if (nc >= 0) {
+                    vlim = 56 - 8 * vm;
+                    for (int c = 0; c < nc; c++) if (cls[c] == 2) err("va_arg of a struct with floating point members is not supported");
+                }
+            }
+            int lov = nl(), ldone = nl();
+            i_mov_rr(RDX, RAX);
+            i_ld(RCX, RDX, fp ? 4 : 0, LD_D);
+            rexop(0, 0, RCX, 0);
+            B(0x81); B(0xF9);
+            B4(fp ? 176 : (ty->k == K_STRUCT ? vlim : 48));
+            i_jcc(CC_AE, lov);
+            i_ld(RAX, RDX, 16, LD_Q);
+            i_alu(A_ADD, RAX, RCX);
+            i_alu_ri(A_ADD, RCX, fp ? 16 : 8 * vm);
+            i_st(RDX, fp ? 4 : 0, RCX, 4);
+            i_jmp(ldone);
+            lab(lov);
+            i_ld(RAX, RDX, 8, LD_Q);
+            i_lea(RCX, RAX, 8 * vm);
+            i_st(RDX, 8, RCX, 8);
+            lab(ldone);
+            return mkv(ty, 1);
+        }
+        if (id == ID_va_end) {
+            tp++;
+            expect(P1('('));
+            assign();
+            expect(P1(')'));
+            return mkv(&tVOID, 0);
+        }
+        tp++;
+        Sym *s = id->sym;
+        if (!s) err("'%s' is not declared", id->s);
+        switch (s->kind) {
+        case SK_LOCAL: {
+            last_lea_start = clen;
+            i_lea(RAX, RBP, s->off);
+            last_lea_end = cpos();
+            last_lea_off = s->off;
+            return mkv(s->ty, 3);
+        }
+        case SK_GLOBAL: i_mov_sym(RAX, s->label); return mkv(s->ty, 1);
+        case SK_VLA: i_ld(RAX, RBP, s->off, LD_Q); vla_last = s->szoff; return mkv(s->ty, 1);
+        case SK_FUNC: { i_mov_sym(RAX, s->label); V v = mkv(s->ty, 1); v.label = s->label; return v; }
+        case SK_CONST: emit_lit(s->val, &tINT); return mkv(&tINT, 0);
+        }
+        err("'%s' is a type", id->s);
+    }
+    err("unexpected token");
+    return mkv(&tINT, 0);
+}
+
+/* ---------------------------------------------------------------- initializers */
+/* the number of elements of an initializer list of an array whose size is not written (tp is at the '{' or the string); tp is left unchanged */
+static int init_count(void) {
+    int save = tp, n = 0;
+    if (toks[tp].k == T_STR) {
+        while (toks[tp].k == T_STR) { n += toks[tp].u.str.n; tp++; }
+        tp = save;
+        return n + 1;
+    }
+    expect(P1('{'));
+    int depth = 0, i = 0, mx = 0, any = 0;
+    while (!(is_p(P1('}')) && depth == 0)) {
+        if (toks[tp].k == T_EOF) err("missing '}'");
+        if (is_p(P1('{')) || is_p(P1('(')) || is_p(P1('['))) {
+            if (depth == 0 && is_p(P1('[')) && toks[tp + 1].k == T_NUM && toks[tp + 2].k == T_P && toks[tp + 2].u.p == P1(']')) {
+                i = (int)toks[tp + 1].u.v;
+                tp += 3;
+                any = 1;
+                continue;
+            }
+            depth++;
+            any = 1;
+        } else if (is_p(P1('}')) || is_p(P1(')')) || is_p(P1(']'))) depth--;
+        else if (is_p(P1(',')) && depth == 0) { i++; if (i > mx) mx = i; any = 0; }
+        else if (depth == 0) any = 1;
+        tp++;
+    }
+    if (any) { i++; if (i > mx) mx = i; }
+    tp = save;
+    return mx;
+}
+
+typedef struct { Type *ty; int off, idx; } Desig;
+static Desig desig_target(Type *ty, int base) {
+    Desig d;
+    if (is_p(P1('['))) {
+        if (ty->k != K_ARR) err("array designator for a non-array");
+        tp++;
+        int i = (int)const_int();
+        expect(P1(']'));
+        d.ty = ty->b; d.off = base + i * ty->b->sz; d.idx = i;
+        return d;
+    }
+    expect(P1('.'));
+    if (ty->k != K_STRUCT) err("member designator for a non-struct");
+    Id *name = ident();
+    int k = 0;
+    while (k < ty->nmem && ty->mem[k].name != name) k++;
+    if (k >= ty->nmem) err("no member '%s'", name->s);
+    d.ty = ty->mem[k].ty; d.off = base + ty->mem[k].off; d.idx = k;
+    return d;
+}
+
+static void init_desig_local(Type *ty, int off);
+static void init_local(Type *ty, int off) {
+    if (ty->k == K_ARR) {
+        if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
+            VEC(u8) bytes = {0};
+            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].u.str.n; i++) VPUSH(bytes, toks[tp].u.str.s[i]); tp++; }
+            VPUSH(bytes, 0);
+            int n = ty->n >= 0 ? (int)ty->n : bytes.n;
+            for (int i = 0; i < imin(n, bytes.n); i++) { rm_mem(0, 0xC6, 0, RBP, off + i); B(bytes.a[i]); }
+            free(bytes.a);
+            return;
+        }
+        expect(P1('{'));
+        int i = 0;
+        while (!is_p(P1('}'))) {
+            if (is_p(P1('['))) {
+                Desig d = desig_target(ty, off);
+                i = d.idx;
+                if (ty->n >= 0 && i >= ty->n) err("designator out of range");
+                if (is_p(P1('[')) || is_p(P1('.'))) init_desig_local(d.ty, d.off);
+                else { expect(P1('=')); init_local(d.ty, d.off); }
+            } else {
+                if (ty->n >= 0 && i >= ty->n) err("too many initializers");
+                init_local(ty->b, off + i * ty->b->sz);
+            }
+            i++;
+            if (!accept(P1(','))) break;
+        }
+        expect(P1('}'));
+        return;
+    }
+    if (ty->k == K_STRUCT) {
+        if (!is_p(P1('{'))) {
+            ld(assign());
+            i_mov_rr(RSI, RAX);
+            i_lea(RDI, RBP, off);
+            i_mov_ri(RCX, ty->sz);
+            i_rep(REP_MOVSB);
+            return;
+        }
+        expect(P1('{'));
+        int i = 0;
+        while (!is_p(P1('}'))) {
+            if (is_p(P1('.'))) {
+                Desig d = desig_target(ty, off);
+                i = d.idx;
+                if (is_p(P1('[')) || is_p(P1('.'))) init_desig_local(d.ty, d.off);
+                else { expect(P1('=')); init_local(d.ty, d.off); }
+            } else {
+                if (i >= ty->nmem) err("too many initializers");
+                Member *m = &ty->mem[i];
+                init_local(m->ty, off + m->off);
+            }
+            i++;
+            if (ty->isunion || !accept(P1(','))) { accept(P1(',')); break; }
+        }
+        expect(P1('}'));
+        return;
+    }
+    if (accept(P1('{'))) {
+        init_local(ty, off);
+        accept(P1(','));
+        expect(P1('}'));
+        return;
+    }
+    V v = ld(assign());
+    conv(v.ty, ty);
+    i_st(RBP, off, RAX, ty->sz);
+}
+static void init_desig_local(Type *ty, int off) {
+    Desig d = desig_target(ty, off);
+    if (is_p(P1('[')) || is_p(P1('.'))) init_desig_local(d.ty, d.off);
+    else { expect(P1('=')); init_local(d.ty, d.off); }
+}
+
+static void init_data(Type *ty, int pos);
+static void init_desig_data(Type *ty, int pos) {
+    Desig d = desig_target(ty, pos);
+    if (is_p(P1('[')) || is_p(P1('.'))) init_desig_data(d.ty, d.off);
+    else { expect(P1('=')); init_data(d.ty, d.off); }
+}
+static void init_data_top(Type *ty) {
+    int start = dlen;
+    init_data(ty, start);
+    dext(start + imax(ty->sz, 1));
+}
+static void init_data(Type *ty, int pos) {
+    if (ty->k == K_ARR) {
+        if (toks[tp].k == T_STR && ty->b->k == K_CHAR) {
+            VEC(u8) bytes = {0};
+            while (toks[tp].k == T_STR) { for (int i = 0; i < toks[tp].u.str.n; i++) VPUSH(bytes, toks[tp].u.str.s[i]); tp++; }
+            VPUSH(bytes, 0);
+            int n = ty->n >= 0 ? (int)ty->n : bytes.n;
+            for (int i = 0; i < n; i++) dput(pos + i, i < bytes.n ? bytes.a[i] : 0, 1);
+            if (ty->n < 0) { ty->n = n; ty->sz = n; }
+            free(bytes.a);
+            return;
+        }
+        expect(P1('{'));
+        int i = 0, mx = 0;
+        while (!is_p(P1('}'))) {
+            if (is_p(P1('['))) {
+                Desig d = desig_target(ty, pos);
+                i = d.idx;
+                if (is_p(P1('[')) || is_p(P1('.'))) init_desig_data(d.ty, d.off);
+                else { expect(P1('=')); init_data(d.ty, d.off); }
+            } else {
+                if (ty->n >= 0 && i >= ty->n) err("too many initializers");
+                init_data(ty->b, pos + i * ty->b->sz);
+            }
+            i++;
+            if (i > mx) mx = i;
+            if (!accept(P1(','))) break;
+        }
+        expect(P1('}'));
+        if (ty->n < 0) { ty->n = mx; ty->sz = mx * ty->b->sz; }
+        dext(pos + ty->sz);
+        return;
+    }
+    if (ty->k == K_STRUCT) {
+        expect(P1('{'));
+        int i = 0;
+        while (!is_p(P1('}'))) {
+            if (is_p(P1('.'))) {
+                Desig d = desig_target(ty, pos);
+                i = d.idx;
+                if (is_p(P1('[')) || is_p(P1('.'))) init_desig_data(d.ty, d.off);
+                else { expect(P1('=')); init_data(d.ty, d.off); }
+            } else {
+                if (i >= ty->nmem) err("too many initializers");
+                Member *m = &ty->mem[i];
+                init_data(m->ty, pos + m->off);
+            }
+            i++;
+            if (ty->isunion || !accept(P1(','))) { accept(P1(',')); break; }
+        }
+        expect(P1('}'));
+        dext(pos + ty->sz);
+        return;
+    }
+    if (accept(P1('{'))) {
+        init_data(ty, pos);
+        accept(P1(','));
+        expect(P1('}'));
+        return;
+    }
+    if (ty->c == 2) {
+        int neg = accept(P1('-'));
+        Tok *ft = &toks[tp++];
+        double fv;
+        if (ft->k == T_FLT) fv = ft->u.d;
+        else if (ft->k == T_NUM) fv = (double)ft->u.v;
+        else err("a floating initializer must be a constant");
+        if (neg) fv = -fv;
+        if (ty->k == K_DOUBLE) dput(pos, f64_bits(fv), 8);
+        else dput(pos, f32_bits(fv), 4);
+        return;
+    }
+    CV v = const_expr();
+    if (v.lbl) {
+        Fix f = {pos, v.lbl, 0, v.v};
+        VPUSH(dfix, f);
+        dext(pos + 8);
+        return;
+    }
+    dput(pos, v.v, ty->sz);
+}
+
+/* ---------------------------------------------------------------- statements */
+typedef struct { i64 val; int lab; } Case;
+typedef struct { VEC(Case) cases; int dflt; } Switch;
+static VEC(int) brk_l, cnt_l;
+static VEC(Switch *) case_l;
+typedef struct { Id *id; int lab; } GotoL;
+static VEC(GotoL) gotos;
+static int goto_label(Id *name) {
+    for (int i = 0; i < gotos.n; i++) if (gotos.a[i].id == name) return gotos.a[i].lab;
+    GotoL g = {name, nl()};
+    VPUSH(gotos, g);
+    return g.lab;
+}
+
+static void statement(void);
+static void local_decl(void);
+static void block_items(void) {
+    push_scope();
+    while (!is_p(P1('}'))) {
+        if (toks[tp].k == T_EOF) err("missing '}'");
+        statement();
+    }
+    expect(P1('}'));
+    int sv = scope_vla.a[scope_vla.n - 1];
+    if (sv) i_ld(RSP, RBP, sv, LD_Q);
+    pop_scope();
+}
+
+static void local_decl(void) {
+    if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
+    int storage;
+    Type *base = declspec(&storage);
+    if (accept(P1(';'))) return;
+    for (;;) {
+        Decl d = declarator(base);
+        if (!d.name) err("a declaration needs a name");
+        if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
+        else if (d.ty->k == K_FUNC) { Sym *s = declare(d.name, SK_FUNC, d.ty); s->label = lab_f(d.name); }
+        else if (storage == KW_EXTERN) { Sym *s = declare(d.name, SK_GLOBAL, d.ty); s->label = lab_g(d.name); }
+        else if (storage == KW_STATIC) {
+            char nm[512];
+            int n = snprintf(nm, sizeof nm, "g_%s_%s_%d", cur_fn->name->s, d.name->s, ++nstr);
+            Id *label = intern(nm, n);
+            dlabel(label, imax(d.ty->al, 1));
+            label->lstatic = 1;
+            Sym *s = declare(d.name, SK_GLOBAL, d.ty);
+            s->label = label;
+            if (accept(P1('='))) init_data_top(d.ty);
+            else dzero(imax(d.ty->sz, 1));
+        } else if (d.ty->k == K_ARR && d.ty->n == -4) {
+            int *sv = &scope_vla.a[scope_vla.n - 1];
+            if (!*sv) { int o = alloc(8, 8); i_st(RBP, o, RSP, 8); *sv = o; }
+            int after = tp;
+            tp = d.ty->vtp;
+            ld(expr());
+            tp = after;
+            int esz = d.ty->b->sz;
+            if (esz != 1) i_imul_ri(RAX, RAX, esz);
+            int szs = alloc(8, 8);
+            i_st(RBP, szs, RAX, 8);
+            i_alu_ri(A_ADD, RAX, 15);
+            i_alu_ri(A_AND, RAX, -16);
+            i_alu(A_SUB, RSP, RAX);
+            int ps = alloc(8, 8);
+            i_st(RBP, ps, RSP, 8);
+            Sym *s = declare(d.name, SK_VLA, arr_of(d.ty->b, 0));
+            s->off = ps; s->szoff = szs;
+        } else {
+            Type *ty = d.ty;
+            if (is_p(P1('=')) && ty->k == K_ARR && ty->n < 0) {
+                tp++;
+                ty = arr_of(ty->b, init_count());
+                tp--;
+            }
+            int off = alloc(imax(ty->sz, 1), ty->al);
+            Sym *s = declare(d.name, SK_LOCAL, ty);
+            s->off = off;
+            if (accept(P1('='))) {
+                if (ty->k == K_ARR || ty->k == K_STRUCT) {
+                    if (is_p(P1('{')) || toks[tp].k == T_STR) {
+                        i_lea(RDI, RBP, off);
+                        i_zero_eax();
+                        i_mov_ri(RCX, ty->sz);
+                        i_rep(REP_STOSB);
+                    }
+                }
+                init_local(ty, off);
+            }
+        }
+        if (!accept(P1(','))) break;
+    }
+    expect(P1(';'));
+}
+
+static void statement(void) {
+    Tok *t = &toks[tp];
+    if (t->k == T_P) {
+        if (t->u.p == P1('{')) { tp++; block_items(); return; }
+        if (t->u.p == P1(';')) { tp++; return; }
+    }
+    if (t->k == T_ID) {
+        int kw = t->u.id->kw;
+        switch (kw) {
+        case KW_ASM: err("inline asm is not supported by the native lpcc (use lpcc/tools/lpcc_asm.sp)"); return;
+        case KW_IF: {
+            tp++;
+            expect(P1('('));
+            ld(expr());
+            expect(P1(')'));
+            int lelse = nl();
+            i_jz(lelse);
+            statement();
+            if (is_kw(KW_ELSE)) {
+                tp++;
+                int lend = nl();
+                i_jmp(lend);
+                lab(lelse);
+                statement();
+                lab(lend);
+            } else lab(lelse);
+            return;
+        }
+        case KW_WHILE: {
+            tp++;
+            int ltop = nl(), lend = nl();
+            lab(ltop);
+            expect(P1('('));
+            ld(expr());
+            expect(P1(')'));
+            i_jz(lend);
+            VPUSH(brk_l, lend); VPUSH(cnt_l, ltop);
+            statement();
+            brk_l.n--; cnt_l.n--;
+            i_jmp(ltop);
+            lab(lend);
+            return;
+        }
+        case KW_DO: {
+            tp++;
+            int ltop = nl(), lcont = nl(), lend = nl();
+            lab(ltop);
+            VPUSH(brk_l, lend); VPUSH(cnt_l, lcont);
+            statement();
+            brk_l.n--; cnt_l.n--;
+            lab(lcont);
+            if (!is_kw(KW_WHILE)) err("expected 'while'");
+            tp++;
+            expect(P1('('));
+            ld(expr());
+            expect(P1(')'));
+            expect(P1(';'));
+            i_jnz(ltop);
+            lab(lend);
+            return;
+        }
+        case KW_FOR: {
+            tp++;
+            expect(P1('('));
+            push_scope();
+            if (!is_p(P1(';'))) {
+                if (is_type_start()) local_decl();
+                else { ld(expr()); expect(P1(';')); }
+            } else tp++;
+            int ltest = nl(), lstep = nl(), lbody = nl(), lend = nl();
+            lab(ltest);
+            if (!is_p(P1(';'))) { ld(expr()); i_jz(lend); }
+            expect(P1(';'));
+            i_jmp(lbody);
+            lab(lstep);
+            if (!is_p(P1(')'))) ld(expr());
+            i_jmp(ltest);
+            expect(P1(')'));
+            lab(lbody);
+            VPUSH(brk_l, lend); VPUSH(cnt_l, lstep);
+            statement();
+            brk_l.n--; cnt_l.n--;
+            i_jmp(lstep);
+            lab(lend);
+            pop_scope();
+            return;
+        }
+        case KW_RETURN: {
+            tp++;
+            if (!is_p(P1(';'))) {
+                V r = ld(expr());
+                Type *rs = cur_fn->ret;
+                if (rs->k == K_STRUCT) {
+                    if (rs->sz > 16) {
+                        i_mov_rr(RSI, RAX);
+                        i_ld(RDI, RBP, cur_fn->hret, LD_Q);
+                        i_mov_ri(RCX, rs->sz);
+                        i_rep(REP_MOVSB);
+                        i_ld(RAX, RBP, cur_fn->hret, LD_Q);
+                    } else {
+                        i_mov_rr(RCX, RAX);
+                        int ri = 0, rx = 0, cls[2];
+                        int nc = struct_classes(rs, cls);
+                        for (int j = 0; j < nc; j++) {
+                            if (cls[j] == 2) { B(0xF2); rm_mem(0, 0x0F10, rx, RCX, 8 * j); rx++; }
+                            else { i_ld(ri == 0 ? RAX : RDX, RCX, 8 * j, LD_Q); ri++; }
+                        }
+                    }
+                }
+                conv(r.ty, rs);
+                if (rs->c == 2) to_x(0, RAX, rs->k == K_DOUBLE);
+            }
+            expect(P1(';'));
+            i_jmp(cur_fn->lret);
+            return;
+        }
+        case KW_BREAK:
+            tp++; expect(P1(';'));
+            if (!brk_l.n) err("break outside a loop or switch");
+            i_jmp(brk_l.a[brk_l.n - 1]);
+            return;
+        case KW_CONTINUE:
+            tp++; expect(P1(';'));
+            if (!cnt_l.n) err("continue outside a loop");
+            i_jmp(cnt_l.a[cnt_l.n - 1]);
+            return;
+        case KW_GOTO: {
+            tp++;
+            Id *name = ident();
+            expect(P1(';'));
+            i_jmp(goto_label(name));
+            return;
+        }
+        case KW_SWITCH: {
+            tp++;
+            expect(P1('('));
+            ld(expr());
+            expect(P1(')'));
+            int slot = alloc(8, 8);
+            i_st(RBP, slot, RAX, 8);
+            int ltest = nl(), lend = nl();
+            i_jmp(ltest);
+            Switch *sw = xalloc(sizeof(Switch));
+            sw->dflt = -1;
+            VPUSH(case_l, sw); VPUSH(brk_l, lend);
+            statement();
+            brk_l.n--; case_l.n--;
+            i_jmp(lend);
+            lab(ltest);
+            i_ld(RAX, RBP, slot, LD_Q);
+            for (int i = 0; i < sw->cases.n; i++) {
+                i_alu_ri(A_CMP, RAX, sw->cases.a[i].val);
+                i_jcc(CC_E, sw->cases.a[i].lab);
+            }
+            i_jmp(sw->dflt >= 0 ? sw->dflt : lend);
+            lab(lend);
+            return;
+        }
+        case KW_CASE: {
+            tp++;
+            i64 val = const_int();
+            expect(P1(':'));
+            if (!case_l.n) err("case outside a switch");
+            int l = nl();
+            Case c = {val, l};
+            VPUSH(case_l.a[case_l.n - 1]->cases, c);
+            lab(l);
+            statement();
+            return;
+        }
+        case KW_DEFAULT: {
+            tp++;
+            expect(P1(':'));
+            if (!case_l.n) err("default outside a switch");
+            int l = nl();
+            case_l.a[case_l.n - 1]->dflt = l;
+            lab(l);
+            statement();
+            return;
+        }
+        }
+        Tok *pk = &toks[tp + 1];
+        if (pk->k == T_P && pk->u.p == P1(':') && !is_type_kw(kw)) {
+            tp += 2;
+            lab(goto_label(t->u.id));
+            statement();
+            return;
+        }
+        if (is_type_start()) { local_decl(); return; }
+    }
+    ld(expr());
+    expect(P1(';'));
+}
+
+/* ---------------------------------------------------------------- top level */
+static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
+    Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
+    cur_fn = &fn;
+    gotos.n = 0;
+    frame = 8;
+    push_scope();
+    Id *flab = lab_f(name);
+    def_label(flab, 1, cpos());
+    if (storage == KW_STATIC) flab->lstatic = 1;
+    i_push(RBP);
+    i_mov_rr(RBP, RSP);
+    B(0x48); B(0x81); B(0xEC);
+    int patch = clen;
+    B4(0);
+    frame = 8;
+    int hid = (ft->ret->k == K_STRUCT && ft->ret->sz > 16) ? 1 : 0;
+    Plan plan = abi_plan(ft->params, ft->np, hid);
+    fn.vgp = plan.ni; fn.vfp = plan.nx; fn.vst = plan.ns;
+    if (ft->va) {
+        frame = 184;
+        for (int j = 0; j < 6; j++) i_st(RBP, -184 + 8 * j, ARG_REGS[j], 8);
+        for (int j = 0; j < 8; j++) { B(0xF2); rm_mem(0, 0x0F11, j, RBP, -136 + 16 * j); }
+    }
+    if (hid) { fn.hret = alloc(8, 8); i_st(RBP, fn.hret, RDI, 8); }
+    for (int i = 0; i < ft->np; i++) {
+        Item *it = &plan.items[i];
+        int off;
+        if (it->mem) off = 16 + 8 * it->soff;
+        else {
+            off = alloc(8 * it->m, 8);
+            for (int j = 0; j < it->nregs; j++) {
+                if (it->rkind[j] == 1) { B(0xF2); rm_mem(0, 0x0F11, it->rno[j], RBP, off + 8 * j); }
+                else i_st(RBP, off + 8 * j, ARG_REGS[it->rno[j]], 8);
+            }
+        }
+        if (pnames[i]) { Sym *s = declare(pnames[i], SK_LOCAL, ft->params[i]); s->off = off; }
+    }
+    brk_l.n = cnt_l.n = case_l.n = 0;
+    expect(P1('{'));
+    block_items();
+    pop_scope();
+    if (name == ID_main) i_zero_eax();
+    lab(fn.lret);
+    i_mov_rr(RSP, RBP);
+    i_pop(RBP);
+    i_ret();
+    int fsz = align_up(frame, 16);
+    put32(code, patch, fsz);
+    cur_fn = NULL;
+    end_function();
+}
+
+static void external_decl(void) {
+    if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
+    int storage;
+    Type *base = declspec(&storage);
+    if (accept(P1(';'))) return;
+    for (;;) {
+        Decl d = declarator(base);
+        if (!d.name) err("a declaration needs a name");
+        if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
+        else if (d.ty->k == K_FUNC) {
+            Sym *s = declare(d.name, SK_FUNC, d.ty);
+            s->label = lab_f(d.name);
+            if (is_p(P1('{'))) { function_body(d.name, d.ty, d.ty->pnames, storage); return; }
+        } else {
+            Id *label = lab_g(d.name);
+            Type *ty = d.ty;
+            Sym *s;
+            if (storage == KW_EXTERN) { s = declare(d.name, SK_GLOBAL, ty); s->label = label; }
+            else {
+                dlabel(label, imax(ty->al, 1));
+                if (storage == KW_STATIC) label->lstatic = 1;
+                s = declare(d.name, SK_GLOBAL, ty);
+                s->label = label;
+                if (accept(P1('='))) init_data_top(ty);
+                else {
+                    if (ty->k == K_ARR && ty->n < 0) err("array size missing");
+                    dzero(imax(ty->sz, 1));
+                }
+            }
+        }
+        if (!accept(P1(','))) break;
+    }
+    expect(P1(';'));
+}
+
+/* ---------------------------------------------------------------- built-in C library (compiled lazily, per function) */
+#include "prelude.inc"
+
+static void compile_text(const char *src, size_t n) {
+    TokVec raw = {0};
+    lex(src, n, &raw);
+    TokVec saved = pp_out;
+    memset(&pp_out, 0, sizeof pp_out);
+    preprocess(&raw, "");
+    free(raw.a);
+    toks = pp_out.a; ntoks = pp_out.n; tp = 0;
+    while (toks[tp].k != T_EOF) external_decl();
+    free(pp_out.a);
+    pp_out = saved;
+}
+
+typedef struct { Id *id; Id *deps[8]; int ndeps; const char *src; size_t len; int done; } Chunk;
+static VEC(Chunk) chunks;
+static VEC(int) want;
+static void parse_chunks(void) {
+    const char *p = PRELUDE_LIB;
+    const char *end = p + strlen(p);
+    while ((p = strstr(p, "//@ ")) != NULL) {
+        const char *hs = p + 4;
+        const char *he = strchr(hs, '\n');
+        Chunk c;
+        memset(&c, 0, sizeof c);
+        const char *colon = strstr(hs, " : ");
+        c.id = intern(hs, (int)(colon - hs));
+        const char *d = colon + 3;
+        while (d < he) {
+            while (d < he && *d == ' ') d++;
+            const char *e = d;
+            while (e < he && *e != ' ') e++;
+            if (e > d) c.deps[c.ndeps++] = intern(d, (int)(e - d));
+            d = e;
+        }
+        c.src = he + 1;
+        const char *nx = strstr(c.src, "\n//@ ");
+        c.len = (size_t)((nx ? nx : end) - c.src);
+        VPUSH(chunks, c);
+        p = nx ? nx + 1 : end;
+    }
+}
+static int find_chunk(Id *id) {
+    for (int i = 0; i < chunks.n; i++) if (chunks.a[i].id == id) return i;
+    return -1;
+}
+static void need_chunk(int i) {
+    if (chunks.a[i].done) return;
+    chunks.a[i].done = 1;
+    for (int d = 0; d < chunks.a[i].ndeps; d++) { int j = find_chunk(chunks.a[i].deps[d]); if (j >= 0) need_chunk(j); }
+    VPUSH(want, i);
+}
+static void compile_lib(Tok *user, int n) {
+    parse_chunks();
+    for (int c = 0; c < chunks.n; c++) {
+        int used = 0;
+        for (int i = 0; i < n && !used; i++) if (user[i].k == T_ID && user[i].u.id == chunks.a[c].id) used = 1;
+        if (used) need_chunk(c);
+    }
+    for (int i = 0; i < want.n; i++) compile_text(chunks.a[want.a[i]].src, chunks.a[want.a[i]].len);
+}
+
+/* ---------------------------------------------------------------- driver and linker */
+static void entry_code(void) {
+    def_label(intern_s("_start"), 1, cpos());
+    i_ld(RDI, RSP, 0, LD_Q);
+    i_lea(RSI, RSP, 8);
+    i_call_sym(lab_f(ID_main));
+    i_mov_rr(RDI, RAX);
+    i_mov_ri(RAX, 60);
+    i_syscall();
+    def_label(lab_f(intern_s("__syscall")), 1, cpos());
+    i_mov_rr(RAX, RDI);
+    i_mov_rr(RDI, RSI);
+    i_mov_rr(RSI, RDX);
+    i_mov_rr(RDX, RCX);
+    i_syscall();
+    i_ret();
+}
+
+typedef VEC(u8) Bytes;
+static void le(Bytes *b, u64 v, int n) { for (int i = 0; i < n; i++) VPUSH(*b, (u8)(v >> (8 * i))); }
+static const char *label_name(Id *l) { return l->s + 2; }
+
+static i64 sym_addr(Id *l, i64 code_base, i64 data_base, i64 str_base) {
+    if (l->ltype == 1) return code_base + l->loff;
+    if (l->ltype == 2) return data_base + l->loff;
+    return str_base + l->loff;
+}
+
+static u8 *link_exe(size_t *outn) {
+    const i64 base = 0x400000;
+    int hdr = 120;
+    i64 code_base = base + hdr;
+    int data_off = align_up(clen, 16);
+    i64 data_base = code_base + data_off;
+    int str_off = align_up(dlen, 16);
+    i64 str_base = data_base + str_off;
+    for (int i = 0; i < fixs.n; i++) {
+        Fix *f = &fixs.a[i];
+        if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
+        put32(code, f->pos, sym_addr(f->lab, code_base, data_base, str_base) - (code_base + f->pos + 4));
+    }
+    for (int i = 0; i < dfix.n; i++) {
+        Fix *f = &dfix.a[i];
+        if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
+        i64 ad = sym_addr(f->lab, code_base, data_base, str_base) + f->off;
+        for (int k = 0; k < 8; k++) dbytes[f->pos + k] = (u8)(ad >> (8 * k));
+    }
+    i64 filesz = hdr + data_off + str_off + slen;
+    Bytes h = {0};
+    static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
+    for (int i = 0; i < 16; i++) VPUSH(h, ident[i]);
+    Id *st = intern_s("_start");
+    le(&h, 2, 2); le(&h, 0x3e, 2); le(&h, 1, 4); le(&h, (u64)(code_base + st->loff), 8); le(&h, 64, 8); le(&h, 0, 8); le(&h, 0, 4);
+    le(&h, 64, 2); le(&h, 56, 2); le(&h, 1, 2); le(&h, 64, 2); le(&h, 0, 2); le(&h, 0, 2);
+    le(&h, 1, 4); le(&h, 7, 4); le(&h, 0, 8); le(&h, (u64)base, 8); le(&h, (u64)base, 8); le(&h, (u64)filesz, 8); le(&h, (u64)filesz, 8); le(&h, 0x1000, 8);
+    u8 *elf = calloc(1, (size_t)filesz);
+    memcpy(elf, h.a, (size_t)h.n);
+    memcpy(elf + hdr, code, (size_t)clen);
+    if (dlen) memcpy(elf + hdr + data_off, dbytes, (size_t)dlen);
+    if (slen) memcpy(elf + hdr + data_off + str_off, sbytes, (size_t)slen);
+    free(h.a);
+    *outn = (size_t)filesz;
+    return elf;
+}
+
+static int cmp_labels(const void *a, const void *b) { return strcmp((*(Id *const *)a)->s, (*(Id *const *)b)->s); }
+
+typedef struct { i64 off; i64 sym; int type; i64 add; } Rel;
+typedef struct { int name; int info, shndx; i64 value; } SymRec;
+
+static int add_str(Bytes *tab, const char *s) {
+    int o = tab->n;
+    for (const char *p = s; *p; p++) VPUSH(*tab, (u8)*p);
+    VPUSH(*tab, 0);
+    return o;
+}
+
+static u8 *link_obj(size_t *outn) {
+    int str_off = align_up(dlen, 16);
+    Bytes data = {0};
+    for (int i = 0; i < dlen; i++) VPUSH(data, dbytes[i]);
+    while (data.n % 16) VPUSH(data, 0);
+    for (int i = 0; i < slen; i++) VPUSH(data, sbytes[i]);
+    Bytes strtab = {0};
+    VPUSH(strtab, 0);
+    VEC(Id *) order = {0};
+    for (int i = 0; i < deflabels.n; i++) {
+        Id *l = deflabels.a[i];
+        if (l->s[0] && l->s[1] == '_' && (l->s[0] == 'f' || l->s[0] == 'g') && l->ltype) VPUSH(order, l);
+    }
+    qsort(order.a, (size_t)order.n, sizeof(Id *), cmp_labels);
+    VEC(SymRec) recs = {0};
+    int nloc;
+    for (int i = 0; i < order.n; i++) {
+        Id *l = order.a[i];
+        if (!l->lstatic) continue;
+        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 2 : 1, l->ltype == 1 ? 1 : 2, l->loff};
+        VPUSH(recs, r);
+    }
+    nloc = 3 + recs.n;
+    for (int i = 0; i < order.n; i++) {
+        Id *l = order.a[i];
+        if (l->lstatic) continue;
+        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 0x12 : 0x11, l->ltype == 1 ? 1 : 2, l->loff};
+        VPUSH(recs, r);
+    }
+    /* undefined symbols get a record on first use: remember them by label */
+    VEC(Id *) undef = {0};
+    VEC(Rel) rt = {0}, rd = {0};
+    for (int i = 0; i < fixs.n; i++) {
+        Fix *f = &fixs.a[i];
+        Id *l = f->lab;
+        if (l->ltype) {
+            if (l->ltype == 1) put32(code, f->pos, l->loff - (f->pos + 4));
+            else { Rel r = {f->pos, 2, 2, (l->ltype == 2 ? l->loff : str_off + l->loff) - 4}; VPUSH(rt, r); }
+        } else {
+            int idx = -1;
+            for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;
+            if (idx < 0) { VPUSH(undef, l); idx = undef.n - 1; }
+            if (f->kind == 0) { Rel r = {f->pos, -1 - idx, 4, -4}; VPUSH(rt, r); }
+            else { code[f->pos - 2] = 0x8B; Rel r = {f->pos, -1 - idx, 42, -4}; VPUSH(rt, r); }
+        }
+    }
+    for (int i = 0; i < dfix.n; i++) {
+        Fix *f = &dfix.a[i];
+        Id *l = f->lab;
+        if (l->ltype == 1) { Rel r = {f->pos, 1, 1, l->loff + f->off}; VPUSH(rd, r); }
+        else if (l->ltype) { Rel r = {f->pos, 2, 1, (l->ltype == 2 ? l->loff : str_off + l->loff) + f->off}; VPUSH(rd, r); }
+        else {
+            int idx = -1;
+            for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;
+            if (idx < 0) { VPUSH(undef, l); idx = undef.n - 1; }
+            Rel r = {f->pos, -1 - idx, 1, f->off};
+            VPUSH(rd, r);
+        }
+    }
+    int first_undef = 3 + recs.n;
+    for (int k = 0; k < undef.n; k++) {
+        SymRec r = {add_str(&strtab, label_name(undef.a[k])), 0x10, 0, 0};
+        VPUSH(recs, r);
+    }
+    Bytes symtab = {0};
+    for (int k = 0; k < 24; k++) VPUSH(symtab, 0);
+    for (int sec = 1; sec <= 2; sec++) { le(&symtab, 0, 4); le(&symtab, 3, 1); le(&symtab, 0, 1); le(&symtab, (u64)sec, 2); le(&symtab, 0, 8); le(&symtab, 0, 8); }
+    for (int k = 0; k < recs.n; k++) {
+        SymRec *r = &recs.a[k];
+        le(&symtab, (u64)r->name, 4); le(&symtab, (u64)r->info, 1); le(&symtab, 0, 1); le(&symtab, (u64)r->shndx, 2); le(&symtab, (u64)r->value, 8); le(&symtab, 0, 8);
+    }
+    Bytes rela_t = {0}, rela_d = {0};
+    for (int k = 0; k < rt.n; k++) {
+        Rel *r = &rt.a[k];
+        i64 sym = r->sym < 0 ? first_undef + (-1 - r->sym) : r->sym;
+        le(&rela_t, (u64)r->off, 8); le(&rela_t, ((u64)sym << 32) | (u64)r->type, 8); le(&rela_t, (u64)r->add, 8);
+    }
+    for (int k = 0; k < rd.n; k++) {
+        Rel *r = &rd.a[k];
+        i64 sym = r->sym < 0 ? first_undef + (-1 - r->sym) : r->sym;
+        le(&rela_d, (u64)r->off, 8); le(&rela_d, ((u64)sym << 32) | (u64)r->type, 8); le(&rela_d, (u64)r->add, 8);
+    }
+    Bytes shstr = {0};
+    VPUSH(shstr, 0);
+    int n_text = add_str(&shstr, ".text"), n_data = add_str(&shstr, ".data"), n_note = add_str(&shstr, ".note.GNU-stack"), n_rt = add_str(&shstr, ".rela.text"),
+        n_rd = add_str(&shstr, ".rela.data"), n_sym = add_str(&shstr, ".symtab"), n_str = add_str(&shstr, ".strtab"), n_shs = add_str(&shstr, ".shstrtab");
+    struct { const u8 *p; int n; int al; int off; } parts[7] = {
+        {code, clen, 16, 0}, {data.a, data.n, 16, 0}, {rela_t.a, rela_t.n, 8, 0}, {rela_d.a, rela_d.n, 8, 0}, {symtab.a, symtab.n, 8, 0}, {strtab.a, strtab.n, 1, 0}, {shstr.a, shstr.n, 1, 0}};
+    int pos = 64;
+    for (int k = 0; k < 7; k++) { pos = align_up(pos, parts[k].al); parts[k].off = pos; pos += parts[k].n; }
+    pos = align_up(pos, 8);
+    int shoff = pos;
+    Bytes sh = {0};
+    for (int k = 0; k < 64; k++) VPUSH(sh, 0);
+#define SH(name, ty, flags, off, size, link, info, al, ent) do { le(&sh, (u64)(name), 4); le(&sh, (u64)(ty), 4); le(&sh, (u64)(flags), 8); le(&sh, 0, 8); le(&sh, (u64)(off), 8); \
+        le(&sh, (u64)(size), 8); le(&sh, (u64)(link), 4); le(&sh, (u64)(info), 4); le(&sh, (u64)(al), 8); le(&sh, (u64)(ent), 8); } while (0)
+    SH(n_text, 1, 6, parts[0].off, parts[0].n, 0, 0, 16, 0);
+    SH(n_data, 1, 3, parts[1].off, parts[1].n, 0, 0, 16, 0);
+    SH(n_note, 1, 0, pos, 0, 0, 0, 1, 0);
+    SH(n_rt, 4, 0x40, parts[2].off, parts[2].n, 6, 1, 8, 24);
+    SH(n_rd, 4, 0x40, parts[3].off, parts[3].n, 6, 2, 8, 24);
+    SH(n_sym, 2, 0, parts[4].off, parts[4].n, 7, nloc, 8, 24);
+    SH(n_str, 3, 0, parts[5].off, parts[5].n, 0, 0, 1, 0);
+    SH(n_shs, 3, 0, parts[6].off, parts[6].n, 0, 0, 1, 0);
+    Bytes hd = {0};
+    static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
+    for (int i = 0; i < 16; i++) VPUSH(hd, ident[i]);
+    le(&hd, 1, 2); le(&hd, 0x3e, 2); le(&hd, 1, 4); le(&hd, 0, 8); le(&hd, 0, 8); le(&hd, (u64)shoff, 8); le(&hd, 0, 4);
+    le(&hd, 64, 2); le(&hd, 0, 2); le(&hd, 0, 2); le(&hd, 64, 2); le(&hd, 9, 2); le(&hd, 8, 2);
+    size_t total = (size_t)shoff + (size_t)sh.n;
+    u8 *out = calloc(1, total);
+    memcpy(out, hd.a, (size_t)hd.n);
+    for (int k = 0; k < 7; k++) if (parts[k].n) memcpy(out + parts[k].off, parts[k].p, (size_t)parts[k].n);
+    memcpy(out + shoff, sh.a, (size_t)sh.n);
+    *outn = total;
+    return out;
+}
+
+typedef struct { u8 *data; size_t n; int code_size; } Result;
+
+static void reset_macros(void) {
+    Macro *ml = xalloc(sizeof(Macro)), *mf = xalloc(sizeof(Macro));
+    ml->special = 1; mf->special = 2;
+    ID_line->macro = ml; ID_file->macro = mf;
+}
+
+static int compile(const char *src, size_t n, const char *name, int obj, Result *res) {
+    if (setjmp(err_jmp)) return 1;
+    init_ids();
+    cur_file = name;
+    reset_macros();
+    scope_mark.n = 0; scope_vla.n = 0; symstack.n = 0;
+    push_scope();
+    if (!obj) entry_code();
+    compile_text(PRELUDE_HEAD, strlen(PRELUDE_HEAD));
+    int head_macros = defined_ids.n;
+    /* the user's file */
+    TokVec raw = {0};
+    lex(src, n, &raw);
+    char *dir = strdup(name);
+    char *sl = strrchr(dir, '/');
+    if (sl) *sl = 0; else dir[0] = 0;
+    preprocess(&raw, dir);
+    Tok *user = pp_out.a;
+    int nuser = pp_out.n;
+    memset(&pp_out, 0, sizeof pp_out);
+    /* the library is compiled without the program's macros */
+    int nd = defined_ids.n - head_macros;
+    /* the state at the end of the file is restored afterwards */
+    Macro **final = malloc(sizeof(Macro *) * (size_t)(nd ? nd : 1));
+    for (int i = 0; i < nd; i++) final[i] = defined_ids.a[head_macros + i]->macro;
+    for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = NULL;
+    if (!obj) compile_lib(user, nuser);
+    for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = final[i];
+    toks = user; ntoks = nuser; tp = 0;
+    while (toks[tp].k != T_EOF) external_decl();
+    if (!obj && !ID_main->flab) fail(0, "no main function");
+    if (!obj && !lab_f(ID_main)->ltype) fail(0, "no main function");
+    res->code_size = clen;
+    res->data = obj ? link_obj(&res->n) : link_exe(&res->n);
+    free(final);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *in = NULL, *out = "a.out";
+    int obj = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+        else if (!strcmp(argv[i], "-c")) obj = 1;
+        else if (!strncmp(argv[i], "-I", 2)) { const char *d = argv[i][2] ? argv[i] + 2 : (i + 1 < argc ? argv[++i] : ""); VPUSH(inc_dirs, d); }
+        else if (argv[i][0] == '-') { fprintf(stderr, "lpcc: unknown option %s\n", argv[i]); return 2; }
+        else in = argv[i];
+    }
+    if (!in) { fprintf(stderr, "usage: lpcc prog.c [-o out] [-c] [-Idir]\n"); return 2; }
+    size_t n;
+    char *src = read_file(in, &n);
+    if (!src) { fprintf(stderr, "lpcc: cannot read %s\n", in); return 1; }
+    Result res;
+    if (compile(src, n, in, obj, &res)) { fprintf(stderr, "lpcc: %s: %s\n", in, err_msg); return 1; }
+    FILE *f = fopen(out, "wb");
+    if (!f) { fprintf(stderr, "lpcc: cannot write %s\n", out); return 1; }
+    fwrite(res.data, 1, res.n, f);
+    fclose(f);
+    if (!obj) chmod(out, 0755);
+    return 0;
+}

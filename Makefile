@@ -207,10 +207,16 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 check-deps:
 	@if [ -d os/drivers ]; then python3 tools/check_deps.py os/drivers uio typed str math; fi
 
-# LPCC (the C compiler written in Sprint): compile the C programs of tests/lpcc and compare them with gcc
+# LPCC: the native compiler (lpcc/cc/lpcc.c, as fast as TCC) and the Sprint reference version (lpcc/sp/lpcc.sp)
+$(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/prelude.inc
+	@mkdir -p $(BUILD)
+	$(CC) -O2 -o $@ lpcc/cc/lpcc.c
+
+# compile the C programs of lpcc/tests with both versions and compare them with gcc
 .PHONY: lpcc-test
-lpcc-test: $(BUILD)/sprint
+lpcc-test: $(BUILD)/sprint $(BUILD)/lpcc
 	sh lpcc/tests/run.sh
+	LPCC_NATIVE=$(BUILD)/lpcc sh lpcc/tests/run.sh
 
 test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
