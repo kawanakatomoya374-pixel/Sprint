@@ -61,6 +61,7 @@ static void *xalloc(size_t n) {
 }
 
 static jmp_buf err_jmp;
+static jmp_buf *ir_err_jb;               /* set while the IR builder runs: an error there only means "not for the IR path" */
 static char err_msg[512];
 static const char *cur_file = "";
 static void fail(int line, const char *fmt, ...) {
@@ -69,6 +70,7 @@ static void fail(int line, const char *fmt, ...) {
     int n = line > 0 ? snprintf(err_msg, sizeof err_msg, "line %d: ", line) : 0;
     vsnprintf(err_msg + n, sizeof err_msg - (size_t)n, fmt, ap);
     va_end(ap);
+    if (ir_err_jb) longjmp(*ir_err_jb, 1);
     longjmp(err_jmp, 1);
 }
 
@@ -4685,7 +4687,7 @@ static void insert_code(int at, const u8 *b, int n) {
 
 #include "lpcc_ir.inc"
 static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
-    if (getenv("LPCC_IR_STAT") && is_p('{')) { ir_stat_all++; ir_stat_ok += ir_subset_ok(tp); fprintf(stderr, "ir-subset %s: %d/%d\n", name->s, ir_stat_ok, ir_stat_all); }
+    if (ir_function(name, ft, pnames, storage)) return;
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
