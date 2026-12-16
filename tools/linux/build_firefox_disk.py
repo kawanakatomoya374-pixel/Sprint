@@ -168,7 +168,7 @@ if os.environ.get("SP_AI"):       # SP_AI=1: the local AI: llama.cpp (llama-comp
     ai_bin = os.environ.get("SP_AIBIN", "/tmp/lcpp/opt/bin")        # SP_AIFILE=file.gguf puts a model at /opt/ai/models/ (so that nothing has to be downloaded); the CA bundle of this machine is added for HTTPS
     subprocess.run(["musl-gcc", "-O2", "-static-pie", "-fPIE", "-o", os.path.join(root, "sp-ai"), os.path.join(here, "sp-ai.c")], check=True)
     put(os.path.join(root, "sp-ai"), "/opt/ai/bin/sp-ai")
-    for n in ["llama-completion-generic", "llama-completion-base", "llama-completion-avx2"] + (["llama-server-generic", "llama-server-base", "llama-server-avx2"] if os.environ.get("SP_AISERVER") else []):
+    for n in ["llama-completion-generic", "llama-completion-base", "llama-completion-avx2"] + [n for n in ["llama-server-generic", "llama-server-base", "llama-server-avx2"] if os.path.exists(os.path.join(ai_bin, n))]:
         put(os.path.join(ai_bin, n), "/opt/ai/bin/" + n); os.chmod(os.path.join(stage, "opt/ai/bin", n), 0o755); closure(os.path.join(ai_bin, n), os.environ)
     if os.environ.get("SP_AIFILE"): put(os.environ["SP_AIFILE"], "/opt/ai/models/" + os.path.basename(os.environ["SP_AIFILE"]))
     if os.path.exists("/etc/ssl/certs/ca-certificates.crt"): put("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt")

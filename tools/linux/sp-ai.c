@@ -129,7 +129,9 @@ static int srv_get(const char *path, char *resp, size_t cap) {
     resp[have] = 0; close(s); return have >= 12 ? atoi(resp + 9) : -1;
 }
 static int serve_turn(const char *bin, const char *model, const char *prompt, const char *out, const char *logp, const char *sctx, const char *sthr, const char *sbt, const char *sub, const char *kv, const char *vv, int npred, const char *stop) {
-    char resp[512];
+    char resp[512], stp[300], want[600], have[600] = ""; snprintf(stp, sizeof stp, "%s.srv", out); snprintf(want, sizeof want, "%s %s %s", model, sctx, kv);
+    { FILE *sf = fopen(stp, "r"); if (sf) { int pid = 0; if (fscanf(sf, "%d ", &pid) == 1 && fgets(have, sizeof have, sf)) { have[strcspn(have, "\n")] = 0;
+        if (strcmp(have, want) && pid > 1) { kill(pid, SIGTERM); for (int i = 0; i < 100 && srv_get("/health", resp, sizeof resp) >= 0; ++i) { struct timespec ts = {0, 100000000}; nanosleep(&ts, NULL); } } } fclose(sf); } }   /* another model or window: restart the server */
     if (srv_get("/health", resp, sizeof resp) < 0) {            /* not running: start it as a daemon of its own */
         pid_t p = fork();
         if (p == 0) {
@@ -139,6 +141,7 @@ static int serve_turn(const char *bin, const char *model, const char *prompt, co
             _exit(127);
         }
         fprintf(stderr, "[sp-ai] started llama-server (pid %d)\n", (int)p);
+        { FILE *sf = fopen(stp, "w"); if (sf) { fprintf(sf, "%d %s\n", (int)p, want); fclose(sf); } }
     }
     int code = -1; time_t t0 = time(NULL);
     for (;;) {                                                  /* wait for the model to be loaded */
@@ -240,8 +243,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[sp-ai] %s ctx %lld kv %s free %lld MiB, starting %s\n", tname, (long long)ctx, kv, (long long)(avail >> 20), bin);
     FILE *lf = fopen(logp, "w");
     if (lf) { fprintf(lf, "[sp-ai] %s, ctx %lld (wanted %lld), kv %s/%s, threads %ld, batch %s/%s, free %lld MiB of %lld MiB, model %lld MiB%s\n", tname, (long long)ctx, (long long)want, kv, vv, ncpu, sbt, sub, (long long)(avail >> 20), (long long)(total >> 20), (long long)(st.st_size >> 20), known ? "" : " (no GGUF dims)"); fclose(lf); }
-    if (getenv("SPAI_SERVER")) {
-        char sbin[128]; { const char *bd = getenv("SPAI_BIN"); snprintf(sbin, sizeof sbin, "%sllama-server-%s", bd ? bd : BIN_DIR, tier); }
+    char sbin[128]; { const char *bd = getenv("SPAI_BIN"); snprintf(sbin, sizeof sbin, "%sllama-server-%s", bd ? bd : BIN_DIR, tier); }
+    const char *use = getenv("SPAI_SERVER");                    /* the server is the default whenever it is installed; SPAI_SERVER=0 runs llama-completion once per turn instead */
+    if (use ? strcmp(use, "0") != 0 : access(sbin, X_OK) == 0) {
         return serve_turn(sbin, model, prompt, out, logp, sctx, sthr, sbt, sub, kv, vv, npred, stop);
     }
     int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd < 0) return 4;
