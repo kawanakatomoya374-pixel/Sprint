@@ -543,3 +543,97 @@ Next: coroutine ops and for-in over a coroutine.
 ## Calls of pure recursive functions from compiled code (adopted)
 
 - A function the pure compiler (`jit_pure.c`: self-recursive integer arithmetic, no frames) has accepted was only entered natively from the interpreter's CALL. A compiled call site to such a function now calls `jh_pure` (callee check, one tick, `jit_pure_enter`); a refusal (non-int argument, budget, overflow) leaves for the interpreter, which repeats the call. `recursion_fib` 533M -> 144M instructions (-73%), `recursion_deep` 302M -> 81M (-73%), `tools/bench/ackermann.sp` -4%. knuc / wordfreq unchanged; 732 tests, gc-stress pass. Test: `tests/cases/lang/pure_call_jit.sp`.
+
+## 採用: インタプリタの整数キー表 GET_INDEX/SET_INDEX の近道 + 読み位置ヒント (2026-12-08)
+`GET_INDEX`(table, int)は `get_index`→`table_get` を経由せず `table_find_int` を直接呼び、欠落キーは nil。
+`SET_INDEX`(table, int, 非 nil)は既存キーの上書きだけ近道で、`vm->ihint`(直前の整数キー読みで見つけたエントリ位置)をまず試す。
+キーをエントリ側で再確認するので、別テーブル・削除・リビルドの後でも安全(tests/cases/lang/table_int_hint.sp)。
+結果(`--no-jit`): hashint 命令数 1857M→1714M (-7.7%)、histo wall -2〜3%(2 回とも)、hashint wall は不変(メモリ待ち律速)。他ベンチの命令数は同一。
+調査: 全 105 ベンチの実行バイトコード頻度は LOAD_LOCAL 16.6%、LOAD_MODULE 8.8%、Q_JUMP_RN 4.7%、STORE_LOCAL 3.9%、CALL 3.3%。
+計測用に `SP_OPSTAT`(`opstat_note` を外部で定義する)の足場がある。
+
+## 採用: インタプリタの float 同士の比較 (< <= > >=) の近道 (2026-12-08)
+`OP_LT/LE/GT/GE` で両辺が float のとき `compare()`/`num_cmp()` を呼ばず IEEE 比較を直接行う(NaN は全部 false で、従来の unordered 結果と同じ。tests/cases/lang/float_compare_nan.sp)。
+`--no-jit` の wall(交互 best-of-9、直前版比): minmax -17.7%、mandel -13.7%、nbody_obj -6.3%、mathfn は不変。minmax の命令数 3116M→2462M (-21%)。
+融合命令(`Q_LLI_*` など)は float で毎回 deopt して非融合の命令列に戻る。float 用の融合形(LOAD_LOCAL, LOAD_LOCAL, 比較/算術)は未実装で、次の候補。
+
+## 棄却: 整数キー表の近道を noinline 関数へ出す / `-falign-labels=16|32|64` (2026-12-08)
+整数キー表の近道を入れると命令数は同一のまま oop_field +19%、nqueens_bits +5% と配置だけで遅くなる(float 比較の追加で戻った)。
+対策として (1) 近道を `noinline` 関数へ出す: 配置は直らず(oop_field +11%)hashint の命令数が +4%。(2) `-falign-labels`: 16/32/64 は
+ベンチごとに ±10% 以上、向きがばらばら。全 104 本の交互比較(n=5、基準版比)で labels=32 は geomean -0.9% だが floyd +73%、tblit +28%、oopv_ctor +29%、matmul -30% と
+幅が大きく、効果とみなせない。どちらも不採用。配置の影響は 1 本の実測では判断できない: 判断は全ベンチの交互比較(/tmp/aball.py 相当)で行う。
+
+## 試作・棄却: Wasm3 / Deegen 方式の命令ごとの関数 + 末尾呼び出し (2026-12-08)
+パッチ: `docs/design/spikes/tailcall-handlers.patch`(`patch -p1`、clang の `musttail` 必須、`-DSP_TC` と `CC=clang-18`)。
+内容: ホットな 23 命令(LOAD/STORE_LOCAL、CONST、SMALLINT、ADD/SUB/MUL、比較 4 種、JUMP 系 3 種、Q_LLL_*、Q_*_L、Q_LLI_*)だけを
+別関数のハンドラにし(状態は引数レジスタ、次の命令は `musttail`)、未対応の命令や型は「その命令の pc と sp を返して」今のループに戻す。
+`SPRINT_TC=0` で無効化できる。結果(`--no-jit`、clang-18、交互 median n=7、同一バイナリで TC=0 と TC=1 を比較):
+- mandel 3.59→2.99 s (-17%、clang 基準版比 -8%): ホット命令だけが続くコードでは効く。
+- nbody_obj +44%、fannkuch +28%、sieve +9%(基準版比 +31%、+32%、+29%): 非ホット命令(GET_INDEX、メンバ参照、呼び出し)と交互になると、
+  切り替え(関数呼び出しと復帰、`vm->ileft` の出し入れ)で悪化する。loop(融合命令 1 個)も +12%。
+- 同じソースで TC を無効にしたバイナリも clang 基準版より +3〜18% 遅く、巨大関数の配置の揺れは別の形で残る。
+結論: 混在コードで勝つには全 180 命令をハンドラ化(ループ全体の書き直し + JIT フック、例外巻き戻し、`TICK`、`SYNC` の作り直し)が前提で、
+そこまでの効果は未確認。gcc 13 では `musttail` が使えず clang 専用になる。現状では採用しない。
+
+## 採用: 呼び出しのフレーム書き込みを減らす (2026-12-08)
+- 通常フレーム(FK_NORMAL)の `Frame.uev`(16 B)を書かない。`uev` は FK_DEFER_UNWIND と FK_CTOR のフレームでしか読まれないので、GC のマーク(`mark_exec`、`exec_children`)をその 2 種に限った。
+  インタプリタの `OP_CALL` 高速パスと、JIT の `ucall_s0` / `UCK_BODY` から 2 ストアを削除。
+- JIT の呼び出しのフレーム数チェックを `nframes` の読み込み + `jit_fmax` との比較から、`r15`(現在のフレーム)と `vm->jit_flim`(= `&frames[jit_fmax - 1]`)のポインタ比較 1 回に。
+  `inc ecx; mov nframes` は `incl nframes`。`jit_flim` は `jit_fmax` と同じ箇所で更新(`jit_site`、`jit_run`)。VM 構造体のレイアウトが変わるので `make jit-regen` と
+  `make jit-regen-a64 ZIG="python3 -m ziglang"`(qemu-user と libc6-arm64-cross が要る)で `layout*.h` と `stencils*.h` を再生成済み。
+- 結果: hanoi(JIT 有り)命令数 5134M→4933M (-3.9%)、wall -3.7%(n=15 交互)。`--no-jit` fib 命令数 -1.5%、hanoi wall -7.5% min。他は有意差なし。
+- 確認: 通常/`SPRINT_JIT=0`/`SPRINT_JIT_THRESHOLD=1` で 753 件、arm64(qemu)340 件、defer/class/err 系を `SPRINT_GC_STRESS=1` で JIT 有無とも差分なし。
+- 調査: 呼び出し 1 回の内訳は、hanoi(JIT)で約 100 命令: 引数コピー約 20(16 B スロットを 8 B×2 で 4 命令/個)、ガード約 18、フレーム書き込み約 14。
+  引き継ぎ文書の「呼び出し 20〜40% 減」という見積もりはこの構造のままでは届かず、今回の削減は 1 呼び出しあたり約 4 命令。
+  次の候補: 引数コピーを式の結果から直接スロットへ(コピーを消す)、`ILEFT` の cmp + dec の統合、`kind`/`dbase` を 1 ストアに。
+
+## arm64 移植メモ (2026-12-08)
+arm64 の領域 JIT ステンシルは x86 の 221 個のうち 98 個から始め、`f2i iabs imax imin slen hget_sk hset_sk hget_ti hset_ti` を移植した。
+抜けているステンシルがあっても、その命令を含む領域は「stencil not available」でコンパイルされずインタプリタで動くだけで、結果は変わらない。
+`jit.c` の生成側が `#if SP_JIT_X86` で囲まれていた箇所のうち、ステンシルが揃った 5 箇所(abs/min/max、文字列 len、`to_int`、文字列キー/整数キーの表読み書き)を arm64 でも有効にした。
+検証は qemu-user(`QEMU_LD_PREFIX=/usr/aarch64-linux-gnu qemu-aarch64 build/sprint-a64 ...`)で、`tools/arm64/test.sh` はバイナリを直接実行する前提なので `sed` で qemu 経由に差し替えて使う。
+再生成は `make jit-regen-a64 ZIG="python3 -m ziglang"`。qemu では速度を測れないので、arm64 の性能は未測定(実機が必要)。
+
+## AArch64 status (2026-12-08, stage 2)
+
+Region JIT: stencil-based, compiles everything the x86-64 region compiler compiles except where an x86-only raw-emit path is hit (those
+regions fall back to the interpreter; none show up across tests/cases/{jit,lang,class,syntax,stdlib} with `SPRINT_JIT_DEBUG=1`).
+Done in this stage:
+- comparisons used as values: `a64_icmpv_*` (six int conditions) and `a64_fcmpv_*` (`mi/ls/gt/ge` and their inverses, so `not (a < b)` is
+  right for NaN); the x86 path used register temporaries, which do not exist on arm64 (`reg_on` is x86-only).
+- calls: the generic `ucall_s` / `ucall_k` stencils replace the `*_f1..f8` unrolled-fill variants; no rbp pinning (`pick_pin` is x86-only),
+  so the `*_p` stencils are never emitted.
+- leaf functions: `jit_leaf_compile` for expression leaves (straight-line `+ - * == != < <= > >=`, `and`/`or`, forward jumps, overflow
+  redo) in `jit_pure_a64.c`, called through `leaf1..3`. Loop leaves (`leaf_compile_loop`) are not ported.
+Not done: TraceJIT (`tr_*`, jit_trace.c) and its bridges (`htrace`), `gcls_mod`, loop leaves. Everything is verified under qemu-user only
+(`make test-arm64`); native arm64 performance has not been measured.
+
+## AArch64 TraceJIT status (2026-12-08)
+- The trace lowering in `jit_trace.c` is shared with x86; `src/runtime/jit/trace_a64.inc` is the AArch64 "atom" layer. It translates the x86 register numbers and condition nibbles the lowering passes, and tracks whether the last flag-setting instruction was an overflow check or a float compare so that jo/jb/ja map to the right condition. Enable with `-DSP_A64_TRACE` (the Makefile default for `make arm64`).
+- Ported: integer/float ALU, comparisons, guards, divisions, array/field/instance access, pending array stores (including pop, append and table writes through helpers), string byte loads, leaf-function calls, GC poll, instance allocation (`ta_new_inst*`), helper calls (`ta_ccall`).
+- Atoms that are not ported are generated failing stubs (`trace_a64_stubs.inc`), so such a loop is simply not trace-compiled and runs in the region JIT or the interpreter.
+- Over `tests/cases/jit` + `tests/cases/lang`, all 528 traces that compile on x86 also compile on arm64 (qemu). `make test-arm64` passes 352/352, and the jit tests are clean under `SPRINT_GC_STRESS=1`.
+- Side traces and links already compile on arm64 with the same counts as x86 in `jit_trace_side` (8) and `jit_trace_cache` (32).
+- Inline `table[int]` probes (read and in-place write) and the in-capacity array append are emitted inline (`ta_tget_i`, `ta_tset_i`, `ta_append_inline`); the C helpers handle the slow cases. The `htrace` bridge from region code (loop traces entered from region-JIT code) is ported. Native arm64 performance has not been measured.
+- The arm64 loop-leaf compiler (`leaf_compile_loop` in `jit_pure_a64.c`, the counterpart of the x86 one) compiles small integer functions with loops (gcd, popcount, collatz ...) as native leaves, so traces call them instead of inlining them. With it, the trace-compile counts over the jit and lang tests match x86 exactly (`jit_leaf_loop.sp` and `jit_leaf_loop_a64.sp` cover it).
+
+## AArch64 region-JIT register temporaries (2026-12-08)
+- The region JIT's register path (`c->reg_on`: typed values, locals mirrors, upvalue mirrors, fused compare+branch, typed-array access) is no longer x86-only. `src/runtime/jit/raw_a64.inc` implements the raw-code primitives `x_mem`, `x_rr`, `x_jx`, `x_jt`, `x_movi`, ... for AArch64: each x86 opcode form the handlers use is translated to the equivalent instruction(s), x86 register numbers are mapped (pool rsi rdi r8..r11 -> x24..x29, xmm1..7 -> d8..d14, scratch rax rcx rdx -> x0..x2), and condition codes are mapped by the flag state (`c->afl`: `I` integer, `M` imul overflow via smulh, `F` fcmp where unordered keeps the x86 meaning).
+- The stencil prologues save x27/x28 and d8..d15 (frame 160 bytes) because the pool lives in callee-saved registers the stencils never touch. `SPRINT_JIT_REGS=0` switches the path off. The pinned-local (rbp) path stays x86-only.
+- Checked with qemu: `make test-arm64` 354/354 (incl. threshold-1 runs) and every `tools/bench` output equal to the x86 build; under qemu the register path cuts run time by 10-30% on counters, blur, tmatmul, mandel, fft.
+
+## Interpreter dispatch statistics and fusion (2026-12-08)
+- `tools/opstat/build.sh` builds `build/sprint-opstat`, an interpreter that counts executed opcodes and consecutive pairs / triples (`SPRINT_OPSTAT_TOP=n build/sprint-opstat run --no-jit file.sp`). Averaged over 112 benchmarks (`--no-jit`) the most frequent opcodes are LOAD_LOCAL 16%, LOAD_MODULE 8%, Q_JUMP_RN 4.5%, STORE_LOCAL 3.4%, CALL 3.1%; the most frequent pairs LOAD_LOCAL LOAD_LOCAL 4.0%, LOAD_MODULE LOAD_LOCAL 2.1%, Q_JUMP_RN LOAD_MODULE 2.0%, LOAD_LOCAL CALL 1.6%. No triple exceeds 0.7%.
+- `OP_Q_LOAD2` (two plain local loads, one dispatch) took the first one: hanoi -20%, tak -8%, 0..4% elsewhere (x86, `--no-jit`). The remaining pairs are 1-2% each and several are already covered by fused forms, so further fusion gains stay around 1% per op; the interpreter's call path (about 200 instructions per fib call, six bytecodes) has no single hot spot left.
+- Code that inspects bytecode after quickening must read `p->ocode` (class.c's constructor-shape analysis did not and broke when the second byte pattern changed).
+
+## JIT coverage survey (x86, threshold 1)
+
+Rejection reasons were aggregated over `tools/bench/*.sp` and `tests/cases`:
+
+- Trace JIT: the most frequent unsupported bytecodes were CONCAT, TRY_BEGIN, MAKE_CELL, FOR_PREP, RANGE_PREP, NOT, CALL_SPREAD, YIELD, CLOSURE.
+  `not cond` feeding a branch is now compiled (the guard is inverted; no IR node needed).
+- Region JIT already handles NOT, CONCAT, RANGE_*/FOR_*; a loop nest whose outer trace is rejected still runs as one region.
+- On the benchmark set the only frequent region failure is "inline: module variable" (an inline attempt of a non-class call, harmless).
+  The remaining ones (class not analysed, member of a non-instance, nonmodule arity) occur in GUI code only.
+- Not JIT-able by design: exceptions (TRY_BEGIN/THROW), coroutine switches (YIELD), I/O and impure natives.

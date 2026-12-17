@@ -112,13 +112,13 @@ export class MenuBar extends Widget:
         elif k == "Escape":
             self.close()
     override func draw_self(self, c, ax, ay):
-        c.fill_rect(ax, ay, self.w, self.h, THEME.panel)
+        c.gradient_rect(ax, ay, self.w, self.h, THEME.panel, THEME.bg, 1)
         c.fill_rect(ax, ay + self.h - 1, self.w, 1, THEME.border)
         for k in range(len(self.menus)):
             let x = ax + self.header_x(k)
             let w = gfx.text_advance(self.menus[k][0]) + 14
             if k == self.open_at:
-                c.fill_rect(x - 4, ay, w, self.h - 1, THEME.accent_dark)
+                c.fill_round_rect(x - 4, ay + 1, w, self.h - 3, 4, THEME.accent_dark)
             c.text(x + 3, ay + 4, self.menus[k][0], THEME.text)
     func draw_popup(self, c):
         if self.open_at >= 0:
@@ -149,21 +149,21 @@ func is_sub(e):
 func draw_menu(c, es, lx, ly, sel):
     let w = menu_w(es)
     let h = menu_h(es)
-    c.set_alpha(80)
-    c.fill_rect(lx + 2, ly + 3, w, h, THEME.shadow)
-    c.set_alpha(255)
-    c.fill_rect(lx, ly, w, h, THEME.field)
-    c.rect(lx, ly, w, h, THEME.accent)
+    # a card: rounded body, accent hairline; the selected row is a rounded accent pill with a lighter top
+    c.fill_round_rect(lx, ly, w, h, 5, THEME.border)
+    c.fill_round_rect(lx + 1, ly + 1, w - 2, h - 2, 5, THEME.field)
     for i in range(len(es)):
         let y = ly + menu_y(es, i)
         if es[i] == "-":
-            c.fill_rect(lx + 4, y + 2, w - 8, 1, THEME.border)
+            c.fill_rect(lx + 8, y + 2, w - 16, 1, THEME.border)
         else:
             if i == sel:
-                c.fill_rect(lx + 1, y, w - 2, 12, THEME.accent_dark)
-            c.text(lx + 8, y + 3, es[i][0], THEME.text)
+                c.fill_round_rect(lx + 3, y, w - 6, 12, 4, THEME.accent_dark)
+                c.gradient_rect(lx + 4, y + 1, w - 8, 5, THEME.accent, THEME.accent_dark, 1)
+            c.text(lx + 9, y + 3, es[i][0], 0xffffff if i == sel else THEME.text)
             if is_sub(es[i]):
-                c.text(lx + w - 10, y + 3, ">", THEME.dim)
+                c.line(lx + w - 9, y + 3, lx + w - 6, y + 6, 0xffffff if i == sel else THEME.dim)
+                c.line(lx + w - 6, y + 6, lx + w - 9, y + 9, 0xffffff if i == sel else THEME.dim)
 
 # A floating menu opened at a point: app.context_menu(x, y, entries), or set widget.context to an
 # entries array (or a function(widget) returning one) and right-click (button 3) the widget.

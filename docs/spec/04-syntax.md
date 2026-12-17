@@ -17,12 +17,13 @@ simple_stmt     = "pass" | let_decl | const_decl | import_stmt | from_import
                 | panic_stmt ;
 let_decl        = "let" , IDENT , [ "=" , rhs ] | destructure ;
 const_decl      = "const" , IDENT , "=" , rhs | destructure ;
-destructure     = ( "let" | "const" ) , ( "[" , dname , { "," , dname } , [ "," , "..." , IDENT ] , [ "," ] , "]"
-                                        | "{" , dentry , { "," , dentry } , [ "," ] , "}" ) , "=" , expression ;
-dpattern        = "[" , dname , { "," , dname } , [ "," , "..." , IDENT ] , [ "," ] , "]"
-                | "{" , dentry , { "," , dentry } , [ "," ] , "}" ;               (* 2.3: for・内包表記のループ変数 *)
+destructure     = ( "let" | "const" ) , dpattern , "=" , expression ;
+dpattern        = "[" , ditem , { "," , ditem } , [ "," , "..." , IDENT ] , [ "," ] , "]"
+                | "{" , dentry , { "," , dentry } , [ "," , "..." , IDENT ] , [ "," ] , "}" ;   (* 2.3: for・内包表記のループ変数 *)
+dtarget         = IDENT | dpattern ;                                              (* ネスト可 *)
+ditem           = dtarget , [ "=" , expression ] ;                                (* 既定値: 要素が無いときだけ評価 *)
 dname           = IDENT ;
-dentry          = IDENT | NAME , ":" , IDENT ;
+dentry          = ( IDENT | NAME , ":" , dtarget ) , [ "=" , expression ] ;       (* 既定値: キーが無いときだけ評価 *)
 rhs             = expression | yield_expr ;
 import_stmt     = "import" , module_path , [ "as" , IDENT ] ;
 from_import     = "from" , module_path , "import" , import_item , { "," , import_item } ;
@@ -47,7 +48,7 @@ assert_stmt     = "assert" , expression , [ "," , expression ] ;
 panic_stmt      = "panic" , expression ;
 
 (* ---- 複合文 ---- *)
-compound_stmt   = if_stmt | while_stmt | for_stmt | try_stmt | match_stmt
+compound_stmt   = if_stmt | while_stmt | for_stmt | try_stmt | match_stmt | with_stmt
                 | func_decl | class_decl
                 | "export" , ( func_decl | class_decl ) ;
 if_stmt         = "if" , ( expression | "let" , IDENT , "=" , expression ) , block ,
@@ -55,6 +56,7 @@ if_stmt         = "if" , ( expression | "let" , IDENT , "=" , expression ) , blo
 while_stmt      = [ IDENT , ":" ] , "while" , ( expression | "let" , IDENT , "=" , expression ) , block ;
 for_stmt        = [ IDENT , ":" ] , "for" , ( IDENT , [ "," , IDENT ] | dpattern ) ,
                   "in" , ( expression | pipe , "if" , or_expr ) , block ;
+with_stmt       = "with" , IDENT , "=" , expression , block ;                    (* 2.5。`with`は文脈キーワード *)
 try_stmt        = "try" , block , "catch" , [ IDENT ] , block ;
 match_stmt      = "match" , expression , ":" , NEWLINE , INDENT ,
                   case_clause , { case_clause } , DEDENT ;
@@ -163,3 +165,17 @@ literal         = "nil" | "true" | "false" | INT | FLOAT | STRING ;
 9. `class`宣言、`export`がmodule top-level以外に現れた。
 10. lambdaの本体は単一の式であり、文は書けない（文法上不可能）。複数文が必要なら`func`宣言を使う。lambda本体の`yield`は不可（`yield`は式ではないため文法上不可能）。
 11. 1つの`match`で`case _`または無条件の束縛パターンより後に別の`case`がある（到達不能）。
+
+### Destructuring defaults and nesting
+
+A target may be a nested pattern, and any target may carry a default `= expr`.
+The default is evaluated only when the element is absent (array index >= length,
+or table key not present); a present `nil` is kept. `let [a, b = 5, [c]] = xs`
+and `let {x, y = 2, z: {w = 4}} = t` are valid, also as `for` loop patterns.
+
+The table pattern accepts a final `...name`, which binds a new table holding every entry whose key was not named by an earlier
+entry of the same pattern (`let {a, ...rest} = t`). It is a copy; `t` is unchanged.
+
+## 4.x `enum`宣言
+
+`enum Name:`の下に、1行1メンバーで`Member`または`Member = 整数リテラル`（負も可）を並べる。`Name`は`{Member: 値}`を持つ定数のtableになる（省略した値は直前の値+1、先頭は0）: `Color.Red`。`enum`は文脈キーワードで、`enum Name:`の形のときだけ宣言になり、`let enum = 3`のような識別子としても使える。`export enum`も書ける。

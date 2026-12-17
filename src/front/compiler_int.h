@@ -150,6 +150,8 @@ int declare_hidden_mvar(Comp *c, const Node *where);
 Res resolve_name(Comp *c, const Node *n);
 void emit_load(Comp *c, Res r);
 void emit_store(Comp *c, Res r);
+int name_is_visible(Comp *c, const Node *n);
+void bind_new_var(Comp *c, Node *where, Decl *d);
 int binop_code(int tk);
 void emit_int(Comp *c, int64_t v);
 void check_member(Comp *c, const Node *obj, const Node *m);

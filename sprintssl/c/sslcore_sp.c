@@ -428,6 +428,16 @@ static int sc_allow_weak(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = v_nil();
     return 0;
 }
+static int sc_add_entropy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int64_t bits;
+    NEED(d, 0, "add_entropy");
+    if (need_int(vm, argv[1], "add_entropy bits", &bits)) { DONE(d); return 1; }
+    ssl_random_credit(d.p, d.n, (int)(bits < 0 ? 0 : bits > 1024 ? 1024 : bits));
+    DONE(d);
+    *ret = v_nil();
+    return 0;
+}
 static int sc_seed(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     NEED(d, 0, "seed");
@@ -631,6 +641,6 @@ const NativeDesc lib_sslcore_fns[] = {
     {"x25519", 2, 2, sc_x25519}, {"x25519_base", 1, 1, sc_x25519_base},
     {"ed25519_pub", 1, 1, sc_ed_pub}, {"ed25519_sign", 2, 2, sc_ed_sign}, {"ed25519_verify", 3, 3, sc_ed_verify},
     {"rsa_public", 3, 3, sc_rsa_public}, {"rsa_private", 8, 8, sc_rsa_private}, {"ecdsa_verify", 5, 5, sc_ecdsa_verify}, {"ecdh", 3, 3, sc_ecdh}, {"ecdsa_sign", 3, 3, sc_ecdsa_sign}, {"ec_pub", 2, 2, sc_ec_pub},
-    {"random", 1, 1, sc_random}, {"seed", 1, 1, sc_seed}, {"allow_weak_random", 0, 0, sc_allow_weak},
+    {"random", 1, 1, sc_random}, {"seed", 1, 1, sc_seed}, {"add_entropy", 2, 2, sc_add_entropy}, {"allow_weak_random", 0, 0, sc_allow_weak},
     {"concat", 1, 1, sc_concat}, {"eq", 2, 2, sc_eq}, {"hex", 1, 1, sc_hex}, {"unhex", 1, 1, sc_unhex}, {"from_str", 1, 1, sc_from_str}, {"to_str", 1, 1, sc_to_str},
     {NULL, 0, 0, NULL}};

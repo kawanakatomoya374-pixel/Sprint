@@ -8,7 +8,7 @@ static void stmt(Comp *c, Node *n);
 int at_module_top(const Comp *c) { return c->fs->is_module && c->fs->scope_depth == 0; }
 
 /* declare a variable whose initial value is on top of the stack, and store it */
-static void bind_new_var(Comp *c, Node *where, Decl *d) {
+void bind_new_var(Comp *c, Node *where, Decl *d) {
     if (at_module_top(c)) {
         int idx = declare_mvar(c, where, d->name, d->len, d->is_const, NULL);
         op_u16(c, OP_STORE_MODULE, (unsigned)idx, -1);
@@ -46,6 +46,19 @@ static void pop_loop(Comp *c) {
     Loop *l = &fs->loops[--fs->nloops];
     for (int i = 0; i < l->nbreaks; i++) patch_here(c, l->breaks[i]);
     free(l->breaks);
+}
+
+/* the loop ended normally (no break): run its else block, then let the breaks land after it. `break` / `continue` inside the else block
+ * belong to the enclosing loop. */
+static void loop_else_pop(Comp *c, Node *n) {
+    FS *fs = c->fs;
+    if (n->c == NULL) { pop_loop(c); return; }
+    Loop saved = fs->loops[--fs->nloops];
+    begin_scope(c);
+    block_stmts(c, n->c);
+    end_scope(c);
+    for (int i = 0; i < saved.nbreaks; i++) patch_here(c, saved.breaks[i]);
+    free(saved.breaks);
 }
 
 static Loop *find_loop(Comp *c, const Node *n) {
@@ -122,7 +135,7 @@ static void compile_while(Comp *c, Node *n) {
     setpos(c, n);
     jump_back(c, OP_JUMP, start, 0);
     patch_here(c, jf);
-    pop_loop(c);
+    loop_else_pop(c, n);
 }
 
 static void store_loop_vars(Comp *c, Node *n) {
@@ -195,7 +208,7 @@ static void compile_for(Comp *c, Node *n) {
     setpos(c, n);
     jump_back(c, OP_JUMP, start, 0);
     patch_here(c, jend);
-    pop_loop(c);
+    loop_else_pop(c, n);
     end_scope(c);
 }
 
@@ -232,6 +245,33 @@ static void compile_pattern(Comp *c, Node *p, int vs, FailList *fail) {
         op0(c, OP_EQ, -1);
         fail_push(fail, jump_fwd(c, OP_JUMP_IF_FALSE, -1));
         break;
+    case P_RANGE:
+        expr(c, p->c);
+        op_u16(c, OP_LOAD_LOCAL, (unsigned)vs, 1);
+        expr(c, p->a);
+        expr(c, p->b);
+        op_u8(c, OP_CALL, 3, -3);
+        fail_push(fail, jump_fwd(c, OP_JUMP_IF_FALSE, -1));
+        break;
+    case P_OR: {
+        FailList ok = {0, 0, 0};
+        front_push(c->F, faillist_free, &ok);
+        for (int i = 0; i < p->n; i++) {
+            FailList next = {0, 0, 0};
+            front_push(c->F, faillist_free, &next);
+            compile_pattern(c, p->list[i], vs, i == p->n - 1 ? fail : &next);
+            if (i < p->n - 1) {
+                fail_push(&ok, jump_fwd(c, OP_JUMP, 0));
+                for (int k = 0; k < next.n; k++) patch_here(c, next.at[k]);
+            }
+            front_pop(c->F);
+            free(next.at);
+        }
+        for (int k = 0; k < ok.n; k++) patch_here(c, ok.at[k]);
+        front_pop(c->F);
+        free(ok.at);
+        break;
+    }
     case P_ARRAY:
         op_u16(c, OP_LOAD_LOCAL, (unsigned)vs, 1);
         op_u16(c, OP_TEST_ARRAY, (unsigned)p->n, 0);

@@ -13,9 +13,49 @@ void out_put(Out *o, const char *s, size_t n) {
 void fmt_float(double d, char *buf) {
     if (isnan(d)) { strcpy(buf, "nan"); return; }
     if (isinf(d)) { strcpy(buf, d < 0 ? "-inf" : "inf"); return; }
-    for (int p = 1; p <= 17; p++) {
-        snprintf(buf, 40, "%.*g", p, d);
-        if (sp_feq(strtod(buf, NULL), d)) break;
+    if (sp_feq(d, 0.0)) { strcpy(buf, signbit(d) ? "-0.0" : "0.0"); return; }
+    {   /* integral values and short decimals (m / 10^k, both exact doubles: the division is correctly rounded, so it round-trips) */
+        static const double pw[9] = {1.0, 10.0, 100.0, 1000.0, 1e4, 1e5, 1e6, 1e7, 1e8};
+        const double ad = fabs(d);
+        if (ad >= 1e-4 && ad < 1e15) {
+            for (int k = 0; k <= 8; k++) {
+                const double m = ad * pw[k];
+                if (m >= 1e15) break;   /* up to 15 digits: such a decimal is unique per double, so it is the shortest */
+                uint64_t mi = (uint64_t)m;
+                if (!sp_feq((double)mi, m) || !sp_feq((double)mi / pw[k], ad)) continue;
+                int kk = k;
+                while (kk > 0 && mi % 10U == 0U) { mi /= 10U; kk--; }
+                char dg[24];
+                const size_t nd = sp_fmt_int(dg, (int64_t)mi);
+                size_t n = 0;
+                if (d < 0) buf[n++] = '-';
+                if (kk == 0) {
+                    memcpy(buf + n, dg, nd); n += nd;
+                    buf[n++] = '.'; buf[n++] = '0';
+                } else if (nd > (size_t)kk) {
+                    memcpy(buf + n, dg, nd - (size_t)kk); n += nd - (size_t)kk;
+                    buf[n++] = '.';
+                    memcpy(buf + n, dg + nd - (size_t)kk, (size_t)kk); n += (size_t)kk;
+                } else {
+                    buf[n++] = '0'; buf[n++] = '.';
+                    for (size_t z = nd; z < (size_t)kk; z++) buf[n++] = '0';
+                    memcpy(buf + n, dg, nd); n += nd;
+                }
+                buf[n] = 0;
+                return;
+            }
+        }
+    }
+    {   /* the round trip is monotone in the precision: the shortest one by bisection */
+        char t[352];
+        int lo = 1, hi = 17;
+        while (lo < hi) {
+            const int mid = (lo + hi) / 2;
+            snprintf(t, sizeof t, "%.*g", mid, d);
+            if (sp_feq(strtod(t, NULL), d)) hi = mid; else lo = mid + 1;
+        }
+        snprintf(t, sizeof t, "%.*g", lo, d);
+        memcpy(buf, t, 40); buf[39] = 0;
     }
     /* "%g" switches to exponent form as soon as the shortest digit string is
      * shorter than the exponent (100.0 -> "1e+02"); SPEC 6.6 wants 100.0, so

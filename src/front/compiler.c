@@ -49,6 +49,21 @@ int compile_func(Comp *c, Node *fn, Proto *shell) {
         int si = declare_hidden(c, fn);
         nfs.super_slot = nfs.loc[si].slot;
     }
+    if (nparams > 0) {   /* the parameter names, for named arguments: one string constant "\x01" name "\x02" name ... (the image format keeps constants) */
+        size_t tot = 1;
+        for (int i = 0; i < nparams; i++) tot += (size_t)fn->list[i]->decl->len + 1U;
+        char *nb = malloc(tot + 1U);
+        if (!nb) exit(14);
+        size_t o = 0;
+        nb[o++] = 1;
+        for (int i = 0; i < nparams; i++) {
+            memcpy(nb + o, fn->list[i]->decl->name, fn->list[i]->decl->len);
+            o += fn->list[i]->decl->len;
+            nb[o++] = 2;
+        }
+        (void)str_const(c, nb, o);
+        free(nb);
+    }
     p->nparams = nparams;
     p->nrequired = nreq;
     p->has_rest = fn->c != NULL;
@@ -96,7 +111,7 @@ int compile_func(Comp *c, Node *fn, Proto *shell) {
     end_scope(c);
 
     p->nlocals = nfs.max_slot;
-    p->max_stack = nfs.max_depth + 4;
+    p->max_stack = nfs.max_depth + 40;
     p->nupvals = nfs.nup;
     free(p->upvals);
     p->upvals = NULL;
@@ -192,7 +207,7 @@ static void compile_module_body(Comp *c, Node *root) {
     op0(c, OP_RETURN_NIL, 0);
 
     mp->nlocals = fs.max_slot;
-    mp->max_stack = fs.max_depth + 4;
+    mp->max_stack = fs.max_depth + 40;
     {
         char **old = c->prog->slot_names;
         int nold = c->prog->nslots;

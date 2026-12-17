@@ -11,6 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+/* wall clock as a struct timespec: C11 timespec_get everywhere except bionic, which declares it only from API level 29 */
+#if defined(__ANDROID__)
+#define SP_WALLCLOCK(ts) clock_gettime(CLOCK_REALTIME, &(ts))
+#else
+#define SP_WALLCLOCK(ts) timespec_get(&(ts), TIME_UTC)
+#endif
 
 #if defined(__GNUC__)
 #define SP_NORETURN __attribute__((noreturn))
@@ -108,7 +115,7 @@ typedef enum TokKind {
     TK_LPAREN, TK_RPAREN, TK_LBRACK, TK_RBRACK, TK_LBRACE, TK_RBRACE,
     TK_COLON, TK_COMMA, TK_DOT, TK_ELLIPSIS,
     TK_QQ, TK_STARSTAREQ, TK_AMPEQ, TK_PIPEEQ, TK_CARETEQ, TK_SHLEQ, TK_SHREQ, TK_FSTRING, TK_FATARROW, TK_PIPEGT,
-    TK_QDOT, TK_QBRACK, TK_QQASSIGN
+    TK_QDOT, TK_QBRACK, TK_QQASSIGN, TK_WALRUS
 } TokKind;
 
 typedef struct Token {
@@ -152,8 +159,8 @@ typedef enum NodeKind {
     N_SPREAD,
     S_EXPR, S_LET, S_CONST, S_ASSIGN, S_IF, S_WHILE, S_FOR, S_RETURN, S_BREAK,
     S_CONTINUE, S_PASS, S_BLOCK, S_FUNC, S_THROW, S_TRY, S_IMPORT, S_FROM,
-    S_ASSERT, S_PANIC, S_MATCH, N_CASE, P_LIT, P_WILD, P_BIND, P_ARRAY, P_TABLE, P_ENTRY, S_DEFER, S_CLASS, N_SUPER_CALL, N_SUPER_METHOD, S_YIELD,
-    N_COALESCE, S_MULTI, N_SEQ
+    S_ASSERT, S_PANIC, S_MATCH, N_CASE, P_LIT, P_RANGE, P_OR, P_WILD, P_BIND, P_ARRAY, P_TABLE, P_ENTRY, S_DEFER, S_CLASS, N_SUPER_CALL, N_SUPER_METHOD, S_YIELD,
+    N_COALESCE, S_MULTI, N_SEQ, N_WALRUS
 } NodeKind;
 
 typedef struct Decl {
@@ -550,7 +557,8 @@ enum Op {
     /* Operation-specialized accumulator opcodes. The original 14-byte
      * instruction layout is retained; the operation is encoded in the opcode. */
     OP_Q_ACC_I_MOD = 0xE0, OP_Q_ACC_I_MUL, OP_Q_ACC_I_SUB,
-    OP_Q_ACC_IM_MOD, OP_Q_ACC_IM_MUL, OP_Q_ACC_IM_SUB
+    OP_Q_ACC_IM_MOD, OP_Q_ACC_IM_MUL, OP_Q_ACC_IM_SUB,
+    OP_Q_LOAD2   /* LOAD_LOCAL a; LOAD_LOCAL b: pushes both (the second instruction stays in place for jumps into it) */
 };
 #define OP_Q_INVOKE_STR_FIRST OP_Q_INVOKE_STR_SLICE
 #define OP_Q_INVOKE_STR_LAST OP_Q_INVOKE_STR_CODEPOINTS
@@ -686,6 +694,7 @@ struct VM {
     void *jit_cur;                   /* JIT: region whose exit stub ran last */
     void *jit_rsp;                   /* JIT: native stack pointer to unwind to when compiled code exits */
     int jit_fmax;                    /* JIT: frame count compiled code must not call deeper than */
+    Frame *jit_flim;                 /* JIT: &frames[jit_fmax - 1]: a call from the frame at or above it is refused (NULL: every call) */
     void *(*jit_new)(VM *, SClass *); /* JIT: allocates an instance (may collect garbage) */
     Obj *objs;
     void *pool_free[17]; /* size-class free lists for small objects (16-byte classes) */
@@ -744,6 +753,10 @@ struct VM {
     size_t outcap, outlen;
 
     jmp_buf fatal_jb;
+#if defined(__aarch64__)
+    /* the JIT's structure layout (layout_a64.h) assumes the glibc size of jmp_buf (312 bytes); bionic's is smaller */
+    char fatal_jb_pad[sizeof(jmp_buf) < 312 ? 312 - sizeof(jmp_buf) : 0];
+#endif
     int fatal_armed;
     int fatal_status;
     RunStatusInt result;
@@ -822,6 +835,7 @@ struct VM {
     int hof_slot[7];            /* module slots of the __hof_* functions */
     SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
     SICEnt sic[SIC_SIZE];        /* per-site member cache (interpreter): appended last so offsets consumed by native stencils do not move */
+    int64_t ihint;               /* entry index of the last integer-key table read (interpreter): SET_INDEX tries it first; the key is re-checked, so any table or a rebuild is safe */
 };
 
 
@@ -930,6 +944,21 @@ static inline size_t sp_udigits(uint64_t u) {
 extern const NativeDesc math_fns[];
 extern const int math_fns_count;
 int math_fast1(const NativeDesc *d, double x, double *out);
+/* ffi views (Arr / Ptr / Struct) read and write numeric elements and fields without running Sprint code (lib_ffi.c); 1 = handled, 0 = not */
+int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out);
+int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v);
+int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out);
+int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v);
+/* what the trace compiler needs to inline an access: kind 1 = Arr, 2 = Ptr, 3 = Struct; the byte offsets of the slots it reads (as the field loads
+ * of an instance take them), the recorded element type code / size, and for a Struct the table of its plain numeric fields */
+typedef struct FfiViewInfo {
+    int kind;
+    uint32_t base_off, n_off, esize_off, tc_off, fast_off;
+    int64_t tc, esize;
+    const void *fast;
+} FfiViewInfo;
+int ffi_view_info(const SInstance *in, FfiViewInfo *out);
+int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc);
 int ffi_jit_safe(const NativeDesc *d); /* prepared numeric-only ffi function: compiled code may call it (lib_ffi.c) */
 /* A prepared ffi function that compiled code can call directly (stencils ff_*): at most 6 integer and 8 floating-point
  * arguments, every one of them i64/u64/f64. cls[i] is 'i' or 'd'; ret is one of the FFJ_* kinds. */
@@ -1047,6 +1076,12 @@ void prog_quicken(Program *pg);
 #else
 #define SP_JIT 0
 #endif
+/* the TraceJIT: x86-64, or AArch64 built with -DSP_A64_REGION -DSP_A64_TRACE */
+#if SP_JIT_X86 || (SP_JIT_A64 && defined(SP_A64_REGION) && defined(SP_A64_TRACE))
+#define SP_JIT_TRACE 1
+#else
+#define SP_JIT_TRACE 0
+#endif
 /* A function compiled as a whole: compiled callers call `entry` directly (r12 = base, r13 = kt). The layout is shared
  * with src/runtime/jit/stencils.S through jit/layout.h. */
 typedef struct JitUnit {
@@ -1104,7 +1139,7 @@ int op_len(int op);
 /* ------------------------------------------------------------------ */
 /* stdlib                                                              */
 /* ------------------------------------------------------------------ */
-extern const NativeDesc lib_json_fns[], lib_random_fns[], lib_fs_fns[], lib_typed_fns[], lib_hash_fns[], lib_sslcore_fns[], lib_vt_fns[], lib_compress_fns[];
+extern const NativeDesc lib_json_fns[], lib_random_fns[], lib_fs_fns[], lib_typed_fns[], lib_hash_fns[], lib_sslcore_fns[], lib_lpcc_fns[], lib_vt_fns[], lib_compress_fns[];
 /* typed arrays (lib_typed.c): native objects holding unboxed numbers */
 /* element kinds of a typed array; the JIT reads the element straight from the payload (layout: TypedHdr, then the elements) */
 typedef enum TKind { TK_I8, TK_U8, TK_I16, TK_U16, TK_I32, TK_U32, TK_I64, TK_F32, TK_F64, TK_COUNT } TKind;

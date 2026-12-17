@@ -34,6 +34,8 @@ SpValue vstr(VM *vm, const char *s, size_t n) { return v_obj(T_STRING, vm_new_st
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start) {
     if (nl == 0) return start <= hl ? (int)start : -1;
@@ -44,17 +46,52 @@ int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start
     }
     size_t i = start;
 #if defined(__SSE2__)
-    {   /* the first and the last byte of the needle are compared at 16 positions at once; only the positions where both match are verified */
-        const __m128i f = _mm_set1_epi8(nd[0]), l = _mm_set1_epi8(nd[nl - 1]);
+    {   /* two needle bytes (the ones that are rarest in text) are compared at 16 positions at once; only the positions where both match are verified */
+        size_t p1 = 0, p2 = nl - 1;
+        unsigned r1 = 1000U, r2 = 1000U;
+        for (size_t k = 0; k < nl && k < 32; k++) {
+            const unsigned char ch = (unsigned char)nd[k];
+            const unsigned rk = ch == ' ' ? 250U : (ch >= 'a' && ch <= 'z') ? 200U : (ch >= '0' && ch <= '9') ? 150U : (ch >= 'A' && ch <= 'Z') ? 100U : 30U;
+            if (rk < r1) { r2 = r1; p2 = p1; r1 = rk; p1 = k; }
+            else if (rk < r2) { r2 = rk; p2 = k; }
+        }
+        if (p1 == p2) p2 = p1 == 0 ? nl - 1 : 0;
+        const __m128i f = _mm_set1_epi8(nd[p1]), l = _mm_set1_epi8(nd[p2]);
         const size_t last = hl - nl;   /* the highest start position */
         while (i + 16 <= last + 1) {
-            const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(h + i));
-            const __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(h + i + nl - 1));
+            const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(h + i + p1));
+            const __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(h + i + p2));
             unsigned m = (unsigned)_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(a, f), _mm_cmpeq_epi8(b, l)));
             while (m) {
                 const unsigned k = (unsigned)__builtin_ctz(m);
-                if (memcmp(h + i + k + 1, nd + 1, nl - 2) == 0) return (int)(i + k);
+                if (memcmp(h + i + k, nd, nl) == 0) return (int)(i + k);
                 m &= m - 1U;
+            }
+            i += 16;
+        }
+    }
+#elif defined(__ARM_NEON)
+    {   /* the same scan with NEON: a 4-bit-per-byte match mask */
+        size_t p1 = 0, p2 = nl - 1;
+        unsigned r1 = 1000U, r2 = 1000U;
+        for (size_t k = 0; k < nl && k < 32; k++) {
+            const unsigned char ch = (unsigned char)nd[k];
+            const unsigned rk = ch == ' ' ? 250U : (ch >= 'a' && ch <= 'z') ? 200U : (ch >= '0' && ch <= '9') ? 150U : (ch >= 'A' && ch <= 'Z') ? 100U : 30U;
+            if (rk < r1) { r2 = r1; p2 = p1; r1 = rk; p1 = k; }
+            else if (rk < r2) { r2 = rk; p2 = k; }
+        }
+        if (p1 == p2) p2 = p1 == 0 ? nl - 1 : 0;
+        const uint8x16_t f = vdupq_n_u8((uint8_t)nd[p1]), l = vdupq_n_u8((uint8_t)nd[p2]);
+        const size_t last = hl - nl;
+        while (i + 16 <= last + 1) {
+            const uint8x16_t a = vld1q_u8((const uint8_t *)(h + i + p1));
+            const uint8x16_t b = vld1q_u8((const uint8_t *)(h + i + p2));
+            const uint8x16_t x = vandq_u8(vceqq_u8(a, f), vceqq_u8(b, l));
+            uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(x), 4)), 0);
+            while (m) {
+                const unsigned k = (unsigned)__builtin_ctzll(m) >> 2;
+                if (memcmp(h + i + k, nd, nl) == 0) return (int)(i + k);
+                m &= ~(0xFULL << (k * 4U));
             }
             i += 16;
         }
@@ -93,6 +130,19 @@ static int n_len(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     case T_NATIVE:
         if (typed_is(argv[0])) { *ret = v_int(typed_len(argv[0])); return 0; }
         return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
+    case T_INSTANCE: {
+        /* a class may define __len(self) */
+        SpValue fn;
+        SString *hs = vm_new_string(vm, "__len", 5);
+        if (table_get_sstr(AS_INSTANCE(argv[0])->cls->methods, hs, &fn)) {
+            SpValue r = v_nil();
+            if (vm_call(vm, fn, 1, argv, &r)) return 1;
+            if (r.type != T_INT) return vm_set_error(vm, E_TYPE, "__len must return an int");
+            *ret = r;
+            return 0;
+        }
+        return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
+    }
     default: return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
     }
 }
@@ -227,6 +277,17 @@ static int range_next(VM *vm, SIterator *it, SpValue out[2]) {
 }
 static const IterClass range_class = {"range", 1, range_next};
 
+/* `x in range(...)`: does the range still yield x? Returns 0 (not a range / not an int), else 1 with *out set. */
+int range_has(SpValue it, SpValue x, int *out) {
+    if (it.type != T_ITERATOR || AS_ITER(it)->cls != &range_class) return 0;
+    if (!IS_INT(x)) { *out = 0; return 1; }
+    const SIterator *r = AS_ITER(it);
+    int64_t cur = r->a, stop = r->b, step = r->c, v = x.as.i;
+    if (step > 0 ? (v < cur || v >= stop) : (v > cur || v <= stop)) { *out = 0; return 1; }
+    *out = ((step > 0 ? (uint64_t)v - (uint64_t)cur : (uint64_t)cur - (uint64_t)v) % (step > 0 ? (uint64_t)step : (uint64_t)0 - (uint64_t)step)) == 0;
+    return 1;
+}
+
 static int n_range(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t v[3] = {0, 0, 1};
     if (argc == 1) {
@@ -240,6 +301,41 @@ static int n_range(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
+
+/* enumerate(xs, start = 0): (index, element) pairs of an array, the keys of a table, or the values of another iterator, counting from start.
+ * held = the source, a = the position in it (a table's cursor), b = the next number. */
+static int enumerate_next(VM *vm, SIterator *it, SpValue out[2]) {
+    SpValue src = it->held;
+    SpValue v = v_nil();
+    if (src.type == T_ARRAY) {
+        if (it->a >= AS_ARRAY(src)->len) return 1;
+        v = array_get(AS_ARRAY(src), it->a++);
+    } else if (src.type == T_TABLE) {
+        SpValue k, val;
+        int64_t c = table_next(AS_TABLE(src), it->a, &k, &val);
+        if (c < 0) return 1;
+        it->a = c;
+        v = k;
+    } else {
+        SpValue o2[2];
+        SIterator *in = AS_ITER(src);
+        if (in->cls->next(vm, in, o2)) return 1;
+        v = o2[0];
+    }
+    out[0] = v_int(it->b++);
+    out[1] = v;
+    return 0;
+}
+static const IterClass enumerate_class = {"enumerate", 2, enumerate_next};
+
+static int n_enumerate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    int64_t start = 0;
+    if (argv[0].type != T_ARRAY && argv[0].type != T_TABLE && !(argv[0].type == T_ITERATOR && AS_ITER(argv[0])->cls->arity == 1))
+        return vm_set_error(vm, E_TYPE, "enumerate() needs an array, a table or a range, not %s", type_name(argv[0]));
+    if (argc == 2 && need_int(vm, argv[1], "enumerate start", &start)) return 1;
+    *ret = v_obj(T_ITERATOR, vm_new_iterator(vm, &enumerate_class, argv[0], 0, start, 0));
+    return 0;
+}
 
 static int n_error(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (need_str(vm, argv[0], "error kind") || need_str(vm, argv[1], "error message")) return 1;
@@ -268,6 +364,30 @@ static int n_error_trace(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
+/* `$inrange(v, lo, hi)`: the test of a `lo..hi` match pattern; false (not an error) for values of another kind. */
+static int n_inrange(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)vm; (void)argc;
+    SpValue v = argv[0], lo = argv[1], hi = argv[2];
+    int ok = 0;
+    if (IS_INT(v) && IS_INT(lo) && IS_INT(hi)) {
+        ok = v.as.i >= lo.as.i && v.as.i <= hi.as.i;
+    } else if (IS_NUM(v) && IS_NUM(lo) && IS_NUM(hi)) {
+        double x = IS_INT(v) ? (double)v.as.i : v.as.f;
+        double a = IS_INT(lo) ? (double)lo.as.i : lo.as.f;
+        double b = IS_INT(hi) ? (double)hi.as.i : hi.as.f;
+        ok = x >= a && x <= b;
+    } else if (IS_STR(v) && IS_STR(lo) && IS_STR(hi)) {
+        SString *x = AS_STR(v), *a = AS_STR(lo), *b = AS_STR(hi);
+        size_t n1 = x->len < a->len ? x->len : a->len, n2 = x->len < b->len ? x->len : b->len;
+        int c1 = memcmp(x->dp, a->dp, n1), c2 = memcmp(x->dp, b->dp, n2);
+        int ge = c1 != 0 ? c1 > 0 : x->len >= a->len;
+        int le = c2 != 0 ? c2 < 0 : x->len <= b->len;
+        ok = ge && le;
+    }
+    *ret = v_bool(ok);
+    return 0;
+}
+
 int n_has(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (argv[0].type != T_TABLE) return vm_set_error(vm, E_TYPE, "has() requires a table, not %s", type_name(argv[0]));
@@ -285,6 +405,22 @@ static int n_delete(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (table_get(vm, AS_TABLE(argv[0]), argv[1], &out, NULL)) return 1;
     if (table_set(vm, AS_TABLE(argv[0]), argv[1], v_nil())) return 1;
     *ret = out;
+    return 0;
+}
+
+/* `{a, ...rest}`: a copy of the table without the listed keys */
+static int n_tomit(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (argv[0].type != T_TABLE) return vm_set_error(vm, E_TYPE, "cannot destructure %s with a table pattern", type_name(argv[0]));
+    STable *t = AS_TABLE(argv[0]);
+    STable *n = vm_new_table(vm, t->count);
+    SpValue k, v;
+    int64_t c = 0;
+    while ((c = table_next(t, c, &k, &v)) >= 0) {
+        int skip = 0;
+        for (int i = 1; i < argc; i++) if (value_eq(k, argv[i])) { skip = 1; break; }
+        if (!skip && table_set(vm, n, k, v)) return 1;
+    }
+    *ret = v_obj(T_TABLE, n);
     return 0;
 }
 
@@ -352,15 +488,115 @@ static int n_is_instance(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 
+/* named arguments: $ncall(target, method name | nil, [positional], {name: value}). The callee's parameter names are the string constant
+ * "\x01 name \x02 name \x02 ..." the compiler adds to every function; the arguments are put in parameter order and the call is made. A skipped
+ * optional parameter takes its default when that is a literal. */
+static const char *pnames_of(const Proto *p, size_t *len) {
+    for (int i = p->nconsts - 1; i >= 0; i--)
+        if (p->consts[i].type == T_STRING && AS_STR(p->consts[i])->len >= 2 && AS_STR(p->consts[i])->dp[0] == 1) {
+            *len = AS_STR(p->consts[i])->len;
+            return AS_STR(p->consts[i])->dp;
+        }
+    return NULL;
+}
+
+static int n_ncall(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    SpValue target = argv[0], fn = target, selfv = v_nil();
+    int off = 0;   /* parameters before the caller's first one: `self` of a method or a constructor */
+    if (argv[2].type != T_ARRAY || argv[3].type != T_TABLE) return vm_set_error(vm, E_TYPE, "bad named call");
+    SArray *pos = AS_ARRAY(argv[2]);
+    STable *named = AS_TABLE(argv[3]);
+    if (argv[1].type == T_STRING) {
+        SString *mn = AS_STR(argv[1]);
+        SpValue m;
+        if (target.type == T_INSTANCE) {
+            if (table_get_sstr(AS_INSTANCE(target)->cls->methods, mn, &m)) { fn = m; selfv = target; off = 1; }
+            else return vm_set_error(vm, E_TYPE, "'%s' has no method '%s' (named arguments need a method or a function)", type_name(target), mn->dp);
+        } else if (target.type == T_MODULE && table_get_sstr(AS_MODULE(target)->exports, mn, &m)) fn = m;
+        else if (target.type == T_TABLE && table_get_sstr(AS_TABLE(target), mn, &m)) fn = m;
+        else return vm_set_error(vm, E_TYPE, "cannot call '%s' of %s with named arguments", mn->dp, type_name(target));
+    }
+    SpValue callee = fn;
+    if (fn.type == T_CLASS) {
+        SpValue init;
+        SString *iname = vm_new_string(vm, "init", 4);
+        if (!table_get_sstr(AS_CLASS(fn)->methods, iname, &init) || init.type != T_FUNCTION) return vm_set_error(vm, E_TYPE, "class '%s' has no init: named arguments need parameters", AS_CLASS(fn)->name->dp);
+        fn = init;
+        off = 1;
+    }
+    if (fn.type != T_FUNCTION || AS_FUNC(fn)->proto == NULL) return vm_set_error(vm, E_TYPE, "named arguments need a Sprint function, not %s", type_name(fn));
+    Proto *p = AS_FUNC(fn)->proto;
+    size_t nl = 0;
+    const char *names = pnames_of(p, &nl);
+    if (names == NULL && p->nparams > 0) return vm_set_error(vm, E_TYPE, "this function has no parameter names");
+    int np = p->nparams - off;
+    if (np < 0) np = 0;
+    if (pos->len > np && !p->has_rest) return vm_set_error(vm, E_TYPE, "too many positional arguments");
+    SpValue *av = malloc(sizeof *av * (size_t)(np + (int)pos->len + 1));
+    unsigned char *have = calloc((size_t)np + 1U, 1U);
+    if (!av || !have) { free(av); free(have); return vm_set_error(vm, E_RUNTIME, "out of memory"); }
+    int rc = 0, top = (int)pos->len < np ? (int)pos->len : np;
+    for (int i = 0; i < (int)pos->len; i++) { av[i] = array_get(pos, i); if (i < np) have[i] = 1; }
+    top = (int)pos->len;
+    SpValue k, v;
+    int64_t cur = 0;
+    while ((cur = table_next(named, cur, &k, &v)) >= 0) {
+        int idx = -1;
+        const char *q = names + 1;   /* after the \x01 */
+        for (int i = 0; i < p->nparams && (size_t)(q - names) < nl; i++) {
+            const char *e = memchr(q, 2, nl - (size_t)(q - names));
+            if (e == NULL) break;
+            if (i >= off && (size_t)(e - q) == AS_STR(k)->len && memcmp(q, AS_STR(k)->dp, AS_STR(k)->len) == 0) { idx = i - off; break; }
+            q = e + 1;
+        }
+        if (idx < 0) { rc = vm_set_error(vm, E_TYPE, "unexpected named argument '%s'", AS_STR(k)->dp); goto done; }
+        if (have[idx]) { rc = vm_set_error(vm, E_TYPE, "argument '%s' given twice", AS_STR(k)->dp); goto done; }
+        av[idx] = v;
+        have[idx] = 1;
+        if (idx + 1 > top) top = idx + 1;
+    }
+    for (int i = 0; i < top && i < np; i++) {
+        if (have[i]) continue;
+        const int gi = i + off;
+        if (gi < p->nrequired) {
+            const char *q = names + 1;
+            for (int j = 0; j < gi; j++) q = (const char *)memchr(q, 2, nl - (size_t)(q - names)) + 1;
+            const char *e = (const char *)memchr(q, 2, nl - (size_t)(q - names));
+            rc = vm_set_error(vm, E_TYPE, "missing argument '%.*s'", (int)(e - q), q);
+            goto done;
+        }
+        if (!proto_const_defaults(p)) { rc = vm_set_error(vm, E_TYPE, "cannot skip parameter %d: its default is not a literal", gi + 1 - off); goto done; }
+        av[i] = p->defk[gi - p->nrequired];
+    }
+    if (off == 1 && selfv.type != T_NIL) {   /* a method call: the receiver goes first */
+        SpValue *full = malloc(sizeof *full * (size_t)(top + 1));
+        if (!full) { rc = vm_set_error(vm, E_RUNTIME, "out of memory"); goto done; }
+        full[0] = selfv;
+        for (int i = 0; i < top; i++) full[i + 1] = av[i];
+        rc = vm_call(vm, fn, top + 1, full, ret);
+        free(full);
+    } else {
+        rc = vm_call(vm, callee, top, av, ret);
+    }
+done:
+    free(av);
+    free(have);
+    return rc;
+}
+
 static const NativeDesc prelude_fns[] = {
     {"print", 0, -1, n_print},       {"len", 1, 1, n_len},
     {"type", 1, 1, n_type},          {"to_string", 1, 1, n_to_string},
     {"to_int", 1, 1, n_to_int},      {"to_float", 1, 1, n_to_float},
-    {"range", 1, 3, n_range},        {"error", 2, 4, n_error},
+    {"range", 1, 3, n_range},        {"enumerate", 1, 2, n_enumerate},        {"error", 2, 4, n_error},
     {"error_trace", 1, 1, n_error_trace}, {"has", 2, 2, n_has},
     {"delete", 2, 2, n_delete},      {"deep_equal", 2, 2, n_deep_equal},
     {"classof", 1, 1, n_classof},    {"class_name", 1, 1, n_class_name},
     {"is_instance", 2, 2, n_is_instance},
+    {"$tomit", 1, -1, n_tomit},
+    {"$ncall", 4, 4, n_ncall},
+    {"$len", 1, 1, n_len}, {"$inrange", 3, 3, n_inrange}, {"$is", 2, 2, n_is_instance}, {"$has", 2, 2, n_has}, /* destructuring defaults; unshadowable */
     {"$in", 2, 2, n_in}, /* target of `x in c`; not an identifier, so only the parser can name it */
     {NULL, 0, 0, NULL}};
 
@@ -382,7 +618,7 @@ static const ModDesc modules[] = {
     {"math", math_fns, math_consts}, {"str", str_fns, no_consts}, {"table", table_fns, no_consts},
     {"io", io_fns, no_consts}, {"sys", sys_fns, sys_consts}, {"time", time_fns, no_consts},
     {"gc", gc_fns, no_consts}, {"coroutine", co_fns, no_consts},
-    {"json", lib_json_fns, no_consts}, {"gfx", lib_gfx_fns, no_consts}, {"random", lib_random_fns, no_consts}, {"fs", lib_fs_fns, no_consts}, {"_ffi", lib_ffi_fns, no_consts}, {"_x11", lib_x11_fns, no_consts}, {"_win32", lib_win32_fns, no_consts}, {"typed", lib_typed_fns, no_consts}, {"hash", lib_hash_fns, no_consts}, {"sslcore", lib_sslcore_fns, no_consts}, {"vt", lib_vt_fns, no_consts}, {"compress", lib_compress_fns, no_consts}, {NULL, NULL, NULL}};
+    {"json", lib_json_fns, no_consts}, {"gfx", lib_gfx_fns, no_consts}, {"random", lib_random_fns, no_consts}, {"fs", lib_fs_fns, no_consts}, {"_ffi", lib_ffi_fns, no_consts}, {"_x11", lib_x11_fns, no_consts}, {"_win32", lib_win32_fns, no_consts}, {"typed", lib_typed_fns, no_consts}, {"hash", lib_hash_fns, no_consts}, {"sslcore", lib_sslcore_fns, no_consts}, {"lpcc", lib_lpcc_fns, no_consts}, {"vt", lib_vt_fns, no_consts}, {"compress", lib_compress_fns, no_consts}, {NULL, NULL, NULL}};
 
 const ModDesc *lib_find_module(const VM *vm, const char *name, size_t len) {
     for (int i = 0; modules[i].name; i++)

@@ -14,6 +14,7 @@
 # Nothing here needs a capability: the result is data. fs.write_bytes writes it to a file, ffi.asm runs it (x86-64 hosts).
 import str
 import ffi
+import asm_a64
 
 let MNEM = {}
 
@@ -3391,7 +3392,13 @@ func asm_run(src, opts, obj):
     return c
 
 # assemble(source, {bits: 16, org: 0, defines: {NAME: value}}) -> {bytes, symbols, size, bits}
+# {arch: "arm64"} (or "aarch64") assembles AArch64 instead (see asm_a64): -> {bytes, symbols, size, base}
 export func assemble(src, opts = {}):
+    if has(opts, "arch"):
+        if opts.arch == "arm64" or opts.arch == "aarch64":
+            return asm_a64.assemble(src, opts)
+        if opts.arch != "x86" and opts.arch != "x86_64" and opts.arch != "x64":
+            throw error("ValueError", "unknown arch '" .. to_string(opts.arch) .. "' (x86_64 or arm64)")
     let c = asm_run(src, opts, false)
     return {bytes: c.out, symbols: c.syms, size: len(c.out), bits: c.bits, org: c.org_init}
 
@@ -3403,11 +3410,13 @@ export func boot_sector(src, opts = {}):
     let r = assemble(src .. "\n times 510 - ($ - $$) db 0\n dw 0xaa55\n", o)
     return r
 
-# assembler source -> a callable C-ABI function (x86-64 hosts; needs --allow-ffi and --allow-asm):
+# assembler source -> a callable C-ABI function (x86-64 and AArch64 hosts, each in its own assembly; needs --allow-ffi and --allow-asm):
 #   asm.function("lea rax, [rdi+rsi]\nret", "int64_t(int64_t, int64_t)")
 export func function(src, decl):
+    if ffi.abi() == "aarch64":
+        return asm_a64.function(src, decl)
     if ffi.abi() != "x86_64":
-        throw error("RuntimeError", "asm.function needs an x86-64 host; assemble for the target and pass the bytes to ffi.asm")
+        throw error("RuntimeError", "asm.function needs an x86-64 or AArch64 host; assemble for the target and pass the bytes to ffi.asm")
     return ffi.asm(assemble(src, {bits: 64}).bytes, decl)
 
 

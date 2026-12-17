@@ -177,7 +177,7 @@ const char *tok_name(int kind) {
     case TK_PIPEEQ: return "'|='"; case TK_CARETEQ: return "'^='"; case TK_SHLEQ: return "'<<='";
     case TK_SHREQ: return "'>>='"; case TK_FSTRING: return "f-string";
     case TK_FATARROW: return "'=>'"; case TK_PIPEGT: return "'|>'";
-    case TK_QDOT: return "'?.'"; case TK_QBRACK: return "'?['"; case TK_QQASSIGN: return "'?" "?='";
+    case TK_QDOT: return "'?.'"; case TK_QBRACK: return "'?['"; case TK_QQASSIGN: return "'?" "?='"; case TK_WALRUS: return "':='";
     default:
         if (kind > TK_KW_AND - 1 && kind < TK_KW_END_) {
             static const char *names[] = {
@@ -684,7 +684,7 @@ void lex_source_at(Front *F, const char *src, size_t len, TokenList *out, int li
         case ']': kind = TK_RBRACK; L.paren--; break;
         case '{': kind = TK_LBRACE; L.paren++; break;
         case '}': kind = TK_RBRACE; L.paren--; break;
-        case ':': kind = TK_COLON; break;
+        case ':': if (c1 == '=') { kind = TK_WALRUS; n = 2; } else kind = TK_COLON; break;
         case ',': kind = TK_COMMA; break;
         default: break;
         }

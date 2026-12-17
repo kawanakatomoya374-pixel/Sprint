@@ -94,7 +94,7 @@ _Static_assert(L_FRAME == sizeof(Frame) && L_FR_FN == offsetof(Frame, fn) && L_F
 _Static_assert(L_VM_SLOTS == offsetof(VM, slots) && L_VM_ILEFT == offsetof(VM, ileft) &&
                L_VM_NFRAMES == offsetof(VM, nframes) && L_VM_STACK_END == offsetof(VM, stack_end) &&
                L_VM_NDR == offsetof(VM, ndr) && L_VM_JCUR == offsetof(VM, jit_cur) &&
-               L_VM_JRSP == offsetof(VM, jit_rsp) && L_VM_JFMAX == offsetof(VM, jit_fmax), "VM layout");
+               L_VM_JRSP == offsetof(VM, jit_rsp) && L_VM_JFMAX == offsetof(VM, jit_fmax) && L_VM_JFLIM == offsetof(VM, jit_flim), "VM layout");
 _Static_assert(L_JU_PROTO == offsetof(JitUnit, proto) && L_PROTO_CODE == offsetof(Proto, code), "JIT layout 2");
 _Static_assert(L_VM_JITWB == offsetof(VM, jit_wb) && L_OBJ_MARKED == offsetof(Obj, marked) && L_VM_REMN == offsetof(VM, rem_n) &&
                L_VM_REMCAP == offsetof(VM, rem_cap) && L_VM_REMBUF == offsetof(VM, rem_buf), "write barrier layout");
@@ -247,6 +247,7 @@ void jit_configure(VM *vm) {
     vm->jit_cur = NULL;
     vm->jit_rsp = NULL;
     vm->jit_fmax = 0;
+    vm->jit_flim = NULL;
     vm->jit_new = jit_new_inst;
 }
 
@@ -404,6 +405,9 @@ typedef struct {
     int ixc_a, ixc_i, ixc_ty;                   /* `a[i] op= v`: the array and index locals whose bounds and element type the read just checked ... */
     uint32_t ixc_end;                    /* ... valid for the SET_INDEX at this pc (0: none) */
     unsigned fixmask;                    /* xmm registers reserved for the active loop's mirrors */
+    int afl;                             /* AArch64 raw layer: kind of the last flag-setting instruction ('I' integer, 'M' imul, 'F' fcmp) */
+    int apk, ape, apr, apb;              /* AArch64 raw layer: an instruction waiting for its immediate */
+    int32_t apd;
     int changed;
     const char *why;
     char whybuf[48];
@@ -653,12 +657,8 @@ static Ent *push(JC *c, int kind, int ty, int idx) {
  * class guards, mov of a local - only use rax rcx rdx). rax rcx rdx xmm0 are scratch here. */
 enum { R_R12 = 12, R_R13 = 13, R_R14 = 14, R_R15 = 15, R_RAX = 0, R_RCX = 1, R_RDX = 2, R_RBP = 5, R_RSI = 6, R_RDI = 7 };
 
+#if SP_JIT_X86
 static int xput(JC *c, const uint8_t *b, size_t n) {
-#if !SP_JIT_X86
-    (void)b; (void)n;
-    if (!c->why) { (void)snprintf(c->whybuf, sizeof c->whybuf, "raw x86 emit at op 0x%02x", c->code[c->cur_pc]); c->why = c->whybuf; }   /* a path that is not yet ported to stencils: the region is not compiled */
-    return 0;
-#else
     if (!cb_room(c, n)) { if (!c->why) c->why = "out of memory"; return 0; }
     memcpy(c->cb + c->cn, b, n);
     c->cn += n;
@@ -668,7 +668,6 @@ static int xput(JC *c, const uint8_t *b, size_t n) {
     c->skip1 = 0;
     c->skipx = 0;
     return 1;
-#endif
 }
 /* [legacy prefix] [REX] opcode [0F-escape second byte] modrm [sib] disp32 : reg field `reg`, memory operand [base+disp] */
 static int x_mem(JC *c, int pfx, int w, int op1, int op2, int reg, int base, int32_t disp) {
@@ -711,11 +710,15 @@ static int x_note_store(JC *c, int rp, int tag, int base, int32_t off) {
     return xput(c, je, 2) && x_mem(c, 0, 0, 0xc6, -1, 0, rp, xo) && xput(c, &imm0, 1);
 }
 static int x_imm32(JC *c, int32_t v) { uint8_t b[4]; memcpy(b, &v, 4); return xput(c, b, 4); }
+#else
+#include "jit/raw_a64.inc"
+#endif
 /* mov r, [base+d] / mov [base+d], r / mov r, r / mov qword [base+d], imm32 / mov r, imm */
 static int x_ld(JC *c, int r, int base, int32_t d) { return x_mem(c, 0, 1, 0x8b, -1, r, base, d); }
 static int x_st(JC *c, int base, int32_t d, int r) { return x_mem(c, 0, 1, 0x89, -1, r, base, d); }
 static int x_mov(JC *c, int dst, int src) { return x_rr(c, 0, 1, 0x8b, -1, dst, src); }
 static int x_sti(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0xc7, -1, 0, base, d) && x_imm32(c, v); }
+#if SP_JIT_X86
 static int x_movi(JC *c, int r, int64_t v) {
     if (v >= INT32_MIN && v <= INT32_MAX) return x_rr(c, 0, 1, 0xc7, -1, 0, r) && x_imm32(c, (int32_t)v);
     uint8_t b[10];
@@ -724,8 +727,10 @@ static int x_movi(JC *c, int r, int64_t v) {
     memcpy(b + 2, &v, 8);
     return xput(c, b, 10);
 }
+#endif
 /* cmp qword [base+d], imm32 */
 static int x_cmpi(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0x81, -1, 7, base, d) && x_imm32(c, v); }
+#if SP_JIT_X86
 /* jcc rel32 to the exit stub `xe` (cc: 0 jo, 3 jae, 5 jne, 6 jbe) */
 static int x_jx(JC *c, int cc, int xe) {
     if (xe < 0) { c->why = "internal: guard without exit"; return 0; }
@@ -753,6 +758,21 @@ static int x_jt(JC *c, int cc) {
     if (!addfix(c, at, c->tk, c->tt, -4)) { c->why = "too many branches"; return 0; }
     return 1;
 }
+/* [rax + rcx*8]: load (store = 0) or store the register `reg` (a GPR, or an xmm register when isx; rr < 8) */
+static int x_idx8(JC *c, int store, int isx, int reg) {
+    if (isx) {
+        const uint8_t sb[5] = {0xf2, 0x0f, (uint8_t)(store ? 0x11 : 0x10), (uint8_t)(((reg & 7) << 3) | 4), 0xc8};
+        return reg < 8 && xput(c, sb, 5);
+    }
+    const uint8_t ib[4] = {(uint8_t)(0x48 | (reg >= 8 ? 4 : 0)), (uint8_t)(store ? 0x89 : 0x8b), (uint8_t)(((reg & 7) << 3) | 4), 0xc8};
+    return xput(c, ib, 4);
+}
+/* setcc al; movzx rr32, al */
+static int x_setcc_movzx(JC *c, int cc, int rr) {
+    uint8_t sb[3] = {0x0f, (uint8_t)(0x90 | cc), 0xc0};
+    return xput(c, sb, 3) && x_rr(c, 0, 0, 0x0f, 0xb6, rr, R_RAX);
+}
+#endif
 /* SSE scalar double: movsd xmm,[m] / movsd [m],xmm / op xmm,xmm / op xmm,[m] / cvtsi2sd xmm,r64 / cvtsi2sd xmm,[m] */
 static int x_sd_ld(JC *c, int x, int base, int32_t d) { return x_mem(c, 0xf2, 0, 0x0f, 0x10, x, base, d); }
 static int x_sd_st(JC *c, int base, int32_t d, int x) { return x_mem(c, 0xf2, 0, 0x0f, 0x11, x, base, d); }
@@ -1682,8 +1702,9 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (!flush_regs(c)) return 0;
     a = &c->st[pa];
     if (hty == TY_ARR) hty = TY_UNK;
-    int dl;
-    if (!fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
+    int dl = -1;
+    /* a field seen to hold an instance goes through the ordinary store (do_store_local), which guards its class: the local then holds a known class */
+    if (!(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, pa);
     if (hty != TY_UNK && !(dl >= 0 && dl == c->pin)) {   /* the field's type is predicted: guard it right here and keep the payload in rax / xmm0 */
         c->xe = gexit(c);
@@ -1803,7 +1824,12 @@ static int em_ginl(JC *c, int32_t so, int64_t need, const Proto *kp) {
 static int ucall_f_tab(int unit, int n) {
     static const int s[8] = {ST_ucall_s_f1, ST_ucall_s_f2, ST_ucall_s_f3, ST_ucall_s_f4, ST_ucall_s_f5, ST_ucall_s_f6, ST_ucall_s_f7, ST_ucall_s_f8};
     static const int k[8] = {ST_ucall_k_f1, ST_ucall_k_f2, ST_ucall_k_f3, ST_ucall_k_f4, ST_ucall_k_f5, ST_ucall_k_f6, ST_ucall_k_f7, ST_ucall_k_f8};
+#if !SP_JIT_X86
+    (void)n;
+    return unit ? ST_ucall_k : ST_ucall_s;      /* AArch64: the generic stencils (nil-fill loop) */
+#else
     return unit ? k[n - 1] : s[n - 1];
+#endif
 }
 static int inl_candidate(const Proto *kp, const uint8_t *code, int calls);
 static int ictx_add(JC *c, Proto *kp, uint32_t retpc, int base_slots);
@@ -2110,7 +2136,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     double (*lf)(double) = is_sqrt ? NULL : libm_fn(nd->name);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
         if (!(math_pure_native(nd) || gfx_pure_native(nd)) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
-#if SP_JIT_X86   /* (the AArch64 stencil header needs `make jit-regen-a64`, which needs zig) */
+#if SP_JIT_X86 || SP_JIT_A64
         {   /* abs / min / max of ints that are known to be ints: three instructions inline instead of a helper call */
             int ist = -1;
             if (argc == 1 && !strcmp(nd->name, "abs")) ist = ST_iabs;
@@ -2799,7 +2825,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             const Ent *ae = &c->st[c->dep - 1];
             if (ae->kind != EK_K && ae->kind != EK_MOD && (ae->ty == TY_ARR || (ae->ty == TY_UNK && ae->hint && ae->hint->type == T_ARRAY)))
                 return do_call_len(c, pc, len, skip);
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
             if (ae->kind != EK_K && ae->kind != EK_MOD && ae->ty == TY_UNK && ae->hint && ae->hint->type == T_STRING) {   /* a string (guarded): its length field */
                 if (!flush_regs(c)) return 0;
                 for (int q = c->dep - 1; q <= c->dep - 1; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
@@ -2853,7 +2879,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             c->st[c->dep - 1].hint = &g_hint_string;
             return 1;
         }
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
         if (argc == 1 && strcmp(nd->name, "to_int") == 0 && c->st[c->dep - 1].ty == TY_FLT && c->st[c->dep - 1].kind != EK_K) {
             if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
             c->xe = gexit(c);
@@ -2923,7 +2949,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             else EM(ST_ucall_s, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
             goto called;
         }
-        if (inl_enabled && c->cur_ic == 0 && kp != c->p && f->hint && f->hint->type == T_FUNCTION) {
+        if (inl_enabled && c->cur_ic == 0 && kp != c->p && kp->ndefaults == 0 && f->hint && f->hint->type == T_FUNCTION) {   /* (a default prologue at pc 0 would overwrite the given arguments) */
             const uint8_t *kcode = kp->ocode ? kp->ocode : kp->code;
             if (c->vm->jit_dbg) (void)fprintf(stderr, "jit: inline? %s cand=%d\n", kp->name ? kp->name : "?", inl_candidate(kp, kcode, 1));
             if (!inl_candidate(kp, kcode, 1) && argc >= 1 && argc <= 3) {   /* a branchy integer predicate: a direct call of its leaf function */
@@ -3224,7 +3250,7 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
     else if (c->lsample[s] && c->lsample[s]->type == T_ARRAY) hint = array_hint_value(AS_ARRAY(*c->lsample[s]));
     int32_t lo = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     int dl = -1;
-    if (n == 1 && !(c->reg_on && c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + 8, c->dep, &dl)) return 0;   /* instances go through the guarded store */
+    if (n == 1 && !(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + 8, c->dep, &dl)) return 0;   /* instances go through the guarded store */
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, c->dep);
     if (!set_target(c, pc + 8 + (uint32_t)off, pc, 0)) return 0;
     c->xe = -1;
@@ -3635,13 +3661,17 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
             if (he >= 0) rhint = &ht->ents[he].val;
         }
+        if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
+            const int tk = typed_kind(*ha->hint);
+            rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
+        }
     }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     Ent *a = &c->st[pa], *b = &c->st[pb];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hget_sk, soff(c, pa), roff(c, a, pa), roff(c, b, pb), (int32_t)(he * (int64_t)sizeof(TEntry)), (int32_t)he, (uint64_t)(uintptr_t)jh_getidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else
@@ -3671,7 +3701,7 @@ static int do_set_index_h(JC *c) {
     Ent *a = &c->st[pa], *i = &c->st[pi], *v = &c->st[pv];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hset_sk, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), (int32_t)he, (uint64_t)(uintptr_t)jh_setidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else
@@ -3963,6 +3993,9 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     const SpValue *hint = NULL;
     if (a->hint && a->hint->type == T_ARRAY) hint = array_hint_value(AS_ARRAY(*a->hint));
     int ety = hint ? ty_of(hint, 0) : TY_UNK;
+    /* a row of a matrix (an array of numbers) is a safe thing to guard; an array of arrays that are themselves boxed (a tree: the leaves hold nil)
+     * would leave through the guard at every leaf and the unit would be dropped */
+    if (ety == TY_ARR && !array_packed(AS_ARRAY(*hint))) ety = TY_UNK;
     int64_t kk = b->kind == EK_K ? c->kt[b->idx].as.i : 0;
     if (c->reg_on && (ety == TY_INT || ety == TY_FLT || ety == TY_ARR) && (a->kind == EK_LOC || a->kind == EK_REG) &&
         (b->kind == EK_LOC || b->kind == EK_REG || b->kind == EK_MEM || (b->kind == EK_K && kk >= 0 && kk < (1 << 24)))) {
@@ -4002,13 +4035,11 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
             rr = reg_alloc(c, 1, pa, pb);
             if (rr < 0) FAIL("no register");
             if (scaled) {
-                const uint8_t sb[5] = {0xf2, 0x0f, 0x10, (uint8_t)(((rr & 7) << 3) | 4), 0xc8};   /* movsd xmm_rr, [rax + rcx*8] (rr < 8) */
-                if (rr >= 8 || !xput(c, sb, 5)) return 0;
+                if (!x_idx8(c, 0, 1, rr)) return 0;   /* movsd xmm_rr, [rax + rcx*8] */
             } else if (!x_sd_ld(c, rr, R_RAX, ed + po)) return 0;
             reg_put(c, 0, ra);
         } else if (scaled) {
-            const uint8_t ib[4] = {(uint8_t)(0x48 | (ra >= 8 ? 4 : 0)), 0x8b, (uint8_t)(((ra & 7) << 3) | 4), 0xc8};   /* mov ra, [rax + rcx*8] */
-            if (!xput(c, ib, 4)) return 0;
+            if (!x_idx8(c, 0, 0, ra)) return 0;   /* mov ra, [rax + rcx*8] */
         } else if (!x_ld(c, ra, R_RAX, ed + po)) return 0;
         c->ixc_end = 0U;
         if (packed && be.kind != EK_K && ae.kind == EK_LOC && be.kind == EK_LOC && pa >= 2 && c->st[pa - 1].kind == EK_LOC && c->st[pa - 2].kind == EK_LOC) {
@@ -4038,7 +4069,7 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     a = &c->st[pa]; b = &c->st[pb];
     int dl = -1;
     /* an element seen to be an instance goes through the ordinary store, which guards its class (do_store_local): the local then holds a known class */
-    if (!(c->reg_on && c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
+    if (!(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, pa);
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
@@ -4101,11 +4132,9 @@ static int do_set_index(JC *c, uint32_t pc) {
         int ok;
         if (packed_set && sscaled) {
             if (reg_is_x(&ve)) {
-                const uint8_t sb[5] = {0xf2, 0x0f, 0x11, (uint8_t)(((ve.idx & 7) << 3) | 4), 0xc8};   /* movsd [rax + rcx*8], xmm (idx < 8) */
-                ok = ve.idx < 8 && xput(c, sb, 5);
+                ok = x_idx8(c, 1, 1, ve.idx);   /* movsd [rax + rcx*8], xmm */
             } else {
-                const uint8_t ib[4] = {(uint8_t)(0x48 | (ve.idx >= 8 ? 4 : 0)), 0x89, (uint8_t)(((ve.idx & 7) << 3) | 4), 0xc8};   /* mov [rax + rcx*8], reg */
-                ok = xput(c, ib, 4);
+                ok = x_idx8(c, 1, 0, ve.idx);   /* mov [rax + rcx*8], reg */
             }
         } else if (packed_set) {
             ok = reg_is_x(&ve) ? x_sd_st(c, R_RAX, ed, ve.idx) : x_st(c, R_RAX, ed, ve.idx);
@@ -4145,7 +4174,7 @@ static int do_store_local(JC *c, uint32_t pc) {
     int k = (int)rd16(c->code + pc + 1), p = c->dep - 1;
     if (p < c->d0) FAIL("stack underflow");
     if (k >= c->nloc) FAIL("bad local");
-    if (c->reg_on && c->unit) {   /* a function compiled from its entry has no live values: a value taken from a container that held instances of one class (bs[i]) gets its class guarded here, so the local is known to hold one */
+    if (c->unit) {   /* a function compiled from its entry has no live values: a value taken from a container that held instances of one class (bs[i]) gets its class guarded here, so the local is known to hold one */
         const Ent *te = &c->st[p];
         if (te->ty == TY_UNK && te->kind != EK_K && te->kind != EK_MOD && te->hint && te->hint->type == T_INSTANCE) {
             const SClass *ik = AS_INSTANCE(*te->hint)->cls;
@@ -4473,11 +4502,42 @@ static int do_orpop(JC *c, int op, uint32_t pc) {
     return 1;
 }
 
+#if !SP_JIT_X86
+static int cmp_value_slots(JC *c, int stn, int pa, int pb, uint32_t pc) {
+    if (!flush_from(c, c->d0, pa)) return 0;
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    Ent *a = &c->st[pa], *b = &c->st[pb];
+    EM(stn, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, 0);
+    c->dep -= 2;
+    Ent *r = push(c, EK_MEM, TY_BOOL, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+#endif
+
 /* a comparison whose result is used as a value: ints (all six) and floats (< <= > >=) compare in registers and leave the bool in a register */
 static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     (void)pc;
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+#if !SP_JIT_X86
+    if (!c->reg_on && num_types(c, pa, pb)) {   /* AArch64: compare the two slots in a stencil and store the bool */
+        const int ta0 = c->st[pa].ty, tb0 = c->st[pb].ty;
+        int ci0 = cond_index(cop);
+        if (ta0 == TY_INT && tb0 == TY_INT) {
+            if (inv) ci0 = ci0 == 0 ? 3 : ci0 == 1 ? 2 : ci0 == 2 ? 1 : ci0 == 3 ? 0 : ci0 == 4 ? 5 : 4;   /* not (a < b) is a >= b */
+            static const int it[6] = {ST_a64_icmpv_lt, ST_a64_icmpv_le, ST_a64_icmpv_gt, ST_a64_icmpv_ge, ST_a64_icmpv_eq, ST_a64_icmpv_ne};
+            return cmp_value_slots(c, it[ci0], pa, pb, pc);
+        }
+        if (ta0 == TY_FLT && tb0 == TY_FLT && ci0 <= 3) {
+            static const int ft[8] = {ST_a64_fcmpv_lt, ST_a64_fcmpv_le, ST_a64_fcmpv_gt, ST_a64_fcmpv_ge, ST_a64_fcmpv_nlt, ST_a64_fcmpv_nle, ST_a64_fcmpv_ngt, ST_a64_fcmpv_nge};
+            return cmp_value_slots(c, ft[ci0 + (inv ? 4 : 0)], pa, pb, pc);
+        }
+    }
+#endif
     if (!c->reg_on || !num_types(c, pa, pb)) {
         if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("comparison used as a value");
         if (!flush_from(c, c->d0, pa)) return 0;
@@ -4534,8 +4594,7 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     }
     if (!ok) return 0;
     if (inv) cc ^= 1;                                                  /* not (a < b): the opposite condition (also right for NaN) */
-    uint8_t sb[3] = {0x0f, (uint8_t)(0x90 | cc), 0xc0};                /* setcc al */
-    if (!xput(c, sb, 3) || !x_rr(c, 0, 0, 0x0f, 0xb6, rr, R_RAX)) return 0;   /* movzx rr32, al */
+    if (!x_setcc_movzx(c, cc, rr)) return 0;                           /* setcc al; movzx rr32, al */
     if (ea.kind == EK_REG) reg_put(c, ea.ty == TY_FLT, ea.idx);
     if (eb.kind == EK_REG) reg_put(c, eb.ty == TY_FLT, eb.idx);
     c->dep -= 2;
@@ -4640,6 +4699,10 @@ static int do_jump(JC *c, uint32_t pc) {
 
 /* the local worth mirroring in rbp: the most used one that is written in the region and is not a loop-state slot */
 static int pick_pin(const JC *c) {
+#if !SP_JIT_X86
+    (void)c;
+    return -1;                                  /* rbp pinning is an x86-64 optimisation */
+#endif
     int n = c->nloc;
     if (n <= 0) return -1;
     int *sc = calloc((size_t)n * 3, sizeof *sc);        /* loads, stores, excluded */
@@ -5073,7 +5136,8 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     c->nloc = p->nlocals;
     c->pin = -1;
     c->pin_fuse = 0;
-    { const char *er = getenv("SPRINT_JIT_REGS"); c->reg_on = SP_JIT_X86 && !(er && er[0] == '0'); }   /* register temporaries are x86-64 only (they are emitted as raw machine code) */
+    { const char *er = getenv("SPRINT_JIT_REGS"); c->reg_on = !(er && er[0] == '0'); }   /* register temporaries: raw machine code (x86-64) or the AArch64 translation layer (jit/raw_a64.inc) */
+    c->afl = 0; c->apk = 0;
     c->d0 = depth;
     c->base = base;
     int ok = 0, nstub = 0, eok = 1;
@@ -5564,6 +5628,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
     /* inlined calls build their frames only when they are left: the room they would need is checked here, once */
     if (r->inl_extent && (vm->nframes >= vm->jit_fmax || (char *)base + r->inl_extent > (char *)vm->stack_end)) return 0;
     uint64_t before = vm->ileft;
@@ -5627,6 +5692,7 @@ void jit_run(VM *vm, JitUnit *u, SpValue *base) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
     int id = u->tramp(vm, base, u->kt, fr);
     if (id < 0) {                       /* returned: the result sits below the base, the frame is gone */
         vm->sp = base;

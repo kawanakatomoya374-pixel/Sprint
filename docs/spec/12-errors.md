@@ -65,7 +65,8 @@ catch e:
 - `try`ブロック内で送出されたcatch可能なerrorはすべて`catch`ブロックへ移る。`catch e`の`e`は`catch`ブロックのスコープの変数。`catch:`のように名前を省略してもよい。
 - 種類による選別は`catch`ブロック内で行い、不要なら`throw e`で再送出する。
 - `catch`ブロック内で起きたerrorは通常どおり外へ伝播する。`cause`は自動設定しない（H4）。原因を連鎖させたい場合は`error(kind, msg, e)`と明示する。
-- `finally`は存在しない。cleanupは`defer`で書く。
+- **`finally`**: `try:`/`catch:`の後ろに`finally:`ブロックを書ける（`catch`は省略可）。`finally`は`try`/`catch`の本体が正常終了・`return`・`break`・`continue`・error伝播のいずれで抜けるときにも最後に1回実行される（`defer`で包む展開。`finally`ブロックは引数なしの無名関数として実行されるため、その中の`return`はそのブロックだけを抜ける）。`finally`は文脈キーワードで、`finally`という名前の変数は引き続き使える。
+- **`try`式**: `try E else D`はEの値、Eがcatch可能なerrorを送出したときはDの値になる。`else D`を省くと`nil`。例: `let n = try parse(s) else 0`。`try`の直後が`:`なら従来のtry文。
 
 ### 12.4 defer
 
@@ -78,6 +79,15 @@ func copy(src, dst, log):
         defer log.write("iteration end")    # 各反復のブロック終了時に実行
     defer print("done")                     # copyの本体ブロック終了時に実行
     fs.write_file(dst, data)
+```
+
+#### 12.4.0 `with`（2.5）
+
+`with f = e:` と本体は、新しいブロックの中で `let f = e`・`defer f.close()`・本体の順に並べた形の糖衣である。`close()`は§12.4の`defer`として、`with`のブロックを抜けるとき（正常終了・`return`・`break`・`continue`・error伝播）に1回だけ実行される。隠れた制御フローは増えず（H6）、割り当ても`defer`と同じである。`with`は文脈キーワードで、`with`の後ろが`IDENT =`の形のときだけ文になる（`let with = 1`は引き続き書ける）。
+
+```sprint
+with f = open_resource(path):
+    use(f)
 ```
 
 #### 12.4.1 登録

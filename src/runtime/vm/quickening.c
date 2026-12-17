@@ -99,6 +99,7 @@ void vm_proto_quicken(Proto *p) {
                 if (b == OP_ADD) q = OP_Q_LLI_ADD_ST;
                 else if (b == OP_SUB) q = OP_Q_LLI_SUB_ST;
             }
+            if (!q && !imm) q = OP_Q_LOAD2;   /* two plain local loads in a row */
             if (q) w[pc] = (uint8_t)q;
         } else if (op == OP_SMALLINT && pc + 9 <= n && q_cmp_index(c[pc + 3]) >= 0 && c[pc + 4] == OP_JUMP_IF_FALSE) {
             w[pc] = (uint8_t)(OP_Q_SI_LT_JF + q_cmp_index(c[pc + 3]));   /* if x <cmp> k */

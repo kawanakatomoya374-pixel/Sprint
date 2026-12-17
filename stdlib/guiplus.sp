@@ -865,3 +865,141 @@ export class Calendar extends gui.Widget:
 
 export func calendar(year, month, day, on_change = nil):
     return Calendar(year, month, day, on_change)
+
+# ---- SideTabs: a Tabs whose pages are chosen in a list at the left (a settings window): each entry has a coloured tile, the page has a title bar over it ----
+const SIDE_W = 112
+const SIDE_ROW = 24
+const SIDE_HUES = [0x4c8dff, 0x2fb5a0, 0xf0a030, 0xe0607a, 0x9a6cf0, 0x4cc38a, 0xe07a3a, 0x58a6d8, 0x8a90a0]
+
+export class SideTabs extends gui.Tabs:
+    override func pref(self):
+        let w = 0
+        let h = 0
+        for ch in self.children:
+            let p = ch.pref()
+            w = imax(w, p[0])
+            h = imax(h, p[1])
+        return [SIDE_W + w + 12, imax(h + 30, len(self.labels) * SIDE_ROW + 12)]
+    override func layout(self):
+        for ch in self.children:
+            ch.x = SIDE_W + 6
+            ch.y = 26
+            ch.w = self.w - SIDE_W - 12
+            ch.h = self.h - 32
+            ch.layout()
+    override func on_mouse_down(self, px, py, button):
+        let rx = px - self.abs_x()
+        let ry = py - self.abs_y() - 6
+        if rx < SIDE_W and ry >= 0:
+            let k = ry // SIDE_ROW
+            if k < len(self.labels):
+                self.select(k)
+    override func on_key(self, k):
+        if k == "Up" or k == "Left":
+            self.select(self.selected - 1)
+        elif k == "Down" or k == "Right":
+            self.select(self.selected + 1)
+    override func draw_self(self, c, ax, ay):
+        # the sidebar
+        c.gradient_rect(ax, ay, SIDE_W, self.h, THEME.field, THEME.bg, 1)
+        c.fill_rect(ax + SIDE_W - 1, ay, 1, self.h, THEME.border)
+        for k in range(len(self.labels)):
+            let y = ay + 6 + k * SIDE_ROW
+            let on = k == self.selected
+            if on:
+                c.fill_round_rect(ax + 4, y, SIDE_W - 9, SIDE_ROW - 2, 6, THEME.accent_dark)
+                c.gradient_rect(ax + 5, y + 1, SIDE_W - 11, (SIDE_ROW - 4) // 2, THEME.accent, THEME.accent_dark, 1)
+            let col = SIDE_HUES[k % len(SIDE_HUES)]
+            c.fill_round_rect(ax + 9, y + 3, 16, 16, 5, col)
+            c.set_alpha(70)
+            c.fill_round_rect(ax + 10, y + 4, 14, 6, 4, 0xffffff)
+            c.set_alpha(255)
+            c.text(ax + 13, y + 7, self.labels[k].slice(0, 1) if len(self.labels[k]) > 0 else "", 0xffffff)
+            c.text(ax + 31, y + 7, gui.fit_text(self.labels[k], SIDE_W - 38), 0xffffff if on else THEME.text)
+        # the page: a title with the accent underline
+        c.fill_rect(ax + SIDE_W, ay, self.w - SIDE_W, self.h, THEME.panel)
+        if self.selected >= 0 and self.selected < len(self.labels):
+            let t = self.labels[self.selected]
+            c.text(ax + SIDE_W + 13, ay + 8, t, THEME.text)
+            c.text(ax + SIDE_W + 14, ay + 8, t, THEME.text)
+            c.fill_rect(ax + SIDE_W + 12, ay + 21, 28, 2, THEME.accent)
+            c.fill_rect(ax + SIDE_W + 40, ay + 22, self.w - SIDE_W - 52, 1, THEME.border)
+
+# ---- FileList: a ListBox of file names (a name ending in "/" is a folder) with 20 pixel rows, a picture in front of each name, the size-free look of a file manager ----
+const FILE_ROW = 20
+
+func file_tile(name):
+    if name == "..":
+        return [0x8a90a0, "^"]
+    if name.ends_with("/"):
+        return [0xf0b429, ""]
+    let ext = ""
+    let parts = name.split(".")
+    if len(parts) > 1:
+        ext = parts[len(parts) - 1].lower()
+    if ext == "sp" or ext == "c" or ext == "h" or ext == "py" or ext == "js":
+        return [0x4c8dff, "<>"]
+    if ext == "png" or ext == "jpg" or ext == "bmp" or ext == "ppm":
+        return [0x4cc38a, "i"]
+    if ext == "wav" or ext == "mp3":
+        return [0xe07a3a, "m"]
+    if ext == "txt" or ext == "md" or ext == "json":
+        return [0x9aa3b8, "="]
+    return [0x7a8296, ""]
+
+export class FileList extends gui.ListBox:
+    override func rows(self):
+        return imax(1, (self.h - 4) // FILE_ROW)
+    func row_at(self, py):
+        let r = (py - self.abs_y() - 2) // FILE_ROW
+        return self.top + r if r >= 0 and r < self.rows() and self.top + r < len(self.items) else -1
+    override func on_mouse_down(self, px, py, button):
+        let nt = self.bar_press(px, py, len(self.items), self.rows(), self.top, self.abs_y() + 2, self.h - 4)
+        if nt >= 0:
+            self.top = nt
+            self.dirty()
+            return nil
+        let i = self.row_at(py)
+        if i >= 0:
+            self.select(i)
+    override func on_drag(self, px, py):
+        if self.bar_grab >= 0:
+            self.top = self.bar_drag(py, len(self.items), self.rows(), self.abs_y() + 2, self.h - 4)
+            self.dirty()
+    override func draw_self(self, c, ax, ay):
+        c.fill_round_rect(ax, ay, self.w, self.h, 4, THEME.field)
+        c.round_rect(ax, ay, self.w, self.h, 4, THEME.border)
+        let hot = self.row_at(self.app.my) if self.app != nil and self.hover else -1
+        for r in range(self.rows()):
+            let i = self.top + r
+            if i >= len(self.items):
+                break
+            let yy = ay + 2 + r * FILE_ROW
+            let nm = to_string(self.items[i])
+            if i == self.selected:
+                c.fill_round_rect(ax + 3, yy, self.w - 6 - 8, FILE_ROW - 1, 4, THEME.accent_dark)
+            elif i == hot:
+                c.set_alpha(60)
+                c.fill_round_rect(ax + 3, yy, self.w - 6 - 8, FILE_ROW - 1, 4, THEME.accent)
+                c.set_alpha(255)
+            elif r % 2 == 1:
+                c.set_alpha(14)
+                c.fill_rect(ax + 3, yy, self.w - 6 - 8, FILE_ROW - 1, 0xffffff)
+                c.set_alpha(255)
+            let t = file_tile(nm)
+            if nm.ends_with("/"):
+                c.fill_round_rect(ax + 8, yy + 7, 16, 9, 2, t[0])
+                c.fill_round_rect(ax + 8, yy + 4, 8, 5, 2, t[0])
+                c.set_alpha(80)
+                c.fill_rect(ax + 9, yy + 9, 14, 1, 0xffffff)
+                c.set_alpha(255)
+            else:
+                c.fill_round_rect(ax + 10, yy + 3, 13, 15, 2, t[0])
+                c.set_alpha(70)
+                c.fill_rect(ax + 11, yy + 4, 11, 2, 0xffffff)
+                c.set_alpha(255)
+                if t[1] != "":
+                    c.text(ax + 12, yy + 8, t[1], 0xffffff)
+            let shown = nm.slice(0, len(nm) - 1) if nm.ends_with("/") else nm
+            c.text(ax + 30, yy + 6, gui.fit_text(shown, self.w - 48), 0xffffff if i == self.selected else THEME.text)
+        self.draw_bar(c, ax, ay + 2, self.h - 4, len(self.items), self.rows(), self.top)
