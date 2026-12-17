@@ -5123,7 +5123,14 @@ static u8 *link_obj(size_t *outn) {
     for (int sec = 1; sec <= 2; sec++) { le(&symtab, 0, 4); le(&symtab, 3, 1); le(&symtab, 0, 1); le(&symtab, (u64)sec, 2); le(&symtab, 0, 8); le(&symtab, 0, 8); }
     for (int k = 0; k < recs.n; k++) {
         SymRec *r = &recs.a[k];
-        le(&symtab, (u64)r->name, 4); le(&symtab, (u64)r->info, 1); le(&symtab, 0, 1); le(&symtab, (u64)r->shndx, 2); le(&symtab, (u64)r->value, 8); le(&symtab, 0, 8);
+        le(&symtab, (u64)r->name, 4); le(&symtab, (u64)r->info, 1); le(&symtab, 0, 1); le(&symtab, (u64)r->shndx, 2); le(&symtab, (u64)r->value, 8);
+        u64 sz = 0;
+        if ((r->info & 15) == 2 && r->shndx == 1) {           /* a function ends where the next one starts */
+            i64 end = clen;
+            for (int q = 0; q < recs.n; q++) { SymRec *o = &recs.a[q]; if ((o->info & 15) == 2 && o->shndx == 1 && o->value > r->value && o->value < end) end = o->value; }
+            sz = (u64)(end - r->value);
+        }
+        le(&symtab, sz, 8);
     }
     Bytes rela_t = {0}, rela_d = {0};
     for (int k = 0; k < rt.n; k++) {

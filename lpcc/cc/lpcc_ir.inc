@@ -770,8 +770,7 @@ static IrE ir_expr(void) {
 }
 
 /* jump to lab when the condition is true (when=1) or false (when=0) */
-static void ir_cond_jump(int lab, int when) {
-    IrE e = ir_expr();
+static void ir_jump_on(IrE e, int lab, int when) {
     int v = ir_rv(e);
     if (ir_n > 0 && ir_a[ir_n - 1].op == IR_SETCC && ir_a[ir_n - 1].d == v) {
         IrIns s = ir_a[--ir_n];
@@ -781,6 +780,96 @@ static void ir_cond_jump(int lab, int when) {
     int z, w;
     ir_truth(e, &v, &z, &w);
     ir_cjmp(when ? CC_NE : CC_E, v, z, lab, w);
+}
+/* conditions made of && and || jump straight to their targets; the tokens are looked at ahead to know whether an operand is the last one */
+static int ir_cj_look(int from, int want, int *simple) {      /* want: 0 = '||', 1 = '&&' at depth 0 before the end of the expression; *simple (if given) is cleared by anything else that ends the pattern */
+    int depth = 0;
+    for (int t = from; toks[t].k != T_EOF; t++) {
+        Tok *k = &toks[t];
+        if (k->k != T_P) continue;
+        int p = k->u.p;
+        if (p == P1('(') || p == P1('[') || p == P1('{')) depth++;
+        else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (--depth < 0) return 0; }
+        else if (depth == 0) {
+            if (p == P2('|', '|')) { if (want == 0) return 1; if (want == 1) return 0; }
+            else if (p == P2('&', '&')) { if (want == 1) return 1; }
+            else if (p == P1(';') || p == P1(',') || p == P1('?') || p == P1(':')) return 0;
+            else if (is_assign_op(p) && simple) *simple = 0;
+        }
+    }
+    return 0;
+}
+static int ir_cj_matching(int t) {              /* index of the ')' that closes the '(' at t */
+    int depth = 0;
+    for (; toks[t].k != T_EOF; t++) {
+        if (toks[t].k != T_P) continue;
+        int p = toks[t].u.p;
+        if (p == P1('(') || p == P1('[') || p == P1('{')) depth++;
+        else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (--depth == 0) return t; }
+    }
+    return -1;
+}
+static int ir_cj_clean(int from) {           /* the expression is made of && and || with operators of higher precedence, and has at least one of them */
+    int depth = 0, has = 0;
+    for (int t = from; toks[t].k != T_EOF; t++) {
+        Tok *k = &toks[t];
+        if (k->k != T_P) continue;
+        int p = k->u.p;
+        if (p == P1('(') || p == P1('[') || p == P1('{')) depth++;
+        else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (--depth < 0) return has; }
+        else if (depth == 0) {
+            if (p == P2('&', '&') || p == P2('|', '|')) has = 1;
+            else if (p == P1(';')) return has;
+            else if (p == P1(',') || p == P1('?') || p == P1(':') || is_assign_op(p)) return 0;
+        }
+    }
+    return 0;
+}
+static void ir_cj_or(int lab, int when);
+static void ir_cj_leaf(int lab, int when) {
+    while (toks[tp].k == T_P && toks[tp].u.p == P1('!') && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(')) {
+        int m = ir_cj_matching(tp + 1);
+        if (m < 0) break;
+        Tok *nx = &toks[m + 1];
+        int p = nx->k == T_P ? nx->u.p : 0;
+        if (!(p == P2('&', '&') || p == P2('|', '|') || p == P1(')') || p == P1(';'))) break;
+        tp += 2; ir_cj_or(lab, !when); expect(P1(')'));
+        return;
+    }
+    if (toks[tp].k == T_P && toks[tp].u.p == P1('(')) {
+        int m = ir_cj_matching(tp);
+        if (m > 0) {
+            Tok *nx = &toks[m + 1];
+            int p = nx->k == T_P ? nx->u.p : 0;
+            if ((p == P2('&', '&') || p == P2('|', '|') || p == P1(')') || p == P1(';')) && ir_cj_clean(tp + 1)) {
+                tp++; ir_cj_or(lab, when); expect(P1(')'));
+                return;
+            }
+        }
+    }
+    IrE e = ir_binary(4);
+    ir_jump_on(e, lab, when);
+}
+static void ir_cj_and(int lab, int when) {
+    if (!ir_cj_look(tp, 1, NULL)) { ir_cj_leaf(lab, when); return; }
+    if (!when) { ir_cj_leaf(lab, 0); while (accept(P2('&', '&'))) ir_cj_leaf(lab, 0); return; }
+    int skip = nl();
+    ir_cj_leaf(skip, 0);
+    while (accept(P2('&', '&'))) { if (ir_cj_look(tp, 1, NULL)) ir_cj_leaf(skip, 0); else ir_cj_leaf(lab, 1); }
+    ir_label(skip);
+}
+static void ir_cj_or(int lab, int when) {
+    if (!ir_cj_look(tp, 0, NULL)) { ir_cj_and(lab, when); return; }
+    if (when) { ir_cj_and(lab, 1); while (accept(P2('|', '|'))) ir_cj_and(lab, 1); return; }
+    int ok = nl();
+    ir_cj_and(ok, 1);
+    while (accept(P2('|', '|'))) { if (ir_cj_look(tp, 0, NULL)) ir_cj_and(ok, 1); else ir_cj_and(lab, 0); }
+    ir_label(ok);
+}
+static void ir_cond_jump(int lab, int when) {
+    if (ir_cj_clean(tp)) { ir_cj_or(lab, when); return; }
+    IrE e = ir_expr();
+    ir_jump_on(e, lab, when);
 }
 
 static IrIns *ir_cut(int from, int *n) {         /* take the instructions from `from` out of the stream */
