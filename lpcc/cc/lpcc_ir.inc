@@ -1297,7 +1297,9 @@ static void ir_uses(IrIns *i, int *u, int *n) {
     }
 }
 static int ir_imm_slot(IrIns *i, int which);
+static int ir_frameless;
 static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = a, 1 = b) be an immediate? */
+    if (i->op == IR_RET) return which == 0 && i->c < 0 && i->a >= 0 && !ir_fl[i->a];
     if (which != 1) return 0;
     if (i->op == IR_SETCC || i->op == IR_CJMP) return i->w > 1;
     if (i->op == IR_BIN) {
@@ -2328,7 +2330,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
                 if (ir_fl[v]) ir_fto(nfl++, v); else ir_to(nint++ ? RDX : RAX, v);
             }
         }
-        if (!last) i_jmp(lret);
+        if (!last) { if (ir_frameless) i_ret(); else i_jmp(lret); }
         break;
     }
 }
@@ -2462,6 +2464,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         ir_pmove(ni, dst, src);
         for (int i = 0; i < ir_npv; i++) if (ir_pvcls[i]) { int v = ir_pvv[i], x = ir_pvidx[i]; if (ir_loc[v] >= 0) { if (ir_loc[v] != x) ir_fx(0, 0x28, ir_loc[v], x); } else { B(0xF2); rm_mem(0, 0x0F11, x, RBP, ir_slot(v)); } }
     }
+    ir_frameless = frameless;
     for (int i = 0; i < ir_n; i++) ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET);
     lab(lret);
     if (frameless) i_ret();
