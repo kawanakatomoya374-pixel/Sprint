@@ -7,7 +7,7 @@
 enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
 typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab, *ainfo; i64 imm; Id *sym; } IrIns;
-typedef struct { Id *id; Type *ty; int v; int slot; } IrVar;
+typedef struct { Id *id; Type *ty; int v; int slot; Id *lab; } IrVar;
 typedef struct { int size, al, off, fixed; } IrSlot;
 static IrSlot ir_slots[128];
 static int ir_nslots;
@@ -23,7 +23,7 @@ static int ir_brk[64], ir_cnt[64], ir_ld;
 static Type *ir_ret;
 static int ir_hv = -1, ir_rcls[2], ir_rnc;
 static int ir_pvv[40], ir_pvcls[40], ir_pvidx[40], ir_npv;
-typedef struct { i64 val[256]; int lab[256], n, dflt; } IrSw;
+typedef struct { i64 val[256], hi[256]; int lab[256], n, dflt, nrange; } IrSw;
 static IrSw ir_sw[8];
 static int ir_nsw;
 static jmp_buf ir_jb;
@@ -38,7 +38,7 @@ static int ir_subset_ok(int t) {
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
             switch (k->u.id->kw) {
-            case KW_FLOAT: case KW_GOTO: case KW_ASM: case KW_UNION: case KW_STATIC:
+            case KW_FLOAT: case KW_ASM:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: return 0;
             }
         }
@@ -304,8 +304,10 @@ static void ir_truth(IrE e, int *a, int *z, int *w) {
 }
 static IrE ir_ident(void) {
     Id *id = toks[tp].u.id;
+    Id *slab = 0; Type *sty = 0;
     for (int i = ir_nlv - 1; i >= 0; i--)
         if (ir_lv[i].id == id) {
+            if (ir_lv[i].lab) { slab = ir_lv[i].lab; sty = ir_lv[i].ty; break; }
             tp++;
             if (ir_lv[i].slot < 0) { IrE e = {1, ir_lv[i].v, ir_lv[i].ty}; return e; }
             int d = ir_vr();
@@ -317,14 +319,19 @@ static IrE ir_ident(void) {
             return e;
         }
     Sym *s = id->sym;
-    if (!s) ir_bail();
-    if (s->kind == SK_CONST) { tp++; return ir_val(ir_const(s->val), &tINT); }
-    if (s->kind != SK_GLOBAL) ir_bail();
-    Type *t = s->ty;
+    Id *glab;
+    Type *t;
+    if (slab) { glab = slab; t = sty; }
+    else {
+        if (!s) ir_bail();
+        if (s->kind == SK_CONST) { tp++; return ir_val(ir_const(s->val), &tINT); }
+        if (s->kind != SK_GLOBAL) ir_bail();
+        glab = s->label; t = s->ty;
+    }
     tp++;
     int d = ir_vr();
     IrIns *i = ir_new(IR_ADDRSYM);
-    i->d = d; i->sym = s->label;
+    i->d = d; i->sym = glab;
     if (t->k == K_ARR && ir_nodecay) { IrE ae = {2, d, t}; return ae; }
     if (t->k == K_ARR) {
         if (t->b->k == K_STRUCT && t->b->sz <= 0) ir_bail();
@@ -769,6 +776,15 @@ static void ir_paste(IrIns *s, int n) {
 }
 
 static void ir_stmt(void);
+static struct { Id *id; int l, defd; } ir_gl[64];
+static int ir_ngl;
+static int ir_golab(Id *id, int def) {
+    int i;
+    for (i = 0; i < ir_ngl; i++) if (ir_gl[i].id == id) break;
+    if (i == ir_ngl) { if (ir_ngl >= 64) ir_bail(); ir_gl[i].id = id; ir_gl[i].l = nl(); ir_gl[i].defd = 0; ir_ngl++; }
+    if (def) { if (ir_gl[i].defd) ir_bail(); ir_gl[i].defd = 1; }
+    return ir_gl[i].l;
+}
 static void ir_zero(int addr, int size) {
     int z = ir_const(0);
     for (int o = 0; o < size; ) {
@@ -841,11 +857,27 @@ static void ir_init_slot(int addr, Type *dt) {
 static void ir_decl(void) {
     int storage;
     Type *base = declspec(&storage);
-    if (storage != 0 && storage != KW_REGISTER) ir_bail();
+    if (storage != 0 && storage != KW_REGISTER && storage != KW_STATIC) ir_bail();
     if (accept(P1(';'))) return;
     for (;;) {
         Decl d = declarator(base);
         if (!d.name) ir_bail();
+        if (storage == KW_STATIC) {
+            Type *dt = d.ty;
+            if (dt->k == K_FUNC || dt->vtp || dt->sz <= 0 && !(dt->k == K_ARR && is_p(P1('=')))) ir_bail();
+            if (is_p(P1('=')) && dt->k == K_ARR && dt->n < 0) { tp++; dt = arr_of(dt->b, init_count()); tp--; }
+            if (ir_nlv >= 500) ir_bail();
+            char nm[512];
+            int n = snprintf(nm, sizeof nm, "g_%s_%s_%d", ir_name, d.name->s, ++nstr);
+            Id *label = intern(nm, n);
+            dlabel(label, imax(dt->al, 1));
+            label->lstatic = 1;
+            ir_lv[ir_nlv].id = d.name; ir_lv[ir_nlv].ty = dt; ir_lv[ir_nlv].v = -1; ir_lv[ir_nlv].slot = -1; ir_lv[ir_nlv].lab = label;
+            ir_nlv++;
+            if (accept(P1('='))) init_data_top(dt); else dzero(imax(dt->sz, 1));
+            if (!accept(P1(','))) break;
+            continue;
+        }
         if (ir_nlv >= 500) ir_bail();
         int atk = 0;
         for (int q = 0; q < ir_natk; q++) if (ir_atk[q] == d.name) atk = 1;
@@ -861,7 +893,7 @@ static void ir_decl(void) {
             if (atk) { if (ir_nslots >= 120) ir_bail(); slot = ir_nslots++; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->sz; }
             else v = ir_isfl(dt) ? ir_vrf() : ir_vr();
         }
-        ir_lv[ir_nlv].id = d.name; ir_lv[ir_nlv].ty = dt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot;
+        ir_lv[ir_nlv].id = d.name; ir_lv[ir_nlv].ty = dt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot; ir_lv[ir_nlv].lab = 0;
         ir_nlv++;
         if (accept(P1('='))) {
             if ((is_p(P1('{')) || toks[tp].k == T_STR) && slot >= 0 && dt->k != K_PTR) {
@@ -902,6 +934,13 @@ static void ir_stmt(void) {
     Tok *t = &toks[tp];
     if (t->k == T_P && t->u.p == P1(';')) { tp++; return; }
     if (t->k == T_P && t->u.p == P1('{')) { tp++; ir_block(); return; }
+    if (t->k == T_ID && !t->u.id->kw && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1(':')) {
+        int l = ir_golab(t->u.id, 1);
+        tp += 2;
+        ir_label(l);
+        ir_stmt();
+        return;
+    }
     if (t->k == T_ID && t->u.id->kw) {
         int kw = t->u.id->kw;
         switch (kw) {
@@ -1002,7 +1041,7 @@ static void ir_stmt(void) {
             Type *pt = promote(e.ty);
             int v = ir_conv(ir_rv(e), e.ty, pt);
             IrSw *sw = &ir_sw[ir_nsw++];
-            sw->n = 0; sw->dflt = -1;
+            sw->n = 0; sw->dflt = -1; sw->nrange = 0;
             int Lend = nl(), b0 = ir_n;
             ir_brk[ir_ld] = Lend; ir_cnt[ir_ld] = ir_ld ? ir_cnt[ir_ld - 1] : -1; ir_ld++;
             ir_stmt();
@@ -1013,7 +1052,7 @@ static void ir_stmt(void) {
             i64 mn = 0, mx = 0;
             for (int i = 0; i < n; i++) { if (!i || sw->val[i] < mn) mn = sw->val[i]; if (!i || sw->val[i] > mx) mx = sw->val[i]; }
             int ldef = sw->dflt >= 0 ? sw->dflt : Lend;
-            if (n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && (w == 64 || (mn >= -2147483647LL && mx <= 2147483647LL))) {
+            if (!sw->nrange && n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && (w == 64 || (mn >= -2147483647LL && mx <= 2147483647LL))) {
                 int span = (int)(mx - mn + 1);
                 IrIns *j = ir_new(IR_JTAB);
                 j->a = v; j->imm = mn; j->lab = ldef; j->w = (u8)w; j->sg = (u8)!pt->un; j->ntab = span;
@@ -1021,7 +1060,10 @@ static void ir_stmt(void) {
                 if (!j->tab) ir_bail();
                 for (int q = 0; q < span; q++) { j->tab[q] = ldef; for (int i = 0; i < n; i++) if (sw->val[i] == mn + q) { j->tab[q] = sw->lab[i]; break; } }
             } else {
-                for (int i = 0; i < n; i++) { int c = ir_const(sw->val[i]); ir_cjmp(CC_E, v, c, sw->lab[i], w); }
+                for (int i = 0; i < n; i++) {
+                    if (sw->hi[i] != sw->val[i]) { int lo = ir_const(sw->val[i]); int t = ir_bin(B_SUB, v, lo, w); int c = ir_const(sw->hi[i] - sw->val[i]); ir_cjmp(CC_BE, t, c, sw->lab[i], w); }
+                    else { int c = ir_const(sw->val[i]); ir_cjmp(CC_E, v, c, sw->lab[i], w); }
+                }
                 ir_jmp(ldef);
             }
             ir_paste(body, bn);
@@ -1032,13 +1074,13 @@ static void ir_stmt(void) {
         case KW_CASE: {
             tp++;
             if (!ir_nsw) ir_bail();
-            i64 val = const_int();
-            if (is_p(P2('.', '.'))) ir_bail();
+            i64 val = const_int(), hi = val;
+            if (is_p(P3('.', '.', '.'))) { tp++; hi = const_int(); if (hi < val) ir_bail(); }
             expect(P1(':'));
             IrSw *sw = &ir_sw[ir_nsw - 1];
             if (sw->n >= 256) ir_bail();
             int l = nl();
-            sw->val[sw->n] = val; sw->lab[sw->n] = l; sw->n++;
+            sw->val[sw->n] = val; sw->hi[sw->n] = hi; if (hi != val) sw->nrange++; sw->lab[sw->n] = l; sw->n++;
             ir_label(l);
             return;
         }
@@ -1050,6 +1092,14 @@ static void ir_stmt(void) {
             if (sw->dflt >= 0) ir_bail();
             sw->dflt = nl();
             ir_label(sw->dflt);
+            return;
+        }
+        case KW_GOTO: {
+            tp++;
+            if (toks[tp].k != T_ID || toks[tp].u.id->kw) ir_bail();
+            int l = ir_golab(toks[tp].u.id, 0);
+            tp++; expect(P1(';'));
+            ir_jmp(l);
             return;
         }
         case KW_BREAK: tp++; expect(P1(';')); if (!ir_ld) ir_bail(); ir_jmp(ir_brk[ir_ld - 1]); return;
@@ -1940,7 +1990,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!ir_subset_ok(tp)) return 0;
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_name = name->s;
-    ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
+    ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
@@ -2019,11 +2069,12 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
                     v = -1;
                 }
             }
-            if (pnames[i]) { ir_lv[ir_nlv].id = pnames[i]; ir_lv[ir_nlv].ty = pt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot; ir_nlv++; }
+            if (pnames[i]) { ir_lv[ir_nlv].id = pnames[i]; ir_lv[ir_nlv].ty = pt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot; ir_lv[ir_nlv].lab = 0; ir_nlv++; }
         }
     }
     tp++;                                   /* the '{' */
     ir_block();
+    for (int i = 0; i < ir_ngl; i++) if (!ir_gl[i].defd) ir_bail();
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
     ir_inl_save(lab_f(name), ft);
     ir_opt();
