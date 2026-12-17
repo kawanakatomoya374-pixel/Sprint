@@ -716,7 +716,19 @@ static int ir_assign_op(int p) {        /* the binary operator of  op=  or 0 */
     }
     return 0;
 }
+static int ir_cj_clean(int from);
+static void ir_cj_or(int lab, int when);
 static IrE ir_cond_expr(void) {
+    if (ir_cj_clean(tp)) {                      /* a && b || c as a value: jumps, then 0 or 1 */
+        int r = ir_vr(), Lf = nl(), Lend = nl();
+        ir_cj_or(Lf, 0);
+        IrIns *one = ir_new(IR_CONST); one->d = r; one->imm = 1;
+        ir_jmp(Lend);
+        ir_label(Lf);
+        IrIns *zero = ir_new(IR_CONST); zero->d = r; zero->imm = 0;
+        ir_label(Lend);
+        return ir_val(r, &tINT);
+    }
     IrE c = ir_binary(1);
     if (!is_p(P1('?'))) return c;
     tp++;

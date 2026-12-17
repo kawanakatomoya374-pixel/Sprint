@@ -17,4 +17,9 @@ static int t(int a,int b,int c,int d){
   int z; if ((z = a) && b) r|=8192;
   if (a ? b : c && d) r|=16384;
   return r; }
-int main(){ int s=0; for(int m=0;m<16;m++) s=s*31+t(m&1,(m>>1)&1,(m>>2)&1,(m>>3)&1); printf("%d\n", s); return 0; }
+int test_vc(void);
+int main(){ test_vc(); int s=0; for(int m=0;m<16;m++) s=s*31+t(m&1,(m>>1)&1,(m>>2)&1,(m>>3)&1); printf("%d\n", s); return 0; }
+static int vc(int c){ return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80; }
+static int vd(int a, int b){ int x = a && b; int y = (a || b) + 1; return x * 10 + y + (!a && !b) * 100; }
+static int ve(int a){ int s = 0; s += a > 1 && a < 5; s += (a == 0 || a == 7) * 2; return s; }
+int test_vc(void){ int s = 0; for (int c = 0; c < 300; c++) s = s * 3 + vc(c) + vd(c & 1, c & 2) + ve(c % 9); printf("%d\n", s); return 0; }
