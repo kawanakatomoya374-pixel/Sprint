@@ -4,7 +4,7 @@
  * allocation yet). Anything outside the subset makes the builder give up before any code is emitted, and the one-pass
  * compiler takes over. Switch: LPCC_IR=1 (on by default; LPCC_IR=0 turns it off). */
 
-enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I };
+enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
 typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab, *ainfo; i64 imm; Id *sym; } IrIns;
 typedef struct { Id *id; Type *ty; int v; int slot; Id *lab; } IrVar;
@@ -38,7 +38,7 @@ static int ir_subset_ok(int t) {
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
             switch (k->u.id->kw) {
-            case KW_FLOAT: case KW_ASM:
+            case KW_ASM:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: return 0;
             }
         }
@@ -63,7 +63,8 @@ static int ir_vr(void) {
     return ir_nv++;
 }
 static int ir_vrf(void) { int v = ir_vr(); ir_fl[v] = 1; return v; }
-static int ir_isfl(Type *t) { return t->k == K_DOUBLE; }
+static int ir_isfl(Type *t) { return t->k == K_DOUBLE || t->k == K_FLOAT; }
+static int ir_isf32(Type *t) { return t->k == K_FLOAT; }
 static int ir_const(i64 v) { int d = ir_vr(); IrIns *i = ir_new(IR_CONST); i->d = d; i->imm = v; return d; }
 static int ir_bin(int k, int a, int b, int w) { int d = ir_vr(); IrIns *i = ir_new(IR_BIN); i->k = (u8)k; i->d = d; i->a = a; i->b = b; i->w = (u8)w; return d; }
 static int ir_tw(Type *t) { return t->k == K_PTR || t->sz == 8 ? 64 : 32; }
@@ -74,7 +75,7 @@ static void ir_jmp(int l) { IrIns *i = ir_new(IR_JMP); i->lab = l; }
 static void ir_cjmp(int cc, int a, int b, int l, int w) { IrIns *i = ir_new(IR_CJMP); i->cc = (u8)cc; i->a = a; i->b = b; i->lab = l; i->w = (u8)w; }
 static int ir_setcc(int cc, int a, int b, int w) { int d = ir_vr(); IrIns *i = ir_new(IR_SETCC); i->d = d; i->a = a; i->b = b; i->cc = (u8)cc; i->w = (u8)w; return d; }
 
-static int ir_scalar(Type *t) { return (t->k == K_PTR) || t->k == K_DOUBLE || (t->c == 1 && !t->isb && t->k != K_VOID); }
+static int ir_scalar(Type *t) { return (t->k == K_PTR) || t->k == K_DOUBLE || t->k == K_FLOAT || (t->c == 1 && !t->isb && t->k != K_VOID); }
 static Type *ir_ty_ok_at(Type *t, int src) { if (!ir_scalar(t)) { ir_bail_at(src); } return t; }
 #define ir_ty_ok(t) ir_ty_ok_at((t), __LINE__)
 static int ir_isptr(Type *t) { return t->k == K_PTR; }
@@ -92,17 +93,25 @@ static int ir_fconv_i2f(int v, Type *from) {
     i->d = d; i->a = v; i->w = (u8)(from->sz == 8 || (from->k == K_INT && from->un) ? 64 : 32);
     return d;
 }
-static int ir_fconv_f2i(int v, Type *to) {
+static int ir_fconv_f2i(int v, Type *to, int single) {
     if (to->k == K_PTR || (to->k == K_LONG && to->un)) ir_bail();
     int d = ir_vr();
     IrIns *i = ir_new(IR_F2I);
-    i->d = d; i->a = v; i->w = (u8)(to->sz == 8 || (to->k == K_INT && to->un) ? 64 : 32);
+    i->d = d; i->a = v; i->k = (u8)single; i->w = (u8)(to->sz == 8 || (to->k == K_INT && to->un) ? 64 : 32);
     if (to->sz < 4) return ir_ext(d, to->sz * 8, to->un);
     return d;
 }
 static int ir_conv(int v, Type *from, Type *to) {
-    if (ir_isfl(to)) return ir_isfl(from) ? v : ir_fconv_i2f(v, from);
-    if (ir_isfl(from)) return ir_fconv_f2i(v, to);
+    if (ir_isfl(to)) {
+        if (ir_isfl(from)) {
+            if (ir_isf32(from) == ir_isf32(to)) return v;
+            int d = ir_vrf(); IrIns *i = ir_new(IR_F2F); i->d = d; i->a = v; i->k = (u8)ir_isf32(from); return d;
+        }
+        int d = ir_fconv_i2f(v, from);
+        if (ir_isf32(to)) ir_a[ir_n - 1].k = 1;
+        return d;
+    }
+    if (ir_isfl(from)) return ir_fconv_f2i(v, to, ir_isf32(from));
     int fs = from->k == K_PTR ? 8 : from->sz, ts = to->k == K_PTR ? 8 : to->sz;
     if (ts >= 8) return fs == 4 ? ir_ext(v, 32, from->un) : v;
     if (ts == 4) return v;
@@ -126,7 +135,7 @@ static int ir_rv(IrE e) {
     }
     Type *t = e.ty;
     if (!ir_scalar(t)) ir_bail();
-    if (ir_isfl(t)) { int fd = ir_vrf(); IrIns *fi = ir_new(IR_FLOAD); fi->d = fd; fi->a = e.v; return fd; }
+    if (ir_isfl(t)) { int fd = ir_vrf(); IrIns *fi = ir_new(IR_FLOAD); fi->d = fd; fi->a = e.v; fi->w = (u8)(ir_isf32(t) ? 32 : 0); return fd; }
     int d = ir_vr();
     IrIns *i = ir_new(IR_LOAD);
     i->d = d; i->a = e.v;
@@ -223,7 +232,10 @@ static IrE ir_compare(int p, IrE l, IrE r) {
 }
 static IrE ir_fbinop(int p, IrE l, IrE r) {
     if (ir_isptr(l.ty) || ir_isptr(r.ty)) ir_bail();
-    int a = ir_conv(ir_rv(l), l.ty, &tDOUBLE), b = ir_conv(ir_rv(r), r.ty, &tDOUBLE);
+    Type *ct = (ir_isfl(l.ty) && !ir_isf32(l.ty)) || (ir_isfl(r.ty) && !ir_isf32(r.ty)) || !ir_isfl(l.ty) || !ir_isfl(r.ty) ? &tDOUBLE : &tFLOAT;
+    if (!ir_isfl(l.ty) || !ir_isfl(r.ty)) ct = (ir_isfl(l.ty) ? l.ty : r.ty);
+    int cw = ir_isf32(ct) ? 1 : 0;
+    int a = ir_conv(ir_rv(l), l.ty, ct), b = ir_conv(ir_rv(r), r.ty, ct);
     int k = -1;
     switch (p) {
     case P1('+'): k = 0; break;
@@ -234,8 +246,8 @@ static IrE ir_fbinop(int p, IrE l, IrE r) {
     if (k >= 0) {
         int d = ir_vrf();
         IrIns *i = ir_new(IR_FBIN);
-        i->d = d; i->a = a; i->b = b; i->k = (u8)k;
-        return ir_val(d, &tDOUBLE);
+        i->d = d; i->a = a; i->b = b; i->k = (u8)k; i->w = (u8)(cw ? 32 : 0);
+        return ir_val(d, ct);
     }
     int cc, x = a, y = b;
     switch (p) {
@@ -247,7 +259,7 @@ static IrE ir_fbinop(int p, IrE l, IrE r) {
     case P2('!', '='): cc = CC_NE; break;
     default: ir_bail(); return ir_val(0, &tINT);
     }
-    return ir_val(ir_setcc(cc, x, y, 0), &tINT);
+    return ir_val(ir_setcc(cc, x, y, cw), &tINT);
 }
 static IrE ir_binop(int p, IrE l, IrE r) {
     if (ir_isfl(l.ty) || ir_isfl(r.ty)) return ir_fbinop(p, l, r);
@@ -299,7 +311,7 @@ static int ir_logic(int andand) {            /* the left operand is parsed; the 
 
 static void ir_truth(IrE e, int *a, int *z, int *w) {
     *a = ir_rv(e);
-    if (ir_isfl(e.ty)) { int d = ir_vrf(); IrIns *i = ir_new(IR_FCONST); i->d = d; i->imm = 0; *z = d; *w = 0; }
+    if (ir_isfl(e.ty)) { int d = ir_vrf(); IrIns *i = ir_new(IR_FCONST); i->d = d; i->imm = 0; *z = d; *w = ir_isf32(e.ty) ? 1 : 0; }
     else { *z = ir_const(0); *w = ir_tw(e.ty); }
 }
 static IrE ir_ident(void) {
@@ -426,7 +438,7 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
         if (k < ft->np) {
             tys[k] = ft->params[k];
             if (tys[k]->k == K_STRUCT && (aE[k].kind != 2 || aE[k].ty->k != K_STRUCT || aE[k].ty->sz != tys[k]->sz)) ir_bail();
-        } else { if (aE[k].kind == 3 || !ir_scalar(aE[k].ty)) ir_bail(); tys[k] = aE[k].ty; }
+        } else { if (aE[k].kind == 3 || !ir_scalar(aE[k].ty)) ir_bail(); tys[k] = ir_isf32(aE[k].ty) ? &tDOUBLE : aE[k].ty; }
     }
     Plan plan = abi_plan(tys, n, hid);
     int *args = malloc(sizeof(int) * 48), *ainfo = malloc(sizeof(int) * 48), na = 0;
@@ -449,7 +461,7 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
             }
             continue;
         }
-        int v = k < ft->np ? ir_conv(ir_rv(aE[k]), aE[k].ty, ft->params[k]) : ir_rv(aE[k]);
+        int v = k < ft->np ? ir_conv(ir_rv(aE[k]), aE[k].ty, ft->params[k]) : ir_conv(ir_rv(aE[k]), aE[k].ty, tys[k]);
         args[na] = v;
         ainfo[na] = it->mem ? ((ir_fl[v] ? 3 : 2) | (it->soff << 4)) : (it->rkind[0] | (it->rno[0] << 4));
         na++;
@@ -499,7 +511,16 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
 static IrE ir_incdec(IrE lv, int delta, int post) {
     if (lv.kind != 1 && lv.kind != 2 && lv.kind != 4) ir_bail();
     Type *t = lv.ty;
-    if (ir_isfl(t)) ir_bail();
+    if (ir_isfl(t)) {
+        int old = ir_rv(lv), copy = -1, sg = ir_isf32(t);
+        if (post) { copy = ir_vrf(); ir_mov(copy, old); }
+        int one = ir_vrf(); IrIns *c = ir_new(IR_FCONST); c->d = one;
+        if (sg) { float fv = 1.0f; unsigned fb; memcpy(&fb, &fv, 4); c->imm = fb; } else { double dv = 1.0; memcpy(&c->imm, &dv, 8); }
+        int nv = ir_vrf(); IrIns *b = ir_new(IR_FBIN); b->d = nv; b->a = old; b->b = one; b->k = (u8)(delta > 0 ? 0 : 1); b->w = (u8)(sg ? 32 : 0);
+        if (lv.kind == 1) ir_mov(lv.v, nv);
+        else { IrIns *st = ir_new(IR_FSTORE); st->a = lv.v; st->b = nv; st->w = (u8)t->sz; }
+        return post ? ir_val(copy, t) : ir_val(nv, t);
+    }
     int step = ir_isptr(t) ? ir_elem(t)->sz : 1;
     int old = ir_rv(lv);
     int copy = -1;
@@ -555,14 +576,13 @@ static IrE ir_primary(void) {
         return ir_val(ir_const(nty->sz == 4 ? (nty->un ? (i64)(unsigned)t->u.v : (i64)(int)t->u.v) : t->u.v), nty);
     }
     if (t->k == T_FLT) {
-        if (t->f) ir_bail();
         tp++;
         int d = ir_vrf();
         IrIns *i = ir_new(IR_FCONST);
-        double dv = t->u.d;
-        memcpy(&i->imm, &dv, 8);
+        if (t->f) { float fv = (float)t->u.d; unsigned fb; memcpy(&fb, &fv, 4); i->imm = fb; }
+        else { double dv = t->u.d; memcpy(&i->imm, &dv, 8); }
         i->d = d;
-        return ir_val(d, &tDOUBLE);
+        return ir_val(d, t->f ? &tFLOAT : &tDOUBLE);
     }
     if (t->k == T_STR) {
         int total = 0;
@@ -620,7 +640,7 @@ static IrE ir_unary(void) {
             }
             break;
         case P1('-'): { tp++; IrE e = ir_unary(); if (ir_isptr(e.ty)) ir_bail();
-            if (ir_isfl(e.ty)) { int v = ir_rv(e), m = ir_vrf(), d = ir_vrf(); IrIns *c = ir_new(IR_FCONST); c->d = m; c->imm = (i64)0x8000000000000000ULL; IrIns *b = ir_new(IR_FBIN); b->d = d; b->a = v; b->b = m; b->k = 4; return ir_val(d, &tDOUBLE); } Type *pt = promote(e.ty); int v = ir_conv(ir_rv(e), e.ty, pt); int z = ir_const(0); return ir_val(ir_norm(ir_bin(B_SUB, z, v, ir_tw(pt)), pt), pt); }
+            if (ir_isfl(e.ty)) { int v = ir_rv(e), m = ir_vrf(), d = ir_vrf(); IrIns *c = ir_new(IR_FCONST); c->d = m; c->imm = ir_isf32(e.ty) ? (i64)0x80000000LL : (i64)0x8000000000000000ULL; IrIns *b = ir_new(IR_FBIN); b->d = d; b->a = v; b->b = m; b->k = 4; b->w = (u8)(ir_isf32(e.ty) ? 32 : 0); return ir_val(d, e.ty); } Type *pt = promote(e.ty); int v = ir_conv(ir_rv(e), e.ty, pt); int z = ir_const(0); return ir_val(ir_norm(ir_bin(B_SUB, z, v, ir_tw(pt)), pt), pt); }
         case P1('+'): { tp++; IrE e = ir_unary(); if (ir_isptr(e.ty)) ir_bail(); Type *pt = promote(e.ty); return ir_val(ir_conv(ir_rv(e), e.ty, pt), pt); }
         case P1('~'): { tp++; IrE e = ir_unary(); if (ir_isptr(e.ty) || ir_isfl(e.ty)) ir_bail(); Type *pt = promote(e.ty); int v = ir_conv(ir_rv(e), e.ty, pt); int m = ir_const(-1); return ir_val(ir_norm(ir_bin(B_XOR, v, m, ir_tw(pt)), pt), pt); }
         case P1('!'): {
@@ -705,9 +725,9 @@ static IrE ir_cond_expr(void) {
     ir_truth(c, &cv, &z, &cw);
     ir_cjmp(CC_E, cv, z, Lelse, cw);
     IrE a = ir_expr();
-    if (ir_isfl(a.ty)) ir_bail();
+    if (a.kind == 3) ir_bail();
     int av = ir_rv(a);
-    int r = ir_vr();
+    int r = ir_isfl(a.ty) ? ir_vrf() : ir_vr();
     Type *rt;
     int mark = ir_n;
     (void)mark;
@@ -720,7 +740,8 @@ static IrE ir_cond_expr(void) {
     IrE b = ir_cond_expr();
     if (ir_isptr(a.ty) || ir_isptr(b.ty)) rt = ir_isptr(a.ty) ? a.ty : b.ty;
     else rt = arith(a.ty, b.ty);
-    if (a.kind == 3 || b.kind == 3 || ir_isfl(b.ty)) ir_bail();
+    if (a.kind == 3 || b.kind == 3 || ir_isfl(b.ty) != ir_isfl(a.ty) || (ir_isfl(a.ty) && a.ty->k != b.ty->k)) ir_bail();
+    if (ir_isfl(a.ty)) rt = a.ty;
     int bv = ir_conv(ir_rv(b), b.ty, rt);
     ir_mov(r, bv);
     ir_label(Lend);
@@ -1161,7 +1182,7 @@ static void ir_use(int v, int pos) {
 static void ir_uses(IrIns *i, int *u, int *n) {
     *n = 0;
     switch (i->op) {
-    case IR_MOV: case IR_EXT: case IR_FMOV: case IR_I2F: case IR_F2I: u[(*n)++] = i->a; break;
+    case IR_MOV: case IR_EXT: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: u[(*n)++] = i->a; break;
     case IR_FLOAD:
     case IR_LOAD: if (i->a >= 0) u[(*n)++] = i->a; if (i->c >= 0) u[(*n)++] = i->c; break;
     case IR_FSTORE:
@@ -1177,7 +1198,7 @@ static void ir_uses(IrIns *i, int *u, int *n) {
 static int ir_imm_slot(IrIns *i, int which);
 static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = a, 1 = b) be an immediate? */
     if (which != 1) return 0;
-    if (i->op == IR_SETCC || i->op == IR_CJMP) return i->w != 0;
+    if (i->op == IR_SETCC || i->op == IR_CJMP) return i->w > 1;
     if (i->op == IR_BIN) {
         if (i->k <= B_SAR) return 1;
         if (i->k == B_DIV || i->k == B_UDIV || i->k == B_UMOD) return ir_imm[i->b] && ir_cv[i->b] >= 2 && (ir_cv[i->b] & (ir_cv[i->b] - 1)) == 0;
@@ -1185,7 +1206,7 @@ static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = 
     return 0;
 }
 /* IR clean-up before allocation: dead definitions go, and `t = a op b; v = t` becomes `v = a op b` */
-static int ir_pure(IrIns *x) { return x->op == IR_ADDRSLOT || x->op == IR_FCONST || x->op == IR_FMOV || x->op == IR_FBIN || x->op == IR_FLOAD || x->op == IR_I2F || x->op == IR_F2I || x->op == IR_CONST || x->op == IR_MOV || x->op == IR_EXT || x->op == IR_SETCC || x->op == IR_ADDRSYM || x->op == IR_LOAD ||
+static int ir_pure(IrIns *x) { return x->op == IR_ADDRSLOT || x->op == IR_FCONST || x->op == IR_FMOV || x->op == IR_FBIN || x->op == IR_FLOAD || x->op == IR_I2F || x->op == IR_F2I || x->op == IR_F2F || x->op == IR_CONST || x->op == IR_MOV || x->op == IR_EXT || x->op == IR_SETCC || x->op == IR_ADDRSYM || x->op == IR_LOAD ||
     (x->op == IR_BIN && x->k != B_DIV && x->k != B_UDIV && x->k != B_MOD && x->k != B_UMOD); }
 /* ---- induction variables: `k*2400`, `sext(k)` and `base + k*8` inside a loop become registers that are bumped once per iteration ---- */
 static void ir_insert(int at, IrIns x) {
@@ -1801,9 +1822,10 @@ static void ir_emit(IrIns *i, int lret, int last) {
         break;
     }
     case IR_SETCC: case IR_CJMP: {
-        if (i->w == 0) {
+        if (i->w <= 1) {
             int xa = ir_fsrc(i->a, 0), xb = ir_fsrc(i->b, 1);
-            B(0x66); rr(0, 0x0F2E, xa, xb);
+            if (i->w == 0) B(0x66);
+            rr(0, 0x0F2E, xa, xb);
             if (i->op == IR_CJMP) {
                 if (i->cc == CC_E) { int sk = nl(); i_jcc(CC_P, sk); i_jcc(CC_E, i->lab); lab(sk); }
                 else if (i->cc == CC_NE) { i_jcc(CC_P, i->lab); i_jcc(CC_NE, i->lab); }
@@ -1870,7 +1892,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         if (ir_loc[b] >= 0 && ir_loc[b] == rd && ir_loc[a] != rd) { if (comm) { int t = a; a = b; b = t; } else rd = 0; }
         ir_fto(rd, a);
         int xb = ir_fsrc(b, 1);
-        ir_fx(k == 4 ? 0x66 : 0xF2, fop[k], rd, xb);
+        ir_fx(i->w == 32 ? (k == 4 ? 0 : 0xF3) : (k == 4 ? 0x66 : 0xF2), fop[k], rd, xb);
         if (rd != real) ir_fx(0, 0x28, real, rd);
         ir_ffin(i->d, real);
         break;
@@ -1879,7 +1901,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), rd = ir_fdst(i->d);
         if (i->c >= 0) { m_idx = ir_src(i->c, RDX); m_sc = 1 << i->cc; }
-        m_sym = i->sym; B(0xF2); rm_mem(0, 0x0F10, rd, ra, dp);
+        m_sym = i->sym; B(i->w == 32 ? 0xF3 : 0xF2); rm_mem(0, 0x0F10, rd, ra, dp);
         m_idx = -1; m_sc = 1; m_sym = 0;
         ir_ffin(i->d, rd);
         break;
@@ -1888,20 +1910,26 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), xb = ir_fsrc(i->b, 0);
         if (i->c >= 0) { m_idx = ir_src(i->c, RDX); m_sc = 1 << i->cc; }
-        m_sym = i->sym; B(0xF2); rm_mem(0, 0x0F11, xb, ra, dp);
+        m_sym = i->sym; B(i->w == 4 ? 0xF3 : 0xF2); rm_mem(0, 0x0F11, xb, ra, dp);
         m_idx = -1; m_sc = 1; m_sym = 0;
         break;
     }
     case IR_I2F: {
         int ra = ir_src(i->a, RAX), rd = ir_fdst(i->d);
         ir_fx(0, 0x57, rd, rd);
-        B(0xF2); rr(i->w == 64, 0x0F2A, rd, ra);
+        B(i->k ? 0xF3 : 0xF2); rr(i->w == 64, 0x0F2A, rd, ra);
+        ir_ffin(i->d, rd);
+        break;
+    }
+    case IR_F2F: {
+        int xs = ir_fsrc(i->a, 0), rd = ir_fdst(i->d);
+        ir_fx(i->k ? 0xF3 : 0xF2, 0x5A, rd, xs);
         ir_ffin(i->d, rd);
         break;
     }
     case IR_F2I: {
         int xs = ir_fsrc(i->a, 0), rd = ir_dst(i->d);
-        B(0xF2); rr(i->w == 64, 0x0F2C, rd, xs);
+        B(i->k ? 0xF3 : 0xF2); rr(i->w == 64, 0x0F2C, rd, xs);
         ir_fin(i->d, rd);
         break;
     }
