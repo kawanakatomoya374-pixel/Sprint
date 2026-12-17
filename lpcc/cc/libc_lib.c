@@ -7,20 +7,59 @@ long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)bu
 //@ read : 
 long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
 //@ strlen : 
-size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; }
+size_t strlen(const char *s) {
+    const char *p = s;
+    while (((unsigned long)p & 7) && *p) p++;
+    if (!((unsigned long)p & 7)) {
+        const unsigned long *w = (const unsigned long *)p;
+        while (!((*w - 0x0101010101010101UL) & ~*w & 0x8080808080808080UL)) w++;
+        p = (const char *)w;
+        while (*p) p++;
+    }
+    return p - s;
+}
 //@ memcpy : 
-void *memcpy(void *d, const void *s, size_t n) { char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
-//@ memmove : 
+void *memcpy(void *d, const void *s, size_t n) {
+    char *a = d; const char *b = s;
+    if (n >= 16) {
+        unsigned long t0 = *(unsigned long *)(b + n - 16), t1 = *(unsigned long *)(b + n - 8);
+        char *e = a + n - 16;
+        while (n > 16) { unsigned long x = *(unsigned long *)b, y = *(unsigned long *)(b + 8); *(unsigned long *)a = x; *(unsigned long *)(a + 8) = y; a += 16; b += 16; n -= 16; }
+        *(unsigned long *)e = t0; *(unsigned long *)(e + 8) = t1;
+    } else if (n >= 8) { unsigned long x = *(unsigned long *)b, y = *(unsigned long *)(b + n - 8); *(unsigned long *)a = x; *(unsigned long *)(a + n - 8) = y; }
+    else if (n >= 4) { unsigned x = *(unsigned *)b, y = *(unsigned *)(b + n - 4); *(unsigned *)a = x; *(unsigned *)(a + n - 4) = y; }
+    else if (n >= 2) { unsigned short x = *(unsigned short *)b, y = *(unsigned short *)(b + n - 2); *(unsigned short *)a = x; *(unsigned short *)(a + n - 2) = y; }
+    else if (n) *a = *b;
+    return d;
+}
+//@ memmove : memcpy
 void *memmove(void *d, const void *s, size_t n) {
     char *a = d; const char *b = s;
-    if (a < b) { while (n--) *a++ = *b++; } else { a += n; b += n; while (n--) *--a = *--b; }
+    if (a <= b || a >= b + n || n < 16) return memcpy(d, s, n);
+    unsigned long h0 = *(unsigned long *)b, h1 = *(unsigned long *)(b + 8);
+    char *ae = a + n; const char *be = b + n;
+    while (n > 16) { ae -= 16; be -= 16; unsigned long x = *(unsigned long *)be, y = *(unsigned long *)(be + 8); *(unsigned long *)ae = x; *(unsigned long *)(ae + 8) = y; n -= 16; }
+    *(unsigned long *)a = h0; *(unsigned long *)(a + 8) = h1;
     return d;
 }
 //@ memset : 
-void *memset(void *d, int c, size_t n) { char *a = d; while (n--) *a++ = c; return d; }
+void *memset(void *d, int c, size_t n) {
+    char *a = d;
+    unsigned long v = (unsigned long)(c & 255) * 0x0101010101010101UL;
+    if (n >= 16) {
+        char *e = a + n - 16;
+        while (n > 16) { *(unsigned long *)a = v; *(unsigned long *)(a + 8) = v; a += 16; n -= 16; }
+        *(unsigned long *)e = v; *(unsigned long *)(e + 8) = v;
+    } else if (n >= 8) { *(unsigned long *)a = v; *(unsigned long *)(a + n - 8) = v; }
+    else if (n >= 4) { *(unsigned *)a = (unsigned)v; *(unsigned *)(a + n - 4) = (unsigned)v; }
+    else if (n >= 2) { *(unsigned short *)a = (unsigned short)v; *(unsigned short *)(a + n - 2) = (unsigned short)v; }
+    else if (n) *a = (char)c;
+    return d;
+}
 //@ memcmp : 
 int memcmp(const void *x, const void *y, size_t n) {
     const unsigned char *a = x, *b = y;
+    while (n >= 8 && *(const unsigned long *)a == *(const unsigned long *)b) { a += 8; b += 8; n -= 8; }
     while (n--) { if (*a != *b) return *a - *b; a++; b++; }
     return 0;
 }

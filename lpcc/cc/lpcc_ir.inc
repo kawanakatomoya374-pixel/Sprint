@@ -1224,18 +1224,46 @@ static void ir_subst(int from, int to) {
         for (int k = 0; k < x->nargs; k++) if (x->args[k] == from) x->args[k] = to;
     }
 }
+static int ir_lb, ir_lcnt;
+static int *ir_lpos_new(void) {         /* index of each label of this function in the IR, -1 when it is not there */
+    int lo = 0x7fffffff, hi = -1;
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= 0) { if (ir_a[i].lab < lo) lo = ir_a[i].lab; if (ir_a[i].lab > hi) hi = ir_a[i].lab; }
+    if (hi < 0) { lo = 0; hi = -1; }
+    ir_lb = lo; ir_lcnt = hi - lo + 1;
+    int *lp = malloc(sizeof(int) * (size_t)(ir_lcnt + 1));
+    if (!lp) ir_bail();
+    for (int i = 0; i < ir_lcnt; i++) lp[i] = -1;
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= 0) lp[ir_a[i].lab - lo] = i;
+    return lp;
+}
+#define IR_LP(lp, l) ((l) >= ir_lb && (l) < ir_lb + ir_lcnt ? (lp)[(l) - ir_lb] : -1)
+static int ir_has_loop(void) {          /* is there a jump back to a label before it? */
+    int *lp = ir_lpos_new(), r = 0;
+    for (int i = 0; i < ir_n && !r; i++) {
+        IrIns *x = &ir_a[i];
+        if ((x->op == IR_JMP || x->op == IR_CJMP) && x->lab >= 0) { int l = IR_LP(lp, x->lab); if (l >= 0 && l <= i) r = 1; }
+    }
+    free(lp);
+    return r;
+}
 static int ir_iv_try(void) {
     int nv = ir_nv, n = ir_n;
     int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
     if (!defs || !di) ir_bail();
     for (int v = 0; v < nv; v++) di[v] = -1;
+    int *fu = malloc(sizeof(int) * (size_t)(nv ? nv : 1)), *lu = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    if (!fu || !lu) ir_bail();
+    for (int v = 0; v < nv; v++) { fu[v] = n + 1; lu[v] = -1; }
+    int fu_ready = 0;
     for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
-    int done = 0;
-    for (int jx = 0; jx < n && !done; jx++) {
+    int done = 0, any = 0;
+    int *lpos = ir_lpos_new();
+    for (int jx = 0; jx < n; jx++) if (ir_a[jx].op == IR_JMP || ir_a[jx].op == IR_CJMP) { any = 1; break; }
+    for (int jx = 0; jx < n && !done && any; jx++) {
         IrIns *jmp = &ir_a[jx];
         if (jmp->op != IR_JMP && jmp->op != IR_CJMP) continue;
         int L = -1;
-        for (int i = 0; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == jmp->lab) L = i;
+        if (IR_LP(lpos, jmp->lab) <= jx) L = IR_LP(lpos, jmp->lab);
         if (L < 0) continue;
         int lplab = jmp->lab;
         int at = L;
@@ -1288,14 +1316,19 @@ static int ir_iv_try(void) {
                 }
                 if (!kind || !ir_fits(step)) continue;
                 int ok = 1;
-                for (int i = 0; i < n && ok; i++) {
-                    IrIns *x = &ir_a[i];
-                    int u[3], nu, usesd = 0;
-                    ir_uses(x, u, &nu);
-                    for (int k = 0; k < nu; k++) if (u[k] == y->d) usesd = 1;
-                    for (int k = 0; k < x->nargs; k++) if (x->args[k] == y->d) usesd = 1;
-                    if (!usesd) continue;
-                    if (e < a) ok = i > e && i < a; else ok = i > e && i <= jx && i > ge;
+                if (!fu_ready) {
+                    fu_ready = 1;
+                    for (int i = 0; i < n; i++) {
+                        IrIns *x = &ir_a[i];
+                        int u[3], nu;
+                        ir_uses(x, u, &nu);
+                        for (int k = 0; k < nu; k++) { if (fu[u[k]] > i) fu[u[k]] = i; lu[u[k]] = i; }
+                        for (int k = 0; k < x->nargs; k++) { int v = x->args[k]; if (fu[v] > i) fu[v] = i; lu[v] = i; }
+                    }
+                }
+                if (lu[y->d] >= 0) {
+                    int f0 = fu[y->d], l0 = lu[y->d];
+                    if (e < a) ok = f0 > e && l0 < a; else ok = f0 > e && l0 <= jx && f0 > ge;
                 }
                 if (!ok) continue;
                 {                                   /* the same derived value may already have an induction variable */
@@ -1334,7 +1367,7 @@ static int ir_iv_try(void) {
             }
         }
     }
-    free(defs); free(di);
+    free(defs); free(di); free(fu); free(lu); free(lpos);
     return done;
 }
 /* loop test on a 32-bit counter whose sign-extended copy is already an induction variable: compare the copy instead, so the counter dies */
@@ -1406,41 +1439,54 @@ static void ir_ivsr(void) { for (int t = 0; t < 40 && ir_iv_try(); t++) {} }
 
 static void ir_licm(void) {
     int nv = ir_nv;
-    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
-    if (!defs) ir_bail();
+    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *ind = calloc((size_t)(nv ? nv : 1), sizeof(int));
+    if (!defs || !ind) ir_bail();
     /* loop-invariant code motion for side-effect-free instructions */
-    for (int round = 0; round < 2000; round++) {
-        memset(defs, 0, sizeof(int) * (size_t)(nv ? nv : 1));
-        for (int i = 0; i < ir_n; i++) if (ir_a[i].d >= 0) defs[ir_a[i].d]++;
-        int moved = 0;
-        for (int jx = 0; jx < ir_n && !moved; jx++) {
-            IrIns *jmp = &ir_a[jx];
-            if (jmp->op != IR_JMP && jmp->op != IR_CJMP) continue;
-            int L = -1;
-            for (int i = 0; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == jmp->lab) L = i;
-            if (L < 0) continue;
-            int at = L;                                     /* where hoisted code goes: before the entry jump of a rotated loop */
-            if (L > 0 && ir_a[L - 1].op == IR_JMP) {
-                for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
-            }
-            for (int k = L + 1; k <= jx && !moved; k++) {
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].d >= 0) defs[ir_a[i].d]++;
+    int *lpos = ir_lpos_new();
+    IrIns *hz = NULL; int *hk = NULL;
+    for (int jx = 0; jx < ir_n; jx++) {
+        IrIns *jmp = &ir_a[jx];
+        if (jmp->op != IR_JMP && jmp->op != IR_CJMP) continue;
+        int L = -1;
+        if (IR_LP(lpos, jmp->lab) <= jx) L = IR_LP(lpos, jmp->lab);
+        if (L < 0) continue;
+        int at = L;                                     /* where hoisted code goes: before the entry jump of a rotated loop */
+        if (L > 0 && ir_a[L - 1].op == IR_JMP) {
+            for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
+        }
+        for (int m = L; m <= jx; m++) if (ir_a[m].d >= 0) ind[ir_a[m].d]++;
+        int nh = 0;
+        for (int again = 1; again;) {
+            again = 0;
+            for (int k = L + 1; k <= jx; k++) {
                 IrIns *x = &ir_a[k];
                 if (x->d < 0 || x->d < ir_np || defs[x->d] != 1) continue;
                 if (!(x->op == IR_CONST || x->op == IR_ADDRSLOT || x->op == IR_FCONST || x->op == IR_I2F || x->op == IR_EXT || x->op == IR_ADDRSYM || (x->op == IR_BIN && x->k != B_DIV && x->k != B_UDIV && x->k != B_MOD && x->k != B_UMOD))) continue;
                 int u[3], nu, ok = 1;
                 ir_uses(x, u, &nu);
-                for (int q = 0; q < nu && ok; q++)
-                    for (int m = L; m <= jx; m++) if (ir_a[m].d == u[q]) { ok = 0; break; }
+                for (int q = 0; q < nu && ok; q++) if (ind[u[q]]) ok = 0;
                 if (!ok) continue;
-                IrIns t = *x;
-                memmove(&ir_a[at + 1], &ir_a[at], sizeof(IrIns) * (size_t)(k - at));
-                ir_a[at] = t;
-                moved = 1;
+                if (nh == 0) { hz = realloc(hz, sizeof(IrIns) * (size_t)(jx - at + 2)); hk = realloc(hk, sizeof(int) * (size_t)(jx - at + 2)); if (!hz || !hk) ir_bail(); }
+                hz[nh] = *x; hk[nh++] = k;
+                ind[x->d] = 0;
+                x->d = -1; x->op = IR_JMP; x->lab = -2;         /* marker: moved out */
+                again = 1;
             }
         }
-        if (!moved) break;
+        if (nh) {
+            int len = jx - at + 1, w = 0;
+            IrIns *tmp = malloc(sizeof(IrIns) * (size_t)len);
+            if (!tmp) ir_bail();
+            for (int q = 0; q < nh; q++) tmp[w++] = hz[q];
+            for (int m = at; m <= jx; m++) if (!(ir_a[m].op == IR_JMP && ir_a[m].lab == -2)) tmp[w++] = ir_a[m];
+            memcpy(&ir_a[at], tmp, sizeof(IrIns) * (size_t)w);
+            free(tmp);
+            for (int m = at; m <= jx; m++) if (ir_a[m].op == IR_LABEL && ir_a[m].lab >= ir_lb && ir_a[m].lab < ir_lb + ir_lcnt) lpos[ir_a[m].lab - ir_lb] = m;
+        }
+        for (int m = L; m <= jx; m++) if (ir_a[m].d >= 0) ind[ir_a[m].d] = 0;
     }
-    free(defs);
+    free(defs); free(ind); free(lpos); free(hz); free(hk);
 }
 static void ir_opt(void) {
     int nv = ir_nv;
@@ -1448,9 +1494,7 @@ static void ir_opt(void) {
     if (!uses || !defs) ir_bail();
     for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
-        ir_licm();
-        ir_ivsr();
-        ir_lftr();
+        if (ir_has_loop()) { ir_licm(); ir_ivsr(); ir_lftr(); }
         nv = ir_nv;
         free(uses); free(defs);
         uses = calloc((size_t)(nv ? nv : 1), sizeof(int)); defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
