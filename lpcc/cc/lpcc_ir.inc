@@ -1949,7 +1949,7 @@ static void ir_alloc(void) {
     ir_sl = malloc(sz);
     if (!ir_sl) ir_bail();
     ir_nsl = 1;
-    for (int v = 0; v < nv; v++) ir_sl[v] = ir_loc[v] < 0 ? -8 * ir_nsl++ : 0;
+    for (int v = 0; v < nv; v++) ir_sl[v] = (ir_loc[v] < 0 && ir_e[v] >= 0 && !IR_IMM_OK(v)) ? -8 * ir_nsl++ : 0;
 }
 static void ir_free(void) {
     free(ir_sl); ir_sl = NULL;
@@ -2441,12 +2441,17 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     Id *flab = lab_f(name);
     def_label(flab, 1, cpos());
     if (storage == KW_STATIC) flab->lstatic = 1;
-    i_push(RBP);
-    sdepth = 0;
-    i_mov_rr(RBP, RSP);
-    B(0x48); B(0x81); B(0xEC);
-    int patch = clen;
-    B4(0);
+    int frameless = ir_nsl <= 1 && ir_nslots == 0 && ir_csused == 0 && !ft->va;
+    for (int i = 0; i < ir_n && frameless; i++) if (ir_a[i].op == IR_CALL || ir_a[i].op == IR_COPY) frameless = 0;
+    int patch = 0;
+    if (!frameless) {
+        i_push(RBP);
+        sdepth = 0;
+        i_mov_rr(RBP, RSP);
+        B(0x48); B(0x81); B(0xEC);
+        patch = clen;
+        B4(0);
+    }
     int sv = ir_nsl;
     for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_st(RBP, -8 * sv++, r, 8);
     int fbytes = 8 * (sv - 1);
@@ -2459,12 +2464,15 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     }
     for (int i = 0; i < ir_n; i++) ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET);
     lab(lret);
+    if (frameless) i_ret();
+    else {
     sv = ir_nsl;
     for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_ld(r, RBP, -8 * sv++, LD_Q);
     i_mov_rr(RSP, RBP);
     i_pop(RBP);
     i_ret();
     put32(code, patch, align_up(fbytes > 8 * sv ? fbytes : 8 * sv, 16));
+    }
     for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); free(ir_a[i].tab); }
     ir_free();
     end_function();
