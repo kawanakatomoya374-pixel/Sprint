@@ -4,7 +4,7 @@
  * allocation yet). Anything outside the subset makes the builder give up before any code is emitted, and the one-pass
  * compiler takes over. Switch: LPCC_IR=1 (on by default; LPCC_IR=0 turns it off). */
 
-enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F, IR_FSPLAT };
+enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F, IR_FSPLAT, IR_VIOP, IR_VSPLATI, IR_VHSUM };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
 typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab, *ainfo; i64 imm; Id *sym; } IrIns;
 typedef struct { Id *id; Type *ty; int v; int slot; Id *lab; } IrVar;
@@ -1283,13 +1283,13 @@ static void ir_use(int v, int pos) {
 static void ir_uses(IrIns *i, int *u, int *n) {
     *n = 0;
     switch (i->op) {
-    case IR_MOV: case IR_EXT: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: u[(*n)++] = i->a; break;
+    case IR_MOV: case IR_EXT: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: case IR_VSPLATI: case IR_VHSUM: u[(*n)++] = i->a; break;
     case IR_FLOAD:
     case IR_LOAD: if (i->a >= 0) u[(*n)++] = i->a; if (i->c >= 0) u[(*n)++] = i->c; break;
     case IR_FSTORE:
     case IR_STORE: if (i->a >= 0) u[(*n)++] = i->a; u[(*n)++] = i->b; if (i->c >= 0) u[(*n)++] = i->c; break;
     case IR_FBIN: if (i->sg) { u[(*n)++] = i->a; if (i->b >= 0) u[(*n)++] = i->b; if (i->c >= 0) u[(*n)++] = i->c; break; }
-    case IR_BIN: case IR_SETCC: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
+    case IR_BIN: case IR_SETCC: case IR_VIOP: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
     case IR_CJMP: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
     case IR_JTAB: u[(*n)++] = i->a; break;
     case IR_COPY: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
@@ -1846,49 +1846,69 @@ static int ir_vec_loop(int jx) {
     while (be > L + 1 && ir_a[be - 1].op == IR_LABEL) be--;
     int bs = L + 1;
     if (be <= bs) return 0;
-    /* the body: loads, float arithmetic, stores */
-    int nacc = 0, nst = 0, es = 0, nvvr = 0;
+    /* the body: loads, arithmetic, stores (all float or all integer), and `s += t` reductions of integers */
+    int nacc = 0, nst = 0, es = 0, im = -1;             /* im: 1 = integer lanes, 0 = float lanes */
     IrAcc acc[8];
     int nv = ir_nv;
     int *vm = malloc(sizeof(int) * (size_t)(nv ? nv : 1)), *bd = calloc((size_t)(nv ? nv : 1), sizeof(int));
-    if (!vm || !bd) ir_bail();
+    int *rd = calloc((size_t)(nv ? nv : 1), sizeof(int));     /* reduction accumulators */
+    if (!vm || !bd || !rd) ir_bail();
     for (int v = 0; v < nv; v++) vm[v] = -1;
-    int ok = 1;
+    int ok = 1, nred = 0, reds[4];
     for (int i = bs; i < be && ok; i++) {
         IrIns *x = &ir_a[i];
-        int w = 0;
+        int w = 0, mi = 0, mem = 0;
         switch (x->op) {
         case IR_JMP: if (x->lab != -1) ok = 0; continue;
-        case IR_FLOAD: w = x->w == 32 ? 4 : 8; break;
-        case IR_FSTORE: w = x->w == 4 ? 4 : 8; break;
-        case IR_FBIN: if (x->k > 3) ok = 0; w = x->w == 32 ? 4 : 8; break;
+        case IR_FLOAD: w = x->w == 32 ? 4 : 8; mem = 1; break;
+        case IR_FSTORE: w = x->w == 4 ? 4 : 8; mem = 1; break;
+        case IR_FBIN: if (x->k > 3) ok = 0; w = x->w == 32 ? 4 : 8; mem = x->sg; break;
         case IR_FMOV: break;
+        case IR_LOAD: mi = 1; mem = 1; if (x->k == LD_D) w = 4; else if (x->k == LD_Q) w = 8; else ok = 0; break;
+        case IR_STORE: mi = 1; mem = 1; w = x->w; if (w != 4 && w != 8) ok = 0; break;
+        case IR_BIN:
+            mi = 1;
+            if (x->sg || x->k == B_SHL || x->k == B_SHR || x->k == B_SAR || x->k > B_XOR) { ok = 0; break; }
+            w = x->w == 32 ? 4 : x->w == 64 ? 8 : 0;
+            if (!w || (x->k == B_MUL && w == 8)) ok = 0;
+            break;
         default: ok = 0; continue;
         }
+        if (!ok) break;
+        if (x->op == IR_FBIN || x->op == IR_FLOAD || x->op == IR_FSTORE || x->op == IR_FMOV) mi = 0;
+        if (im >= 0 && im != mi) ok = 0;
+        im = mi;
         if (w) { if (es && es != w) ok = 0; es = w; }
-        if (x->d >= 0) { if (!ir_fl[x->d] || bd[x->d]) ok = 0; bd[x->d] = 1; }
-        if (x->op == IR_FLOAD || x->op == IR_FSTORE || (x->op == IR_FBIN && x->sg)) {
+        if (x->op == IR_BIN && x->d == x->a && x->k == B_ADD && !bd[x->d]) {       /* s = s + t */
+            if (nred >= 4 || ir_fl[x->d] || !bd[x->b] || rd[x->d]) { ok = 0; break; }
+            rd[x->d] = 1; reds[nred++] = x->d; continue;
+        }
+        if (x->d >= 0) { if ((ir_fl[x->d] != 0) == mi || bd[x->d] || rd[x->d]) ok = 0; bd[x->d] = 1; }
+        if (mem) {
             int base = x->op == IR_FBIN ? x->b : x->a;
             if (x->c != iv || (1 << x->cc) != (es ? es : 8) || nacc >= 8) { ok = 0; continue; }
             IrAcc *q = &acc[nacc++];
-            q->st = x->op == IR_FSTORE; q->base = base; q->c = x->c; q->cc = x->cc; q->lab = x->lab; q->imm = x->imm; q->sym = x->sym; q->w = w;
+            q->st = x->op == IR_FSTORE || x->op == IR_STORE; q->base = base; q->c = x->c; q->cc = x->cc; q->lab = x->lab; q->imm = x->imm; q->sym = x->sym; q->w = w;
             nst += q->st;
         }
     }
-    if (!ok || !es || !nst) { free(vm); free(bd); return 0; }
+    if (!ok || !es || (!nst && !nred)) { free(vm); free(bd); free(rd); return 0; }
     for (int a = 0; a < nacc; a++) if (acc[a].w != es) ok = 0;
-    /* values made in the body must not be used outside it; nothing else may define the induction variable or n */
+    /* values made in the body must not be used outside it (reduction sums may); an accumulator may not be touched elsewhere in the body */
     for (int i = 0; i < ir_n && ok; i++) {
-        if (i >= L && i <= jx) continue;
         IrIns *x = &ir_a[i];
         int u[3], nu;
         ir_uses(x, u, &nu);
-        for (int k = 0; k < nu; k++) if (bd[u[k]]) ok = 0;
-        if (x->d >= 0 && bd[x->d]) ok = 0;
+        int inbody = i >= bs && i < be;
+        if (i >= L && i <= jx && !inbody) continue;
+        for (int k = 0; k < nu; k++) {
+            if (!inbody && bd[u[k]]) ok = 0;
+            if (inbody && rd[u[k]] && !(x->op == IR_BIN && x->d == x->a && x->a == u[k])) ok = 0;
+        }
+        if (!inbody && x->d >= 0 && bd[x->d]) ok = 0;
+        if (inbody && x->d >= 0 && rd[x->d] && !(x->op == IR_BIN && x->d == x->a)) ok = 0;
     }
-    if (!ok) { free(vm); free(bd); return 0; }
-    /* may the stores overlap other accesses?  same base + same displacement is the same element (fine); two different base
-     * registers need a run-time check; anything else that is not provably disjoint gives up */
+    if (!ok) { free(vm); free(bd); free(rd); return 0; }
     int chk_s[8], chk_t[8], nchk = 0;
     for (int s = 0; s < nacc && ok; s++) {
         if (!acc[s].st) continue;
@@ -1908,19 +1928,12 @@ static int ir_vec_loop(int jx) {
             } else ok = 0;
         }
     }
-    if (!ok) { free(vm); free(bd); return 0; }
+    if (!ok) { free(vm); free(bd); free(rd); return 0; }
     int VF = 16 / es;
     int n0 = ir_n, nvv0 = ir_nvv;
     /* build the vector section at the end of the array, then move it in front of the entry jump */
     int cvf1 = ir_const(VF - 1), cvf = ir_const(VF);
-    int Lvc = nl(), Lvx = nl();
-    for (int k = 0; k < nchk; k++) {
-        IrAcc *A = &acc[chk_s[k]], *B = &acc[chk_t[k]];
-        int t = ir_bin(B_SUB, A->base, B->base, 64);
-        i64 dd = A->imm - B->imm - 1;
-        if (dd) t = ir_bin(B_ADD, t, ir_const(dd), 64);
-        IrIns *j = ir_new(IR_CJMP); j->w = 64; j->cc = CC_B; j->a = t; j->b = ir_const(VF * es - 1); j->lab = Lvx;
-    }
+    int Lvc = nl(), Lvx = nl(), Lsc = nl();
     int *splat = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
     if (!splat) ir_bail();
     for (int v = 0; v < nv; v++) splat[v] = -1;
@@ -1929,18 +1942,33 @@ static int ir_vec_loop(int jx) {
         int ops[2] = { -1, -1 };
         if (x->op == IR_FBIN) { ops[0] = x->a; if (!x->sg) ops[1] = x->b; }
         else if (x->op == IR_FMOV) ops[0] = x->a;
-        else if (x->op == IR_FSTORE) ops[0] = x->b;
+        else if (x->op == IR_FSTORE || x->op == IR_STORE) ops[0] = x->b;
+        else if (x->op == IR_BIN) { ops[0] = x->a; ops[1] = x->b; }
         for (int q = 0; q < 2; q++) {
             int o = ops[q];
-            if (o < 0 || bd[o] || splat[o] >= 0) continue;
-            if (!ir_fl[o]) { ok = 0; break; }
+            if (o < 0 || bd[o] || rd[o] || splat[o] >= 0) continue;
+            if ((ir_fl[o] != 0) == im) { ok = 0; break; }
             for (int m = L; m <= jx; m++) if (ir_a[m].d == o) ok = 0;
             if (!ok) break;
             int sv = ir_vrf();
-            IrIns *sp = ir_new(IR_FSPLAT); sp->d = sv; sp->a = o; sp->w = es == 4 ? 32 : 0;
+            if (im) { IrIns *sp = ir_new(IR_VSPLATI); sp->d = sv; sp->a = o; sp->w = es == 4 ? 32 : 64; }
+            else { IrIns *sp = ir_new(IR_FSPLAT); sp->d = sv; sp->a = o; sp->w = es == 4 ? 32 : 0; }
             splat[o] = sv;
             if (ir_nvv < 16) ir_vvec[ir_nvv++] = sv; else ok = 0;
         }
+    }
+    int vacc[4];
+    for (int r = 0; r < nred && ok; r++) {
+        vacc[r] = ir_vrf();
+        IrIns *z = ir_new(IR_FCONST); z->d = vacc[r]; z->imm = 0;
+        if (ir_nvv < 16) ir_vvec[ir_nvv++] = vacc[r]; else ok = 0;
+    }
+    for (int k = 0; k < nchk && ok; k++) {
+        IrAcc *A = &acc[chk_s[k]], *B = &acc[chk_t[k]];
+        int t = ir_bin(B_SUB, A->base, B->base, 64);
+        i64 dd = A->imm - B->imm - 1;
+        if (dd) t = ir_bin(B_ADD, t, ir_const(dd), 64);
+        IrIns *j = ir_new(IR_CJMP); j->w = 64; j->cc = CC_B; j->a = t; j->b = ir_const(VF * es - 1); j->lab = Lsc;
     }
     if (ok) {
         IrIns *l1 = ir_new(IR_LABEL); l1->lab = Lvc;
@@ -1950,18 +1978,27 @@ static int ir_vec_loop(int jx) {
             IrIns o = ir_a[i];
             int opv[2] = { -1, -1 };
             if (o.op == IR_JMP) continue;
+            if (o.op == IR_BIN && o.d == o.a && o.k == B_ADD && rd[o.d]) {          /* reduction: vacc += vector of t */
+                int r = 0; while (reds[r] != o.d) r++;
+                IrIns *y = ir_new(IR_VIOP); y->d = vacc[r]; y->a = vacc[r]; y->b = vm[o.b]; y->k = B_ADD; y->w = (u8)(es * 8);
+                continue;
+            }
             if (o.op == IR_FBIN) { opv[0] = o.a; if (!o.sg) opv[1] = o.b; }
             else if (o.op == IR_FMOV) opv[0] = o.a;
-            else if (o.op == IR_FSTORE) opv[0] = o.b;
+            else if (o.op == IR_FSTORE || o.op == IR_STORE) opv[0] = o.b;
+            else if (o.op == IR_BIN) { opv[0] = o.a; opv[1] = o.b; }
             int mv[2] = { -1, -1 };
             for (int q = 0; q < 2; q++) if (opv[q] >= 0) mv[q] = bd[opv[q]] ? vm[opv[q]] : splat[opv[q]];
             if ((opv[0] >= 0 && mv[0] < 0) || (opv[1] >= 0 && mv[1] < 0)) { ok = 0; break; }
-            if (o.d >= 0) { vm[o.d] = ir_vrf(); if (ir_nvv < 16) ir_vvec[ir_nvv++] = vm[o.d]; else ok = 0; nvvr++; }
+            if (o.d >= 0) { vm[o.d] = ir_vrf(); if (ir_nvv < 16) ir_vvec[ir_nvv++] = vm[o.d]; else ok = 0; }
             IrIns *y;
             if (o.op == IR_FLOAD) { y = ir_new(IR_FLOAD); *y = o; y->d = vm[o.d]; y->k = 8; }
+            else if (o.op == IR_LOAD) { y = ir_new(IR_FLOAD); memset(y, 0, sizeof *y); y->op = IR_FLOAD; y->d = vm[o.d]; y->a = o.a; y->b = -1; y->c = o.c; y->cc = o.cc; y->lab = o.lab; y->sym = o.sym; y->imm = o.imm; y->w = es == 4 ? 32 : 0; y->k = 8; }
             else if (o.op == IR_FSTORE) { y = ir_new(IR_FSTORE); *y = o; y->b = mv[0]; y->k = 8; }
+            else if (o.op == IR_STORE) { y = ir_new(IR_FSTORE); memset(y, 0, sizeof *y); y->op = IR_FSTORE; y->d = -1; y->a = o.a; y->b = mv[0]; y->c = o.c; y->cc = o.cc; y->lab = o.lab; y->sym = o.sym; y->imm = o.imm; y->w = (u8)es; y->k = 8; }
             else if (o.op == IR_FMOV) { y = ir_new(IR_FMOV); y->d = vm[o.d]; y->a = mv[0]; }
-            else if (o.sg) {                                     /* memory operand: load it unaligned, then the packed op */
+            else if (o.op == IR_BIN) { y = ir_new(IR_VIOP); y->d = vm[o.d]; y->a = mv[0]; y->b = mv[1]; y->k = o.k; y->w = (u8)(es * 8); }
+            else if (o.sg) {                                      /* memory operand: load it unaligned, then the packed op */
                 int tv = ir_vrf();
                 if (ir_nvv < 16) ir_vvec[ir_nvv++] = tv; else ok = 0;
                 IrIns *ld = ir_new(IR_FLOAD); ld->d = tv; ld->a = o.b; ld->c = o.c; ld->cc = o.cc; ld->lab = o.lab; ld->sym = o.sym; ld->imm = o.imm; ld->w = o.w; ld->k = 8;
@@ -1971,8 +2008,14 @@ static int ir_vec_loop(int jx) {
         IrIns *ai = ir_new(IR_BIN); ai->k = B_ADD; ai->w = 64; ai->d = iv; ai->a = iv; ai->b = cvf;
         IrIns *jb = ir_new(IR_JMP); jb->lab = Lvc;
         IrIns *l2 = ir_new(IR_LABEL); l2->lab = Lvx;
+        for (int r = 0; r < nred; r++) {                        /* fold the lanes into the scalar sum */
+            int h = ir_vr();
+            IrIns *hs = ir_new(IR_VHSUM); hs->d = h; hs->a = vacc[r]; hs->w = (u8)(es * 8);
+            IrIns *ad = ir_new(IR_BIN); ad->k = B_ADD; ad->w = (u8)(es * 8); ad->d = reds[r]; ad->a = reds[r]; ad->b = h;
+        }
+        IrIns *l3 = ir_new(IR_LABEL); l3->lab = Lsc;
     }
-    free(splat); free(vm); free(bd);
+    free(splat); free(vm); free(bd); free(rd);
     if (!ok || ir_nvv > 10) { ir_n = n0; ir_nvv = nvv0; return 0; }
     int cnt = ir_n - n0;
     IrIns *tmp = malloc(sizeof(IrIns) * (size_t)cnt);
@@ -2383,6 +2426,44 @@ static void ir_emit(IrIns *i, int lret, int last) {
         if (ir_loc[i->d] < 0 && ir_loc[i->a] >= 0) { ir_ffin(i->d, ir_loc[i->a]); break; }
         int rd = ir_fdst(i->d);
         ir_fto(rd, i->a); ir_ffin(i->d, rd);
+        break;
+    }
+    case IR_VSPLATI: {
+        int rd = ir_fdst(i->d), ra = ir_src(i->a, RAX);
+        B(0x66); rr(i->w == 64, 0x0F6E, rd, ra);
+        ir_fx(0x66, 0x70, rd, rd); B(i->w == 64 ? 0x44 : 0);
+        ir_ffin(i->d, rd);
+        break;
+    }
+    case IR_VHSUM: {
+        int xa = ir_fsrc(i->a, 0), rd = ir_dst(i->d);
+        ir_fx(0, 0x28, 0, xa);
+        ir_fx(0x66, 0x70, 1, 0); B(0x0E);
+        ir_fx(0x66, i->w == 64 ? 0xD4 : 0xFE, 0, 1);
+        if (i->w != 64) { ir_fx(0x66, 0x70, 1, 0); B(1); ir_fx(0x66, 0xFE, 0, 1); }
+        B(0x66); rr(i->w == 64, 0x0F7E, 0, rd);
+        ir_fin(i->d, rd);
+        break;
+    }
+    case IR_VIOP: {
+        int k = i->k, xa = ir_fsrc(i->a, 0), xb = ir_fsrc(i->b, 1), rd = ir_fdst(i->d);
+        if (k == B_MUL) {                                    /* 32-bit lanes: two pmuludq and a shuffle (no pmulld in SSE2) */
+            ir_fx(0, 0x28, 0, xa); ir_fx(0, 0x28, 1, xb);
+            ir_fx(0, 0x28, rd, 0); ir_fx(0x66, 0xF4, rd, 1);
+            ir_fx(0x66, 0x73, 2, 0); B(32); ir_fx(0x66, 0x73, 2, 1); B(32);
+            ir_fx(0x66, 0xF4, 0, 1);
+            ir_fx(0x66, 0x70, rd, rd); B(8); ir_fx(0x66, 0x70, 0, 0); B(8);
+            ir_fx(0x66, 0x62, rd, 0);
+            ir_ffin(i->d, rd);
+            break;
+        }
+        int op = k == B_ADD ? (i->w == 64 ? 0xD4 : 0xFE) : k == B_SUB ? (i->w == 64 ? 0xFB : 0xFA) : k == B_AND ? 0xDB : k == B_OR ? 0xEB : 0xEF;
+        int t = rd;
+        if (rd == xb && rd != xa) { if (k != B_SUB) { int q = xa; xa = xb; xb = q; } else t = 0; }
+        if (t != xa) ir_fx(0, 0x28, t, xa);
+        ir_fx(0x66, op, t, xb);
+        if (t != rd) ir_fx(0, 0x28, rd, t);
+        ir_ffin(i->d, rd);
         break;
     }
     case IR_FSPLAT: {
