@@ -223,7 +223,7 @@ static int __put_dbl(double v, int prec, int width, int zero, int conv) {
     if (prec > 340) prec = 340;
     if (sg.u >> 63) { out[n++] = '-'; sg.u &= 0x7fffffffffffffffUL; v = sg.d; }
     if (v != v) { out[n++] = upper ? 'N' : 'n'; out[n++] = upper ? 'A' : 'a'; out[n++] = upper ? 'N' : 'n'; zero = 0; }
-    else if (v > 1.7976931348623157e308) { out[n++] = upper ? 'I' : 'i'; out[n++] = upper ? 'N' : 'n'; out[n++] = upper ? 'F' : 'f'; zero = 0; }
+    else if (v - v != 0 && v == v) { out[n++] = upper ? 'I' : 'i'; out[n++] = upper ? 'N' : 'n'; out[n++] = upper ? 'F' : 'f'; zero = 0; }
     else {
         nd = __exact(v, dg, &pt);
         int isz = dg[0] == '0';
@@ -614,7 +614,7 @@ double strtod(const char *s, char **end) {
     (void)dropped;
     r = (double)mant;
     if (mant != 0) {
-        while (ex > 0) { int k = ex > 22 ? 22 : ex; r *= p10[k]; ex -= k; if (r > 1.7e308) { union { double d; unsigned long u; } x; x.u = 0x7FF0000000000000UL; *__errno_location() = 34; r = x.d; break; } }
+        while (ex > 0) { int k = ex > 22 ? 22 : ex; r *= p10[k]; ex -= k; union { double d; unsigned long u; } mx; mx.u = 0x7FEFFFFFFFFFFFFFUL; if (r > mx.d) { union { double d; unsigned long u; } x; x.u = 0x7FF0000000000000UL; *__errno_location() = 34; r = x.d; break; } }
         while (ex < 0) { int k = -ex > 22 ? 22 : -ex; r /= p10[k]; ex += k; if (r == 0) { *__errno_location() = 34; break; } }
     }
     if (end) *end = (char *)s;

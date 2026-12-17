@@ -908,10 +908,10 @@ static void ir_decl(void) {
             if (dt->sz <= 0 || dt->vtp || dt->n < -1 || (dt->k == K_ARR && dt->n <= 0) || dt->sz > 4096) ir_bail();
             for (Type *z = dt; z->k == K_ARR; z = z->b) if (z->n <= 0 || z->b->vtp) ir_bail();
             if (ir_nslots >= 120) ir_bail();
-            slot = ir_nslots++; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->al > 16 ? 16 : dt->al < 1 ? 1 : dt->al;
+            slot = ir_nslots++; ir_slots[slot].fixed = 0; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->al > 16 ? 16 : dt->al < 1 ? 1 : dt->al;
         } else {
             ir_ty_ok(dt);
-            if (atk) { if (ir_nslots >= 120) ir_bail(); slot = ir_nslots++; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->sz; }
+            if (atk) { if (ir_nslots >= 120) ir_bail(); slot = ir_nslots++; ir_slots[slot].fixed = 0; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->sz; }
             else v = ir_isfl(dt) ? ir_vrf() : ir_vr();
         }
         ir_lv[ir_nlv].id = d.name; ir_lv[ir_nlv].ty = dt; ir_lv[ir_nlv].v = v; ir_lv[ir_nlv].slot = slot; ir_lv[ir_nlv].lab = 0;
@@ -2116,6 +2116,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
     if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT && !ir_scalar(ft->ret)) return 0;
     if (!ir_subset_ok(tp)) return 0;
+    { static int cnt = -1; if (cnt < 0) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_name = name->s;
     ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
