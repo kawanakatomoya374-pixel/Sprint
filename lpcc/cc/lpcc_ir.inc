@@ -1328,15 +1328,15 @@ static void ir_subst(int from, int to) {
     }
 }
 static int ir_lb, ir_lcnt;
+static int ir_lab0;
 static int *ir_lpos_new(void) {         /* index of each label of this function in the IR, -1 when it is not there */
-    int lo = 0x7fffffff, hi = -1;
-    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= 0) { if (ir_a[i].lab < lo) lo = ir_a[i].lab; if (ir_a[i].lab > hi) hi = ir_a[i].lab; }
-    if (hi < 0) { lo = 0; hi = -1; }
+    int lo = ir_lab0, hi = labpos.n - 1;
     ir_lb = lo; ir_lcnt = hi - lo + 1;
+    if (ir_lcnt < 0) ir_lcnt = 0;
     int *lp = malloc(sizeof(int) * (size_t)(ir_lcnt + 1));
     if (!lp) ir_bail();
     for (int i = 0; i < ir_lcnt; i++) lp[i] = -1;
-    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= 0) lp[ir_a[i].lab - lo] = i;
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= lo && ir_a[i].lab <= hi) lp[ir_a[i].lab - lo] = i;
     return lp;
 }
 #define IR_LP(lp, l) ((l) >= ir_lb && (l) < ir_lb + ir_lcnt ? (lp)[(l) - ir_lb] : -1)
@@ -2357,6 +2357,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!ir_subset_ok(tp)) return 0;
     { static int cnt = -1; if (cnt < 0) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
+    ir_lab0 = save_lab;
     ir_name = name->s;
     ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
