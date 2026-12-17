@@ -1597,7 +1597,7 @@ static void ir_licm(void) {
 }
 /* loads of the same address within a block, with no store or call between, are done once */
 typedef struct { int a, c, cc, lab, k, w, dv, op; i64 imm; Id *sym; } IrAv;
-static void ir_cse_loads(void) {
+static void ir_cse_loads(int *uses) {
     IrAv av[16];
     int nav = 0, nxt = 0;
     for (int i = 0; i < ir_n; i++) {
@@ -1640,6 +1640,7 @@ static void ir_cse_loads(void) {
             }
             if (found >= 0) {
                 int dv = av[found].dv;
+                uses[dv]++;
                 x->op = x->op == IR_LOAD ? IR_MOV : IR_FMOV;
                 x->a = dv; x->c = -1; x->lab = 0; x->sym = 0; x->imm = 0; x->k = 0; x->w = 0; x->cc = 0;
                 continue;
@@ -1765,7 +1766,7 @@ static void ir_opt(void) {
                 break;
             }
         }
-        if (phase == 1 && pass == 0) ir_cse_loads();
+        if (phase == 1 && pass == 0) ir_cse_loads(uses);
         free(di);
         int j = 0, changed = 0;
         int *lpos2 = NULL, *u1 = NULL, *u2 = NULL;
