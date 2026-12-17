@@ -2107,9 +2107,21 @@ static void ir_emit(IrIns *i, int lret, int last) {
             ir_fin(i->d, real);
             break;
         }
+        if (k == B_MUL && immb && ir_cv[b] >= 2 && (ir_cv[b] & (ir_cv[b] - 1)) == 0) {
+            int sh = 0; while ((1LL << sh) < ir_cv[b]) sh++;
+            ir_to(real, a); ir_sh_ri(w, S_SHL, real, sh);
+            ir_fin(i->d, real);
+            break;
+        }
         if (k == B_MUL && immb) {
             int ra = ir_src(a, RAX);
             rr(w == 64, 0x69, real, ra); B4(ir_cv[b]);
+            ir_fin(i->d, real);
+            break;
+        }
+        if (k == B_ADD && w == 64 && ir_loc[a] >= 0 && ir_loc[a] != rd && (immb ? ir_cv[b] >= -2147483647LL && ir_cv[b] <= 2147483647LL : (ir_loc[b] >= 0 && ir_loc[b] != rd))) {
+            if (immb) i_lea(rd, ir_loc[a], ir_cv[b]); else i_lea_sib(rd, ir_loc[a], ir_loc[b], 1);
+            if (rd != real) i_mov_rr(real, rd);
             ir_fin(i->d, real);
             break;
         }
