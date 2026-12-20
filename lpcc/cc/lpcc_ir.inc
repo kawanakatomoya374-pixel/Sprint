@@ -37,6 +37,7 @@ static int ir_subset_ok(int t) {
         if (k->k == T_P && k->u.p == P1('{')) depth++;
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
+            if (!k->u.id->kw && (!strcmp(k->u.id->s, "setjmp") || !strcmp(k->u.id->s, "_setjmp") || !strcmp(k->u.id->s, "sigsetjmp") || !strcmp(k->u.id->s, "__sigsetjmp") || !strcmp(k->u.id->s, "vfork"))) return 0;      /* locals must stay in memory */
             switch (k->u.id->kw) {
             case KW_ASM:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: return 0;
@@ -359,7 +360,8 @@ static IrE ir_ident(void) {
     else {
         if (!s) ir_bail();
         if (s->kind == SK_CONST) { tp++; return ir_val(ir_const(s->val), &tINT); }
-        if (s->kind != SK_GLOBAL) ir_bail();
+        if (s->kind == SK_FUNC) { tp++; int d = ir_vr(); IrIns *i = ir_new(IR_ADDRSYM); i->d = d; i->sym = s->label; return ir_val(d, ptr_to(s->ty)); }
+        if (s->kind != SK_GLOBAL) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir sym kind %d %s\n", s->kind, id->s); ir_bail(); }
         glab = s->label; t = s->ty;
     }
     tp++;
@@ -414,29 +416,43 @@ static void ir_piece_store(int addr, int off, int bytes, int v, int sse) {
     }
 }
 /* small straight-line functions are kept so that later calls can paste them in */
-typedef struct { Id *label; IrIns *a; int n, nv, np; u8 *fl; Type *ret; } IrInl;
+static int ir_lab0;
+typedef struct { Id *label; IrIns *a; int n, nv, np; u8 *fl; Type *ret; int lab0, nlab; } IrInl;
 static IrInl ir_inl[64];
 static int ir_ninl;
-static void ir_inl_reset(void) { for (int i = 0; i < ir_ninl; i++) { free(ir_inl[i].a); free(ir_inl[i].fl); } ir_ninl = 0; }
+static void ir_inl_reset(void) { for (int i = 0; i < ir_ninl; i++) { for (int k = 0; k < ir_inl[i].n; k++) if (ir_inl[i].a[k].op == IR_CALL) free(ir_inl[i].a[k].args); free(ir_inl[i].a); free(ir_inl[i].fl); } ir_ninl = 0; }
 static void ir_inl_save(Id *label, Type *ft) {
-    if (ir_ninl >= 64 || ir_n > 40 || ft->va || ir_hv >= 0 || ir_npv != ft->np || ir_ret->k == K_STRUCT) return;
+    if (ir_ninl >= 64 || ir_n > 60 || ft->va || ir_hv >= 0 || ir_npv != ft->np || ir_ret->k == K_STRUCT) return;
+    int ncall = 0;
     for (int i = 0; i < ir_n; i++) {
         int op = ir_a[i].op;
-        if (op == IR_ADDRSLOT || op == IR_COPY || op == IR_CALL || op == IR_LABEL || op == IR_JMP || op == IR_CJMP) return;
-        if (op == IR_RET && i != ir_n - 1) return;
+        if (op == IR_ADDRSLOT || op == IR_COPY || op == IR_JTAB) return;
+        if (op == IR_CALL) { if (++ncall > 2 || ir_a[i].c >= 0) return; }
+        if (op != IR_LABEL && op != IR_JMP && op != IR_CJMP && ir_a[i].lab) return;       /* a frame slot reference */
     }
     IrInl *t = &ir_inl[ir_ninl];
     t->a = malloc(sizeof(IrIns) * (size_t)(ir_n ? ir_n : 1)); t->fl = malloc((size_t)(ir_nv ? ir_nv : 1));
     if (!t->a || !t->fl) { free(t->a); free(t->fl); return; }
     memcpy(t->a, ir_a, sizeof(IrIns) * (size_t)ir_n);
+    for (int i = 0; i < ir_n; i++) if (t->a[i].op == IR_CALL) {
+        int *na = malloc(sizeof(int) * (size_t)(2 * t->a[i].nargs + 1));
+        if (!na) { for (int k = 0; k < i; k++) if (t->a[k].op == IR_CALL) free(t->a[k].args); free(t->a); free(t->fl); return; }
+        memcpy(na, ir_a[i].args, sizeof(int) * (size_t)(2 * t->a[i].nargs));
+        t->a[i].args = na;
+    }
     memcpy(t->fl, ir_fl, (size_t)ir_nv);
     t->n = ir_n; t->nv = ir_nv; t->np = ft->np; t->label = label; t->ret = ft->ret;
+    t->lab0 = ir_lab0; t->nlab = labpos.n - ir_lab0;
     ir_ninl++;
 }
+static IrE ir_call_to(Id *flabel, Type *ft, int tgt);
 static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is next */
     Sym *s = fid->sym;
     if (!s || s->kind != SK_FUNC) ir_bail();
-    Type *ft = s->ty;
+    return ir_call_to(s->label, s->ty, -1);
+}
+static IrE ir_call_to(Id *flabel, Type *ft, int tgt) {        /* tgt >= 0: an indirect call through that vreg */
+    struct { Id *label; } sv = { flabel }, *s = &sv;
     if (!ft->proto) ir_bail();
     int rcls[2], rnc = 0, hid = 0;
     if (ft->ret->k == K_STRUCT) { rnc = struct_classes(ft->ret, rcls); if (rnc < 0) hid = 1; if (ft->ret->sz <= 0) ir_bail(); }
@@ -488,29 +504,46 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
         ainfo[na] = it->mem ? ((ir_fl[v] ? 3 : 2) | (it->soff << 4)) : (it->rkind[0] | (it->rno[0] << 4));
         na++;
     }
+    if (tgt >= 0) { args[na] = tgt; ainfo[na] = 5; na++; }
     int nargs_final = na;
     n = nargs_final;
     int allscalar = !hid && ft->ret->k != K_STRUCT;
     for (int k = 0; k < ft->np; k++) if (ft->params[k]->k == K_STRUCT) allscalar = 0;
-    if (n != ft->np) allscalar = 0;
+    if (n != ft->np + (tgt >= 0)) allscalar = 0;
     for (int q = 0; q < ir_ninl; q++) {
         IrInl *t = &ir_inl[q];
-        if (!allscalar || t->label != s->label || ft->va || n != t->np) continue;
-        int base = ir_nv;
+        if (tgt >= 0 || !allscalar || t->label != s->label || ft->va || n != t->np) continue;
+        if (ir_n > 6000) continue;
+        int base = ir_nv, lbase = labpos.n;
         for (int v = 0; v < t->nv; v++) { if (t->fl[v]) ir_vrf(); else ir_vr(); }
+        for (int k = 0; k < t->nlab; k++) nl();
         for (int k = 0; k < n; k++) ir_mov(base + k, args[k]);
         free(args); free(ainfo);
-        int res = -1;
+        int res = -1, Lend = nl(), used_end = 0;
+        if (ft->ret->k != K_VOID) res = ir_isfl(ft->ret) ? ir_vrf() : ir_vr();
         for (int k = 0; k < t->n; k++) {
             IrIns x = t->a[k];
-            if (x.op == IR_RET) { if (x.a >= 0) { res = t->fl[x.a] ? ir_vrf() : ir_vr(); ir_mov(res, x.a + base); } break; }
+            if (x.op == IR_RET) {
+                if (x.a >= 0 && res >= 0) ir_mov(res, x.a + base);
+                if (k != t->n - 1) { ir_jmp(Lend); used_end = 1; }
+                continue;
+            }
             if (x.d >= 0) x.d += base;
             if (x.a >= 0) x.a += base;
             if (x.b >= 0) x.b += base;
             if (x.c >= 0) x.c += base;
+            if (x.op == IR_LABEL || x.op == IR_JMP || x.op == IR_CJMP) x.lab = x.lab - t->lab0 + lbase;
+            if (x.op == IR_CALL) {
+                int *na = malloc(sizeof(int) * (size_t)(2 * x.nargs + 1));
+                if (!na) ir_bail();
+                memcpy(na, x.args, sizeof(int) * (size_t)(2 * x.nargs));
+                for (int q = 0; q < x.nargs; q++) na[q] += base;
+                x.args = na;
+            }
             IrIns *d = ir_new(0);
             *d = x;
         }
+        if (used_end) ir_label(Lend);
         if (ft->ret->k == K_VOID || res < 0) { IrE e = {3, -1, &tVOID}; return e; }
         return ir_val(res, ft->ret);
     }
@@ -586,6 +619,9 @@ static IrE ir_postfix(IrE e) {
             int addr = off ? ir_bin(B_ADD, base, ir_const(off), 64) : base;
             if (m->ty->k == K_ARR) { if (ir_nodecay) { IrE am = {2, addr, m->ty}; e = am; } else e = ir_val(addr, ptr_to(m->ty->b)); }
             else { IrE mm = {m->bf ? 4 : 2, addr, m->ty}; e = mm; }
+        } else if (is_p(P1('(')) && ir_isptr(e.ty) && e.ty->b->k == K_FUNC) {
+            int tg = ir_rv(e);
+            e = ir_call_to(NULL, e.ty->b, tg);
         } else if (is_p(P2('+', '+'))) { tp++; e = ir_incdec(e, 1, 1); }
         else if (is_p(P2('-', '-'))) { tp++; e = ir_incdec(e, -1, 1); }
         else return e;
@@ -629,8 +665,9 @@ static IrE ir_primary(void) {
         return e;
     }
     if (t->k != T_ID || t->u.id->kw) ir_bail();
-    if (toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(')) {
-        for (int i = ir_nlv - 1; i >= 0; i--) if (ir_lv[i].id == t->u.id) ir_bail();
+    int islocal = 0;
+    for (int i = ir_nlv - 1; i >= 0; i--) if (ir_lv[i].id == t->u.id) islocal = 1;
+    if (toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(') && !islocal && (!t->u.id->sym || t->u.id->sym->kind == SK_FUNC)) {
         Id *f = t->u.id;
         tp++;
         return ir_call(f);
@@ -3090,6 +3127,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_CALL: {
         int words = (int)i->imm, total = words + (words & 1), nsse = 0;
         if (total) i_alu_ri(A_SUB, RSP, 8 * total);
+        for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 5) ir_to(R11, i->args[k]);
         for (int k = 0; k < i->nargs; k++) {
             int cls = i->args[i->nargs + k] & 15, idx = (i->args[i->nargs + k] >> 4) & 255, size = i->args[i->nargs + k] >> 12, v = i->args[k];
             if (cls == 2) { int r = ir_src(v, RAX); i_st(RSP, 8 * idx, r, 8); }
@@ -3108,7 +3146,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 0) { dst[ni] = -2 - ARG_REGS[(i->args[i->nargs + k] >> 4) & 255]; src[ni] = i->args[k]; ni++; }
         ir_pmove(ni, dst, src);
         if (i->k) i_mov_ri(RAX, nsse);
-        i_call_sym(i->sym);
+        if (i->sym) i_call_sym(i->sym); else { B(0x41); B(0xFF); B(0xD3); }      /* call r11 */
         if (total) i_alu_ri(A_ADD, RSP, 8 * total);
         int nint = 0, nfl = 0;
         for (int q = 0; q < 2; q++) {
