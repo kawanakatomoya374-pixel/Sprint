@@ -36,10 +36,11 @@ The one-pass path needs about 100 M for the same file, so the IR costs 120 M ext
 
 Worked: induction pass rewrites several loops per scan and patches def indexes, label positions and use counts in place instead of restarting (-15 %); one block insert per rewrite; 64-byte instructions (-1.4 %, -3 % wall);
 one scan for use counts + definitions without the operand array (-2.9 %); induction candidates checked against a use count in a window instead of first / last use arrays (-3.8 %);
-in-place def / label updates (-3.0 %); live ranges extended over a collected list of backward jumps (-1.9 %).
+in-place def / label updates (-3.0 %); live ranges extended over a collected list of backward jumps (-1.9 %); counting sort of the intervals and skipping vregs no loop touches (-0.9 %).
 Tried and reverted (no gain or worse): early exit of the induction pass when nothing can match; fewer optimiser passes (-0.8 %, code 2 KB bigger); table driven `ir_uses` (+3 %); `inline` on `ir_uses` (0);
 16-bit `nargs` / `ntab` (0); reusing the analysis across the two phases (-0.08 %); window scan for dead counters (+3 %); IR only for functions with loops or small bodies (-4 % at 40 tokens, not worth the code quality);
-multi-threaded optimisation (design only; dropped because it adds CPU work, memory and power, which is against the point of the project).
+dropping the first `ir_licm` of the loop phase (-3.9 % instructions, but matrix multiply gets 80 % slower: `lpcc/tests/bench/run.sh` is the guard against this kind of trade); one shared block for the allocator tables (+0.1 %);
+`-O3` or other gcc flags for building lpcc itself (within noise); multi-threaded optimisation (design only; dropped because it adds CPU work, memory and power, which is against the point of the project).
 
 ## Plan: optimiser rewrite around one maintained analysis (measured ceiling first)
 
