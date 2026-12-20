@@ -247,6 +247,15 @@ typedef void (*tss_dtor_t)(void *);
 typedef unsigned int wint_t;
 typedef struct { int __c; int __n; } mbstate_t;
 //# __builtin.h
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_SEQ_CST 5
+#define __atomic_load_n(p, m) (*(volatile __typeof__(*(p)) *)(p))
+#define __atomic_store_n(p, v, m) (*(volatile __typeof__(*(p)) *)(p) = (v))
+static void __sync_synchronize(void) { __asm__ volatile ("mfence"); }
 #define __builtin_expect(x, y) (x)
 #define __builtin_unreachable() ((void)0)
 #define __builtin_prefetch(...) ((void)0)
@@ -258,8 +267,14 @@ static int __builtin_clz(unsigned x) { int n = 0; if (!(x & 0xffff0000u)) { n +=
 static int __builtin_clzll(unsigned long x) { return (x >> 32) ? __builtin_clz((unsigned)(x >> 32)) : 32 + __builtin_clz((unsigned)x); }
 static int __builtin_ffs(int x) { return x ? __builtin_ctz((unsigned)x) + 1 : 0; }
 static int __builtin_popcount(unsigned x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
+static unsigned short __builtin_bswap16(unsigned short x) { return (unsigned short)((x >> 8) | (x << 8)); }
 static unsigned __builtin_bswap32(unsigned x) { return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24); }
 static unsigned long __builtin_bswap64(unsigned long x) { return ((unsigned long)__builtin_bswap32((unsigned)x) << 32) | __builtin_bswap32((unsigned)(x >> 32)); }
+//# assert.h
+#ifdef NDEBUG
+#undef assert
+#define assert(e) ((void)0)
+#endif
 //# errno.h
 int *__errno_location(void);
 #define errno (*__errno_location())
@@ -296,6 +311,25 @@ int *__errno_location(void);
 #define EDOM 33
 #define ERANGE 34
 #define EILSEQ 84
+#define ENOTBLK 15
+#define ETXTBSY 26
+#define EDEADLK 35
+#define ENAMETOOLONG 36
+#define ENOLCK 37
+#define ENOSYS 38
+#define ENOTEMPTY 39
+#define ELOOP 40
+#define EWOULDBLOCK 11
+#define ENOTSUP 95
+#define EOPNOTSUPP 95
+#define EOVERFLOW 75
+#define EPROTO 71
+#define ENOTSOCK 88
+#define EADDRINUSE 98
+#define ECONNRESET 104
+#define ETIMEDOUT 110
+#define ECONNREFUSED 111
+#define EINPROGRESS 115
 //# float.h
 #define FLT_RADIX 2
 #define FLT_MANT_DIG 24
@@ -758,7 +792,59 @@ time_t timegm(struct tm *tm);
 size_t strftime(char *s, size_t max, const char *fmt, const struct tm *tm);
 char *asctime(const struct tm *tm);
 char *ctime(const time_t *t);
+//# sys/types.h
+typedef int pid_t;
+typedef long off_t;
+typedef long off64_t;
+typedef unsigned int mode_t;
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
+typedef unsigned long dev_t;
+typedef unsigned long ino_t;
+typedef unsigned long nlink_t;
+typedef long blksize_t;
+typedef long blkcnt_t;
+//# sys/stat.h
+#include <sys/types.h>
+#include <time.h>
+struct stat { dev_t st_dev; ino_t st_ino; nlink_t st_nlink; mode_t st_mode; uid_t st_uid; gid_t st_gid; int __pad0; dev_t st_rdev; off_t st_size; blksize_t st_blksize; blkcnt_t st_blocks; struct timespec st_atim; struct timespec st_mtim; struct timespec st_ctim; long __unused[3]; };
+#define S_IFMT 0170000
+#define S_IFDIR 0040000
+#define S_IFCHR 0020000
+#define S_IFBLK 0060000
+#define S_IFREG 0100000
+#define S_IFIFO 0010000
+#define S_IFLNK 0120000
+#define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
+#define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
+#define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
+#define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
+#define S_ISBLK(m) (((m) & S_IFMT) == S_IFBLK)
+#define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
+#define S_IRUSR 0400
+#define S_IWUSR 0200
+#define S_IXUSR 0100
+#define S_IRWXU 0700
+#define S_IRGRP 040
+#define S_IWGRP 020
+#define S_IXGRP 010
+#define S_IROTH 04
+#define S_IWOTH 02
+#define S_IXOTH 01
+int stat(const char *path, struct stat *st);
+int fstat(int fd, struct stat *st);
+int lstat(const char *path, struct stat *st);
+int mkdir(const char *path, mode_t mode);
+int chmod(const char *path, mode_t mode);
+int fchmod(int fd, mode_t mode);
+mode_t umask(mode_t m);
+#define st_atime st_atim.tv_sec
+#define st_mtime st_mtim.tv_sec
+#define st_ctime st_ctim.tv_sec
+//# sys/ioctl.h
+int ioctl(int fd, unsigned long req, ...);
 //# unistd.h
+#include <sys/types.h>
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -778,7 +864,34 @@ int dup(int fd);
 int dup2(int a, int b);
 char *getcwd(char *buf, size_t n);
 int chdir(const char *path);
+int fsync(int fd);
+int fdatasync(int fd);
+int ftruncate(int fd, off_t len);
+ssize_t pread(int fd, void *buf, size_t n, off_t off);
+ssize_t pwrite(int fd, const void *buf, size_t n, off_t off);
+uid_t geteuid(void);
+uid_t getuid(void);
+gid_t getegid(void);
+int fchown(int fd, uid_t u, gid_t g);
+ssize_t readlink(const char *path, char *buf, size_t n);
+int rmdir(const char *path);
+long sysconf(int name);
+#define _SC_PAGESIZE 30
+#define _SC_PAGE_SIZE 30
+int link(const char *a, const char *b);
+int symlink(const char *a, const char *b);
 //# fcntl.h
+#include <sys/types.h>
+struct flock { short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid; };
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+#define F_GETLK 5
+#define F_SETLK 6
+#define F_SETLKW 7
+#define O_NOFOLLOW 0400000
+#define O_SYNC 04010000
+#define O_LARGEFILE 0
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR 2
@@ -843,7 +956,38 @@ struct itimerval { struct timeval it_interval; struct timeval it_value; };
 #define ITIMER_VIRTUAL 1
 #define ITIMER_PROF 2
 int gettimeofday(struct timeval *tv, void *tz);
+int utimes(const char *path, const struct timeval tv[2]);
 int setitimer(int which, const struct itimerval *nv, struct itimerval *ov);
+//# sys/resource.h
+#include <sys/time.h>
+struct rusage { struct timeval ru_utime; struct timeval ru_stime; long ru_maxrss; long ru_ixrss; long ru_idrss; long ru_isrss; long ru_minflt; long ru_majflt; long ru_nswap; long ru_inblock; long ru_oublock; long ru_msgsnd; long ru_msgrcv; long ru_nsignals; long ru_nvcsw; long ru_nivcsw; };
+#define RUSAGE_SELF 0
+#define RUSAGE_CHILDREN -1
+int getrusage(int who, struct rusage *ru);
+//# dirent.h
+#include <sys/types.h>
+typedef struct __dirstream DIR;
+struct dirent { ino_t d_ino; off_t d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; };
+#define DT_UNKNOWN 0
+#define DT_FIFO 1
+#define DT_CHR 2
+#define DT_DIR 4
+#define DT_BLK 6
+#define DT_REG 8
+#define DT_LNK 10
+DIR *opendir(const char *path);
+struct dirent *readdir(DIR *d);
+int closedir(DIR *d);
+void rewinddir(DIR *d);
+//# utime.h
+#include <sys/types.h>
+struct utimbuf { long actime; long modtime; };
+int utime(const char *path, const struct utimbuf *t);
+//# pwd.h
+#include <sys/types.h>
+struct passwd { char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid; char *pw_gecos; char *pw_dir; char *pw_shell; };
+struct passwd *getpwuid(uid_t uid);
+struct passwd *getpwnam(const char *name);
 //# setjmp.h
 typedef long jmp_buf[25];
 typedef long sigjmp_buf[25];

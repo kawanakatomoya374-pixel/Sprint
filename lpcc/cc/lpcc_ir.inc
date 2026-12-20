@@ -1413,6 +1413,7 @@ static int ir_iv_try(void) {
     if (!ind) ir_bail();
     int ind_lo = 0, ind_hi = -1;
     for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
+    for (int v = 0; v < ir_np; v++) defs[v]++;   /* a parameter is defined on entry */
     int done = 0, any = 0;
     int *lpos = ir_lpos_new();
     for (int jx = 0; jx < n; jx++) if (ir_a[jx].op == IR_JMP || ir_a[jx].op == IR_CJMP) { any = 1; break; }
@@ -1580,6 +1581,7 @@ static int ir_split32(void) {
     if (!defs || !uc || !di) ir_bail();
     for (int v = 0; v < nv; v++) di[v] = -1;
     for (int i = 0; i < n0; i++) { ir_count_uses(&ir_a[i], uc); if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; } }
+    for (int v = 0; v < ir_np; v++) defs[v]++;   /* a parameter is defined on entry */
     int *lpos = ir_lpos_new();
     for (int q = n0 - 1; q >= 0; q--) {
         IrIns *y = &ir_a[q];
@@ -1696,6 +1698,7 @@ static int ir_split_idx(void) {
     if (!defs || !di) ir_bail();
     for (int v = 0; v < nv; v++) di[v] = -1;
     for (int i = 0; i < n0; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
+    for (int v = 0; v < ir_np; v++) defs[v]++;   /* a parameter is defined on entry */
     int *lpos = ir_lpos_new();
     for (int jx = 0; jx < n0 && !done; jx++) {
         IrIns *bj = &ir_a[jx];
@@ -1732,6 +1735,7 @@ static void ir_lftr(void) {
     if (!defs || !di) ir_bail();
     for (int v = 0; v < nv; v++) di[v] = -1;
     for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
+    for (int v = 0; v < ir_np; v++) defs[v]++;   /* a parameter is defined on entry */
     int *lpos = ir_lpos_new();
     for (int jx = 0; jx < n && !did; jx++) {
         IrIns *c = &ir_a[jx];
@@ -1797,6 +1801,7 @@ static void ir_licm(void) {
     if (!defs || !ind) ir_bail();
     /* loop-invariant code motion for side-effect-free instructions */
     for (int i = 0; i < ir_n; i++) if (ir_a[i].d >= 0) defs[ir_a[i].d]++;
+    for (int v = 0; v < ir_np; v++) defs[v]++;   /* a parameter is defined on entry */
     int *lpos = ir_lpos_new();
     IrIns *hz = NULL; int *hk = NULL;
     for (int jx = 0; jx < ir_n; jx++) {
@@ -1936,6 +1941,7 @@ static void ir_opt(void) {
             ir_count_uses(x, uses);
             if (x->d >= 0) { defs[x->d]++; di[x->d] = i; }
         }
+        for (int v = 0; v < ir_np && v < nv; v++) defs[v]++;   /* a parameter is defined on entry */
         for (int i = 0; i < ir_n; i++) {
             IrIns *x = &ir_a[i];
             if ((x->op != IR_LOAD && x->op != IR_STORE && x->op != IR_FLOAD && x->op != IR_FSTORE) || 0) continue;
@@ -1984,7 +1990,7 @@ static void ir_opt(void) {
         }
         for (int i = 0; i < ir_n; i++) {            /* an extension of a constant is a constant */
             IrIns *e = &ir_a[i];
-            if (e->op != IR_EXT || defs[e->a] != 1 || di[e->a] < 0 || ir_a[di[e->a]].op != IR_CONST) continue;
+            if (e->op != IR_EXT || e->a < ir_np || defs[e->a] != 1 || di[e->a] < 0 || ir_a[di[e->a]].op != IR_CONST) continue;
             i64 v = ir_a[di[e->a]].imm;
             if (e->w == 8) v = e->sg ? (i64)(signed char)v : (i64)(unsigned char)v;
             else if (e->w == 16) v = e->sg ? (i64)(short)v : (i64)(unsigned short)v;
@@ -2511,19 +2517,22 @@ static void ir_alloc(void) {
     for (int v = 0; v < nv; v++) { ir_s[v] = 1 << 30; ir_e[v] = -1; ir_loc[v] = -1; }
     int np = 0;
     (void)np;
+    int *fdp = malloc(sizeof(int) * (size_t)(nv ? nv : 1));   /* first definition of each vreg */
+    if (!fdp) ir_bail();
+    for (int v = 0; v < nv; v++) fdp[v] = 1 << 30;
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
         int p = i + 1, u[3], nu;
         ir_uses(x, u, &nu);
         for (int k = 0; k < nu; k++) ir_use(u[k], p);
         for (int k = 0; k < x->nargs; k++) ir_use(x->args[k], p);
-        if (x->d >= 0) { ir_use(x->d, p); ir_nd[x->d]++; }
-        if (x->op == IR_CALL && x->c >= 0) { ir_use(x->c, p); ir_nd[x->c]++; }
+        if (x->d >= 0) { ir_use(x->d, p); ir_nd[x->d]++; if (fdp[x->d] > p) fdp[x->d] = p; }
+        if (x->op == IR_CALL && x->c >= 0) { ir_use(x->c, p); ir_nd[x->c]++; if (fdp[x->c] > p) fdp[x->c] = p; }
         if (x->op == IR_CONST && x->d >= 0) { ir_cv[x->d] = x->imm; }
         cross[p] = cross[p - 1] + (x->op == IR_CALL);
     }
     /* parameters are live from the entry */
-    for (int v = 0; v < nv; v++) if (v < ir_np) ir_s[v] = 0, ir_e[v] = ir_e[v] < 0 ? 0 : ir_e[v];
+    for (int v = 0; v < nv; v++) if (v < ir_np) ir_s[v] = 0, ir_e[v] = ir_e[v] < 0 ? 0 : ir_e[v], ir_nd[v]++;
     /* loops: a backward jump keeps everything that is live at its target alive until the jump */
     int nbk = 0, *bkL = malloc(sizeof(int) * (size_t)(n + 1)), *bkJ = malloc(sizeof(int) * (size_t)(n + 1));
     if (!bkL || !bkJ) ir_bail();
@@ -2534,16 +2543,21 @@ static void ir_alloc(void) {
         if (L > 0 && L <= J) { bkL[nbk] = L; bkJ[nbk++] = J; }
     }
     int minL = n + 2, maxL = -1;
-    for (int q = 0; q < nbk; q++) { if (bkL[q] < minL) minL = bkL[q]; if (bkL[q] > maxL) maxL = bkL[q]; }
+    for (int q = 0; q < nbk; q++) { if (bkL[q] < minL) minL = bkL[q]; if (bkJ[q] > maxL) maxL = bkJ[q]; }
     if (nbk) for (int v = 0; v < nv; v++) {
         if (ir_e[v] < minL || ir_s[v] >= maxL) continue;     /* ends before the first loop or starts after the last one: no loop touches it */
         for (int again = 1; again; ) {
             again = 0;
-            for (int q = 0; q < nbk; q++) if (ir_s[v] < bkL[q] && ir_e[v] >= bkL[q] && ir_e[v] < bkJ[q]) { ir_e[v] = bkJ[q]; again = 1; }
+            for (int q = 0; q < nbk; q++) {
+                int carried = ir_s[v] < bkL[q] && ir_e[v] >= bkL[q];
+                /* read before it is written in the code order (a rotated loop reads a value its condition defines): live around the back edge */
+                if (!carried && v >= ir_np && ir_s[v] >= bkL[q] && ir_s[v] < bkJ[q] && fdp[v] > ir_s[v] && fdp[v] < (1 << 30)) carried = 1;
+                if (carried && ir_e[v] < bkJ[q]) { ir_e[v] = bkJ[q]; again = 1; }
+            }
         }
     }
     for (int q = 0; q < nbk; q++) for (int p = bkL[q]; p <= bkJ[q]; p++) depth[p]++;
-    free(bkL); free(bkJ);
+    free(bkL); free(bkJ); free(fdp);
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
         if (x->op == IR_CONST && ir_nd[x->d] == 1 && ir_fits(x->imm)) ir_imm[x->d] = 1;

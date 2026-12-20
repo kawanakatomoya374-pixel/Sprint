@@ -219,12 +219,15 @@ static int esc_seq(const u8 *s, size_t n, size_t *i) {
 }
 
 
+int lpcc_line_bias;                    /* lines of -D prelude in front of the user's file: they do not count */
+static int lex_bias;
 static void lex(const char *src, size_t n, TokVec *out) {
     u8 *s = malloc(n + 4);
     memcpy(s, src, n);
     s[n] = s[n + 1] = s[n + 2] = s[n + 3] = 0;
     size_t i = 0;
-    int line = 1, bol = 1, sp = 0;
+    int line = 1 - lex_bias, bol = 1, sp = 0;
+    lex_bias = 0;
     while (i < n) {
         int c = s[i];
         if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') { sp = 1; i++; continue; }
@@ -652,6 +655,7 @@ struct Type {
     Member *mem; int nmem, done, isunion;
     int bw, bs;             /* bit-field width and shift */
     int isb;                /* _Bool: conversions to it give 0 or 1 */
+    int deftp;              /* token index of the { that defined this struct (a re-read of the same text, or a definition in a block, starts a new type) */
     int dynoff;             /* a variable-length array type: the frame slot that holds its size in bytes */
     Type *ptrto;
 };
@@ -1057,7 +1061,7 @@ static CV cx_primary(void) {
                 tp += 2;
                 if (is_type_start()) {
                     Type *pt = type_name();
-                    if (is_p(P1(')')) && toks[tp + 1].k == T_NUM && toks[tp + 1].u.v == 0 && toks[tp + 2].k == T_P && toks[tp + 2].u.p == P1(')') &&
+                    if (is_p(P1(')')) && toks[tp + 1].k == T_NUM && toks[tp + 1].u.v == 0 && toks[tp + 2].k == T_P && (toks[tp + 2].u.p == P1(')') || toks[tp + 2].u.p == P1('[')) &&
                         toks[tp + 3].k == T_P && toks[tp + 3].u.p == P2('-', '>') && pt->k == K_PTR && pt->b->k == K_STRUCT) {
                         tp += 3;
                         Type *cur = pt->b;
@@ -1091,6 +1095,24 @@ static CV cx_primary(void) {
                 Sym *s = n->k == T_ID ? n->u.id->sym : NULL;
                 if (!s || s->kind == SK_LOCAL) err("not a constant address");
                 CV c = {0, s->label};
+                Type *cur = s->ty;
+                while (is_p(P1('[')) || is_p(P1('.'))) {          /* &arr[3], &obj.member, &arr[2].member */
+                    if (is_p(P1('['))) {
+                        if (cur->k != K_ARR) err("not a constant address");
+                        tp++;
+                        CV ix = cx_cond();
+                        c.v += cx_num(ix) * cur->b->sz;
+                        cur = cur->b;
+                        if (!is_p(P1(']'))) err("expected ']'");
+                        tp++;
+                    } else {
+                        tp++;
+                        int mo;
+                        Member *mm = cur->k == K_STRUCT && toks[tp].k == T_ID ? find_member_opt(cur, toks[tp].u.id, &mo) : NULL;
+                        if (!mm) err("not a constant address");
+                        c.v += mo; cur = mm->ty; tp++;
+                    }
+                }
                 return c;
             }
             break;
@@ -1537,7 +1559,7 @@ static Type *struct_spec(int is_union) {
     Id *tag = NULL;
     if (toks[tp].k == T_ID) tag = toks[tp++].u.id;
     Type *st = NULL;
-    if (tag && tag->tag) st = tag->tag;
+    if (tag && tag->tag && !(tag->tag->done && is_p(P1('{')) && (tag->tag->deftp == tp || scope_mark.n > 1))) st = tag->tag;
     else {
         st = xalloc(sizeof(Type));
         st->k = K_STRUCT; st->c = 0; st->al = 1; st->isunion = is_union;
@@ -1545,6 +1567,7 @@ static Type *struct_spec(int is_union) {
     }
     if (accept(P1('{'))) {
         if (st->done) err("redefinition of struct %s", tag ? tag->s : "");
+        st->deftp = tp - 1;
         int off = 0, bo = 0, al = 1;
         while (!is_p(P1('}'))) {
             int storage;
@@ -1634,7 +1657,7 @@ static Decl declarator(Type *base) {
         while (is_kw(KW_CONST) || is_kw(KW_VOLATILE) || is_kw(KW_RESTRICT)) tp++;
     }
     int paren_name = 0;                 /* `(name)`: a parenthesised declarator name (lua.h: `lua_State *(lua_newstate) (...)`); a typedef name there is a parameter list instead */
-    if (is_p(P1('(')) && toks[tp + 1].k == T_ID && !is_type_kw(toks[tp + 1].u.id->kw) && toks[tp + 2].k == T_P && toks[tp + 2].u.p == P1(')') &&
+    if (is_p(P1('(')) && toks[tp + 1].k == T_ID && !is_type_kw(toks[tp + 1].u.id->kw) && toks[tp + 2].k == T_P && (toks[tp + 2].u.p == P1(')') || toks[tp + 2].u.p == P1('[')) &&
         !(toks[tp + 1].u.id->sym && toks[tp + 1].u.id->sym->kind == SK_TYPEDEF)) paren_name = 1;
     if (is_p(P1('(')) && ((toks[tp + 1].k == T_P && (toks[tp + 1].u.p == P1('*') || toks[tp + 1].u.p == P1('('))) || paren_name)) {
         int save = tp;
@@ -1665,6 +1688,18 @@ static int is_vla_dim(void) {
     while (!(toks[k].k == T_P && toks[k].u.p == P1(']') && depth == 0)) {
         Tok *t = &toks[k];
         if (t->k == T_EOF) return 0;
+        if (t->k == T_ID && t->u.id->kw == KW_SIZEOF && toks[k + 1].k == T_P && toks[k + 1].u.p == P1('(')) {
+            /* sizeof(x) of an object whose size is fixed is a constant even when x is a local (sizeof(a)/sizeof(a[0])) */
+            int e = k + 1, pd = 0, dyn = 0;
+            for (; toks[e].k != T_EOF; e++) {
+                if (toks[e].k == T_P && toks[e].u.p == P1('(')) pd++;
+                else if (toks[e].k == T_P && toks[e].u.p == P1(')') && --pd == 0) break;
+                else if (toks[e].k == T_ID) { Sym *sy = toks[e].u.id->sym; if (sy && (sy->kind == SK_VLA || (sy->ty && (sy->ty->vtp || sy->ty->dynoff)))) dyn = 1; }
+            }
+            if (dyn) return 1;
+            k = e + 1;
+            continue;
+        }
         if (t->k == T_P && (t->u.p == P1('[') || t->u.p == P1('('))) depth++;
         else if (t->k == T_P && (t->u.p == P1(']') || t->u.p == P1(')'))) depth--;
         else if (t->k == T_ID && t->u.id->kw != KW_SIZEOF) {
@@ -2953,7 +2988,7 @@ static V unary(void) {
         if (v == P1('&')) {
             tp++;
             V a = cast_expr();
-            if (!a.lv || a.lv == 2 || a.lv == 4 || a.lv >= 5) err("cannot take the address of a value");
+            if (!a.lv || a.lv == 2 || a.lv == 4 || a.lv >= 5) err("cannot take the address of a value (lv %d, near %s)", a.lv, toks[tp - 1].k == T_ID ? toks[tp - 1].u.id->s : "?");
             return mkv(ptr_to(a.ty), 0);
         }
         if (v == P2('+', '+') || v == P2('-', '-')) {
@@ -3540,6 +3575,11 @@ static Desig desig_target(Type *ty, int base) {
     return d;
 }
 
+static int init_elide_ok(void) {   /* an initializer that is not a brace list and not a possible aggregate value: braces are elided */
+    Tok *t = &toks[tp];
+    if (t->k == T_NUM || t->k == T_FLT || t->k == T_STR) return 1;
+    return t->k == T_P && (t->u.p == P1('-') || t->u.p == P1('+') || t->u.p == P1('~') || t->u.p == P1('!'));
+}
 static void init_desig_local(Type *ty, int off);
 static void init_local(Type *ty, int off) {
     if (ty->k == K_ARR) {
@@ -3567,6 +3607,13 @@ static void init_local(Type *ty, int off) {
             free(bytes.a);
             return;
         }
+        if (!is_p(P1('{')) && init_elide_ok() && ty->n > 0) {
+            for (int i = 0; i < ty->n; i++) {
+                init_local(ty->b, off + i * ty->b->sz);
+                if (i + 1 < ty->n && is_p(P1(',')) && !(toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('}'))) tp++; else break;
+            }
+            return;
+        }
         expect(P1('{'));
         int i = 0;
         while (!is_p(P1('}'))) {
@@ -3587,6 +3634,14 @@ static void init_local(Type *ty, int off) {
         return;
     }
     if (ty->k == K_STRUCT) {
+        if (!is_p(P1('{')) && init_elide_ok()) {
+            for (int i = 0; i < ty->nmem; i++) {
+                init_local(ty->mem[i].ty, off + ty->mem[i].off);
+                if (ty->isunion) break;
+                if (i + 1 < ty->nmem && is_p(P1(',')) && !(toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('}'))) tp++; else break;
+            }
+            return;
+        }
         if (!is_p(P1('{'))) {
             ld(assign());
             i_mov_rr(RSI, RAX);
@@ -3630,6 +3685,40 @@ static void init_desig_local(Type *ty, int off) {
     else { expect(P1('=')); init_local(d.ty, d.off); }
 }
 
+/* a floating constant expression in a static initializer: + - * / ( ) unary signs, casts, numbers, integer constants */
+static double fc_add(void);
+static double fc_prim(void) {
+    if (accept(P1('-'))) return -fc_prim();
+    if (accept(P1('+'))) return fc_prim();
+    if (is_p(P1('(')) && !type_start_at(tp + 1)) { tp++; double v = fc_add(); expect(P1(')')); return v; }
+    if (is_p(P1('(')) && type_start_at(tp + 1)) {
+        tp++; Type *ct = type_name(); expect(P1(')'));
+        double v = fc_prim();
+        if (ct->k == K_FLOAT) v = (double)(float)v;
+        else if (ct->c == 1) v = (double)(i64)v;
+        return v;
+    }
+    Tok *ft = &toks[tp];
+    if (ft->k == T_FLT) { tp++; return ft->u.d; }
+    if (ft->k == T_NUM) { tp++; return (double)ft->u.v; }
+    return (double)cx_num(cx_primary());
+}
+static double fc_mul(void) {
+    double v = fc_prim();
+    for (;;) {
+        if (accept(P1('*'))) v *= fc_prim();
+        else if (accept(P1('/'))) v /= fc_prim();
+        else return v;
+    }
+}
+static double fc_add(void) {
+    double v = fc_mul();
+    for (;;) {
+        if (accept(P1('+'))) v += fc_mul();
+        else if (accept(P1('-'))) v -= fc_mul();
+        else return v;
+    }
+}
 static void init_data(Type *ty, int pos);
 static void init_desig_data(Type *ty, int pos) {
     Desig d = desig_target(ty, pos);
@@ -3716,13 +3805,7 @@ static void init_data(Type *ty, int pos) {
         return;
     }
     if (ty->c == 2) {
-        int neg = accept(P1('-'));
-        Tok *ft = &toks[tp++];
-        double fv;
-        if (ft->k == T_FLT) fv = ft->u.d;
-        else if (ft->k == T_NUM) fv = (double)ft->u.v;
-        else err("a floating initializer must be a constant");
-        if (neg) fv = -fv;
+        double fv = fc_add();
         if (ty->k == K_DOUBLE) dput(pos, f64_bits(fv), 8);
         else dput(pos, f32_bits(fv), 4);
         return;
@@ -4712,6 +4795,10 @@ static void prescan_function(void) {      /* tp is at the '{' of the body */
             if (k > 0 && toks[k - 1].k == T_P && toks[k - 1].u.p == P1('&')) {
                 int nx = toks[k + 1].k == T_P ? toks[k + 1].u.p : 0;
                 if (nx != P1('[') && nx != P1('.') && nx != P2('-', '>')) id->noreg = 1;   /* &a[i], &p->x do not take the address of a */
+            } else if (k > 1 && toks[k - 1].k == T_P && toks[k - 1].u.p == P1('(') && toks[k + 1].k == T_P && toks[k + 1].u.p == P1(')')) {
+                int j = k - 1;                                  /* &(a), &((a)): a macro argument in parentheses */
+                while (j > 0 && toks[j].k == T_P && toks[j].u.p == P1('(')) j--;
+                if (toks[j].k == T_P && toks[j].u.p == P1('&') && j > 0 && toks[j - 1].k == T_P && toks[j - 1].u.p != P1(']')) id->noreg = 1;
             }
             if (id->kw == KW_ASM || !strcmp(id->s, "setjmp") || !strcmp(id->s, "_setjmp") || !strcmp(id->s, "longjmp") || !strcmp(id->s, "vfork")) fn_noregs = 1;
             if ((id->kw == KW_FOR || id->kw == KW_WHILE || id->kw == KW_DO) && nloop < 8) {
@@ -4890,6 +4977,7 @@ static void skip_pragma_op(void) {      /* _Pragma("...") is accepted and ignore
 static void external_decl(void) {
     skip_pragma_op();
     if (toks[tp].k == T_EOF) return;
+    if (is_p(P1(';'))) { tp++; return; }          /* a stray ; at file scope (GNU allows it) */
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
     Type *base = declspec(&storage);
@@ -5350,6 +5438,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     int head_macros = defined_ids.n;
     /* the user's file */
     TokVec raw = {0};
+    lex_bias = lpcc_line_bias;
     lex(src, n, &raw);
     char *dir = xstrdup(name);
     char *sl = strrchr(dir, '/');

@@ -6,6 +6,7 @@
 
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 
+extern int lpcc_line_bias;
 extern int lpcc_opt, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec;
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
@@ -50,6 +51,7 @@ int main(int argc, char **argv) {
     fseek(f, 0, SEEK_SET);
     char *src = malloc(prelen + (size_t)n + 1);
     memcpy(src, pre, prelen);
+    for (size_t q = 0; q < prelen; q++) if (pre[q] == '\n') lpcc_line_bias++;
     size_t got = prelen + fread(src + prelen, 1, (size_t)n, f);
     fclose(f);
     unsigned char *res;
