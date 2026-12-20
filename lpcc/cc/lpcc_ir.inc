@@ -2329,8 +2329,10 @@ static void ir_alloc(void) {
         int J = i + 1, L = IR_LP(lpos, x->lab) + 1;
         if (L > 0 && L <= J) { bkL[nbk] = L; bkJ[nbk++] = J; }
     }
+    int minL = n + 2, maxL = -1;
+    for (int q = 0; q < nbk; q++) { if (bkL[q] < minL) minL = bkL[q]; if (bkL[q] > maxL) maxL = bkL[q]; }
     if (nbk) for (int v = 0; v < nv; v++) {
-        if (ir_e[v] < 0) continue;
+        if (ir_e[v] < minL || ir_s[v] >= maxL) continue;     /* ends before the first loop or starts after the last one: no loop touches it */
         for (int again = 1; again; ) {
             again = 0;
             for (int q = 0; q < nbk; q++) if (ir_s[v] < bkL[q] && ir_e[v] >= bkL[q] && ir_e[v] < bkJ[q]) { ir_e[v] = bkJ[q]; again = 1; }
@@ -2366,11 +2368,13 @@ static void ir_alloc(void) {
     /* linear scan */
     int *order = malloc(sizeof(int) * (size_t)(nv ? nv : 1)), no = 0;
     if (!order) ir_bail();
-    for (int v = 0; v < nv; v++) if (ir_e[v] >= 0 && !IR_IMM_OK(v)) order[no++] = v;
-    for (int i = 1; i < no; i++) {                      /* insertion sort by start */
-        int v = order[i], j = i - 1;
-        while (j >= 0 && ir_s[order[j]] > ir_s[v]) { order[j + 1] = order[j]; j--; }
-        order[j + 1] = v;
+    {   /* counting sort by start (stable: ties keep the vreg order) */
+        int *cnt = calloc((size_t)n + 2, sizeof(int)), *tmp = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+        if (!cnt || !tmp) ir_bail();
+        for (int v = 0; v < nv; v++) if (ir_e[v] >= 0 && !IR_IMM_OK(v)) { tmp[no++] = v; cnt[ir_s[v] + 1]++; }
+        for (int p = 0; p <= n; p++) cnt[p + 1] += cnt[p];
+        for (int q = 0; q < no; q++) order[cnt[ir_s[tmp[q]]]++] = tmp[q];
+        free(cnt); free(tmp);
     }
     /* register hints: parameters and call arguments like the register they travel in, a copy likes the register of its source */
     int *hr = malloc(sz), *hc = malloc(sz);
