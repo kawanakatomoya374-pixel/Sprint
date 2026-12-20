@@ -84,7 +84,7 @@ Objects are compiled by LPCC (`-D__GNUC__=4 -D__GNUC_MINOR__=8` for projects tha
 
 | project | result |
 |---|---|
-| Lua 5.4.7 | builds, runs (fib(32) about 3x slower than gcc; jump table not investigated) |
+| Lua 5.4.7 | builds, runs; fib(32) 0.16 s vs gcc -O2 0.10 s (was 3x slower: the interpreter loop bailed out of the IR path on a `c ? voidcall : voidcall`, and big loops hoisted hundreds of values into stack slots) |
 | LuaJIT 2.1 | builds entirely with LPCC (needs `.eh_frame`), JIT works; fib(32) 0.013 s vs 0.020 s of the system LuaJIT |
 | SQLite 3.46.0 amalgamation | builds in 0.14 s (gcc -O2: 17 s); identical output to the gcc build on a 26k-line script (joins, indexes, window functions, JSON, triggers, VACUUM, integrity_check) at -O0, -fno-ir and the default; run time 0.32 s vs 0.18 s |
 | Sprint itself | all 20+ C files built by LPCC; the test suite gives the same result as the gcc build (829 passed) and the benchmarks run at the same speed |

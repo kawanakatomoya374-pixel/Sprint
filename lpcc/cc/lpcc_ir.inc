@@ -1867,6 +1867,7 @@ static void ir_licm(void) {
                 ir_uses(x, u, &nu);
                 for (int q = 0; q < nu && ok; q++) if (ind[u[q]]) ok = 0;
                 if (!ok) continue;
+                if (nh >= 24) continue;                 /* a big loop that is entered often (an interpreter's dispatch) loses to the setup: hoisted values end up in stack slots */
                 if (nh == 0) { hz = realloc(hz, sizeof(IrIns) * (size_t)(jx - at + 2)); hk = realloc(hk, sizeof(int) * (size_t)(jx - at + 2)); if (!hz || !hk) ir_bail(); }
                 hz[nh] = *x; hk[nh++] = k;
                 ind[x->d] = 0;
@@ -2684,6 +2685,7 @@ static void ir_alloc(void) {
     ir_sl = malloc(sz);
     if (!ir_sl) ir_bail();
     ir_nsl = 1;
+    for (int v = 0; v < nv; v++) if (ir_imm[v] && ir_need[v] && ir_loc[v] < 0) ir_need[v] = 0;     /* a spilled constant is rematerialised at each use instead of stored */
     for (int v = 0; v < nv; v++) ir_sl[v] = (ir_loc[v] < 0 && ir_e[v] >= 0 && !IR_IMM_OK(v)) ? -8 * ir_nsl++ : 0;
 }
 static void ir_free(void) {
