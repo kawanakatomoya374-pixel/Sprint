@@ -1884,6 +1884,15 @@ static void ir_opt(void) {
 /* ---- SSE vectorizer: `for (i = ..; i < n; i++) c[i] = a[i] op b[i]` style loops (no reductions, no calls) run VF elements at a time ----
  * The scalar loop stays and finishes the remainder; overlapping arrays are detected at run time and take the scalar loop. */
 static int ir_vvec[64], ir_nvv;
+static IrIns *ir_snap;                      /* the IR as it was before the first vectorised loop: the way back when a vector register has to be spilled */
+static int ir_snapn;
+static void ir_snap_save(int n) {
+    if (ir_snap) return;
+    ir_snap = malloc(sizeof(IrIns) * (size_t)(n ? n : 1));
+    if (!ir_snap) ir_bail();
+    memcpy(ir_snap, ir_a, sizeof(IrIns) * (size_t)n);
+    ir_snapn = n;
+}
 static int ir_cval(int v, i64 *out) {       /* v has one definition and it is a constant */
     int cnt = 0, at = -1;
     for (int i = 0; i < ir_n; i++) if (ir_a[i].d == v) { cnt++; at = i; }
@@ -2078,6 +2087,7 @@ static int ir_vec_loop(int jx) {
     free(splat); free(vm); free(bd); free(rd);
     if (!ok || ir_nvv > 40) { ir_n = n0; ir_nvv = nvv0; return 0; }
     int cnt = ir_n - n0;
+    ir_snap_save(n0);
     IrIns *tmp = malloc(sizeof(IrIns) * (size_t)cnt);
     if (!tmp) ir_bail();
     memcpy(tmp, &ir_a[n0], sizeof(IrIns) * (size_t)cnt);
@@ -2279,6 +2289,7 @@ static int ir_vec_nest(int jx) {
     free(vary); free(seen); free(bdef); free(vm); free(lmap);
     if (!ok || ir_nvv > 60) { ir_n = n0; ir_nvv = nvv0; return 0; }
     int cnt = ir_n - n0;
+    ir_snap_save(n0);
     IrIns *tmp = malloc(sizeof(IrIns) * (size_t)cnt);
     if (!tmp) ir_bail();
     memcpy(tmp, &ir_a[n0], sizeof(IrIns) * (size_t)cnt);
@@ -2898,6 +2909,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
         for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); }
+        free(ir_snap); ir_snap = NULL;
         ir_free();
         return 0;
     }
@@ -2984,7 +2996,18 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     { static int dmp = -1; if (dmp < 0) dmp = getenv("LPCC_IR_DUMP") != NULL; if (dmp) ir_dump("opt"); }
     ir_vec();
     ir_alloc();
-    for (int q = 0; q < ir_nvv; q++) if (ir_loc[ir_vvec[q]] < 0) ir_bail();
+    {
+        int spilled = 0;
+        for (int q = 0; q < ir_nvv; q++) if (ir_loc[ir_vvec[q]] < 0) spilled = 1;
+        if (spilled) {                      /* a vector register was spilled: go back to the scalar IR and allocate that */
+            if (!ir_snap) ir_bail();
+            ir_free();
+            memcpy(ir_a, ir_snap, sizeof(IrIns) * (size_t)ir_snapn);
+            ir_n = ir_snapn; ir_nvv = 0; ir_csused = 0;
+            ir_alloc();
+        }
+        free(ir_snap); ir_snap = NULL;
+    }
     ir_err_jb = NULL;
     /* ---- emit ---- */
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
