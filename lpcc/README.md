@@ -78,6 +78,19 @@ in front of the ordinary scalar loop: 8 elements per step, then the scalar loop 
 flag (`-mavx2` / `-march=native`; Sprint module level 2). Only this one loop shape is recognised; everything else compiles as before.
 Measured (4096-element float multiply + int add, 200 000 rounds): LPCC 3.76 s, LPCC `-mavx2` 0.27 s, gcc -O2 (no vectoriser) 0.63 s.
 
+## Third-party projects built with LPCC (compatibility check)
+
+Objects are compiled by LPCC (`-D__GNUC__=4 -D__GNUC_MINOR__=8` for projects that probe GCC), linked by the system `cc`.
+
+| project | result |
+|---|---|
+| Lua 5.4.7 | builds, runs (fib(32) about 3x slower than gcc; jump table not investigated) |
+| LuaJIT 2.1 | builds entirely with LPCC (needs `.eh_frame`), JIT works; fib(32) 0.013 s vs 0.020 s of the system LuaJIT |
+| SQLite 3.46.0 amalgamation | builds in 0.14 s (gcc -O2: 17 s); identical output to the gcc build on a 26k-line script (joins, indexes, window functions, JSON, triggers, VACUUM, integrity_check) at -O0, -fno-ir and the default; run time 0.32 s vs 0.18 s |
+| Sprint itself | all 20+ C files built by LPCC; the test suite gives the same result as the gcc build (829 passed) and the benchmarks run at the same speed |
+
+What these found (all fixed, with tests in `lpcc/tests/t_compat1.c`, `t_sqlite_fixes.c`): parameters were not counted as definitions (constant folding, immediates), values defined in a rotated loop condition were not live around the back edge, `sizeof`/`typeof` left stale peephole records, `++c` on narrow objects, elided braces in local initializers, `.eh_frame`, and many preprocessor and header gaps.
+
 ## Where LPCC stands against gcc -O2 and TCC (run-time, min of 7 runs, noisy shared machine)
 
 | program | gcc -O2 | TCC | LPCC | LPCC speed relative to gcc -O2 |
