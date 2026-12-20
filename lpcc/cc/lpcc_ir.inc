@@ -65,8 +65,30 @@ static int ir_vr(void) {
 static int ir_vrf(void) { int v = ir_vr(); ir_fl[v] = 1; return v; }
 static int ir_isfl(Type *t) { return t->k == K_DOUBLE || t->k == K_FLOAT; }
 static int ir_isf32(Type *t) { return t->k == K_FLOAT; }
-static int ir_const(i64 v) { int d = ir_vr(); IrIns *i = ir_new(IR_CONST); i->d = d; i->imm = v; return d; }
-static int ir_bin(int k, int a, int b, int w) { int d = ir_vr(); IrIns *i = ir_new(IR_BIN); i->k = (u8)k; i->d = d; i->a = a; i->b = b; i->w = (u8)w; return d; }
+/* build-time constants: a vreg made by ir_const (or by folding two of them) is defined once and never reassigned */
+static u8 *ir_kk; static i64 *ir_kvv; static int ir_kcap;
+static void ir_kset(int v, i64 x) {
+    if (v >= ir_kcap) { int nc = ir_kcap ? ir_kcap * 2 : 256; while (nc <= v) nc *= 2; ir_kk = realloc(ir_kk, (size_t)nc); ir_kvv = realloc(ir_kvv, (size_t)nc * sizeof(i64)); if (!ir_kk || !ir_kvv) ir_bail(); memset(ir_kk + ir_kcap, 0, (size_t)(nc - ir_kcap)); ir_kcap = nc; }
+    ir_kk[v] = 1; ir_kvv[v] = x;
+}
+static int ir_iskc(int v) { return v >= 0 && v < ir_kcap && ir_kk[v]; }
+static int ir_const(i64 v) { int d = ir_vr(); IrIns *i = ir_new(IR_CONST); i->d = d; i->imm = v; ir_kset(d, v); return d; }
+static int ir_bin(int k, int a, int b, int w) {
+    if (ir_iskc(a) && ir_iskc(b) && k != B_DIV && k != B_UDIV && k != B_MOD && k != B_UMOD && (w == 32 || w == 64)) {
+        u64 x = (u64)ir_kvv[a], y = (u64)ir_kvv[b], r = 0;
+        if (w == 32) { x = (u32)x; y = (u32)y; }
+        int sh = (int)(y & (w == 32 ? 31 : 63)), ok = 1;
+        switch (k) {
+        case B_ADD: r = x + y; break; case B_SUB: r = x - y; break; case B_MUL: r = x * y; break;
+        case B_AND: r = x & y; break; case B_OR: r = x | y; break; case B_XOR: r = x ^ y; break;
+        case B_SHL: r = x << sh; break; case B_SHR: r = x >> sh; break;
+        case B_SAR: r = w == 32 ? (u64)(i64)((int)(u32)x >> sh) : (u64)((i64)x >> sh); break;
+        default: ok = 0;
+        }
+        if (ok) return ir_const(w == 32 ? (i64)(int)(u32)r : (i64)r);
+    }
+    int d = ir_vr(); IrIns *i = ir_new(IR_BIN); i->k = (u8)k; i->d = d; i->a = a; i->b = b; i->w = (u8)w; return d;
+}
 static int ir_tw(Type *t) { return t->k == K_PTR || t->sz == 8 ? 64 : 32; }
 static void ir_mov(int d, int a) { if (d == a) return; IrIns *i = ir_new(ir_fl[d] ? IR_FMOV : IR_MOV); i->d = d; i->a = a; }
 static int ir_ext(int a, int bits, int un) { int d = ir_vr(); IrIns *i = ir_new(IR_EXT); i->d = d; i->a = a; i->w = (u8)bits; i->sg = (u8)!un; return d; }
@@ -740,7 +762,16 @@ static IrE ir_cond_expr(void) {
     ir_truth(c, &cv, &z, &cw);
     ir_cjmp(CC_E, cv, z, Lelse, cw);
     IrE a = ir_expr();
-    if (a.kind == 3) ir_bail();
+    if (a.kind == 3) {                          /* c ? voidcall : voidcall */
+        expect(P1(':'));
+        ir_jmp(Lend);
+        ir_label(Lelse);
+        IrE b = ir_cond_expr();
+        if (b.kind != 3) ir_bail();
+        ir_label(Lend);
+        IrE vv = {3, -1, &tVOID};
+        return vv;
+    }
     int av = ir_rv(a);
     int r = ir_isfl(a.ty) ? ir_vrf() : ir_vr();
     Type *rt;
@@ -3111,7 +3142,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab;
     ir_name = name->s;
-    ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
+    if (ir_kk) memset(ir_kk, 0, (size_t)ir_kcap); ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;

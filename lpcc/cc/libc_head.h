@@ -91,6 +91,10 @@ int fflush(FILE *f);
 int *__errno_location(void);
 int fgetc(FILE *f);
 int getc(FILE *f);
+#define getc_unlocked(f) getc(f)
+#define putc_unlocked(c, f) fputc(c, f)
+#define flockfile(f) ((void)(f))
+#define funlockfile(f) ((void)(f))
 char *fgets(char *buf, int n, FILE *f);
 FILE *fopen(const char *path, const char *mode);
 int fseeko(FILE *f, long off, int whence);
