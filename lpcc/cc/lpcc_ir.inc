@@ -1327,16 +1327,31 @@ static void ir_subst(int from, int to) {
         for (int k = 0; k < x->nargs; k++) if (x->args[k] == from) x->args[k] = to;
     }
 }
+static void ir_subst_rng(int from, int to, int lo, int hi) {
+    if (lo < 0) lo = 0;
+    if (hi >= ir_n) hi = ir_n - 1;
+    for (int i = lo; i <= hi; i++) {
+        IrIns *x = &ir_a[i];
+        if (x->a == from && x->op != IR_CONST && x->op != IR_LABEL) x->a = to;
+        if (x->b == from && x->op != IR_CONST && x->op != IR_LABEL && x->op != IR_CALL) x->b = to;
+        if (x->c == from) x->c = to;
+        for (int k = 0; k < x->nargs; k++) if (x->args[k] == from) x->args[k] = to;
+    }
+}
 static int ir_lb, ir_lcnt;
 static int ir_lab0;
+static void ir_lpos_fill(int *lp) {
+    int lo = ir_lb, hi = ir_lb + ir_lcnt - 1;
+    for (int i = 0; i < ir_lcnt; i++) lp[i] = -1;
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= lo && ir_a[i].lab <= hi) lp[ir_a[i].lab - lo] = i;
+}
 static int *ir_lpos_new(void) {         /* index of each label of this function in the IR, -1 when it is not there */
     int lo = ir_lab0, hi = labpos.n - 1;
     ir_lb = lo; ir_lcnt = hi - lo + 1;
     if (ir_lcnt < 0) ir_lcnt = 0;
     int *lp = malloc(sizeof(int) * (size_t)(ir_lcnt + 1));
     if (!lp) ir_bail();
-    for (int i = 0; i < ir_lcnt; i++) lp[i] = -1;
-    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= lo && ir_a[i].lab <= hi) lp[ir_a[i].lab - lo] = i;
+    ir_lpos_fill(lp);
     return lp;
 }
 #define IR_LP(lp, l) ((l) >= ir_lb && (l) < ir_lb + ir_lcnt ? (lp)[(l) - ir_lb] : -1)
@@ -1351,20 +1366,22 @@ static int ir_has_loop(void) {          /* is there a jump back to a label befor
 }
 static int ir_iv_try(void) {
     int nv = ir_nv, n = ir_n;
-    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    int nvc = nv + 200, ntr = 0;                 /* room for the vregs of up to 64 rewrites in one pass */
+    int *defs = calloc((size_t)nvc, sizeof(int)), *di = malloc(sizeof(int) * (size_t)nvc);
     if (!defs || !di) ir_bail();
-    for (int v = 0; v < nv; v++) di[v] = -1;
-    int *fu = malloc(sizeof(int) * (size_t)(nv ? nv : 1)), *lu = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    for (int v = 0; v < nvc; v++) di[v] = -1;
+    int *fu = malloc(sizeof(int) * (size_t)nvc), *lu = malloc(sizeof(int) * (size_t)nvc);
     if (!fu || !lu) ir_bail();
-    for (int v = 0; v < nv; v++) { fu[v] = n + 1; lu[v] = -1; }
-    int *ind = calloc((size_t)(nv ? nv : 1), sizeof(int));
+    for (int v = 0; v < nvc; v++) { fu[v] = 0x3fffffff; lu[v] = -1; }
+    int *ind = calloc((size_t)nvc, sizeof(int));
     if (!ind) ir_bail();
     int fu_ready = 0, ind_lo = 0, ind_hi = -1;
     for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
     int done = 0, any = 0;
     int *lpos = ir_lpos_new();
     for (int jx = 0; jx < n; jx++) if (ir_a[jx].op == IR_JMP || ir_a[jx].op == IR_CJMP) { any = 1; break; }
-    for (int jx = 0; jx < n && !done && any; jx++) {
+    for (int jx = 0; jx < n && ntr < 64 && any; jx++) {
+        int brk = 0;
         IrIns *jmp = &ir_a[jx];
         if (jmp->op != IR_JMP && jmp->op != IR_CJMP) continue;
         int L = -1;
@@ -1377,7 +1394,7 @@ static int ir_iv_try(void) {
         int at = L;
         if (L > 0 && ir_a[L - 1].op == IR_JMP)
             for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
-        for (int a = L + 1; a <= jx && !done; a++) {
+        for (int a = L + 1; a <= jx && !brk; a++) {
             IrIns *r = &ir_a[a];
             if (r->op != IR_BIN || r->k != B_ADD || r->d != r->a || ir_fl[r->d] || r->sg == 2) continue;
             if (defs[r->b] != 1 || di[r->b] < 0 || ir_a[di[r->b]].op != IR_CONST || !ir_fits(ir_a[di[r->b]].imm)) continue;
@@ -1393,7 +1410,7 @@ static int ir_iv_try(void) {
                 IrIns *q = &ir_a[g];
                 if (defs[q->b] == 1 && di[q->b] >= 0 && ir_a[di[q->b]].op == IR_CONST) { ivv[nivs] = q->d; ivs[nivs++] = ir_a[di[q->b]].imm; }
             }
-            for (int e = L + 1; e <= jx && !done; e++) {
+            for (int e = L + 1; e <= jx && !brk; e++) {
                 if (e >= a && e <= ge) continue;
                 IrIns *y = &ir_a[e];
                 if (y->d < 0 || defs[y->d] != 1 || ir_fl[y->d]) continue;
@@ -1453,8 +1470,21 @@ static int ir_iv_try(void) {
                             }
                         }
                     }
-                    if (same >= 0) { int old2 = y->d; y->op = IR_JMP; y->lab = -1; y->d = -1; ir_subst(old2, same); done = 1; break; }
+                    if (same >= 0) {
+                        int old2 = y->d;
+                        y->op = IR_JMP; y->lab = -1; y->d = -1;
+                        if (lu[old2] >= 0) {
+                            ir_subst_rng(old2, same, fu[old2], lu[old2]);
+                            if (fu[old2] < fu[same]) fu[same] = fu[old2];
+                            if (lu[old2] > lu[same]) lu[same] = lu[old2];
+                        }
+                        defs[old2] = 0; di[old2] = -1;
+                        done = 1; ntr++; brk = 1; jx--;
+                        break;
+                    }
                 }
+                int at0 = at, ge0 = ge, n0 = ir_n, nv0 = ir_nv, jx0 = jx;
+                if (ind_hi >= 0) { for (int m = ind_lo; m <= ind_hi; m++) if (ir_a[m].d >= 0) ind[ir_a[m].d] = 0; ind_hi = -1; }
                 int N = ir_vr();
                 IrIns init = *y;
                 init.d = N;
@@ -1469,8 +1499,25 @@ static int ir_iv_try(void) {
                 ir_insert(ge + 1, inc);
                 ir_insert(at, init);
                 ir_insert(at, sc);
-                ir_subst(old, N);
-                done = 1;
+                int c1 = ir_n - n0 - 1;
+#define IR_MAPP(p) ((p) + ((p) >= at0 ? c1 : 0) + ((p) >= ge0 + 1 ? 1 : 0))
+                if (lu[old] >= 0) ir_subst_rng(old, N, IR_MAPP(fu[old]), IR_MAPP(lu[old]));
+                for (int v = 0; v < nv0; v++) {
+                    if (fu[v] < 0x3fffffff) fu[v] = IR_MAPP(fu[v]);
+                    if (lu[v] >= 0) lu[v] = IR_MAPP(lu[v]);
+                }
+                {
+                    int pi = at0 + c1 - 1, iu[3], niu;
+                    ir_uses(&ir_a[pi], iu, &niu);
+                    for (int k = 0; k < niu; k++) if (iu[k] < nv0) { if (fu[iu[k]] > pi) fu[iu[k]] = pi; if (lu[iu[k]] < pi) lu[iu[k]] = pi; }
+                }
+#undef IR_MAPP
+                n = ir_n;
+                for (int v = 0; v < ir_nv; v++) { defs[v] = 0; di[v] = -1; }
+                for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
+                ir_lpos_fill(lpos);
+                jx = (jx0 + (n - n0)) - 1;
+                done = 1; ntr++; brk = 1;
             }
         }
     }
