@@ -1370,6 +1370,7 @@ static void ir_stmt(void) {
 static int *ir_s, *ir_e, *ir_loc, *ir_nd, *ir_cap_unused;
 static i64 *ir_cv;
 static u8 *ir_imm, *ir_need;
+static int *ir_ra;                /* a spilled single-def address of a frame slot: slot+1, rebuilt with lea at each use */
 static long *ir_wt;
 enum { CC_P = 10 };
 static int ir_csused, ir_np, ir_nsl, *ir_sl;
@@ -2609,7 +2610,7 @@ static void ir_alloc(void) {
     int nv = ir_nv, n = ir_n;
     size_t sz = (size_t)(nv ? nv : 1) * sizeof(int);
     ir_s = malloc(sz); ir_e = malloc(sz); ir_loc = malloc(sz); ir_nd = calloc(nv ? nv : 1, sizeof(int));
-    ir_cv = calloc(nv ? nv : 1, sizeof(i64)); ir_imm = calloc(nv ? nv : 1, 1); ir_need = calloc(nv ? nv : 1, 1);
+    ir_cv = calloc(nv ? nv : 1, sizeof(i64)); ir_imm = calloc(nv ? nv : 1, 1); ir_need = calloc(nv ? nv : 1, 1); ir_ra = calloc(nv ? nv : 1, sizeof(int));
     ir_wt = calloc(nv ? nv : 1, sizeof(long));
     int *lpos = ir_lpos_new();
     int *cross = calloc((size_t)n + 2, sizeof(int));        /* calls: prefix count */
@@ -2755,18 +2756,19 @@ static void ir_alloc(void) {
     if (!ir_sl) ir_bail();
     ir_nsl = 1;
     for (int v = 0; v < nv; v++) if (ir_imm[v] && ir_need[v] && ir_loc[v] < 0) ir_need[v] = 0;     /* a spilled constant is rematerialised at each use instead of stored */
-    for (int v = 0; v < nv; v++) ir_sl[v] = (ir_loc[v] < 0 && ir_e[v] >= 0 && !IR_IMM_OK(v)) ? -8 * ir_nsl++ : 0;
+    for (int i = 0; i < n; i++) { IrIns *x = &ir_a[i]; if (x->op == IR_ADDRSLOT && x->d >= 0 && ir_nd[x->d] == 1 && ir_loc[x->d] < 0 && !ir_imm[x->d]) ir_ra[x->d] = (int)x->imm + 1; }
+    for (int v = 0; v < nv; v++) ir_sl[v] = (ir_loc[v] < 0 && ir_e[v] >= 0 && !IR_IMM_OK(v) && !ir_ra[v]) ? -8 * ir_nsl++ : 0;
 }
 static void ir_free(void) {
     free(ir_sl); ir_sl = NULL;
-    free(ir_s); free(ir_e); free(ir_loc); free(ir_nd); free(ir_cv); free(ir_imm); free(ir_need); free(ir_wt);
-    ir_s = ir_e = ir_loc = ir_nd = NULL; ir_cv = NULL; ir_imm = ir_need = NULL; ir_wt = NULL;
+    free(ir_s); free(ir_e); free(ir_loc); free(ir_nd); free(ir_cv); free(ir_imm); free(ir_need); free(ir_ra); free(ir_wt);
+    ir_s = ir_e = ir_loc = ir_nd = NULL; ir_cv = NULL; ir_imm = ir_need = NULL; ir_ra = NULL; ir_wt = NULL;
 }
 
 /* ---- emission ---- */
 
 static int ir_slot(int v) { return ir_sl[v]; }
-static void ir_ldv(int r, int v) { i_ld(r, RBP, ir_slot(v), LD_Q); }
+static void ir_ldv(int r, int v) { if (ir_ra[v]) i_lea(r, RBP, ir_slots[ir_ra[v] - 1].off); else i_ld(r, RBP, ir_slot(v), LD_Q); }
 static void ir_stv(int v, int r) { i_st(RBP, ir_slot(v), r, 8); }
 static int ir_src(int v, int scratch) {         /* a register that holds v */
     if (ir_loc[v] >= 0) return ir_loc[v];
@@ -2811,7 +2813,7 @@ static int ir_base(IrIns *i, int scratch, i64 *disp) {
     return ir_src(i->a, scratch);
 }
 static int ir_dst(int v) { return ir_loc[v] >= 0 ? ir_loc[v] : RAX; }
-static void ir_fin(int v, int r) { if (ir_loc[v] < 0) ir_stv(v, r); }
+static void ir_fin(int v, int r) { if (ir_loc[v] < 0 && !ir_ra[v]) ir_stv(v, r); }
 static void ir_ext_rr(int bits, int un, int d, int s) {
     if (bits == 8) { B(0x40 | (un ? 0 : 8) | (d >= 8 ? 4 : 0) | (s >= 8 ? 1 : 0)); B(0x0F); B(un ? 0xB6 : 0xBE); B(0xC0 | ((d & 7) << 3) | (s & 7)); }
     else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, d, s);
@@ -2825,16 +2827,17 @@ static void ir_ploc(int x, int *r, int *off) {
     else { *r = -1; *off = ir_slot(x); }
 }
 static void ir_pmove(int n, const int *dst, const int *src) {
-    int dr[8], doff[8], sr[8], soff[8], imv[8], pend[8], np = 0;
+    int dr[8], doff[8], sr[8], soff[8], imv[8], pend[8], np = 0, rav[8];
     for (int i = 0; i < n; i++) {
         ir_ploc(dst[i], &dr[i], &doff[i]); ir_ploc(src[i], &sr[i], &soff[i]);
         imv[i] = src[i] >= 0 && ir_imm[src[i]] && !ir_need[src[i]];
+        rav[i] = src[i] >= 0 && ir_loc[src[i]] < 0 ? ir_ra[src[i]] : 0;
         if (!imv[i] && sr[i] >= 0 && sr[i] == dr[i]) continue;      /* already in place */
-        if (!imv[i] && sr[i] < 0 && dr[i] < 0 && soff[i] == doff[i]) continue;
+        if (!imv[i] && !rav[i] && sr[i] < 0 && dr[i] < 0 && soff[i] == doff[i]) continue;
         if (dr[i] < 0) {                                            /* stores read registers only: they go first */
             int r = sr[i];
             if (imv[i]) { i_mov_ri(RAX, ir_cv[src[i]]); r = RAX; }
-            else if (r < 0) { i_ld(RAX, RBP, soff[i], LD_Q); r = RAX; }
+            else if (r < 0) { if (rav[i]) i_lea(RAX, RBP, ir_slots[rav[i] - 1].off); else i_ld(RAX, RBP, soff[i], LD_Q); r = RAX; }
             i_st(RBP, doff[i], r, 8);
         } else pend[np++] = i;
     }
@@ -2854,6 +2857,7 @@ static void ir_pmove(int n, const int *dst, const int *src) {
         int i = pend[done];
         if (imv[i]) i_mov_ri(dr[i], ir_cv[src[i]]);
         else if (sr[i] >= 0) i_mov_rr(dr[i], sr[i]);
+        else if (rav[i]) i_lea(dr[i], RBP, ir_slots[rav[i] - 1].off);
         else i_ld(dr[i], RBP, soff[i], LD_Q);
         pend[done] = pend[--np];
     }
