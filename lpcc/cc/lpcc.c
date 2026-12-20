@@ -272,7 +272,15 @@ static void lex(const char *src, size_t n, TokVec *out) {
                 isfloat = 1;
                 if (s[i] == '.') i++;
                 while (is_dig(s[i])) i++;
-                if (s[i] == 'e' || s[i] == 'E') { i++; if (s[i] == '+' || s[i] == '-') i++; while (is_dig(s[i])) i++; }
+                if (s[i] == 'e' || s[i] == 'E') {
+                    i++; if (s[i] == '+' || s[i] == '-') i++;
+                    if (!is_dig(s[i])) {          /* 2e, 4e, ...: no exponent, a pp-number that is only good for ## (2e as a hex digit pair) */
+                        while (is_idst(s[i]) || is_dig(s[i])) i++;
+                        t.k = T_ID; t.u.id = intern((const char *)s + ns, (int)(i - ns));
+                        goto num_done;
+                    }
+                    while (is_dig(s[i])) i++;
+                }
                 char buf[128];
                 size_t len = i - ns;
                 if (len >= sizeof buf) len = sizeof buf - 1;
@@ -292,6 +300,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
                     t.k = T_ID; t.u.id = intern((const char *)s + ns, (int)(i - ns));
                 }
             }
+          num_done: ;
         } else if (c == '\\' && s[i + 1] == '\n') {
             line++; i += 2; continue;
         } else if (c == '/' && s[i + 1] == '*') {
@@ -2450,7 +2459,7 @@ static int simple_operand(int prec, V *out) {
     if (ge) {
         Tok *n2 = &toks[ge];
         if (n2->k != T_P) return 0;
-        if (!is_end_tok(n2->u.p)) { int np = prec_of(n2); if (!np || np > prec) return 0; }
+        if (!is_end_tok(n2->u.p) || (prec == 0 && n2->u.p == P1('?'))) { int np = prec_of(n2); if (!np || np > prec) return 0; }
         Tok sv = toks[ge];
         toks[ge].k = T_EOF;                 /* the constant expression stops at the group's end */
         i64 v = cx_num(const_expr());
@@ -2466,7 +2475,7 @@ static int simple_operand(int prec, V *out) {
     }
     Tok *t = &toks[tp], *nx = &toks[tp + 1];
     if (nx->k != T_P) return 0;
-    if (!is_end_tok(nx->u.p)) {
+    if (!is_end_tok(nx->u.p) || (prec == 0 && nx->u.p == P1('?'))) {      /* `x op= v ? a : b`: the operand is the whole conditional */
         int np = prec_of(nx);
         if (!np || np > prec) return 0;
     }

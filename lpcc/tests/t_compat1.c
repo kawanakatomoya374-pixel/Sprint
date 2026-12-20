@@ -57,6 +57,7 @@ static int gt(int a, int c) {
     return (int)nd[0] + e + k;
 }
 
+int compat2(void);
 int main(void) {
     unsigned long a = U64x(a0d27757, 0a345b8c);
     int arr[4]; FS fs = {5, 7}; LS ls;
@@ -66,5 +67,15 @@ int main(void) {
     fixC(&fs, arr, 4); printf("%d %d\n", bad_, arr[3]);
     printf("%ld\n", szm(&ls));
     printf("%d %d %d %d\n", gt(3, 5), gt(3, 12), gt(0, 30), gt(2, 25));
+    compat2();
+    return 0;
+}
+
+/* a pp-number such as 2e pasted as a hex digit pair, and x -= (c) ? a : b */
+#define XO_(o) ((unsigned)(0xfc | (0x##o << 24)))
+int compat2(void) {
+    char *p = (char *)0x1000; int lnk = 0;
+    p -= (1 && !lnk) ? 6 : 5;
+    printf("%x %x %lx\n", XO_(2e), XO_(4e), (unsigned long)p);
     return 0;
 }
