@@ -3507,6 +3507,13 @@ done:
     return ok;
 }
 
+
+static int trace_const_i64(const SpTraceIR *ir, SpTIRValue v, int64_t *out) {
+    for (size_t q = 0U; q < ir->count; q++)
+        if (ir->inst[q].dst == v && ir->inst[q].op == SP_TIR_CONST_I64) { *out = (int64_t)ir->inst[q].imm; return 1; }
+    return 0;
+}
+
 static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpValue *mslots, uint32_t stack_depth, uint32_t header,
                                const TraceStep *steps, unsigned count, SpTraceIR *ir,
                                int32_t **phi_local_out, uint32_t *exit_pc_out, uint32_t *backedge_pc_out,
@@ -3520,7 +3527,9 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     uint32_t slot_count, backedge = 0U, exit_pc = 0U;
     size_t stack_capacity;
     unsigned depth;
-    int have_exit = 0, stored = 0, array_stored = 0, ok = 0;
+    int have_exit = 0, stored = 0, array_stored = 0, ast_other = 0, ok = 0;
+    SpTIRValue ast_a[8], ast_b[8];
+    unsigned nast = 0U;
     SpTIRValue pcond = 0U;   /* the condition of the conditional block being built */
     size_t pop_at = 0U;               /* 1 + the index of the setlen store of an array.pop() (0: none) */
     /* Module variables: the trace keeps them in scratch slots just above the frame's operand stack (slot_count + k); jit_trace_site
@@ -4174,7 +4183,13 @@ walked:
             h = (a <= ir->nvalues + 0U && a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ? vhint[a] : NULL;
             if (ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_ARRAY ||
                 ir->value_types[b] != SP_TIR_T_I64 || h == NULL || h->len <= 0) { why = "array read: unknown array or index type"; goto done; }
-            if (array_stored) { why = "array read after a write in the same iteration"; goto done; }
+            if (array_stored) {   /* a read of a constant slot is fine after writes to other constant slots of the same array */
+                int64_t rc0 = 0, wc0 = 0;
+                int fine = !ast_other && nast != 0U && trace_const_i64(ir, b, &rc0);
+                for (unsigned q = 0U; fine && q < nast; q++)
+                    if (ast_a[q] != a || !trace_const_i64(ir, ast_b[q], &wc0) || wc0 == rc0) fine = 0;
+                if (!fine) { why = "array read after a write in the same iteration"; goto done; }
+            }
             e0 = array_get(h, 0);
             switch (e0.type) {
             case T_INT: ety = SP_TIR_T_I64; break;
@@ -4302,7 +4317,7 @@ walked:
                         if (ir->value_types[wv] != fvt) { why = "ffi write: value type"; goto done; }
                         if (!sp_tir_emit_rstore(ir, faddr, (unsigned)ftc, wv)) goto done;
                         rs.obj[rs.n] = a; rs.off[rs.n] = foffs; rs.sz[rs.n] = fsz; rs.ev[rs.n] = wv; rs.etc[rs.n] = ftc; rs.n++;
-                        array_stored = 1;
+                        array_stored = 1; ast_other = 1;
                     } else {
                         if (trace_raw_forward(ir, &rs, a, foffs, fsz, 0U, 0U, ftc, 0, &r)) { stack[depth++] = r; break; }
                         if (trace_raw_conflict(&rs, a, foffs, fsz)) { why = "ffi read after an ffi write in the same iteration"; goto done; }
@@ -4321,7 +4336,7 @@ walked:
             if (is_set) {
                 if (ir->value_types[v] == SP_TIR_T_REF) { why = "member write of a reference"; goto done; }
                 if (!trace_field_access(ir, &fs, 1, a, foff, v, fty, 0U, NULL)) { why = "field write"; goto done; }
-                array_stored = 1;
+                array_stored = 1; ast_other = 1;
             } else {
                 {
                     unsigned fk;
@@ -4366,7 +4381,7 @@ walked:
                 v = stack[--depth];
                 if (ir->value_types[v] == SP_TIR_T_REF) { why = "upvalue write of a reference"; goto done; }
                 if (!trace_field_access(ir, &fs, 1, cv, (uint32_t)offsetof(SCell, v), v, fty, 0U, NULL)) { why = "upvalue write"; goto done; }
-                array_stored = 1;
+                array_stored = 1; ast_other = 1;
             } else {
                 if (depth >= stack_capacity) goto done;
                 switch (cell->v.type) {
@@ -4505,7 +4520,7 @@ walked:
               if (!sp_tir_emit_astore(ir, recv, idx, idx)) goto done;
               ir->inst[ir->count - 1U].imm = 0x1000U;   /* the length becomes idx */
               pop_at = ir->count;
-              array_stored = 1;
+              array_stored = 1; ast_other = 1;
               stack[depth++] = pv;
             }
             break;
@@ -4529,7 +4544,7 @@ walked:
                 if (trace_vobj_find(vobj, nvobj, arg) != NULL) { why = "a sunk object escapes into an array"; goto done; }
                 if (ir->value_types[arg] == SP_TIR_T_REF && trace_ir_runtime_type(ir, arg) != (uint8_t)T_ARRAY) { why = "append of a reference"; goto done; }
                 if (!sp_tir_emit_alen(ir, recv, &alen) || !sp_tir_emit_aappend(ir, recv, alen, arg) || !sp_tir_emit_const_bool(ir, 0, &r)) goto done;
-                array_stored = 1;
+                array_stored = 1; ast_other = 1;
                 stack[depth++] = r;   /* the call's value (nil), popped by the next instruction */
                 break;
             }
@@ -4617,7 +4632,7 @@ walked:
                     if (ir->value_types[wv] != evt) { why = "ffi write: value type"; goto done; }
                     if (!sp_tir_emit_rstore(ir, eaddr, (unsigned)etc, wv)) goto done;
                     rs.obj[rs.n] = 0U; rs.off[rs.n] = 0; rs.sz[rs.n] = esz; rs.ea[rs.n] = a; rs.ei[rs.n] = b; rs.ad[rs.n] = eaddr; rs.ev[rs.n] = wv; rs.etc[rs.n] = etc; rs.n++;
-                    array_stored = 1;
+                    array_stored = 1; ast_other = 1;
                     break;
                 }
             }
@@ -4628,7 +4643,7 @@ walked:
                 if (po->pred == 2U && !sp_tir_emit_guard(ir, pcond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
                 if (!sp_tir_emit_astore(ir, a, b, v)) goto done;
                 ir->inst[ir->count - 1U].imm = 3U;
-                array_stored = 1;
+                array_stored = 1; ast_other = 1;
                 break;
             }
             if (ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_ARRAY ||
@@ -4648,6 +4663,7 @@ walked:
                 }
             }
             array_stored = 1;
+            if (nast < 8U) { ast_a[nast] = a; ast_b[nast] = b; nast++; } else ast_other = 1;
             break;
         }
         case OP_RANGE_NEXT: {

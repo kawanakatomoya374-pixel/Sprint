@@ -639,3 +639,11 @@ Rejection reasons were aggregated over `tools/bench/*.sp` and `tests/cases`:
 - Not JIT-able by design: exceptions (TRY_BEGIN/THROW), coroutine switches (YIELD), I/O and impure natives.
 
 - 領域JITの `hset_ti` で「直前の get が記録した lk_*」を使い 2 回目のプローブを省く実験（却下）: hashint は命令数 -5.3%（547M→518M）だが、実時間は 0.153→0.152 s（600011 キー）、0.037→0.037 s（4001 キー、キャッシュ内）で変化なし。ループ全体が 1 反復約 177 命令で、LuaJIT の約 2 倍。表操作のプローブではなく、領域 JIT がバイトコードごとにスロット（16 バイト値 + 型タグ検査）を介して動くことが支配的。直すには挿入・更新の両パスを 1 本のトレースに入れる必要がある（上の variant 降格の記録を参照）。
+
+## 採用: 配列の別スロットの書き込み後の読み出し（トレース）
+
+トレースの組み立ては「同じ反復で配列に書いた後の配列読み出し」を一律に拒否していた（`counts[0] += 3; counts[1] += 2` が領域 JIT に落ちる）。
+配列要素の書き込みだけが原因（フィールド・upvalue・append・pop などの書き込みが無い）で、読み出しの添字も書き込みの添字も同じ配列の定数で、すべて異なるときは通す（`trace_const_i64`）。
+結果: `counts[0] += 3; counts[1] += 2` のループ 24M 回 0.12→0.050 s、それを関数呼び出し越しにしたもの 0.15→0.050 s（LuaJIT 0.015 s）。
+全 105 本の出力は一致、基準版との交互計測（best-of-7）で他のベンチに有意差なし。テスト: `tests/cases/jit/jit_array_disjoint.sp`（`--no-jit` の出力と一致、`SPRINT_JIT_THRESHOLD=1` でも一致）。
+再帰呼び出しを含むループ（`f(n-1, counts)`）は "call nesting" で拒否されたままで、残りの差（hb: 0.13 s 対 LuaJIT 0.0125 s）はここにある。
