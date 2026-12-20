@@ -1298,6 +1298,20 @@ static void ir_uses(IrIns *i, int *u, int *n) {
     case IR_RET: if (i->a >= 0) u[(*n)++] = i->a; if (i->c >= 0) u[(*n)++] = i->c; break;
     }
 }
+/* uses[v]++ for every operand of x (the same operands ir_uses lists), without the intermediate array */
+static void ir_count_uses(IrIns *i, int *uses) {
+    switch (i->op) {
+    case IR_MOV: case IR_EXT: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: case IR_VSPLATI: case IR_VHSUM: case IR_JTAB: uses[i->a]++; break;
+    case IR_FLOAD:
+    case IR_LOAD: if (i->a >= 0) uses[i->a]++; if (i->c >= 0) uses[i->c]++; break;
+    case IR_FSTORE:
+    case IR_STORE: if (i->a >= 0) uses[i->a]++; uses[i->b]++; if (i->c >= 0) uses[i->c]++; break;
+    case IR_FBIN: if (i->sg) { uses[i->a]++; if (i->b >= 0) uses[i->b]++; if (i->c >= 0) uses[i->c]++; break; }
+    case IR_BIN: case IR_SETCC: case IR_VIOP: case IR_CJMP: case IR_COPY: uses[i->a]++; uses[i->b]++; break;
+    case IR_RET: if (i->a >= 0) uses[i->a]++; if (i->c >= 0) uses[i->c]++; break;
+    }
+    for (int k = 0; k < i->nargs; k++) uses[i->args[k]]++;
+}
 static int ir_imm_slot(IrIns *i, int which);
 static int ir_frameless;
 static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = a, 1 = b) be an immediate? */
@@ -1724,18 +1738,14 @@ static void ir_opt(void) {
     }
     for (int pass = 0; pass < 3; pass++) {
         memset(uses, 0, sizeof(int) * (size_t)(nv ? nv : 1)); memset(defs, 0, sizeof(int) * (size_t)(nv ? nv : 1));
-        for (int i = 0; i < ir_n; i++) {
-            IrIns *x = &ir_a[i];
-            int u[3], nu;
-            ir_uses(x, u, &nu);
-            for (int k = 0; k < nu; k++) uses[u[k]]++;
-            for (int k = 0; k < x->nargs; k++) uses[x->args[k]]++;
-            if (x->d >= 0) defs[x->d]++;
-        }
         int *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
         if (!di) ir_bail();
         for (int v = 0; v < nv; v++) di[v] = -1;
-        for (int i = 0; i < ir_n; i++) if (ir_a[i].d >= 0 && defs[ir_a[i].d] == 1) di[ir_a[i].d] = i;
+        for (int i = 0; i < ir_n; i++) {            /* di[v] is the last definition of v; it means something only where defs[v] == 1 */
+            IrIns *x = &ir_a[i];
+            ir_count_uses(x, uses);
+            if (x->d >= 0) { defs[x->d]++; di[x->d] = i; }
+        }
         for (int i = 0; i < ir_n; i++) {
             IrIns *x = &ir_a[i];
             if ((x->op != IR_LOAD && x->op != IR_STORE && x->op != IR_FLOAD && x->op != IR_FSTORE) || 0) continue;
