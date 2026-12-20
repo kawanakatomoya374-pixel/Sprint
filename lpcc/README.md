@@ -1,6 +1,8 @@
 # LPCC
 
 LPCC (Low Power C Compiler) is a C89 / C99 / part of C11 compiler built the way TinyCC is: one pass, no syntax tree, x86-64 machine code is written while the parser reads, little CPU and memory.
+On top of that front end sits an optional function-level IR backend (`lpcc/cc/lpcc_ir.inc`, on by default at `-O1`): the functions it can handle are turned into virtual-register code, optimised, register-allocated and vectorised;
+every other function, and `-O0` / `-fno-ir`, takes the plain one-pass path. Single threaded on purpose: the point is less work, not more cores (see `IR_PLAN.md`).
 It is written in C (`lpcc/cc/lpcc.c`, one file, no dependencies). It was first written in Sprint to measure the language (400 ms for a 3000 line program); the C version needs 17 ms (TCC: 17 ms), so the Sprint compiler was removed.
 
 ## Use
@@ -44,7 +46,7 @@ Known gaps: `long double` is a plain `double` (`sizeof` 8), no `_Complex`/`compl
 
 ## Optimisation levels
 
-`-O1` (the default; `-O2`/`-O3`/`-Os` are accepted and mean the same): register variables, direct operands, argument registers, 32-bit division, jump layout. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
+`-O1` (the default; `-O2`/`-O3`/`-Os` are accepted and mean the same): the IR backend where it applies, and in the one-pass path register variables, direct operands, argument registers, 32-bit division, jump layout. `-fno-ir`: only the one-pass path. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
 The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s, LPCC -O1 0.13-0.16 s, gcc -O1 0.12 s, gcc -O2 0.06 s. Floating point code is about 1.5-2x slower than TCC / gcc -O1.
 
 ## Memory and CPU (measured with a tiny fork/exec launcher, max RSS and user+sys time, best of 15)
@@ -86,9 +88,24 @@ Measured (4096-element float multiply + int add, 200 000 rounds): LPCC 3.76 s, L
 | 300x300 double matrix multiply | 0.026 s | 0.163 s | 0.086 s | ~30 % (gcc vectorises and hoists the row address; LPCC does neither) |
 | string hash loop | 0.149 s | | 0.281 s | ~53 % |
 
-Instruction counts (valgrind, small inputs, millions): quicksort 62 / TCC 112 / gcc 41, sieve 34 / 116 / 28, hash 1228 / 1441 / 838, matrix 463 / 951 / 109, string hash 93 / 123 / 60.
-Compile time: the 57 test programs together take 0.062 s with LPCC and 0.109 s with TCC (limit set for this work: at most 2x TCC).
+The timings above are from the one-pass generator, before the IR backend. Instruction counts (valgrind, small inputs, millions; one-pass LPCC -> LPCC with IR / TCC / gcc -O2):
+quicksort 62 -> 46 / 112 / 41, sieve 34 -> 30 / 116 / 28, hash 1228 -> 956 / 1441 / 838, matrix 463 -> 136 / 951 / 109, string hash 93 -> 74 / 123 / 60.
+Vectorised element-wise loops (4096 elements, SSE2): `double` add / axpy and `float` scale 0.046 s (gcc -O2: 0.045 s), `int` add / sum / dot 0.044 s (gcc -O2: 0.042 s).
 
 Floating point expressions are evaluated in xmm8-xmm13 and hot `float`/`double` locals live in xmm14/xmm15 (stored around calls); array indexing keeps the base in r8-r10; dense `switch` statements use a jump table.
 
-Integer / pointer code is at 60-100 % of gcc -O2. What is left needs an IR: hoisting loop invariants, inlining small functions, allocating registers across calls and vectorising floating point loops.
+Integer / pointer code with the IR backend is at roughly 80-95 % of gcc -O2 by instruction count (matrix multiply: 80 %, with its outer loop vectorised).
+
+## The IR backend
+
+Passes (all inside `lpcc_ir.inc`; `IR_PLAN.md` has the details): expression and statement builder with `&&` / `||` turned into jumps, inlining of small functions, dead code removal, local load CSE, loop-invariant code motion,
+induction-variable strength reduction with loop-test replacement, address-mode folding, an SSE2 vectoriser (element-wise `float` / `double` / `int` / `long` loops with a run-time overlap check, integer sum and dot
+reductions, one outer-loop case for matrix multiply), linear-scan register allocation, frameless leaf functions.
+A function the backend cannot take (`asm`, `_Atomic`, `_Generic`, `va_list` functions, unsupported conversions, ...) silently falls back to the one-pass path, so correctness never depends on it.
+Floating point reductions are not vectorised (the result would change; gcc does not either without `-ffast-math`).
+
+Switches: `-O0` (no IR, no register variables), `-fno-ir` (one-pass path, register variables kept), `-fno-vec`; environment `LPCC_IR=0`, `LPCC_NOVEC=1`, and for debugging `LPCC_IR_STAT=1` (which functions went through the IR
+and why the others did not), `LPCC_IR_DUMP=1` (optimised IR), `LPCC_IR_MAX=N` (IR for the first N functions only, to bisect a miscompile).
+
+Compile time (LPCC compiling its own 5300 lines, best of 5): IR path about 36 ms, `-fno-ir` about 17.5 ms, `-O0` about 17 ms; TCC measured about 14 ms earlier, so the IR path is about 2.6x TCC and the one-pass path about 1.2x.
+Small files stay below TCC. The target of 2x TCC with the IR on is not reached yet; `-fno-ir` is the fast-compile mode. Where the time goes and what was tried is in `IR_PLAN.md`.

@@ -2290,7 +2290,7 @@ static int ir_vec_nest(int jx) {
 static void ir_vec(void) {
     static int on = -1;
     ir_nvv = 0;
-    if (on < 0) { const char *e = getenv("LPCC_NOVEC"); on = !(e && *e == '1'); }
+    if (on < 0) { const char *e = getenv("LPCC_NOVEC"); on = !(e && *e == '1') && !lpcc_novec; }
     if (!on) return;
     for (int jx = 0; jx < ir_n; jx++) if (ir_a[jx].op == IR_CJMP && ir_a[jx].lab >= 0) { int c = ir_vec_loop(jx); if (!c) c = ir_vec_nest(jx); jx += c; }
 }
@@ -2881,7 +2881,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
 /* Try the IR path for the function whose '{' is the current token. Returns 1 when the function was compiled. */
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0'); }
+    if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0') && !lpcc_noir; }
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
     if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT && !ir_scalar(ft->ret)) return 0;
     if (!ir_subset_ok(tp)) return 0;

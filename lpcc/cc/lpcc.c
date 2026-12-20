@@ -4217,7 +4217,7 @@ static void local_decl(void) {
 }
 
 static void skip_pragma_op(void);
-extern int lpcc_vec, lpcc_opt;
+extern int lpcc_vec, lpcc_opt, lpcc_noir, lpcc_novec;
 /* ---- simple-loop auto-vectorisation (-mavx2):  for (int i = 0; i < n; i++) x[i] = y[i] op z[i];   (float/int arrays or pointers, op + - *)
    Emitted as a prelude in front of the ordinary scalar loop: 8 elements per step while they fit, a run-time check that x does not partially
    overlap y or z, then the scalar loop finishes the rest (and does everything when the check fails). */
@@ -4585,6 +4585,7 @@ static void statement(void) {
 /* ---- register variables: the scalar locals that are used most (and never have their address taken) live in rbx / r12-r15 */
 
 int lpcc_vec;
+int lpcc_noir, lpcc_novec;            /* -fno-ir: every function takes the one-pass path; -fno-vec: no SSE vectoriser */
 int lpcc_opt = 1;                       /* 0: no register variables (-O0), 1: everything (-O1, the default) */
 static int fn_serial, fn_noregs, reg_used;
 static int reg_slot[16];
