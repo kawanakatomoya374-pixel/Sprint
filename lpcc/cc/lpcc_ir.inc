@@ -3213,6 +3213,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int frameless = ir_nsl <= 1 && ir_nslots == 0 && ir_csused == 0 && !ft->va;
     for (int i = 0; i < ir_n && frameless; i++) if (ir_a[i].op == IR_CALL || ir_a[i].op == IR_COPY) frameless = 0;
     int patch = 0;
+    cfi_begin(clen, !frameless);
     if (!frameless) {
         i_push(RBP);
         sdepth = 0;
@@ -3222,7 +3223,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         B4(0);
     }
     int sv = ir_nsl;
-    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_st(RBP, -8 * sv++, r, 8);
+    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) { cfi_save(r, -8 * sv); i_st(RBP, -8 * sv++, r, 8); }
     int fbytes = 8 * (sv - 1);
     for (int q = 0; q < ir_nslots; q++) { if (ir_slots[q].fixed) continue; fbytes += ir_slots[q].size; fbytes = align_up(fbytes, ir_slots[q].al); ir_slots[q].off = -fbytes; }
     {

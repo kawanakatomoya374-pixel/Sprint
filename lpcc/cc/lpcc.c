@@ -4686,6 +4686,11 @@ static void statement(void) {
 int lpcc_vec;
 int lpcc_noir, lpcc_novec;            /* -fno-ir: every function takes the one-pass path; -fno-vec: no SSE vectoriser */
 int lpcc_opt = 1;                       /* 0: no register variables (-O0), 1: everything (-O1, the default) */
+/* call frame information for the object file (.eh_frame): where each function starts, whether it has an rbp frame, where it saves callee-saved registers */
+typedef struct { int start, frame, nsv; u8 reg[16]; int off[16]; } CfiFn;
+static VEC(CfiFn) cfi_fns;
+static void cfi_begin(int pos, int frame) { CfiFn f; memset(&f, 0, sizeof f); f.start = pos; f.frame = frame; VPUSH(cfi_fns, f); }
+static void cfi_save(int reg, int off) { if (cfi_fns.n && cfi_fns.a[cfi_fns.n - 1].nsv < 16) { CfiFn *f = &cfi_fns.a[cfi_fns.n - 1]; f->reg[f->nsv] = (u8)reg; f->off[f->nsv++] = off; } }
 static int fn_serial, fn_noregs, reg_used;
 static int reg_slot[16];
 static void prescan_function(void) {      /* tp is at the '{' of the body */
@@ -4801,6 +4806,7 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     Id *flab = lab_f(name);
     def_label(flab, 1, cpos());
     if (storage == KW_STATIC) flab->lstatic = 1;
+    cfi_begin(clen, 1);
     i_push(RBP);
     sdepth = 0;
     i_mov_rr(RBP, RSP);
@@ -4867,7 +4873,7 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     put32(code, patch, fsz);
     if (reg_used) {                       /* save the registers that hold variables, right after the frame is made */
         int st = clen;
-        for (int r = 0; r < 16; r++) if (reg_used & (1 << r)) i_st(RBP, reg_slot[r], r, 8);
+        for (int r = 0; r < 16; r++) if (reg_used & (1 << r)) { i_st(RBP, reg_slot[r], r, 8); cfi_save(r, reg_slot[r]); }
         u8 tmp[64];
         int n = clen - st;
         memcpy(tmp, code + st, (size_t)n);
@@ -5243,14 +5249,44 @@ static u8 *link_obj(size_t *outn) {
         i64 sym = r->sym < 0 ? first_undef + (-1 - r->sym) : r->sym;
         le(&rela_d, (u64)r->off, 8); le(&rela_d, ((u64)sym << 32) | (u64)r->type, 8); le(&rela_d, (u64)r->add, 8);
     }
+    /* .eh_frame: one CIE, one FDE per function (the pc is relative to .text, patched by a PC32 relocation) */
+    Bytes eh = {0}, rela_e = {0};
+    VEC(Rel) rela_e_rel = {0};
+    {
+        static const u8 dwreg[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+        le(&eh, 0, 4);                                  /* length, patched */
+        le(&eh, 0, 4); VPUSH(eh, 1); VPUSH(eh, 'z'); VPUSH(eh, 'R'); VPUSH(eh, 0);
+        VPUSH(eh, 1); VPUSH(eh, 0x78); VPUSH(eh, 16); VPUSH(eh, 1); VPUSH(eh, 0x1b);
+        VPUSH(eh, 0x0c); VPUSH(eh, 7); VPUSH(eh, 8); VPUSH(eh, 0x90); VPUSH(eh, 1);
+        while (eh.n % 8) VPUSH(eh, 0);
+        put32(eh.a, 0, eh.n - 4);
+        for (int i = 0; i < cfi_fns.n; i++) {
+            CfiFn *f = &cfi_fns.a[i];
+            int end = i + 1 < cfi_fns.n ? cfi_fns.a[i + 1].start : (int)clen;
+            int fs = eh.n;
+            le(&eh, 0, 4); le(&eh, (u64)(fs + 4), 4);   /* length (patched), CIE pointer */
+            { Rel r = {eh.n, 1, 2, f->start}; VPUSH(rela_e_rel, r); }
+            le(&eh, 0, 4); le(&eh, (u64)(end - f->start), 4);
+            VPUSH(eh, 0);                               /* augmentation data length */
+            if (f->frame) {
+                VPUSH(eh, 0x41); VPUSH(eh, 0x0e); VPUSH(eh, 16); VPUSH(eh, 0x86); VPUSH(eh, 2);
+                VPUSH(eh, 0x43); VPUSH(eh, 0x0d); VPUSH(eh, 6);
+                for (int k = 0; k < f->nsv; k++) { VPUSH(eh, (u8)(0x80 | dwreg[f->reg[k]])); VPUSH(eh, (u8)((16 - f->off[k]) / 8)); }
+            }
+            while ((eh.n - fs) % 8) VPUSH(eh, 0);
+            put32(eh.a, fs, eh.n - fs - 4);
+        }
+        le(&eh, 0, 4);
+        for (int k = 0; k < rela_e_rel.n; k++) { Rel *r = &rela_e_rel.a[k]; le(&rela_e, (u64)r->off, 8); le(&rela_e, ((u64)r->sym << 32) | (u64)r->type, 8); le(&rela_e, (u64)r->add, 8); }
+    }
     Bytes shstr = {0};
     VPUSH(shstr, 0);
     int n_text = add_str(&shstr, ".text"), n_data = add_str(&shstr, ".data"), n_note = add_str(&shstr, ".note.GNU-stack"), n_rt = add_str(&shstr, ".rela.text"),
-        n_rd = add_str(&shstr, ".rela.data"), n_sym = add_str(&shstr, ".symtab"), n_str = add_str(&shstr, ".strtab"), n_shs = add_str(&shstr, ".shstrtab");
-    struct { const u8 *p; int n; int al; int off; } parts[7] = {
-        {code, clen, 16, 0}, {data.a, data.n, 16, 0}, {rela_t.a, rela_t.n, 8, 0}, {rela_d.a, rela_d.n, 8, 0}, {symtab.a, symtab.n, 8, 0}, {strtab.a, strtab.n, 1, 0}, {shstr.a, shstr.n, 1, 0}};
+        n_rd = add_str(&shstr, ".rela.data"), n_sym = add_str(&shstr, ".symtab"), n_str = add_str(&shstr, ".strtab"), n_shs = add_str(&shstr, ".shstrtab"), n_eh = add_str(&shstr, ".eh_frame"), n_reh = add_str(&shstr, ".rela.eh_frame");
+    struct { const u8 *p; int n; int al; int off; } parts[9] = {
+        {code, clen, 16, 0}, {data.a, data.n, 16, 0}, {rela_t.a, rela_t.n, 8, 0}, {rela_d.a, rela_d.n, 8, 0}, {symtab.a, symtab.n, 8, 0}, {strtab.a, strtab.n, 1, 0}, {shstr.a, shstr.n, 1, 0}, {eh.a, eh.n, 8, 0}, {rela_e.a, rela_e.n, 8, 0}};
     int pos = 64;
-    for (int k = 0; k < 7; k++) { pos = align_up(pos, parts[k].al); parts[k].off = pos; pos += parts[k].n; }
+    for (int k = 0; k < 9; k++) { pos = align_up(pos, parts[k].al); parts[k].off = pos; pos += parts[k].n; }
     pos = align_up(pos, 8);
     int shoff = pos;
     Bytes sh = {0};
@@ -5265,15 +5301,17 @@ static u8 *link_obj(size_t *outn) {
     SH(n_sym, 2, 0, parts[4].off, parts[4].n, 7, nloc, 8, 24);
     SH(n_str, 3, 0, parts[5].off, parts[5].n, 0, 0, 1, 0);
     SH(n_shs, 3, 0, parts[6].off, parts[6].n, 0, 0, 1, 0);
+    SH(n_eh, 1, 2, parts[7].off, parts[7].n, 0, 0, 8, 0);
+    SH(n_reh, 4, 0x40, parts[8].off, parts[8].n, 6, 9, 8, 24);
     Bytes hd = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(hd, ident[i]);
     le(&hd, 1, 2); le(&hd, 0x3e, 2); le(&hd, 1, 4); le(&hd, 0, 8); le(&hd, 0, 8); le(&hd, (u64)shoff, 8); le(&hd, 0, 4);
-    le(&hd, 64, 2); le(&hd, 0, 2); le(&hd, 0, 2); le(&hd, 64, 2); le(&hd, 9, 2); le(&hd, 8, 2);
+    le(&hd, 64, 2); le(&hd, 0, 2); le(&hd, 0, 2); le(&hd, 64, 2); le(&hd, 11, 2); le(&hd, 8, 2);
     size_t total = (size_t)shoff + (size_t)sh.n;
     u8 *out = calloc(1, total);
     memcpy(out, hd.a, (size_t)hd.n);
-    for (int k = 0; k < 7; k++) if (parts[k].n) memcpy(out + parts[k].off, parts[k].p, (size_t)parts[k].n);
+    for (int k = 0; k < 9; k++) if (parts[k].n) memcpy(out + parts[k].off, parts[k].p, (size_t)parts[k].n);
     memcpy(out + shoff, sh.a, (size_t)sh.n);
     *outn = total;
     return out;
@@ -5294,6 +5332,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     cur_file = name;
     reset_macros();
     scope_mark.n = 0; scope_vla.n = 0; symstack.n = 0;
+    cfi_fns.n = 0;
     push_scope();
     if (!obj) entry_code();
     if (obj) { lpcc_san = 0; compile_text("#define __LPCC_OBJ 1\n", 21); }
