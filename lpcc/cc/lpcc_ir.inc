@@ -47,7 +47,7 @@ static int ir_subset_ok(int t) {
     return 0;
 }
 
-static void ir_bail_at(int src) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir bail %s line %d src %d tok %s\n", ir_name, toks[tp].line, src, toks[tp].k == T_ID ? toks[tp].u.id->s : toks[tp].k == T_P ? "<punct>" : toks[tp].k == T_NUM ? "<num>" : "<other>"); longjmp(ir_jb, 1); }
+static void ir_bail_at(int src) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir bail %s line %d src %d prev %s tok %s\n", ir_name, toks[tp].line, src, tp > 0 && toks[tp-1].k == T_ID ? toks[tp-1].u.id->s : "-", toks[tp].k == T_ID ? toks[tp].u.id->s : toks[tp].k == T_P ? "<punct>" : toks[tp].k == T_NUM ? "<num>" : "<other>"); longjmp(ir_jb, 1); }
 #define ir_bail() ir_bail_at(__LINE__)
 static IrIns *ir_new(int op) {
     if (ir_n == ir_cap) { ir_cap = ir_cap ? ir_cap * 2 : 256; ir_a = realloc(ir_a, (size_t)ir_cap * sizeof *ir_a); if (!ir_a) ir_bail(); }
@@ -719,6 +719,7 @@ static IrE ir_unary(void) {
             tp++;
             IrE e = ir_unary();
             if (!ir_isptr(e.ty)) ir_bail();
+            if (e.ty->b && e.ty->b->k == K_FUNC) return ir_val(ir_rv(e), e.ty);        /* *fp designates the same function */
             Type *el = ir_elem(e.ty);
             IrE m = {2, ir_rv(e), el};
             if (el->k == K_ARR) return ir_val(m.v, ptr_to(el->b));
@@ -3220,17 +3221,19 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
             Tok *k = &toks[t];
             if (k->k == T_P && k->u.p == P1('{')) depth++;
             else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) break; }
-            else if (k->k == T_P && k->u.p == P1('&') && toks[t + 1].k == T_ID && !toks[t + 1].u.id->kw && ir_natk < 256) {
+            else if (k->k == T_P && k->u.p == P1('&') && ir_natk < 256 && ((toks[t + 1].k == T_ID && !toks[t + 1].u.id->kw) ||
+                     (toks[t + 1].k == T_P && toks[t + 1].u.p == P1('(') && toks[t + 2].k == T_ID && !toks[t + 2].u.id->kw && toks[t + 3].k == T_P && toks[t + 3].u.p == P1(')')))) {
+                int po = toks[t + 1].k == T_P;                 /* &(name) */
                 Tok *pv = &toks[t - 1];
                 int operand = pv->k == T_NUM || pv->k == T_STR || (pv->k == T_ID && !pv->u.id->kw) || (pv->k == T_P && (pv->u.p == P1(')') || pv->u.p == P1(']')));
-                Tok *nx = &toks[t + 2];
+                Tok *nx = &toks[t + 2 + 2 * po];
                 int sub = nx->k == T_P && (nx->u.p == P1('[') || nx->u.p == P1('.') || nx->u.p == P2('-', '>'));
                 if (operand && pv->k == T_P && pv->u.p == P1(')')) {        /* (type)&x is a cast followed by a unary & */
                     int dd = 0, m = t - 1;
                     for (; m >= tp; m--) { if (toks[m].k == T_P && toks[m].u.p == P1(')')) dd++; else if (toks[m].k == T_P && toks[m].u.p == P1('(') && --dd == 0) break; }
                     if (m > tp && type_start_at(m + 1) && !(toks[m - 1].k == T_ID && !toks[m - 1].u.id->kw) && !(toks[m - 1].k == T_P && (toks[m - 1].u.p == P1(')') || toks[m - 1].u.p == P1(']')))) operand = 0;
                 }
-                if (!operand && !sub) ir_atk[ir_natk++] = toks[t + 1].u.id;
+                if (!operand && !sub) ir_atk[ir_natk++] = toks[t + 1 + po].u.id;
             }
         }
     }
