@@ -637,3 +637,5 @@ Rejection reasons were aggregated over `tools/bench/*.sp` and `tests/cases`:
 - On the benchmark set the only frequent region failure is "inline: module variable" (an inline attempt of a non-class call, harmless).
   The remaining ones (class not analysed, member of a non-instance, nonmodule arity) occur in GUI code only.
 - Not JIT-able by design: exceptions (TRY_BEGIN/THROW), coroutine switches (YIELD), I/O and impure natives.
+
+- 領域JITの `hset_ti` で「直前の get が記録した lk_*」を使い 2 回目のプローブを省く実験（却下）: hashint は命令数 -5.3%（547M→518M）だが、実時間は 0.153→0.152 s（600011 キー）、0.037→0.037 s（4001 キー、キャッシュ内）で変化なし。ループ全体が 1 反復約 177 命令で、LuaJIT の約 2 倍。表操作のプローブではなく、領域 JIT がバイトコードごとにスロット（16 バイト値 + 型タグ検査）を介して動くことが支配的。直すには挿入・更新の両パスを 1 本のトレースに入れる必要がある（上の variant 降格の記録を参照）。
