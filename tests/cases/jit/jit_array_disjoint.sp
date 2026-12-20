@@ -43,3 +43,32 @@ for r in range(5000):
     w2[0] = w2[0] * 1.0001
     w2[1] += w2[0]
 print(w2[0], w2[1])
+# indices / arrays that are different on every trace iteration but coincide later (the guard fails, the interpreter re-runs the iteration)
+func bf(re, im, half, reps):
+    for r in range(reps):
+        for jj in range(half):
+            let b = jj + half
+            let xr = re[b] * 2.0 + im[b]
+            re[b] = re[jj] - xr
+            im[b] = im[jj] + xr
+            re[jj] += xr
+let n1 = 64
+let ra = []
+let rb = []
+for i in range(2 * n1):
+    ra.append(1.0 * (i % 5))
+    rb.append(0.5 * (i % 3))
+bf(ra, rb, n1, 30)
+print(ra[0], ra[n1], rb[5], rb[n1 + 7])
+let sa = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+bf(sa, sa, 4, 3)
+print(sa[0], sa[1], sa[4], sa[7])
+func shift(a, d, n):
+    for i in range(n):
+        a[i + d] = a[i] + 1
+        a[i] += a[i + d] * 0
+let sh = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+shift(sh, 3, 9)
+shift(sh, 0, 9)
+shift(sh, 1, 9)
+print(sh[0], sh[3], sh[8], sh[9], sh[10])

@@ -3528,7 +3528,9 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     size_t stack_capacity;
     unsigned depth;
     int have_exit = 0, stored = 0, array_stored = 0, ast_other = 0, fwd_done = 0, ok = 0;
-    SpTIRValue ast_a[8], ast_b[8], ast_v[8];
+    SpTIRValue ast_a[8], ast_b[8], ast_v[8], ag_x[16], ag_y[16];
+    uint8_t ag_k[16];
+    unsigned nag = 0U;
     unsigned nast = 0U;
     SpTIRValue pcond = 0U;   /* the condition of the conditional block being built */
     size_t pop_at = 0U;               /* 1 + the index of the setlen store of an array.pop() (0: none) */
@@ -4201,12 +4203,30 @@ walked:
                 }
                 if (fwd_done) { fwd_done = 0; break; }
             }
-            if (array_stored) {   /* a read of a constant slot is fine after writes to other constant slots of the same array */
+            if (array_stored) {   /* writes are performed at the iteration's end, so this read sees memory as the iteration began: fine when no pending write can cover its slot.
+                                   * Distinct constant slots of one array are proven apart; otherwise the trace speculates (a guard: the interpreter re-runs the iteration
+                                   * if it fails) that the other array is a different object, or that the two indices differ */
                 int64_t rc0 = 0, wc0 = 0;
-                int fine = !ast_other && nast != 0U && trace_const_i64(ir, b, &rc0);
-                for (unsigned q = 0U; fine && q < nast; q++)
-                    if (ast_a[q] != a || !trace_const_i64(ir, ast_b[q], &wc0) || wc0 == rc0) fine = 0;
-                if (!fine) { why = "array read after a write in the same iteration"; goto done; }
+                const int rconst = trace_const_i64(ir, b, &rc0);
+                if (ast_other || nast == 0U) { why = "array read after a write in the same iteration"; goto done; }
+                for (unsigned q = 0U; q < nast; q++) {
+                    unsigned g, known = 0U;
+                    if (ast_a[q] == a) {
+                        const int wconst = trace_const_i64(ir, ast_b[q], &wc0);
+                        if (rconst && wconst && wc0 != rc0) continue;
+                        if (ast_b[q] == b || (rconst && wconst)) { why = "array read after a write to the same slot"; goto done; }
+                        for (g = 0U; g < nag; g++) if (ag_x[g] == b && ag_y[g] == ast_b[q] && ag_k[g] == 1U) known = 1U;
+                        if (known) continue;
+                        if (nag >= 16U) { why = "array read after a write in the same iteration"; goto done; }
+                        if (!sp_tir_emit_binary(ir, SP_TIR_ICMP_NE, b, ast_b[q], &r) || !sp_tir_emit_guard(ir, r, i + 1U, SP_TIR_GUARD_DEOPT)) goto done;
+                        ag_x[nag] = b; ag_y[nag] = ast_b[q]; ag_k[nag] = 1U; nag++;
+                    } else {
+                        for (g = 0U; g < nag; g++) if (ag_x[g] == a && ag_y[g] == ast_a[q] && ag_k[g] == 2U) known = 1U;
+                        if (known) continue;
+                        if (nag >= 16U || !sp_tir_emit_neguard(ir, a, ast_a[q])) { why = "array read after a write in the same iteration"; goto done; }
+                        ag_x[nag] = a; ag_y[nag] = ast_a[q]; ag_k[nag] = 2U; nag++;
+                    }
+                }
             }
             e0 = array_get(h, 0);
             switch (e0.type) {
