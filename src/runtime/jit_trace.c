@@ -3527,8 +3527,8 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     uint32_t slot_count, backedge = 0U, exit_pc = 0U;
     size_t stack_capacity;
     unsigned depth;
-    int have_exit = 0, stored = 0, array_stored = 0, ast_other = 0, ok = 0;
-    SpTIRValue ast_a[8], ast_b[8];
+    int have_exit = 0, stored = 0, array_stored = 0, ast_other = 0, fwd_done = 0, ok = 0;
+    SpTIRValue ast_a[8], ast_b[8], ast_v[8];
     unsigned nast = 0U;
     SpTIRValue pcond = 0U;   /* the condition of the conditional block being built */
     size_t pop_at = 0U;               /* 1 + the index of the setlen store of an array.pop() (0: none) */
@@ -4183,6 +4183,24 @@ walked:
             h = (a <= ir->nvalues + 0U && a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ? vhint[a] : NULL;
             if (ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_ARRAY ||
                 ir->value_types[b] != SP_TIR_T_I64 || h == NULL || h->len <= 0) { why = "array read: unknown array or index type"; goto done; }
+            if (array_stored && !ast_other) {   /* a read of the slot an earlier store of this iteration wrote: that value (nothing else may have written it since) */
+                int64_t rc1 = 0, wc1 = 0;
+                const int rconst = trace_const_i64(ir, b, &rc1);
+                SpTIRType want = ir->value_types[b];
+                for (unsigned q = nast; q > 0U; q--) {
+                    const unsigned w = q - 1U;
+                    if (ast_a[w] != a) break;
+                    if (ast_b[w] == b || (rconst && trace_const_i64(ir, ast_b[w], &wc1) && wc1 == rc1)) {
+                        SpTIRValue wv = ast_v[w];
+                        const SpValue f0 = array_get(h, 0);
+                        want = f0.type == T_INT ? SP_TIR_T_I64 : f0.type == T_FLOAT ? SP_TIR_T_F64 : f0.type == T_BOOL ? SP_TIR_T_BOOL : SP_TIR_T_REF;
+                        if (want != SP_TIR_T_REF && ir->value_types[wv] == want) { stack[depth++] = wv; fwd_done = 1; }
+                        break;
+                    }
+                    if (!trace_const_i64(ir, ast_b[w], &wc1) || !rconst) break;
+                }
+                if (fwd_done) { fwd_done = 0; break; }
+            }
             if (array_stored) {   /* a read of a constant slot is fine after writes to other constant slots of the same array */
                 int64_t rc0 = 0, wc0 = 0;
                 int fine = !ast_other && nast != 0U && trace_const_i64(ir, b, &rc0);
@@ -4663,7 +4681,7 @@ walked:
                 }
             }
             array_stored = 1;
-            if (nast < 8U) { ast_a[nast] = a; ast_b[nast] = b; nast++; } else ast_other = 1;
+            if (nast < 8U && po->pred != 2U) { ast_a[nast] = a; ast_b[nast] = b; ast_v[nast] = v; nast++; } else ast_other = 1;
             break;
         }
         case OP_RANGE_NEXT: {

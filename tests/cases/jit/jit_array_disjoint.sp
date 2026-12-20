@@ -28,3 +28,18 @@ let t = 0
 for r in range(5000):
     t += g(r % 3, k)
 print(k[0], k[1], t)
+let w = [0, 0, 0]
+let u = 0
+for r in range(5000):
+    w[0] += 1
+    w[0] += 2
+    w[1] = w[0] * 2
+    u += w[1] - w[0]
+    w[2] = u
+print(w[0], w[1], w[2], u)
+let w2 = [0.0, 1.0]
+for r in range(5000):
+    w2[0] = w2[0] + 0.5
+    w2[0] = w2[0] * 1.0001
+    w2[1] += w2[0]
+print(w2[0], w2[1])
