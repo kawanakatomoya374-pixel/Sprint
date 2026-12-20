@@ -1526,11 +1526,13 @@ static int ir_iv_try(void) {
                 int c1 = ir_n - n0 - 1;
 #define IR_MAPP(p) ((p) + ((p) >= at0 ? c1 : 0) + ((p) >= ge0 + 1 ? 1 : 0))
                 if (rl >= 0) ir_subst_rng(old, N, IR_MAPP(rf), IR_MAPP(rl));
-#undef IR_MAPP
                 n = ir_n;
-                for (int v = 0; v < ir_nv; v++) { defs[v] = 0; di[v] = -1; }
-                for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
-                ir_lpos_fill(lpos);
+                for (int v = 0; v < nv0; v++) if (di[v] >= at0) di[v] = IR_MAPP(di[v]);
+                for (int q = 0; q < ir_lcnt; q++) if (lpos[q] >= at0) lpos[q] = IR_MAPP(lpos[q]);
+                defs[old] = 0; di[old] = -1;
+                defs[N] = 2; di[N] = ge0 + 1 + nb;
+                for (int q = 0; q < nb; q++) if (blk[q].d >= 0 && blk[q].d != N) { defs[blk[q].d] = 1; di[blk[q].d] = at0 + q; }
+#undef IR_MAPP
                 jx = (jx0 + (n - n0)) - 1;
                 done = 1; ntr++; brk = 1;
             }
