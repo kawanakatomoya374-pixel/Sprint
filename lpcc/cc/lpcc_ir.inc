@@ -1399,6 +1399,7 @@ static int ir_reads_in(int v, int lo, int hi) {         /* how many operands in 
     for (int i = lo; i <= hi; i++) c += ir_reads(&ir_a[i], v);
     return c;
 }
+static int ir_cval(int v, i64 *out);
 static int ir_iv_try(void) {
     int nv = ir_nv, n = ir_n;
     int nvc = nv + 200, ntr = 0;                 /* room for the vregs of up to 64 rewrites in one pass */
@@ -1469,6 +1470,27 @@ static int ir_iv_try(void) {
                         if (ind[other]) inv = 0;
                         for (int q = 0; q < nivs; q++) if (ivv[q] == other) inv = 0;
                         if (!inv) continue;
+                        if (uc[y->d]) {             /* an index used only by memory operands is left for ir_split_idx */
+                            int nm = 0;
+                            for (int m = L + 1; m <= jx; m++) { IrIns *z = &ir_a[m]; if ((z->op == IR_LOAD || z->op == IR_STORE || z->op == IR_FLOAD || z->op == IR_FSTORE || (z->op == IR_FBIN && z->sg)) && z->c == y->d) nm++; }
+                            if (nm == uc[y->d]) continue;
+                            if (uc[y->d] == 1) {            /* or by one shift feeding one address add whose result only memory operations read */
+                                int sh = -1;
+                                for (int m = L + 1; m <= jx && sh < 0; m++) if (ir_reads(&ir_a[m], y->d)) sh = m;
+                                IrIns *z = sh >= 0 ? &ir_a[sh] : NULL;
+                                i64 sk;
+                                if (z && z->op == IR_BIN && z->k == B_SHL && z->w == 64 && z->a == y->d && ir_cval(z->b, &sk) && sk >= 0 && sk <= 3 && defs[z->d] == 1 && uc[z->d] == 1) {
+                                    int ad = -1;
+                                    for (int m = L + 1; m <= jx && ad < 0; m++) if (ir_reads(&ir_a[m], z->d)) ad = m;
+                                    IrIns *w = ad >= 0 ? &ir_a[ad] : NULL;
+                                    if (w && w->op == IR_BIN && w->k == B_ADD && w->w == 64 && defs[w->d] == 1 && w->d != w->a && w->d != w->b && uc[w->d]) {
+                                        int nm2 = 0;
+                                        for (int m = L + 1; m <= jx; m++) { IrIns *q = &ir_a[m]; if ((q->op == IR_LOAD || q->op == IR_STORE || q->op == IR_FLOAD || q->op == IR_FSTORE) && q->a == w->d && q->c < 0) nm2++; else if (q->op == IR_FBIN && q->sg && q->b == w->d && q->c < 0) nm2++; }
+                                        if (nm2 == uc[w->d]) continue;
+                                    }
+                                }
+                            }
+                        }
                         kind = 3; step = ivs[src];
                     }
                 }
@@ -1593,6 +1615,88 @@ static int ir_split32(void) {
         break;
     }
     free(defs); free(uc); free(di); free(lpos);
+    return done;
+}
+/* `[base + (j + inv)*s]` in a loop whose counter is j and whose inv is invariant becomes `[(base + inv*s) + j*s]`: every access of the loop then indexes the same counter, which is what the vectoriser needs */
+static int ir_cval(int v, i64 *out);
+/* what does the memory operation at q address as `base + (jv + inv) * 2^cc`? shape 1: index operand is the sum; shape 2: the address is base + (sum << cc) */
+static int ir_ixsh(int q, int L, int jx, int *defs, int *di, int *r, int **bp) {
+    IrIns *x = &ir_a[q];
+    if (x->op == IR_LOAD || x->op == IR_STORE || x->op == IR_FLOAD || x->op == IR_FSTORE) *bp = &x->a;
+    else if (x->op == IR_FBIN && x->sg) *bp = &x->b;
+    else return 0;
+    int base = **bp, y, cc, ys = -1;
+    if (base < 0) return 0;
+    if (x->c >= 0) { y = x->c; cc = x->cc; }
+    else {
+        if (defs[base] != 1 || di[base] < L || di[base] >= q) return 0;
+        IrIns *pa = &ir_a[di[base]];
+        if (pa->op != IR_BIN || pa->k != B_ADD || pa->w != 64 || pa->sg == 2 || pa->d == pa->a || pa->d == pa->b) return 0;
+        int sv = -1, bv = -1;
+        for (int t = 0; t < 2 && sv < 0; t++) {
+            int c = t ? pa->b : pa->a, o = t ? pa->a : pa->b;
+            if (c < 0 || defs[c] != 1 || di[c] < L || di[c] >= di[base]) continue;
+            IrIns *sh = &ir_a[di[c]];
+            i64 k;
+            if (sh->op == IR_BIN && sh->k == B_SHL && sh->w == 64 && ir_cval(sh->b, &k) && k >= 0 && k <= 3) { sv = c; bv = o; cc = (int)k; y = sh->a; }
+        }
+        if (sv < 0 || y < 0 || ir_fl[bv]) return 0;
+        base = bv; ys = di[sv];
+    }
+    if (y < 0 || defs[y] != 1 || ir_fl[y] || di[y] <= L || di[y] >= q) return 0;
+    IrIns *t = &ir_a[di[y]];
+    if (t->op != IR_BIN || t->k != B_ADD || t->w != 64 || t->sg == 2 || t->d == t->a || t->d == t->b || ys >= 0 && di[y] >= ys) return 0;
+    int p = di[y];
+    for (int s2 = 0; s2 < 2; s2++) {
+        int c = s2 ? t->b : t->a, o = s2 ? t->a : t->b;
+        if (c < 0 || o < 0 || defs[c] < 2 || ir_fl[c] || ir_fl[o]) continue;
+        int ip = -1, cnt = 0;
+        for (int w = L; w <= jx; w++) if (ir_a[w].d == c) { ip = w; cnt++; }
+        if (cnt != 1) continue;
+        IrIns *in = &ir_a[ip];
+        i64 st;
+        if (in->op != IR_BIN || in->k != B_ADD || in->w != 64 || in->a != c || !ir_cval(in->b, &st)) continue;
+        if (ip > p && ip < q) continue;
+        int bad = 0;
+        for (int w = L; w <= jx && !bad; w++) if (ir_a[w].d == o || ir_a[w].d == base) bad = 1;
+        if (bad) continue;
+        r[0] = base; r[1] = c; r[2] = o; r[3] = cc;
+        return 1;
+    }
+    return 0;
+}
+static int ir_split_idx(void) {
+    int nv = ir_nv, n0 = ir_n, done = 0;
+    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    if (!defs || !di) ir_bail();
+    for (int v = 0; v < nv; v++) di[v] = -1;
+    for (int i = 0; i < n0; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
+    int *lpos = ir_lpos_new();
+    for (int jx = 0; jx < n0 && !done; jx++) {
+        IrIns *bj = &ir_a[jx];
+        if ((bj->op != IR_JMP && bj->op != IR_CJMP) || bj->lab < 0) continue;
+        int L = IR_LP(lpos, bj->lab);
+        if (L < 0 || L > jx) continue;
+        for (int m = L + 1; m < jx && !done; m++) {
+            int r[4], *bp;
+            if (!ir_ixsh(m, L, jx, defs, di, r, &bp)) continue;
+            int at = L;
+            if (L > 0 && ir_a[L - 1].op == IR_JMP)
+                for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
+            int cc = r[3], nb2 = ir_vr(), sh = ir_vr(), cv = ir_vr();
+            IrIns c1; memset(&c1, 0, sizeof c1); c1.op = IR_CONST; c1.d = cv; c1.a = c1.b = c1.c = -1; c1.imm = cc;
+            IrIns s1; memset(&s1, 0, sizeof s1); s1.op = IR_BIN; s1.k = B_SHL; s1.w = 64; s1.d = sh; s1.a = r[2]; s1.b = cv; s1.c = -1;
+            IrIns a1; memset(&a1, 0, sizeof a1); a1.op = IR_BIN; a1.k = B_ADD; a1.w = 64; a1.d = nb2; a1.a = r[0]; a1.b = sh; a1.c = -1;
+            for (int q = m; q < jx; q++) {          /* every access with the same base, counter and offset */
+                int r2[4], *zb;
+                if (!ir_ixsh(q, L, jx, defs, di, r2, &zb) || r2[0] != r[0] || r2[1] != r[1] || r2[2] != r[2] || r2[3] != cc) continue;
+                *zb = nb2; ir_a[q].c = r[1]; ir_a[q].cc = (u8)cc;
+            }
+            ir_insert(at, c1); ir_insert(at + 1, s1); ir_insert(at + 2, a1);
+            done = 1;
+        }
+    }
+    free(defs); free(di); free(lpos);
     return done;
 }
 /* loop test on a 32-bit counter whose sign-extended copy is already an induction variable: compare the copy instead, so the counter dies */
@@ -1781,7 +1885,7 @@ static void ir_opt(void) {
     if (!uses || !defs) ir_bail();
     for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
-        if (ir_has_loop()) { ir_licm(); for (int sp = 0; sp < 8 && ir_split32(); sp++) ir_licm(); ir_ivsr(); ir_lftr(); }
+        if (ir_has_loop()) { ir_licm(); for (int sp = 0; sp < 8 && ir_split32(); sp++) ir_licm(); for (int sp = 0; sp < 8 && ir_split_idx(); sp++) {} ir_ivsr(); ir_lftr(); for (int sp = 0; sp < 8 && ir_split_idx(); sp++) {} }
         nv = ir_nv;
         free(uses); free(defs);
         uses = calloc((size_t)(nv ? nv : 1), sizeof(int)); defs = calloc((size_t)(nv ? nv : 1), sizeof(int));

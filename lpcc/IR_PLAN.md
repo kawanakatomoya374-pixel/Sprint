@@ -57,3 +57,9 @@ until then `-fno-ir` (about 1.2x TCC) is the answer when compile time matters mo
 
 Later (not compile time): range / restrict checks for pointer-argument matrix products, vectorisation retry when a vector register spills, 8 / 16-bit lanes, shifts, conditional assignment loops,
 `-ffast-math`-only float reductions, `unsigned long` <-> float conversions, VLAs, `_Bool`, `long double`, `_Complex`, `_Thread_local`, atomics in the IR path.
+
+## Pointer-argument matrix products (added)
+
+`ir_split32` rewrites `sext(x + j)` (32-bit counter j, invariant x) as `sext(x) + sext(j)`; `ir_split_idx` rewrites `[base + (j + inv)*s]` as `[(base + inv*s) + j*s]` in the loop entry, so every access of a loop indexes the same counter and `ir_vec_loop` can fire. `ir_iv_try` leaves indexes that only feed memory operands to it. Spilled vector registers now retry the scalar IR instead of dropping the function to the one-pass path.
+
+Measured (instructions, gcc -O2 in brackets): axpy-form matrix product with `double *` arguments and int indices 26.6M -> 9.4M [14.6M]; long indices 16.2M -> 9.4M; dot + axpy together 49.3M -> 28.6M [26.8M]. Cost: compile instructions 221.2M -> 236.1M (+6.7%) for LPCC compiling itself; the six benchmarks are unchanged.
