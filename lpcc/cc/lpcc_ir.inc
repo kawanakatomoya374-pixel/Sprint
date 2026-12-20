@@ -1488,17 +1488,21 @@ static int ir_iv_try(void) {
                 int N = ir_vr();
                 IrIns init = *y;
                 init.d = N;
-                if (kind == 2) { int cvr = ir_vr(); IrIns c; memset(&c, 0, sizeof c); c.op = IR_CONST; c.d = cvr; c.a = c.b = c.c = -1; c.imm = ir_a[di[y->b]].imm; ir_insert(at, c); at++; jx++; a++; ge++; e++; y = &ir_a[e]; init.b = cvr; }
-                IrIns sc; memset(&sc, 0, sizeof sc);
+                IrIns blk[3]; int nb = 0;
+                if (kind == 2) { int cvr = ir_vr(); IrIns *c = &blk[nb++]; memset(c, 0, sizeof *c); c->op = IR_CONST; c->d = cvr; c->a = c->b = c->c = -1; c->imm = ir_a[di[y->b]].imm; init.b = cvr; }
+                IrIns *sc = &blk[nb++]; memset(sc, 0, sizeof *sc);
                 int svr = ir_vr();
-                sc.op = IR_CONST; sc.d = svr; sc.a = sc.b = sc.c = -1; sc.imm = step;
+                sc->op = IR_CONST; sc->d = svr; sc->a = sc->b = sc->c = -1; sc->imm = step;
+                blk[nb++] = init;
                 IrIns inc; memset(&inc, 0, sizeof inc);
                 inc.op = IR_BIN; inc.k = B_ADD; inc.w = 64; inc.sg = 2; inc.d = N; inc.a = N; inc.b = svr; inc.c = -1; inc.lab = lplab;
                 int old = y->d;
                 y->op = IR_JMP; y->lab = -1; y->d = -1;
-                ir_insert(ge + 1, inc);
-                ir_insert(at, init);
-                ir_insert(at, sc);
+                for (int q = 0; q <= nb; q++) ir_new(IR_JMP);       /* grow by the block and the increment, then move twice */
+                memmove(&ir_a[ge0 + 2 + nb], &ir_a[ge0 + 1], sizeof(IrIns) * (size_t)(n0 - (ge0 + 1)));
+                memmove(&ir_a[at0 + nb], &ir_a[at0], sizeof(IrIns) * (size_t)(ge0 + 1 - at0));
+                ir_a[ge0 + 1 + nb] = inc;
+                for (int q = 0; q < nb; q++) ir_a[at0 + q] = blk[q];
                 int c1 = ir_n - n0 - 1;
 #define IR_MAPP(p) ((p) + ((p) >= at0 ? c1 : 0) + ((p) >= ge0 + 1 ? 1 : 0))
                 if (lu[old] >= 0) ir_subst_rng(old, N, IR_MAPP(fu[old]), IR_MAPP(lu[old]));
@@ -2963,7 +2967,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
     ir_inl_save(lab_f(name), ft);
     ir_opt();
-    if (getenv("LPCC_IR_DUMP")) ir_dump("opt");
+    { static int dmp = -1; if (dmp < 0) dmp = getenv("LPCC_IR_DUMP") != NULL; if (dmp) ir_dump("opt"); }
     ir_vec();
     ir_alloc();
     for (int q = 0; q < ir_nvv; q++) if (ir_loc[ir_vvec[q]] < 0) ir_bail();
@@ -3012,6 +3016,6 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); free(ir_a[i].tab); }
     ir_free();
     end_function();
-    if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir: %s\n", name->s);
+    { static int st = -1; if (st < 0) st = getenv("LPCC_IR_STAT") != NULL; if (st) fprintf(stderr, "ir: %s\n", name->s); }
     return 1;
 }
