@@ -2321,22 +2321,23 @@ static void ir_alloc(void) {
     /* parameters are live from the entry */
     for (int v = 0; v < nv; v++) if (v < ir_np) ir_s[v] = 0, ir_e[v] = ir_e[v] < 0 ? 0 : ir_e[v];
     /* loops: a backward jump keeps everything that is live at its target alive until the jump */
-    for (int again = 1, rounds = 0; again && rounds < 8; rounds++) {
-        again = 0;
-        for (int i = 0; i < n; i++) {
-            IrIns *x = &ir_a[i];
-            if (x->op != IR_JMP && x->op != IR_CJMP) continue;
-            int J = i + 1, L = IR_LP(lpos, x->lab) + 1;
-            if (L <= 0 || L > J) continue;
-            for (int v = 0; v < nv; v++) if (ir_s[v] < L && ir_e[v] >= L && ir_e[v] < J) { ir_e[v] = J; again = 1; }
-        }
-    }
-    for (int i = 0; i < n; i++) {
+    int nbk = 0, *bkL = malloc(sizeof(int) * (size_t)(n + 1)), *bkJ = malloc(sizeof(int) * (size_t)(n + 1));
+    if (!bkL || !bkJ) ir_bail();
+    for (int i = 0; i < n; i++) {                   /* the backward jumps: [L, J) is a loop */
         IrIns *x = &ir_a[i];
         if (x->op != IR_JMP && x->op != IR_CJMP) continue;
         int J = i + 1, L = IR_LP(lpos, x->lab) + 1;
-        if (L > 0 && L <= J) for (int p = L; p <= J; p++) depth[p]++;
+        if (L > 0 && L <= J) { bkL[nbk] = L; bkJ[nbk++] = J; }
     }
+    if (nbk) for (int v = 0; v < nv; v++) {
+        if (ir_e[v] < 0) continue;
+        for (int again = 1; again; ) {
+            again = 0;
+            for (int q = 0; q < nbk; q++) if (ir_s[v] < bkL[q] && ir_e[v] >= bkL[q] && ir_e[v] < bkJ[q]) { ir_e[v] = bkJ[q]; again = 1; }
+        }
+    }
+    for (int q = 0; q < nbk; q++) for (int p = bkL[q]; p <= bkJ[q]; p++) depth[p]++;
+    free(bkL); free(bkJ);
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
         if (x->op == IR_CONST && ir_nd[x->d] == 1 && ir_fits(x->imm)) ir_imm[x->d] = 1;
