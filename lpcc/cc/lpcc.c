@@ -70,7 +70,7 @@ static void fail(int line, const char *fmt, ...) {
     int n = line > 0 ? snprintf(err_msg, sizeof err_msg, "line %d: ", line) : 0;
     vsnprintf(err_msg + n, sizeof err_msg - (size_t)n, fmt, ap);
     va_end(ap);
-    if (ir_err_jb) longjmp(*ir_err_jb, 1);
+    if (ir_err_jb) { if (getenv("LPCC_IR_STAT")) { fprintf(stderr, "ir err %s\n", err_msg); } longjmp(*ir_err_jb, 1); }
     longjmp(err_jmp, 1);
 }
 
@@ -2050,7 +2050,9 @@ static V expr(void) {
     return v;
 }
 
+static Type *ir_typeof(void);
 static Type *typeof_expr_type(void) {
+    if (ir_err_jb) return ir_typeof();
     int c = clen, fl = fixl.n, fs = fixs.n;
     V v = expr();
     snapshot_restore(c, fl, fs);

@@ -37,10 +37,10 @@ static int ir_subset_ok(int t) {
         if (k->k == T_P && k->u.p == P1('{')) depth++;
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
-            if (!k->u.id->kw && (!strcmp(k->u.id->s, "setjmp") || !strcmp(k->u.id->s, "_setjmp") || !strcmp(k->u.id->s, "sigsetjmp") || !strcmp(k->u.id->s, "__sigsetjmp") || !strcmp(k->u.id->s, "vfork"))) return 0;      /* locals must stay in memory */
+            if (!k->u.id->kw && (!strcmp(k->u.id->s, "setjmp") || !strcmp(k->u.id->s, "_setjmp") || !strcmp(k->u.id->s, "sigsetjmp") || !strcmp(k->u.id->s, "__sigsetjmp") || !strcmp(k->u.id->s, "vfork"))) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (setjmp-like %s) line %d\n", k->u.id->s, k->line); return 0; }      /* locals must stay in memory */
             switch (k->u.id->kw) {
             case KW_ASM:
-            case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: return 0;
+            case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (keyword) line %d\n", k->line); return 0;
             }
         }
     }
@@ -92,7 +92,13 @@ static int ir_bin(int k, int a, int b, int w) {
 }
 static int ir_tw(Type *t) { return t->k == K_PTR || t->sz == 8 ? 64 : 32; }
 static void ir_mov(int d, int a) { if (d == a) return; IrIns *i = ir_new(ir_fl[d] ? IR_FMOV : IR_MOV); i->d = d; i->a = a; }
-static int ir_ext(int a, int bits, int un) { int d = ir_vr(); IrIns *i = ir_new(IR_EXT); i->d = d; i->a = a; i->w = (u8)bits; i->sg = (u8)!un; return d; }
+static int ir_ext(int a, int bits, int un) {
+    if (ir_iskc(a) && (bits == 8 || bits == 16 || bits == 32)) {
+        i64 v = ir_kvv[a];
+        v = bits == 8 ? (un ? (i64)(u8)v : (i64)(signed char)v) : bits == 16 ? (un ? (i64)(unsigned short)v : (i64)(short)v) : (un ? (i64)(u32)v : (i64)(int)v);
+        return ir_const(v);
+    }
+    int d = ir_vr(); IrIns *i = ir_new(IR_EXT); i->d = d; i->a = a; i->w = (u8)bits; i->sg = (u8)!un; return d; }
 static void ir_label(int l) { IrIns *i = ir_new(IR_LABEL); i->lab = l; }
 static void ir_jmp(int l) { IrIns *i = ir_new(IR_JMP); i->lab = l; }
 static void ir_cjmp(int cc, int a, int b, int l, int w) { IrIns *i = ir_new(IR_CJMP); i->cc = (u8)cc; i->a = a; i->b = b; i->lab = l; i->w = (u8)w; }
@@ -677,6 +683,10 @@ static IrE ir_primary(void) {
     return ir_ident();
 }
 
+static Type *ir_typeof(void) {         /* typeof(expr) while building IR: type only, drop the code */
+    int save = ir_n, sv = ir_nodecay; ir_nodecay = 1; IrE e = ir_expr(); ir_nodecay = sv; ir_n = save;
+    return e.ty;
+}
 static IrE ir_unary(void) {
     Tok *t = &toks[tp];
     if (t->k == T_ID && t->u.id->kw == KW_SIZEOF) {
@@ -1911,7 +1921,7 @@ static void ir_licm(void) {
               if (ir_a[m].op != IR_JMP && ir_a[m].op != IR_CJMP) continue;
               if (ir_a[m].lab < ir_lb || ir_a[m].lab >= ir_lb + ir_lcnt) continue;
               int tp_ = IR_LP(lpos, ir_a[m].lab);
-              if (tp_ > L && tp_ <= jx) side = 1;
+              if (tp_ >= L && tp_ <= jx) side = 1;       /* a jump to the head itself skips the code placed before it */
           }
           if (side) continue; }
         for (int m = L; m <= jx; m++) if (ir_a[m].d >= 0) ind[ir_a[m].d]++;
@@ -3197,9 +3207,10 @@ static void ir_emit(IrIns *i, int lret, int last) {
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0') && !lpcc_noir; }
+    if (getenv("LPCC_IR_STAT2")) fprintf(stderr, "ir try %s on=%d san=%d opt=%d brace=%d va=%d np=%d\n", name->s, on, lpcc_san, lpcc_opt, is_p(P1('{')), ft->va, ft->np);
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
     if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT && !ir_scalar(ft->ret)) return 0;
-    if (!ir_subset_ok(tp)) return 0;
+    if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
     { static int cnt = -1; if (cnt < 0) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab;
@@ -3317,6 +3328,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     }
     ir_err_jb = NULL;
     /* ---- emit ---- */
+    int ir_c0 = cpos();
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
     int lret = nl();
     sdepth = 0; frame = 8;
@@ -3361,6 +3373,6 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); }
     ir_free();
     end_function();
-    { static int st = -1; if (st < 0) st = getenv("LPCC_IR_STAT") != NULL; if (st) fprintf(stderr, "ir: %s\n", name->s); }
+    { static int st = -1; if (st < 0) st = getenv("LPCC_IR_STAT") != NULL; if (st) fprintf(stderr, "ir: %s start=%d bytes=%d n=%d\n", name->s, ir_c0, cpos() - ir_c0, ir_n); }
     return 1;
 }
