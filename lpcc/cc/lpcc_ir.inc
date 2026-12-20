@@ -464,7 +464,7 @@ static IrE ir_call_to(Id *flabel, Type *ft, int tgt) {        /* tgt >= 0: an in
     if (!is_p(P1(')'))) {
         for (;;) {
             if (n >= 30 || (n >= ft->np && !ft->va)) ir_bail();
-            aE[n] = ir_assign();
+            { int sv_nd = ir_nodecay; ir_nodecay = 0; aE[n] = ir_assign(); ir_nodecay = sv_nd; }
             n++;
             if (!accept(P1(','))) break;
         }
@@ -593,7 +593,9 @@ static IrE ir_postfix(IrE e) {
     for (;;) {
         if (is_p(P1('['))) {
             tp++;
+            int sv_nd = ir_nodecay; ir_nodecay = 0;
             IrE ix = ir_expr();
+            ir_nodecay = sv_nd;
             expect(P1(']'));
             if (e.kind == 2 && e.ty->k == K_ARR) e = ir_val(e.v, ptr_to(e.ty->b));
             if (!ir_isptr(e.ty)) ir_bail();
@@ -696,6 +698,7 @@ static IrE ir_unary(void) {
                 IrE e = ir_unary();
                 if (ty->k == K_VOID) { ir_rv(e); IrE v = {3, -1, &tVOID}; return v; }
                 ir_ty_ok(ty);
+                if (e.kind == 2 && e.ty->k == K_ARR && ir_nodecay) e = ir_val(e.v, ptr_to(e.ty->b));
                 if (e.kind == 3 || e.ty->k == K_ARR) ir_bail();
                 ir_ty_ok(e.ty);
                 return ir_val(ir_conv(ir_rv(e), e.ty, ty), ty);
@@ -723,7 +726,9 @@ static IrE ir_unary(void) {
         }
         case P1('&'): {
             tp++;
+            int sv_nd = ir_nodecay; ir_nodecay = 1;
             IrE e = ir_unary();
+            ir_nodecay = sv_nd;
             if (e.kind != 2) ir_bail();
             return ir_val(e.v, ptr_to(e.ty));
         }
@@ -817,6 +822,7 @@ static IrE ir_cond_expr(void) {
     expect(P1(':'));
     /* the result type needs both arms: generate the first arm into r after seeing the second arm's type, so go through a temporary */
     int t1 = r;
+    int mi = ir_n;
     ir_mov(t1, av);
     ir_jmp(Lend);
     ir_label(Lelse);
@@ -828,7 +834,22 @@ static IrE ir_cond_expr(void) {
     int bv = ir_conv(ir_rv(b), b.ty, rt);
     ir_mov(r, bv);
     ir_label(Lend);
-    if (rt != a.ty && !(ir_isptr(rt)) && (a.ty->sz != rt->sz || a.ty->un != rt->un)) ir_bail();      /* the first arm would need a conversion that was already emitted */
+    if (rt != a.ty && !(ir_isptr(rt)) && (a.ty->sz != rt->sz || a.ty->un != rt->un)) {      /* the first arm needs a conversion: insert it before its move into r */
+        int n0 = ir_n;
+        int cv = ir_conv(av, a.ty, rt);
+        int k = ir_n - n0;
+        if (k > 0) {
+            IrIns *tmp = malloc(sizeof(IrIns) * (size_t)k);
+            if (!tmp) ir_bail();
+            memcpy(tmp, &ir_a[n0], sizeof(IrIns) * (size_t)k);
+            ir_n = n0;
+            memmove(&ir_a[mi + k], &ir_a[mi], sizeof(IrIns) * (size_t)(n0 - mi));
+            memcpy(&ir_a[mi], tmp, sizeof(IrIns) * (size_t)k);
+            free(tmp);
+            ir_n = n0 + k;
+        }
+        ir_a[mi + k].a = cv;
+    }
     return ir_val(r, rt);
 }
 static IrE ir_assign(void) {
@@ -3204,6 +3225,11 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
                 int operand = pv->k == T_NUM || pv->k == T_STR || (pv->k == T_ID && !pv->u.id->kw) || (pv->k == T_P && (pv->u.p == P1(')') || pv->u.p == P1(']')));
                 Tok *nx = &toks[t + 2];
                 int sub = nx->k == T_P && (nx->u.p == P1('[') || nx->u.p == P1('.') || nx->u.p == P2('-', '>'));
+                if (operand && pv->k == T_P && pv->u.p == P1(')')) {        /* (type)&x is a cast followed by a unary & */
+                    int dd = 0, m = t - 1;
+                    for (; m >= tp; m--) { if (toks[m].k == T_P && toks[m].u.p == P1(')')) dd++; else if (toks[m].k == T_P && toks[m].u.p == P1('(') && --dd == 0) break; }
+                    if (m > tp && type_start_at(m + 1) && !(toks[m - 1].k == T_ID && !toks[m - 1].u.id->kw) && !(toks[m - 1].k == T_P && (toks[m - 1].u.p == P1(')') || toks[m - 1].u.p == P1(']')))) operand = 0;
+                }
                 if (!operand && !sub) ir_atk[ir_natk++] = toks[t + 1].u.id;
             }
         }
