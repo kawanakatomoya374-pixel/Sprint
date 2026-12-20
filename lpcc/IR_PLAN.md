@@ -41,16 +41,18 @@ Tried and reverted (no gain or worse): early exit of the induction pass when not
 16-bit `nargs` / `ntab` (0); reusing the analysis across the two phases (-0.08 %); window scan for dead counters (+3 %); IR only for functions with loops or small bodies (-4 % at 40 tokens, not worth the code quality);
 multi-threaded optimisation (design only; dropped because it adds CPU work, memory and power, which is against the point of the project).
 
-## Plan: optimiser rewrite around one maintained analysis
+## Plan: optimiser rewrite around one maintained analysis (measured ceiling first)
 
-The remaining cost is not one hot spot: each pass of `ir_opt` rescans the function and recomputes `uses` / `defs` / `di`, the loop passes build their own tables, and a cascade of dead code needs a pass per link.
-The rewrite keeps one analysis object (`uses[]`, `defs[]`, `di[]`) for the whole of `ir_opt` and changes it only through a few helpers (kill an instruction, retarget an operand, insert a block), so that
-- the peepholes (address folding, constant extension, load / extension merging, float operand folding) run in one forward sweep,
-- dead code goes in one backward sweep that decrements operand use counts as it removes, so chains vanish without another pass and `changed` verification passes disappear,
-- `ir_licm`, `ir_ivsr`, `ir_lftr` and `ir_cse_loads` read the same tables instead of rebuilding them.
-Acceptance for every step: all tests and the selfhost fixed point pass, the 43 test binaries stay byte-identical to the previous compiler (or any difference is explained), and the instruction count of the
-benchmark compile (`/tmp/bench`-style frozen input, valgrind) goes down; a step that does not measure lower is reverted.
-Target: `ir_opt` from 91 M to about 50 M, total about 180 M (IR compile about 2.2x TCC). Beyond that only a smaller front end (lexer, preprocessor, builder) helps.
+The idea: keep one analysis object (`uses[]`, `defs[]`, `di[]`) for the whole of `ir_opt`, change it only through a few helpers (kill an instruction, retarget an operand, insert a block), run the peepholes in
+one forward sweep, remove dead code in one backward sweep that decrements operand use counts (so chains vanish without extra passes), and let `ir_licm` / `ir_ivsr` / `ir_lftr` / `ir_cse_loads` read the same tables.
+
+Measured before starting: capping every phase at ONE pass (which throws away optimisation quality) lowers the benchmark compile from 223.5 M to 213.4 M instructions, only 4.5 %. So eliminating repeated passes and
+dead-code cascades can give at most about 10 M. The rest of `ir_opt` is the cost of the first pass itself, spread over about eight loops of roughly 1 M each (counting, address folding, constant extension, load / extension
+merging, CSE, compaction, ...); fusing them would save loop overhead, an estimated 3-5 % in total, not the 40 % that the original target of 91 M -> 50 M assumed.
+That target is withdrawn. Realistic next steps, each only if it measures lower (acceptance: tests + selfhost + the 43 test binaries byte-identical + lower instruction count of the frozen benchmark compile):
+fuse the first-pass loops of `ir_opt` (3-5 %), cheaper induction pass setup (`ir_iv_try` is 10 %, `ir_licm` 6 %: both are scans per loop over the whole loop body), a smaller builder / allocator (13 % / 10 %).
+Together these might reach about 200 M (IR compile about 2.4x TCC). A 2x TCC IR compile would need a different design (e.g. optimising only loop bodies, or a cheaper allocation scheme), and that costs code quality;
+until then `-fno-ir` (about 1.2x TCC) is the answer when compile time matters more than run time.
 
 Later (not compile time): range / restrict checks for pointer-argument matrix products, vectorisation retry when a vector register spills, 8 / 16-bit lanes, shifts, conditional assignment loops,
 `-ffast-math`-only float reductions, `unsigned long` <-> float conversions, VLAs, `_Bool`, `long double`, `_Complex`, `_Thread_local`, atomics in the IR path.
