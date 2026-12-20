@@ -6,7 +6,7 @@
 
 enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F, IR_FSPLAT, IR_VIOP, IR_VSPLATI, IR_VHSUM };
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD };
-typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, *args, ntab, *tab, *ainfo; i64 imm; Id *sym; } IrIns;
+typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, ntab, *args; i64 imm; Id *sym; } IrIns;   /* args: call operands then their ABI info (nargs + nargs ints), or a jump table (ntab ints) */
 typedef struct { Id *id; Type *ty; int v; int slot; Id *lab; } IrVar;
 typedef struct { int size, al, off, fixed; } IrSlot;
 static IrSlot ir_slots[128];
@@ -496,7 +496,9 @@ static IrE ir_call(Id *fid) {                /* the name is consumed, the '(' is
     if (ft->ret->k == K_STRUCT && rnc > 0) { d0 = rcls[0] == 2 ? ir_vrf() : ir_vr(); if (rnc > 1) d1 = rcls[1] == 2 ? ir_vrf() : ir_vr(); }
     else if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT) d0 = ir_isfl(ft->ret) ? ir_vrf() : ir_vr();
     IrIns *i = ir_new(IR_CALL);
-    i->sym = s->label; i->args = args; i->ainfo = ainfo; i->nargs = n; i->k = (u8)ft->va;
+    { int *fa = malloc(sizeof(int) * (size_t)(2 * n + 1)); if (!fa) ir_bail();
+      memcpy(fa, args, sizeof(int) * (size_t)n); memcpy(fa + n, ainfo, sizeof(int) * (size_t)n); free(args); free(ainfo); args = fa; }
+    i->sym = s->label; i->args = args; i->nargs = n; i->k = (u8)ft->va;
     i->imm = plan.ns; i->d = d0; i->c = d1;
     if (ft->ret->k == K_VOID) { IrE e = {3, -1, &tVOID}; return e; }
     if (ft->ret->k == K_STRUCT) {
@@ -1178,9 +1180,9 @@ static void ir_stmt(void) {
                 int span = (int)(mx - mn + 1);
                 IrIns *j = ir_new(IR_JTAB);
                 j->a = v; j->imm = mn; j->lab = ldef; j->w = (u8)w; j->sg = (u8)!pt->un; j->ntab = span;
-                j->tab = malloc(sizeof(int) * (size_t)span);
-                if (!j->tab) ir_bail();
-                for (int q = 0; q < span; q++) { j->tab[q] = ldef; for (int i = 0; i < n; i++) if (sw->val[i] == mn + q) { j->tab[q] = sw->lab[i]; break; } }
+                j->args = malloc(sizeof(int) * (size_t)span);
+                if (!j->args) ir_bail();
+                for (int q = 0; q < span; q++) { j->args[q] = ldef; for (int i = 0; i < n; i++) if (sw->val[i] == mn + q) { j->args[q] = sw->lab[i]; break; } }
             } else {
                 for (int i = 0; i < n; i++) {
                     if (sw->hi[i] != sw->val[i]) { int lo = ir_const(sw->val[i]); int t = ir_bin(B_SUB, v, lo, w); int c = ir_const(sw->hi[i] - sw->val[i]); ir_cjmp(CC_BE, t, c, sw->lab[i], w); }
@@ -2370,7 +2372,7 @@ static void ir_alloc(void) {
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
         if (x->op == IR_MOV && x->d >= 0 && x->a >= 0 && !ir_fl[x->d]) { if (hc[x->d] < 0) hc[x->d] = x->a; if (hc[x->a] < 0) hc[x->a] = x->d; }
-        if (x->op == IR_CALL) for (int k = 0; k < x->nargs; k++) { int ai = x->ainfo[k]; if ((ai & 15) == 0 && ((ai >> 4) & 255) < 6 && hr[x->args[k]] < 0) hr[x->args[k]] = ARG_REGS[(ai >> 4) & 255]; }
+        if (x->op == IR_CALL) for (int k = 0; k < x->nargs; k++) { int ai = x->args[x->nargs + k]; if ((ai & 15) == 0 && ((ai >> 4) & 255) < 6 && hr[x->args[k]] < 0) hr[x->args[k]] = ARG_REGS[(ai >> 4) & 255]; }
     }
     int act[24], na = 0;
     for (int oi = 0; oi < no; oi++) {
@@ -2664,7 +2666,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         B(0x48); B(0x01); B(0xD1);
         B(0xFF); B(0xE1);
         lab(ltab);
-        for (int q = 0; q < i->ntab; q++) { VPUSH(fixl, cpos()); VPUSH(fixl, i->tab[q]); B4(0); }
+        for (int q = 0; q < i->ntab; q++) { VPUSH(fixl, cpos()); VPUSH(fixl, i->args[q]); B4(0); }
         break;
     }
     case IR_FCONST: {
@@ -2826,7 +2828,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         int words = (int)i->imm, total = words + (words & 1), nsse = 0;
         if (total) i_alu_ri(A_SUB, RSP, 8 * total);
         for (int k = 0; k < i->nargs; k++) {
-            int cls = i->ainfo[k] & 15, idx = (i->ainfo[k] >> 4) & 255, size = i->ainfo[k] >> 12, v = i->args[k];
+            int cls = i->args[i->nargs + k] & 15, idx = (i->args[i->nargs + k] >> 4) & 255, size = i->args[i->nargs + k] >> 12, v = i->args[k];
             if (cls == 2) { int r = ir_src(v, RAX); i_st(RSP, 8 * idx, r, 8); }
             else if (cls == 3) { int x = ir_fsrc(v, 0); B(0xF2); rm_mem(0, 0x0F11, x, RSP, 8 * idx); }
             else if (cls == 4) {
@@ -2838,9 +2840,9 @@ static void ir_emit(IrIns *i, int lret, int last) {
                 if (size - o >= 1) { i_ld(RDX, rs, o, LD_BZ); i_st(RSP, 8 * idx + o, RDX, 1); }
             }
         }
-        for (int k = 0; k < i->nargs; k++) if ((i->ainfo[k] & 15) == 1) { int idx = (i->ainfo[k] >> 4) & 255; ir_fto(idx, i->args[k]); if (idx + 1 > nsse) nsse = idx + 1; }
+        for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 1) { int idx = (i->args[i->nargs + k] >> 4) & 255; ir_fto(idx, i->args[k]); if (idx + 1 > nsse) nsse = idx + 1; }
         int dst[8], src[8], ni = 0;
-        for (int k = 0; k < i->nargs; k++) if ((i->ainfo[k] & 15) == 0) { dst[ni] = -2 - ARG_REGS[(i->ainfo[k] >> 4) & 255]; src[ni] = i->args[k]; ni++; }
+        for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 0) { dst[ni] = -2 - ARG_REGS[(i->args[i->nargs + k] >> 4) & 255]; src[ni] = i->args[k]; ni++; }
         ir_pmove(ni, dst, src);
         if (i->k) i_mov_ri(RAX, nsse);
         i_call_sym(i->sym);
@@ -2883,7 +2885,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
-        for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); free(ir_a[i].tab); }
+        for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); }
         ir_free();
         return 0;
     }
@@ -3013,7 +3015,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     i_ret();
     put32(code, patch, align_up(fbytes > 8 * sv ? fbytes : 8 * sv, 16));
     }
-    for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); free(ir_a[i].tab); }
+    for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); }
     ir_free();
     end_function();
     { static int st = -1; if (st < 0) st = getenv("LPCC_IR_STAT") != NULL; if (st) fprintf(stderr, "ir: %s\n", name->s); }
