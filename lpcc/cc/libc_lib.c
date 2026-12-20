@@ -2159,3 +2159,11 @@ size_t c16rtomb(char *s, char16_t c, mbstate_t *ps) {
     if (ps->__n && c >= 0xDC00 && c < 0xE000) { ps->__n = 0; return wcrtomb(s, 0x10000 + (((unsigned)ps->__c - 0xD800) << 10) + (c - 0xDC00), 0); }
     return wcrtomb(s, c, 0);
 }
+//@ mmap : 
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) { return (void *)__syscall6(9, (long)addr, len, prot, flags, fd, off); }
+//@ munmap : 
+int munmap(void *addr, size_t len) { return (int)__syscall(11, (long)addr, len, 0); }
+//@ mprotect : 
+int mprotect(void *addr, size_t len, int prot) { return (int)__syscall(10, (long)addr, len, prot); }
+//@ madvise : 
+int madvise(void *addr, size_t len, int advice) { return (int)__syscall(28, (long)addr, len, advice); }

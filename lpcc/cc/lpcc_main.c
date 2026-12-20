@@ -11,6 +11,8 @@ int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
     int obj = 0;
     char dirs[4096] = "";
+    char *pre = calloc(1, 1);   /* -D / -U become #define / #undef lines in front of the source */
+    size_t prelen = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "-c")) obj = 1;
@@ -23,6 +25,20 @@ int main(int argc, char **argv) {
         else if (!strncmp(argv[i], "-I", 2)) {
             const char *d = argv[i][2] ? argv[i] + 2 : (i + 1 < argc ? argv[++i] : "");
             if (strlen(dirs) + strlen(d) + 2 < sizeof dirs) { if (*dirs) strcat(dirs, ":"); strcat(dirs, d); }
+        } else if (!strncmp(argv[i], "-D", 2) || !strncmp(argv[i], "-U", 2)) {
+            int isd = argv[i][1] == 'D';
+            const char *d = argv[i][2] ? argv[i] + 2 : (i + 1 < argc ? argv[++i] : "");
+            size_t dl = strlen(d);
+            pre = realloc(pre, prelen + dl * 2 + 64);
+            if (isd) {
+                const char *eq = strchr(d, '=');
+                if (eq) prelen += (size_t)sprintf(pre + prelen, "#define %.*s %s\n", (int)(eq - d), d, eq + 1);
+                else prelen += (size_t)sprintf(pre + prelen, "#define %s 1\n", d);
+                if (!strncmp(d, "__GNUC__", 8)) prelen += (size_t)sprintf(pre + prelen, "#include <__builtin.h>\n");   /* the GCC builtins as plain C */
+            } else prelen += (size_t)sprintf(pre + prelen, "#undef %s\n", d);
+        } else if (!strncmp(argv[i], "-W", 2) || !strncmp(argv[i], "-f", 2) || !strncmp(argv[i], "-m", 2) || !strncmp(argv[i], "-std=", 5) ||
+                   !strcmp(argv[i], "-g") || !strcmp(argv[i], "-pipe") || !strcmp(argv[i], "-w") || !strcmp(argv[i], "-pthread")) {
+            /* accepted and ignored */
         } else if (argv[i][0] == '-') { fprintf(stderr, "lpcc: unknown option %s\n", argv[i]); return 2; }
         else in = argv[i];
     }
@@ -32,8 +48,9 @@ int main(int argc, char **argv) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *src = malloc((size_t)n + 1);
-    size_t got = fread(src, 1, (size_t)n, f);
+    char *src = malloc(prelen + (size_t)n + 1);
+    memcpy(src, pre, prelen);
+    size_t got = prelen + fread(src + prelen, 1, (size_t)n, f);
     fclose(f);
     unsigned char *res;
     size_t rn;

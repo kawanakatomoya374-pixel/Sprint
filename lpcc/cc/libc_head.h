@@ -93,6 +93,8 @@ int fgetc(FILE *f);
 int getc(FILE *f);
 char *fgets(char *buf, int n, FILE *f);
 FILE *fopen(const char *path, const char *mode);
+int fseeko(FILE *f, long off, int whence);
+long ftello(FILE *f);
 FILE *freopen(const char *path, const char *mode, FILE *f);
 FILE *fdopen(int fd, const char *mode);
 int fclose(FILE *f);
@@ -244,6 +246,20 @@ typedef int tss_t;
 typedef void (*tss_dtor_t)(void *);
 typedef unsigned int wint_t;
 typedef struct { int __c; int __n; } mbstate_t;
+//# __builtin.h
+#define __builtin_expect(x, y) (x)
+#define __builtin_unreachable() ((void)0)
+#define __builtin_prefetch(...) ((void)0)
+#define __builtin_constant_p(x) 0
+#define __builtin_trap() (*(volatile int *)0 = 0)
+static int __builtin_ctz(unsigned x) { int n = 0; if (!(x & 0xffff)) { n += 16; x >>= 16; } if (!(x & 0xff)) { n += 8; x >>= 8; } if (!(x & 15)) { n += 4; x >>= 4; } if (!(x & 3)) { n += 2; x >>= 2; } return n + !(x & 1); }
+static int __builtin_ctzll(unsigned long x) { return (unsigned)x ? __builtin_ctz((unsigned)x) : 32 + __builtin_ctz((unsigned)(x >> 32)); }
+static int __builtin_clz(unsigned x) { int n = 0; if (!(x & 0xffff0000u)) { n += 16; x <<= 16; } if (!(x & 0xff000000u)) { n += 8; x <<= 8; } if (!(x & 0xf0000000u)) { n += 4; x <<= 4; } if (!(x & 0xc0000000u)) { n += 2; x <<= 2; } return n + !(x & 0x80000000u); }
+static int __builtin_clzll(unsigned long x) { return (x >> 32) ? __builtin_clz((unsigned)(x >> 32)) : 32 + __builtin_clz((unsigned)x); }
+static int __builtin_ffs(int x) { return x ? __builtin_ctz((unsigned)x) + 1 : 0; }
+static int __builtin_popcount(unsigned x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
+static unsigned __builtin_bswap32(unsigned x) { return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24); }
+static unsigned long __builtin_bswap64(unsigned long x) { return ((unsigned long)__builtin_bswap32((unsigned)x) << 32) | __builtin_bswap32((unsigned)(x >> 32)); }
 //# errno.h
 int *__errno_location(void);
 #define errno (*__errno_location())
@@ -484,6 +500,9 @@ int at_quick_exit(void (*f)(void));
 void quick_exit(int c);
 void _Exit(int c);
 char *getenv(const char *name);
+int mkstemp(char *tmpl);
+FILE *popen(const char *cmd, const char *mode);
+int pclose(FILE *f);
 int system(const char *cmd);
 int mblen(const char *s, size_t n);
 int mbtowc(wchar_t *w, const char *s, size_t n);
@@ -768,7 +787,63 @@ int chdir(const char *path);
 #define O_TRUNC 512
 #define O_APPEND 1024
 #define O_NONBLOCK 2048
+#define O_CLOEXEC 02000000
+#define O_DIRECTORY 0200000
+#define O_NOCTTY 0400
+#define FD_CLOEXEC 1
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+int fcntl(int fd, int cmd, ...);
 int open(const char *path, int flags, ...);
+//# sys/mman.h
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define PROT_EXEC 4
+#define MAP_SHARED 1
+#define MAP_PRIVATE 2
+#define MAP_FIXED 0x10
+#define MAP_ANONYMOUS 0x20
+#define MAP_ANON 0x20
+#define MAP_32BIT 0x40
+#define MAP_NORESERVE 0x4000
+#define MAP_FAILED ((void *)-1)
+#define MADV_DONTNEED 4
+#define MREMAP_MAYMOVE 1
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
+int munmap(void *addr, size_t len);
+int mprotect(void *addr, size_t len, int prot);
+int madvise(void *addr, size_t len, int advice);
+void *mremap(void *addr, size_t olen, size_t nlen, int flags, ...);
+//# dlfcn.h
+#define RTLD_LAZY 1
+#define RTLD_NOW 2
+#define RTLD_GLOBAL 0x100
+#define RTLD_LOCAL 0
+#define RTLD_DEFAULT ((void *)0)
+void *dlopen(const char *name, int flags);
+void *dlsym(void *h, const char *name);
+int dlclose(void *h);
+char *dlerror(void);
+//# sys/wait.h
+#define WNOHANG 1
+#define WEXITSTATUS(s) (((s) & 0xff00) >> 8)
+#define WTERMSIG(s) ((s) & 0x7f)
+#define WIFEXITED(s) (WTERMSIG(s) == 0)
+#define WIFSIGNALED(s) (((signed char)(((s) & 0x7f) + 1) >> 1) > 0)
+#define WIFSTOPPED(s) (((s) & 0xff) == 0x7f)
+int wait(int *status);
+int waitpid(int pid, int *status, int options);
+//# sys/time.h
+struct timeval { long tv_sec; long tv_usec; };
+struct itimerval { struct timeval it_interval; struct timeval it_value; };
+#define ITIMER_REAL 0
+#define ITIMER_VIRTUAL 1
+#define ITIMER_PROF 2
+int gettimeofday(struct timeval *tv, void *tz);
+int setitimer(int which, const struct itimerval *nv, struct itimerval *ov);
 //# setjmp.h
 typedef long jmp_buf[25];
 typedef long sigjmp_buf[25];
@@ -800,6 +875,8 @@ typedef sighandler_t __sighandler_t;
 #define SIGALRM 14
 #define SIGTERM 15
 #define SIGCHLD 17
+#define SIGPROF 27
+#define SIGWINCH 28
 #define SIGCONT 18
 #define SIGSTOP 19
 #define SA_RESTART 0x10000000

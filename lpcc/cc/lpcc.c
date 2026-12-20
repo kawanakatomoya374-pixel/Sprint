@@ -156,7 +156,7 @@ static void init_ids(void) {
     ID_main = intern_s("main"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
     ID_va_args = intern_s("__VA_ARGS__"); ID_line = intern_s("__LINE__"); ID_file = intern_s("__FILE__");
     intern_s("__asm__")->kw = KW_ASM; intern_s("__asm")->kw = KW_ASM;
-    intern_s("__inline__")->kw = KW_INLINE; intern_s("__inline")->kw = KW_INLINE;
+    intern_s("__thread")->kw = intern_s("_Thread_local")->kw; intern_s("__inline__")->kw = KW_INLINE; intern_s("__inline")->kw = KW_INLINE;
     intern_s("__volatile__")->kw = KW_VOLATILE; intern_s("__restrict")->kw = KW_RESTRICT; intern_s("__restrict__")->kw = KW_RESTRICT;
     ID_default = intern_s("default");
 }
@@ -240,6 +240,8 @@ static void lex(const char *src, size_t n, TokVec *out) {
             while (is_idst(s[i]) || is_dig(s[i])) i++;
             t.k = T_ID;
             t.u.id = intern((const char *)s + st, (int)(i - st));
+        } else if (c == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X') && !is_hexd(s[i + 2])) {    /* a bare `0x` (left side of `0x##digits`) */
+            t.k = T_ID; t.u.id = intern((const char *)s + i, 2); i += 2;
         } else if (is_dig(c) || (c == '.' && is_dig(s[i + 1]))) {
             size_t ns = i;
             u64 v = 0;
@@ -285,6 +287,10 @@ static void lex(const char *src, size_t n, TokVec *out) {
                 int un = 0, lg = 0;
                 while (s[i] == 'u' || s[i] == 'U' || s[i] == 'l' || s[i] == 'L') { if (s[i] == 'u' || s[i] == 'U') un = 1; else lg = 1; i++; }
                 t.k = T_NUM; t.u.v = (i64)v; t.un = (u8)un; t.lg = (u8)(lg || v > 2147483647u);
+                if (is_idst(s[i])) {          /* a pp-number that is no number (764a296c): kept as one name, it only makes sense as an operand of ## */
+                    while (is_idst(s[i]) || is_dig(s[i])) i++;
+                    t.k = T_ID; t.u.id = intern((const char *)s + ns, (int)(i - ns));
+                }
             }
         } else if (c == '\\' && s[i + 1] == '\n') {
             line++; i += 2; continue;
@@ -504,6 +510,21 @@ static void subst(Macro *m, TokVec *args, int nargs, int line, Id **hide, int nh
             Str sb = {0};
             tok_spell(&left, &sb);
             tok_spell(&rt.a[0], &sb);
+            /* a chain a ## b ## c is joined in one go (a number token is spelled by value, so it must not be re-read in between) */
+            while (rt.n == 1 && k + 3 < n && is_pp(&mb[k + 2], P2('#', '#'))) {
+                const Tok *r2 = &mb[k + 3];
+                int h2 = r2->k == T_ID ? param_index(m, r2->u.id) : -1;
+                TokVec t2 = {0};
+                if (h2 >= 0) arg_tokens(m, args, nargs, h2, line, &t2);
+                else VPUSH(t2, copy_tok(r2, line));
+                if (t2.n == 0) { free(t2.a); k += 2; continue; }
+                tok_spell(&t2.a[0], &sb);
+                int more = t2.n > 1;
+                for (int q = 1; q < t2.n; q++) VPUSH(rt, t2.a[q]);
+                free(t2.a);
+                k += 2;
+                if (more) break;
+            }
             TokVec pasted = {0};
             lex(sb.s, (size_t)sb.n, &pasted);
             for (int q = 0; q < pasted.n - 1; q++) VPUSH(*body, copy_tok(&pasted.a[q], line));
@@ -977,6 +998,7 @@ static i64 cx_num(CV v) {
 }
 static CV cvn(i64 v) { CV c = {v, NULL}; return c; }
 static CV cx_cond(void);
+static Member *find_member_opt(Type *st, Id *name, int *off);
 
 static CV cx_primary(void) {
     Tok *t = &toks[tp++];
@@ -1020,6 +1042,41 @@ static CV cx_primary(void) {
         case P1('+'): return cx_primary();
         case P1('~'): return cvn(~cx_num(cx_primary()));
         case P1('&'):
+            if (cx_mode && is_p(P1('(')) && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(')) {
+                /* &((T *)0)->m.n[2]: the offsetof idiom is a constant */
+                int sv = tp;
+                tp += 2;
+                if (is_type_start()) {
+                    Type *pt = type_name();
+                    if (is_p(P1(')')) && toks[tp + 1].k == T_NUM && toks[tp + 1].u.v == 0 && toks[tp + 2].k == T_P && toks[tp + 2].u.p == P1(')') &&
+                        toks[tp + 3].k == T_P && toks[tp + 3].u.p == P2('-', '>') && pt->k == K_PTR && pt->b->k == K_STRUCT) {
+                        tp += 3;
+                        Type *cur = pt->b;
+                        i64 off = 0;
+                        int ok = 1;
+                        while (ok && (is_p(P2('-', '>')) || is_p(P1('.')) || is_p(P1('[')))) {
+                            if (is_p(P1('['))) {
+                                tp++;
+                                if (cur->k != K_ARR) { ok = 0; break; }
+                                CV ix = cx_cond();
+                                off += cx_num(ix) * cur->b->sz;
+                                cur = cur->b;
+                                if (!is_p(P1(']'))) { ok = 0; break; }
+                                tp++;
+                                continue;
+                            }
+                            tp++;
+                            if (toks[tp].k != T_ID || cur->k != K_STRUCT) { ok = 0; break; }
+                            int mo;
+                            Member *mm = find_member_opt(cur, toks[tp].u.id, &mo);
+                            if (!mm) { ok = 0; break; }
+                            off += mo; cur = mm->ty; tp++;
+                        }
+                        if (ok) return cvn(off);
+                    }
+                }
+                tp = sv;
+            }
             if (cx_mode) {
                 Tok *n = &toks[tp++];
                 Sym *s = n->k == T_ID ? n->u.id->sym : NULL;
@@ -1327,6 +1384,22 @@ static void pp_file(Tok *in, int nin, const char *dir) {
 static void preprocess(TokVec *raw, const char *dir) {
     pp_out.n = 0;
     pp_file(raw->a, raw->n, dir);
+    /* GNU attributes carry no meaning for the code LPCC makes: drop `__attribute__((...))` */
+    int w = 0;
+    for (int r = 0; r < pp_out.n; r++) {
+        const Tok *t = &pp_out.a[r];
+        if (t->k == T_ID && (!strcmp(t->u.id->s, "__attribute__") || !strcmp(t->u.id->s, "__attribute")) && r + 1 < pp_out.n && is_pp(&pp_out.a[r + 1], P1('('))) {
+            int d = 0, q = r + 1;
+            for (; q < pp_out.n; q++) {
+                if (is_pp(&pp_out.a[q], P1('('))) d++;
+                else if (is_pp(&pp_out.a[q], P1(')')) && --d == 0) break;
+            }
+            r = q;
+            continue;
+        }
+        pp_out.a[w++] = *t;
+    }
+    pp_out.n = w;
     Tok e = mk_tok(T_EOF, 0, 0);
     e.bol = 1;
     VPUSH(pp_out, e);
@@ -1822,7 +1895,7 @@ static V ld(V v) {
     }
     if (v.lv == 1 && !lpcc_san && last_lab != cpos()) {         /* the address was just computed from registers: load from it directly */
         if (ad_end == cpos()) {
-            clen = ad_start; ad_end = -1;
+            clen = ad_start; ad_end = -1; ldr_end = -2;
             m_idx = ad_idx; m_sc = ad_sc;
             if (ad_post) { i_alu_ri(A_ADD, ad_base, ad_post); load_ty(t, RAX, ad_base, ad_disp - ad_post); }     /* advance first: the load stays the last instruction */
             else load_ty(t, RAX, ad_base, ad_disp);
@@ -1861,7 +1934,7 @@ static void fx_leaf(V v, int x, Type *want) {
         return;
     } else if (v.lv == 3 && cpos() == last_lea_end) { clen = last_lea_start; xmem(t, 0x0F10, x, RBP, last_lea_off); }
     else if (v.lv == 1 && last_lab != cpos() && ad_end == cpos()) {
-        clen = ad_start; ad_end = -1;
+        clen = ad_start; ad_end = -1; ldr_end = -2;
         m_idx = ad_idx; m_sc = ad_sc;
         xmem(t, 0x0F10, x, ad_base, ad_disp);
         m_idx = -1;
@@ -2020,7 +2093,7 @@ static V assign(void) {
                 && l.ty->c == 1 && l.ty->k != K_PTR && (l.ty->sz == 4 || l.ty->sz == 8)) {
                 V sb2;
                 int imm_ok = 0, was_stmt = tp - 2 == stmt_tok;
-                if (toks[tp].k == T_NUM && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p) && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff) imm_ok = 1;
+                if (toks[tp].k == T_NUM && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p) && toks[tp + 1].u.p != P1('?') && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff) imm_ok = 1;
                 if (imm_ok) {
                     i64 iv = toks[tp].u.v; tp++;
                     i_alu_ri(bop == P1('+') ? A_ADD : bop == P1('-') ? A_SUB : bop == P1('&') ? A_AND : bop == P1('|') ? A_OR : A_XOR, reg, iv);
@@ -2114,13 +2187,13 @@ static V assign(void) {
             int base, idx = -1, sc = 1;
             i64 disp = 0;
             int stmt_lhs_b = l.ty->c == 2 && chain_ok(stmt_tok, tp - 1);
-            if (ad_end == cpos()) { base = ad_base; idx = ad_idx; sc = ad_sc; disp = ad_disp; clen = ad_start; }
+            if (ad_end == cpos()) { base = ad_base; idx = ad_idx; sc = ad_sc; disp = ad_disp; clen = ad_start; ldr_end = -2; }
             else { base = ldr_reg; clen = ldr_pos; }
             int sz = l.ty->sz == 1 ? 1 : l.ty->sz == 2 ? 2 : l.ty->sz == 4 ? 4 : 8;
             ad_end = -1; ldr_end = -2;
             if (op == P1('=')) {
                 int unused = tp - 1 > stmt_tok && chain_ok(stmt_tok, tp - 1);
-                if (unused && l.ty->c == 1 && toks[tp].k == T_NUM && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p)) {
+                if (unused && l.ty->c == 1 && toks[tp].k == T_NUM && toks[tp].u.v >= 0 && toks[tp].u.v <= 0x7fffffff && toks[tp + 1].k == T_P && is_end_tok(toks[tp + 1].u.p) && toks[tp + 1].u.p != P1('?')) {
                     i64 iv = toks[tp++].u.v;
                     m_idx = idx; m_sc = sc;
                     if (sz == 2) B(0x66);

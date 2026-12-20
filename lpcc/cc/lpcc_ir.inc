@@ -548,7 +548,7 @@ static IrE ir_postfix(IrE e) {
             int addr = ir_bin(B_ADD, b, ir_scale(i, el->sz), 64);
             IrE m = {2, addr, el};
             e = m;
-            if (el->k == K_ARR) e = ir_val(addr, ptr_to(el->b));
+            if (el->k == K_ARR && !ir_nodecay) e = ir_val(addr, ptr_to(el->b));
         } else if (is_p(P2('-', '>')) || is_p(P1('.'))) {
             int arrow = is_p(P2('-', '>'));
             tp++;
@@ -562,7 +562,7 @@ static IrE ir_postfix(IrE e) {
             Member *m = find_member_opt(st, mn, &off);
             if (!m || m->ty->k == K_FUNC || (m->bf && m->ty->bw <= 0)) ir_bail();
             int addr = off ? ir_bin(B_ADD, base, ir_const(off), 64) : base;
-            if (m->ty->k == K_ARR) { e = ir_val(addr, ptr_to(m->ty->b)); }
+            if (m->ty->k == K_ARR) { if (ir_nodecay) { IrE am = {2, addr, m->ty}; e = am; } else e = ir_val(addr, ptr_to(m->ty->b)); }
             else { IrE mm = {m->bf ? 4 : 2, addr, m->ty}; e = mm; }
         } else if (is_p(P2('+', '+'))) { tp++; e = ir_incdec(e, 1, 1); }
         else if (is_p(P2('-', '-'))) { tp++; e = ir_incdec(e, -1, 1); }
@@ -597,6 +597,7 @@ static IrE ir_primary(void) {
         int d = ir_vr();
         IrIns *i = ir_new(IR_ADDRSYM);
         i->d = d; i->sym = l;
+        if (ir_nodecay) { IrE ae = {2, d, arr_of(&tCHAR, n + 1)}; return ae; }      /* sizeof "abc" is 4, not a pointer's 8 */
         return ir_val(d, ptr_to(&tCHAR));
     }
     if (t->k == T_P && t->u.p == P1('(')) {
@@ -1808,6 +1809,16 @@ static void ir_licm(void) {
         if (L > 0 && ir_a[L - 1].op == IR_JMP) {
             for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
         }
+        /* a goto into the middle of the loop gives it a second entry: the preheader is not passed, nothing may be hoisted */
+        { int side = 0;
+          for (int m = 0; m < ir_n && !side; m++) {
+              if (m >= at && m <= jx) continue;
+              if (ir_a[m].op != IR_JMP && ir_a[m].op != IR_CJMP) continue;
+              if (ir_a[m].lab < ir_lb || ir_a[m].lab >= ir_lb + ir_lcnt) continue;
+              int tp_ = IR_LP(lpos, ir_a[m].lab);
+              if (tp_ > L && tp_ <= jx) side = 1;
+          }
+          if (side) continue; }
         for (int m = L; m <= jx; m++) if (ir_a[m].d >= 0) ind[ir_a[m].d]++;
         int nh = 0;
         for (int again = 1; again;) {
