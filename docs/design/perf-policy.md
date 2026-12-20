@@ -662,3 +662,11 @@ Rejection reasons were aggregated over `tools/bench/*.sp` and `tests/cases`:
 結果: 蝶形演算 1 段（`re[b] = re[jj] - xr; re[jj] += xr`、b = jj + half）の 400×16384 回 0.060→0.027 s（LuaJIT 0.023 s）。
 `tests/cases/jit/jit_array_disjoint.sp` に、添字が重なる場合（`shift(sh, 0, 9)`）と同じ配列を 2 引数で渡す場合を追加（`--no-jit` と一致）。
 fft/blur/ray のベンチ本体はこの変更では変わらない（拒否理由は別: fft はネストした `range`、ray は呼び出し、blur は 3 重ループ）。
+
+## 却下: ray のホットループをトレースに通すための緩和（効果なし）
+
+`ray` の内側ループ（`for s in spheres: t = s.hit(origin, d) ... if t > 0.0 and t < best: best = t; bs = s`）は「call did not enter a function」で拒否される。
+実際の拒否位置は `Sphere.hit` の中の `math.sqrt(disc)`（インライン展開された関数の中、`lvl == 0` の条件）だった。この条件を外すと次の拒否に進む:
+(1) `if bs != nil:`（参照の nil 比較）が述語付き条件ブロックの条件として使えない、(2) 回転数 4 の `for s in spheres` の記録で「for-in: no element to sample」。
+float 比較を条件ブロックに許す緩和も試したが拒否位置は変わらなかった。いずれも ray の実時間は 0.52→0.55 s（ノイズ範囲）で、反映せず戻した。
+ray を速くするには、(a) 参照の nil 比較を述語に使う、(b) 回転数の少ない内側ループの 0 回目の記録、(c) 述語ブロックの float 比較、の 3 つが揃う必要がある。
