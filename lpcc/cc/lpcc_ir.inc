@@ -1541,6 +1541,60 @@ static int ir_iv_try(void) {
     free(defs); free(di); free(lpos); free(ind); free(uc);
     return done;
 }
+/* `sext(x + j)` where j is a 32-bit counter and x is loop-invariant becomes `sext(x) + sext(j)`: the signed add cannot overflow, and the 64-bit sum then has a counter the induction machinery can follow */
+static int ir_split32(void) {
+    int nv = ir_nv, n0 = ir_n, done = 0;
+    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *uc = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    if (!defs || !uc || !di) ir_bail();
+    for (int v = 0; v < nv; v++) di[v] = -1;
+    for (int i = 0; i < n0; i++) { ir_count_uses(&ir_a[i], uc); if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; } }
+    int *lpos = ir_lpos_new();
+    for (int q = n0 - 1; q >= 0; q--) {
+        IrIns *y = &ir_a[q];
+        if (y->op != IR_EXT || y->w != 32 || !y->sg || y->d < 0 || ir_fl[y->d] || y->a < 0 || defs[y->a] != 1 || uc[y->a] != 1) continue;
+        int p = di[y->a];
+        IrIns *t = &ir_a[p];
+        if (p >= q || t->op != IR_BIN || t->k != B_ADD || t->w != 32 || t->sg == 2 || t->a < 0 || t->b < 0 || ir_fl[t->a] || ir_fl[t->b]) continue;
+        int jv = -1, xv = -1;
+        for (int s = 0; s < 2 && jv < 0; s++) {
+            int c = s ? t->b : t->a, o = s ? t->a : t->b;
+            if (defs[c] != 2) continue;
+            jv = c; xv = o;
+        }
+        if (jv < 0) continue;
+        int L = -1, J = -1;                     /* the innermost loop around p */
+        for (int jx = p; jx < n0; jx++) {
+            IrIns *b = &ir_a[jx];
+            if ((b->op != IR_JMP && b->op != IR_CJMP) || b->lab < 0) continue;
+            int l = IR_LP(lpos, b->lab);
+            if (l >= 0 && l < p && (L < 0 || l > L)) { L = l; J = jx; }
+        }
+        if (L < 0 || J < q) continue;
+        int inc = 0, bad = 0;
+        for (int m = L; m <= J && !bad; m++) {
+            IrIns *z = &ir_a[m];
+            if (z->d == xv) bad = 1;
+            if (z->d == jv) {
+                if (z->op == IR_BIN && z->k == B_ADD && z->w == 32 && z->a == jv && z->b >= 0 && defs[z->b] == 1 && di[z->b] >= 0 && ir_a[di[z->b]].op == IR_CONST && !inc && (m < p || m > q)) inc = 1;
+                else bad = 1;
+            }
+        }
+        if (bad || !inc) continue;
+        int e1 = ir_vr(), e2 = ir_vr();
+        IrIns a1 = *y; a1.d = e1; a1.a = xv;
+        IrIns a2 = *y; a2.d = e2; a2.a = jv;
+        IrIns *yy = &ir_a[q];
+        int yd = yy->d;
+        memset(yy, 0, sizeof *yy);
+        yy->op = IR_BIN; yy->k = B_ADD; yy->w = 64; yy->d = yd; yy->a = e1; yy->b = e2; yy->c = -1;
+        ir_a[p] = a1;
+        ir_insert(p + 1, a2);                   /* shifts everything after p, so only earlier q (already handled) stay valid */
+        nv = ir_nv; done = 1;
+        break;
+    }
+    free(defs); free(uc); free(di); free(lpos);
+    return done;
+}
 /* loop test on a 32-bit counter whose sign-extended copy is already an induction variable: compare the copy instead, so the counter dies */
 static void ir_lftr(void) {
     for (int rounds = 0; rounds < 8; rounds++) {
@@ -1727,7 +1781,7 @@ static void ir_opt(void) {
     if (!uses || !defs) ir_bail();
     for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
-        if (ir_has_loop()) { ir_licm(); ir_ivsr(); ir_lftr(); }
+        if (ir_has_loop()) { ir_licm(); for (int sp = 0; sp < 8 && ir_split32(); sp++) ir_licm(); ir_ivsr(); ir_lftr(); }
         nv = ir_nv;
         free(uses); free(defs);
         uses = calloc((size_t)(nv ? nv : 1), sizeof(int)); defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
