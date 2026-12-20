@@ -887,6 +887,7 @@ static IrE ir_expr(void) {
 /* jump to lab when the condition is true (when=1) or false (when=0) */
 static void ir_jump_on(IrE e, int lab, int when) {
     int v = ir_rv(e);
+    if (!ir_fl[v] && ir_iskc(v)) { if ((ir_kvv[v] != 0) == (when != 0)) ir_jmp(lab); return; }      /* a constant condition (for(;1;), while(1)) is a plain jump or nothing */
     if (ir_n > 0 && ir_a[ir_n - 1].op == IR_SETCC && ir_a[ir_n - 1].d == v) {
         IrIns s = ir_a[--ir_n];
         ir_cjmp(when ? s.cc : cc_inv(s.cc), s.a, s.b, lab, s.w);
@@ -3207,6 +3208,18 @@ static void ir_emit(IrIns *i, int lret, int last) {
     }
 }
 
+/* LPCC_IR_TIME=1: where the IR path spends its time (printed at exit) */
+static double ir_tm[5], ir_tlast;
+static int ir_ton = -1;
+static double ir_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9; }
+static void ir_tprint(void) { fprintf(stderr, "ir time: build %.3f opt %.3f vec %.3f alloc %.3f emit %.3f s\n", ir_tm[0], ir_tm[1], ir_tm[2], ir_tm[3], ir_tm[4]); }
+static void ir_tick(int slot) {
+    if (ir_ton < 0) { ir_ton = getenv("LPCC_IR_TIME") != NULL; if (ir_ton) atexit(ir_tprint); }
+    if (!ir_ton) return;
+    double t = ir_now();
+    if (slot >= 0) ir_tm[slot] += t - ir_tlast;
+    ir_tlast = t;
+}
 /* Try the IR path for the function whose '{' is the current token. Returns 1 when the function was compiled. */
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     static int on = -1;
@@ -3216,6 +3229,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (ft->ret->k != K_VOID && ft->ret->k != K_STRUCT && !ir_scalar(ft->ret)) return 0;
     if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
     { static int cnt = -1; if (cnt < 0) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
+    ir_tick(-1);
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab;
     ir_name = name->s;
@@ -3314,10 +3328,14 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     for (int i = 0; i < ir_ngl; i++) if (!ir_gl[i].defd) ir_bail();
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
     ir_inl_save(lab_f(name), ft);
+    ir_tick(0);
     ir_opt();
+    ir_tick(1);
     { static int dmp = -1; if (dmp < 0) dmp = getenv("LPCC_IR_DUMP") != NULL; if (dmp) ir_dump("opt"); }
     ir_vec();
+    ir_tick(2);
     ir_alloc();
+    ir_tick(3);
     {
         int spilled = 0;
         for (int q = 0; q < ir_nvv; q++) if (ir_loc[ir_vvec[q]] < 0) spilled = 1;
@@ -3364,6 +3382,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     }
     ir_frameless = frameless;
     for (int i = 0; i < ir_n; i++) ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET);
+    ir_tick(4);
     lab(lret);
     if (frameless) i_ret();
     else {

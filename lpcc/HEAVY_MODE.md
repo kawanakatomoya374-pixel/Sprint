@@ -6,7 +6,7 @@ Status: design only. Nothing here is implemented yet. Default LPCC (`-O`, `-O1`,
 
 * `-O2` / `-O3` select the heavy mode. Today they are accepted and mapped to the default (`lpcc_main.c`, `lpcc_opt = 1`); heavy would be `lpcc_opt = 2`.
 * Compile time must stay within **4× TCC** (the user's rule of thumb). Memory stays modest; the compiler stays single-threaded.
-* Measured today (sqlite3.c, 9 MB amalgamation, this container): LPCC default 0.158 s (of which the IR path costs 0.058 s over `-fno-ir`'s 0.101 s), `gcc -O2` 18.4 s. TCC is not installed here; `TCC_ANALYSIS.md` has its numbers for small inputs. Treat **≈0.4 s for sqlite3.c** as the working ceiling until TCC is measured on the same file, and put it in the test suite as a time guard.
+* Measured today (sqlite3.c, 9 MB amalgamation, this container): LPCC default 0.158 s (of which the IR path costs 0.058 s over `-fno-ir`'s 0.101 s), `gcc -O2` 18.4 s. TCC 0.9.27 (installed from the distro, `tcc -c sqlite3.c`) takes **0.064 s**, so LPCC default is already 2.5× TCC and the 4× ceiling is **≈0.26 s**: the heavy mode has about +0.10 s to spend, not +0.25 s. Put that in the test suite as a time guard. `LPCC_IR_TIME=1` now prints where the IR path spends its time on sqlite3.c: build 0.019, **opt 0.041**, vec 0.001, alloc 0.013, emit 0.006 s. `ir_opt` is the fattest pass; making it cheaper is the first way to buy budget.
 * Generated code target: close the gap to gcc -O2 that remains after the IR work. Measured on SQLite (callgrind, same script): whole run 497M instructions vs 280M for gcc; `sqlite3VdbeExec` 140M vs 91M, `balance_nonroot` 32M vs 16M, `BtreeIndexMoveto` 23M vs 13M. Lua `luaV_execute` is about 1.6× gcc. Static instruction counts are about equal, so the loss is in what the hot paths execute, not in code volume.
 
 ## 2. What the disassembly comparison showed (the evidence the design rests on)
@@ -19,12 +19,25 @@ Many small things, none worth more than ~1% alone. Single-patch attempts (store 
 4. **Redundancy across blocks.** `ir_cse_loads` and the pure-op CSE are block-local; the same `p->field` is reloaded in each arm.
 5. **Layout.** Many `jmp` to a shared exit; cold error paths sit inline with hot code.
 
+### 2b. Dynamic profile of `sqlite3VdbeExec` by instruction class (callgrind `--dump-instr`, LPCC vs gcc, instructions executed)
+
+| class | LPCC | gcc |
+|---|---|---|
+| load/store through a pointer (`mov` with memory operand, not `rbp`) | 41.3M | 16.5M |
+| `mov` to/from stack slots | 11.8M | 1.3M |
+| `mov $imm,reg` | 5.1M | 0.9M |
+| compare/test + jcc | 26.7M | 21.8M |
+| `mov reg,reg` | **5.3M** | 7.6M |
+| everything else | ≈51M | ≈44M |
+
+Findings: (a) **register-to-register copies are not the gap** — LPCC executes fewer of them than gcc, so plain copy coalescing was tried (two-address hints for BIN/UN/EXT/LOAD results) and changed the whole-run instruction count by 0.1%; dropped. (b) The loss is memory traffic: operands that live on the stack are loaded into a scratch, used once, and the pointers that reach struct fields are themselves reloaded from the stack before each access. gcc keeps the hot pointers in registers and fuses loads into ALU/compare instructions. (c) The dispatch loop alone is ~36M of the 141M: `nVmStep++` through the stack, `for(;1;)` evaluated as `mov $1; test; jne` (fixed: constant conditions fold, −3% on this function), a redundant sign extension before the switch, and a 6-instruction jump-table sequence where 4 would do.
+
 ## 3. Pieces, in the order I would build them
 
 Each piece is a separate switch (`LPCC_H_<name>=0` disables it for bisecting), is off in the default mode, and is kept only if the SQLite instruction count and at least one wall-clock benchmark improve (the standing "no measurable change → revert" rule).
 
-### H1. Allocator: coalescing and live-range splitting  (largest expected win)
-* Add **copy hints**: for `MOV d,s`, call results, and parameters, prefer the same register for both ends; remove the move when they coincide. Targets points 1–2 above.
+### H1. Allocator: live-range splitting first, colouring second  (largest expected win)
+* Copy hints already exist (`MOV`, parameters, call arguments); adding two-address hints gained nothing (§2b), so coalescing is not a work item by itself. The work is in the next two bullets: more values in registers, for more of their life.
 * **Split at calls**: a value that is live across a call and cannot get a callee-saved register is kept in a caller-saved register between calls and stored/reloaded around each call (spill only at call sites), instead of living in memory throughout.
 * Optional second stage for functions below a size cap (say 600 IR instructions, which covers most of SQLite): interference graph + Chaitin–Briggs colouring with the same hints. Linear scan stays for larger functions, so the budget guard in §4 can always fall back.
 * Expected: removes most of the `mov` chains and parameter spills; the biggest single contributor to `sqlite3VdbeExec` and `luaV_execute`.
