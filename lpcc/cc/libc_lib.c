@@ -642,7 +642,7 @@ double strtod(const char *s, char **end) {
     }
     unsigned long mant = 0; int nd = 0, ex = 0, any = 0, dropped = 0;
     while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; } else { ex++; if (*s != '0') dropped = 1; } s++; }
-    if (*s == '.') { s++; while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; ex--; } else if (*s != '0') dropped = 1; if (nd < 19 && mant == 0) ex--; s++; } }
+    if (*s == '.') { s++; while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; ex--; } else if (*s != '0') dropped = 1; s++; } }
     if (!any) { if (end) *end = (char *)st; return 0; }
     if (*s == 'e' || *s == 'E') {
         const char *q = s + 1; int es = 1, en = 0, ed = 0;

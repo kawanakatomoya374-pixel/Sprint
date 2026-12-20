@@ -1848,7 +1848,7 @@ static const char PRELUDE_LIB[] =
 "    }\n"
 "    unsigned long mant = 0; int nd = 0, ex = 0, any = 0, dropped = 0;\n"
 "    while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; } else { ex++; if (*s != '0') dropped = 1; } s++; }\n"
-"    if (*s == '.') { s++; while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; ex--; } else if (*s != '0') dropped = 1; if (nd < 19 && mant == 0) ex--; s++; } }\n"
+"    if (*s == '.') { s++; while (isdigit(*s)) { any = 1; if (nd < 19) { mant = mant * 10 + (*s - '0'); if (mant) nd++; ex--; } else if (*s != '0') dropped = 1; s++; } }\n"
 "    if (!any) { if (end) *end = (char *)st; return 0; }\n"
 "    if (*s == 'e' || *s == 'E') {\n"
 "        const char *q = s + 1; int es = 1, en = 0, ed = 0;\n"

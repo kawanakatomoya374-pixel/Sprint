@@ -2024,11 +2024,12 @@ static void ir_dump(const char *tag) {
 }
 static void ir_opt(void) {
     int nv = ir_nv;
-    int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
+    int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
     for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
-        if (ir_has_loop()) { ir_licm(); for (int sp = 0; sp < 8 && ir_split32(); sp++) ir_licm(); for (int sp = 0; sp < 8 && ir_split_idx(); sp++) {} ir_ivsr(); ir_lftr(); for (int sp = 0; sp < 8 && ir_split_idx(); sp++) {} }
+        hl = ir_has_loop();
+        if (hl) { ir_licm(); for (int sp = 0; sp < 8 && ir_split32(); sp++) ir_licm(); for (int sp = 0; sp < 8 && ir_split_idx(); sp++) {} ir_ivsr(); ir_lftr(); for (int sp = 0; sp < 8 && ir_split_idx(); sp++) {} }
         nv = ir_nv;
         free(uses); free(defs);
         uses = calloc((size_t)(nv ? nv : 1), sizeof(int)); defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
@@ -2169,7 +2170,7 @@ static void ir_opt(void) {
         if (!changed) break;
     }
     }
-    ir_licm();
+    if (hl) ir_licm();
     free(uses); free(defs);
     int j = 0;                                      /* a jump to the label that follows is no jump */
     for (int i = 0; i < ir_n; i++) {

@@ -5252,6 +5252,7 @@ static int add_str(Bytes *tab, const char *s) {
     return o;
 }
 
+static int cmp_i64(const void *a, const void *b) { i64 x = *(const i64 *)a, y = *(const i64 *)b; return x < y ? -1 : x > y; }
 static u8 *link_obj(size_t *outn) {
     int str_off = align_up(dlen, 16);
     Bytes data = {0};
@@ -5319,17 +5320,24 @@ static u8 *link_obj(size_t *outn) {
     Bytes symtab = {0};
     for (int k = 0; k < 24; k++) VPUSH(symtab, 0);
     for (int sec = 1; sec <= 2; sec++) { le(&symtab, 0, 4); le(&symtab, 3, 1); le(&symtab, 0, 1); le(&symtab, (u64)sec, 2); le(&symtab, 0, 8); le(&symtab, 0, 8); }
+    i64 *fstart = malloc(sizeof(i64) * (size_t)(recs.n ? recs.n : 1));
+    int nfs = 0;
+    for (int k = 0; k < recs.n; k++) if ((recs.a[k].info & 15) == 2 && recs.a[k].shndx == 1) fstart[nfs++] = (i64)recs.a[k].value;
+    qsort(fstart, (size_t)nfs, sizeof(i64), cmp_i64);
     for (int k = 0; k < recs.n; k++) {
         SymRec *r = &recs.a[k];
         le(&symtab, (u64)r->name, 4); le(&symtab, (u64)r->info, 1); le(&symtab, 0, 1); le(&symtab, (u64)r->shndx, 2); le(&symtab, (u64)r->value, 8);
         u64 sz = 0;
         if ((r->info & 15) == 2 && r->shndx == 1) {           /* a function ends where the next one starts */
             i64 end = clen;
-            for (int q = 0; q < recs.n; q++) { SymRec *o = &recs.a[q]; if ((o->info & 15) == 2 && o->shndx == 1 && o->value > r->value && o->value < end) end = o->value; }
+            int lo = 0, hi = nfs;                           /* first function start above this one (fstart is sorted) */
+            while (lo < hi) { int mid = (lo + hi) / 2; if (fstart[mid] > r->value) hi = mid; else lo = mid + 1; }
+            if (lo < nfs && fstart[lo] < end) end = fstart[lo];
             sz = (u64)(end - r->value);
         }
         le(&symtab, sz, 8);
     }
+    free(fstart);
     Bytes rela_t = {0}, rela_d = {0};
     for (int k = 0; k < rt.n; k++) {
         Rel *r = &rt.a[k];
