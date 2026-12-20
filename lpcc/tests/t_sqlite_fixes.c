@@ -27,6 +27,14 @@ static const unsigned char tbl[8] = {0, 1, 2, 3, 4, 5, 6, 7};
 static const unsigned char *const ptrs[] = { &tbl[3], &tbl[8 - 2] };
 static const double secs[] = { 30.0 * 86400.0, (1.0 + 2.0) / 4.0 };
 static const char *(names[]) = { "a", "b" };;
+typedef struct W { char pad[0x30]; u32 wsFlags; u16 nLT; void **aLT; } W;
+__attribute__((noinline)) int xfer(W *to, W *from) {
+    memcpy(to->aLT, from->aLT, to->nLT * sizeof(to->aLT[0]));   /* sizeof's operand is parsed and its code dropped */
+    if (from->wsFlags & 0x400) return 1;
+    return 0;
+}
+__attribute__((noinline)) int preinc(u8 *d, int h) { if ((++d[h]) == 0) return 1; return 0; }
+__attribute__((noinline)) int predec(u8 *d, int h) { if ((--d[h]) == 255) return 1; return 0; }
 int main(void) {
     int arr[3] = {1, 2, 3};
     u32 h[8]; memset(h, 0, sizeof h);
@@ -42,6 +50,9 @@ int main(void) {
     printf("%u %u %u %u %u\n", h[0], h[1], h[2], h[3], h[4]);
     printf("%d %d %d %d\n", f[2].b[1], e[1].u.c, g[1].a, g[1].b[1]);
     printf("%d %d %.1f %.2f %s %d\n", *ptrs[0], *ptrs[1], secs[0], secs[1], names[1], t1.q);
+    { void *a[2] = {0, 0}, *b[2] = {(void *)1, (void *)2}; W t, fr; memset(&t, 0, sizeof t); memset(&fr, 0, sizeof fr);
+      t.aLT = a; fr.aLT = b; t.nLT = 2; fr.wsFlags = 0x400; int r = xfer(&t, &fr); printf("%d %d\n", r, (int)(long)a[1]); }
+    { u8 x[4] = {255, 0, 0, 7}; int r1 = preinc(x, 0), r2 = predec(x, 1); printf("%d %d %d %d\n", r1, r2, x[0], x[1]); }
     printf("%d\n", (int)(sizeof(l) / sizeof(l[0])));
     return 0;
 }

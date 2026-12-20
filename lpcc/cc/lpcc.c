@@ -2014,6 +2014,8 @@ static int alloc(int size, int al) {
 
 static void snapshot_restore(int c, int fl, int fs) {
     clen = c;
+    /* the discarded code left peephole records behind; a later position may coincide with their end */
+    ad_end = -1; ldr_end = -2; last_lea_end = -1; lit_end = -1; sop_end = -1; set_end = -1; movi_end = -1; zext_end = -1; sld_end = -1;
     fixl.n = fl;
     fixs.n = fs;
 }
@@ -2947,7 +2949,7 @@ static V incdec(V a, int plus, int post) {
         to_x(1, RCX, dbl);
         sse(dbl ? 0xF2 : 0xF3, plus ? 0x58 : 0x5C, 0, 1, 0);
         from_x(RAX, 0, dbl);
-    } else i_alu_ri(plus ? A_ADD : A_SUB, RAX, step);
+    } else { i_alu_ri(plus ? A_ADD : A_SUB, RAX, step); if (!post && a.ty->c == 1 && a.ty->sz < 4) i_ext(a.ty->sz * 8, a.ty->un, RAX); }   /* ++c on a narrow object yields the wrapped value */
     store_ty(a.ty, RDX);
     if (post) i_mov_rr(RAX, R8);
     return mkv(a.ty, 0);
