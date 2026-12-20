@@ -1566,6 +1566,15 @@ static int ir_iv_try(void) {
 /* `sext(x + j)` where j is a 32-bit counter and x is loop-invariant becomes `sext(x) + sext(j)`: the signed add cannot overflow, and the 64-bit sum then has a counter the induction machinery can follow */
 static int ir_split32(void) {
     int nv = ir_nv, n0 = ir_n, done = 0;
+    {                                           /* the builder emits the add right before its sign extension: nothing to do without such a pair */
+        int any = 0;
+        for (int q = 1; q < n0 && !any; q++) {
+            IrIns *e = &ir_a[q];
+            if (e->op != IR_EXT || e->w != 32 || !e->sg) continue;
+            for (int p = q - 1; p >= 0 && p >= q - 4; p--) if (ir_a[p].d == e->a) { any = ir_a[p].op == IR_BIN && ir_a[p].k == B_ADD && ir_a[p].w == 32; break; }
+        }
+        if (!any) return 0;
+    }
     int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *uc = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
     if (!defs || !uc || !di) ir_bail();
     for (int v = 0; v < nv; v++) di[v] = -1;
@@ -1620,6 +1629,7 @@ static int ir_split32(void) {
 /* `[base + (j + inv)*s]` in a loop whose counter is j and whose inv is invariant becomes `[(base + inv*s) + j*s]`: every access of the loop then indexes the same counter, which is what the vectoriser needs */
 static int ir_cval(int v, i64 *out);
 /* what does the memory operation at q address as `base + (jv + inv) * 2^cc`? shape 1: index operand is the sum; shape 2: the address is base + (sum << cc) */
+#define IXC(v, o) ((v) >= 0 && defs[v] == 1 && di[v] >= 0 && ir_a[di[v]].op == IR_CONST && (*(o) = ir_a[di[v]].imm, 1))
 static int ir_ixsh(int q, int L, int jx, int *defs, int *di, int *r, int **bp) {
     IrIns *x = &ir_a[q];
     if (x->op == IR_LOAD || x->op == IR_STORE || x->op == IR_FLOAD || x->op == IR_FSTORE) *bp = &x->a;
@@ -1638,7 +1648,7 @@ static int ir_ixsh(int q, int L, int jx, int *defs, int *di, int *r, int **bp) {
             if (c < 0 || defs[c] != 1 || di[c] < L || di[c] >= di[base]) continue;
             IrIns *sh = &ir_a[di[c]];
             i64 k;
-            if (sh->op == IR_BIN && sh->k == B_SHL && sh->w == 64 && ir_cval(sh->b, &k) && k >= 0 && k <= 3) { sv = c; bv = o; cc = (int)k; y = sh->a; }
+            if (sh->op == IR_BIN && sh->k == B_SHL && sh->w == 64 && IXC(sh->b, &k) && k >= 0 && k <= 3) { sv = c; bv = o; cc = (int)k; y = sh->a; }
         }
         if (sv < 0 || y < 0 || ir_fl[bv]) return 0;
         base = bv; ys = di[sv];
@@ -1655,7 +1665,7 @@ static int ir_ixsh(int q, int L, int jx, int *defs, int *di, int *r, int **bp) {
         if (cnt != 1) continue;
         IrIns *in = &ir_a[ip];
         i64 st;
-        if (in->op != IR_BIN || in->k != B_ADD || in->w != 64 || in->a != c || !ir_cval(in->b, &st)) continue;
+        if (in->op != IR_BIN || in->k != B_ADD || in->w != 64 || in->a != c || !IXC(in->b, &st)) continue;
         if (ip > p && ip < q) continue;
         int bad = 0;
         for (int w = L; w <= jx && !bad; w++) if (ir_a[w].d == o || ir_a[w].d == base) bad = 1;
@@ -1665,8 +1675,22 @@ static int ir_ixsh(int q, int L, int jx, int *defs, int *di, int *r, int **bp) {
     }
     return 0;
 }
+#undef IXC
 static int ir_split_idx(void) {
     int nv = ir_nv, n0 = ir_n, done = 0;
+    {                                           /* an index sum `j + inv` feeds a memory operation (or the shift of an address) a few instructions later; without one there is nothing to split */
+        int any = 0;
+        for (int p = 0; p < n0 && !any; p++) {
+            IrIns *t = &ir_a[p];
+            if (t->op != IR_BIN || t->k != B_ADD || t->w != 64 || t->sg == 2 || t->d < 0 || t->d == t->a || t->d == t->b) continue;
+            for (int q = p + 1; q < n0 && q <= p + 8 && !any; q++) {
+                IrIns *u = &ir_a[q];
+                if (u->c == t->d && (u->op == IR_LOAD || u->op == IR_STORE || u->op == IR_FLOAD || u->op == IR_FSTORE || (u->op == IR_FBIN && u->sg))) any = 1;
+                else if (u->op == IR_BIN && u->k == B_SHL && u->w == 64 && u->a == t->d) any = 1;
+            }
+        }
+        if (!any) return 0;
+    }
     int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
     if (!defs || !di) ir_bail();
     for (int v = 0; v < nv; v++) di[v] = -1;

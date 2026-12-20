@@ -17,7 +17,7 @@ Pipeline per function: builder -> `ir_inl_save` (template for inlining) -> `ir_o
 3. Vectoriser (`ir_vec`, before allocation): `ir_vec_loop` for flat element-wise loops over `double` / `float` / `int` / `long` (SSE2, run-time overlap check between the pointers, scalar remainder),
    integer sum and dot reductions; `ir_vec_nest` for one outer-loop shape (matrix product) when `ir_origin` proves that the written object differs from the others.
    Ops: `IR_FSPLAT`, `IR_VIOP`, `IR_VSPLATI`, `IR_VHSUM`; packed forms are `FLOAD` / `FSTORE` with `k == 8` and `FBIN` with `k | 8`. Float reductions are not vectorised (the result would change).
-   A vector register that gets spilled makes the whole function bail to the one-pass path (no retry without vectorisation yet).
+   A vector register that gets spilled restores the scalar IR saved before vectorisation (`ir_snap`) and allocates that instead; only a function without a snapshot bails.
 4. Linear-scan allocation (`ir_alloc`): live ranges stretched over loops, callee-saved registers for ranges that cross calls, caller-saved otherwise, furthest-end spilling, frameless leaf functions.
 5. Emission with the existing encoder; the IR instruction is 64 bytes (call arguments and their ABI info, or a jump table, share one `args` block).
 
@@ -55,7 +55,7 @@ fuse the first-pass loops of `ir_opt` (3-5 %), cheaper induction pass setup (`ir
 Together these might reach about 200 M (IR compile about 2.4x TCC). A 2x TCC IR compile would need a different design (e.g. optimising only loop bodies, or a cheaper allocation scheme), and that costs code quality;
 until then `-fno-ir` (about 1.2x TCC) is the answer when compile time matters more than run time.
 
-Later (not compile time): range / restrict checks for pointer-argument matrix products, vectorisation retry when a vector register spills, 8 / 16-bit lanes, shifts, conditional assignment loops,
+Later (not compile time): range / restrict checks for pointer-argument matrix products, 8 / 16-bit lanes, shifts, conditional assignment loops,
 `-ffast-math`-only float reductions, `unsigned long` <-> float conversions, VLAs, `_Bool`, `long double`, `_Complex`, `_Thread_local`, atomics in the IR path.
 
 ## Pointer-argument matrix products (added)

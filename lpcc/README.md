@@ -100,12 +100,12 @@ Integer / pointer code with the IR backend is at roughly 80-95 % of gcc -O2 by i
 
 Passes (all inside `lpcc_ir.inc`; `IR_PLAN.md` has the details): expression and statement builder with `&&` / `||` turned into jumps, inlining of small functions, dead code removal, local load CSE, loop-invariant code motion,
 induction-variable strength reduction with loop-test replacement, address-mode folding, an SSE2 vectoriser (element-wise `float` / `double` / `int` / `long` loops with a run-time overlap check, integer sum and dot
-reductions, one outer-loop case for matrix multiply), linear-scan register allocation, frameless leaf functions.
+reductions, one outer-loop case for matrix multiply; indexes such as `c[i*n+j]` are split into a loop-invariant base and the counter so loops over pointer arguments vectorise; a function whose vector registers do not fit goes back to the scalar IR), linear-scan register allocation, frameless leaf functions.
 A function the backend cannot take (`asm`, `_Atomic`, `_Generic`, `va_list` functions, unsupported conversions, ...) silently falls back to the one-pass path, so correctness never depends on it.
 Floating point reductions are not vectorised (the result would change; gcc does not either without `-ffast-math`).
 
 Switches: `-O0` (no IR, no register variables), `-fno-ir` (one-pass path, register variables kept), `-fno-vec`; environment `LPCC_IR=0`, `LPCC_NOVEC=1`, and for debugging `LPCC_IR_STAT=1` (which functions went through the IR
 and why the others did not), `LPCC_IR_DUMP=1` (optimised IR), `LPCC_IR_MAX=N` (IR for the first N functions only, to bisect a miscompile).
 
-Compile time (LPCC compiling its own 5300 lines, best of 5): IR path about 36 ms, `-fno-ir` about 17.5 ms, `-O0` about 17 ms; TCC measured about 14 ms earlier, so the IR path is about 2.6x TCC and the one-pass path about 1.2x.
+Compile time (LPCC compiling its own 5300 lines, best of 5): IR path about 37 ms, `-fno-ir` about 17.5 ms, `-O0` about 17 ms; TCC measured about 14 ms earlier, so the IR path is about 2.6x TCC and the one-pass path about 1.2x.
 Small files stay below TCC. The target of 2x TCC with the IR on is not reached yet; `-fno-ir` is the fast-compile mode. Where the time goes and what was tried is in `IR_PLAN.md`.
