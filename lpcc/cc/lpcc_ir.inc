@@ -1380,18 +1380,36 @@ static int ir_has_loop(void) {          /* is there a jump back to a label befor
     free(lp);
     return r;
 }
+static int ir_reads(IrIns *i, int v) {      /* how many operands of the instruction are v (the operands ir_uses lists, and the call arguments) */
+    switch (i->op) {
+    case IR_MOV: case IR_EXT: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: case IR_VSPLATI: case IR_VHSUM: case IR_JTAB: return i->a == v;
+    case IR_FLOAD:
+    case IR_LOAD: return (i->a == v) + (i->c == v);
+    case IR_FSTORE:
+    case IR_STORE: return (i->a == v) + (i->b == v) + (i->c == v);
+    case IR_FBIN: if (i->sg) return (i->a == v) + (i->b == v) + (i->c == v);
+    case IR_BIN: case IR_SETCC: case IR_VIOP: case IR_CJMP: case IR_COPY: return (i->a == v) + (i->b == v);
+    case IR_RET: return (i->a == v) + (i->c == v);
+    case IR_CALL: { int c = 0; for (int k = 0; k < i->nargs; k++) c += i->args[k] == v; return c; }
+    }
+    return 0;
+}
+static int ir_reads_in(int v, int lo, int hi) {         /* how many operands in [lo, hi] are v */
+    int c = 0;
+    for (int i = lo; i <= hi; i++) c += ir_reads(&ir_a[i], v);
+    return c;
+}
 static int ir_iv_try(void) {
     int nv = ir_nv, n = ir_n;
     int nvc = nv + 200, ntr = 0;                 /* room for the vregs of up to 64 rewrites in one pass */
     int *defs = calloc((size_t)nvc, sizeof(int)), *di = malloc(sizeof(int) * (size_t)nvc);
     if (!defs || !di) ir_bail();
     for (int v = 0; v < nvc; v++) di[v] = -1;
-    int *fu = malloc(sizeof(int) * (size_t)nvc), *lu = malloc(sizeof(int) * (size_t)nvc);
-    if (!fu || !lu) ir_bail();
-    for (int v = 0; v < nvc; v++) { fu[v] = 0x3fffffff; lu[v] = -1; }
-    int *ind = calloc((size_t)nvc, sizeof(int));
+    int *ind = calloc((size_t)nvc, sizeof(int)), *uc = calloc((size_t)nvc, sizeof(int));   /* uc: instructions reading each vreg (counting an instruction once per operand) */
+    if (!uc) ir_bail();
+    for (int i = 0; i < n; i++) ir_count_uses(&ir_a[i], uc);
     if (!ind) ir_bail();
-    int fu_ready = 0, ind_lo = 0, ind_hi = -1;
+    int ind_lo = 0, ind_hi = -1;
     for (int i = 0; i < n; i++) if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; }
     int done = 0, any = 0;
     int *lpos = ir_lpos_new();
@@ -1455,20 +1473,10 @@ static int ir_iv_try(void) {
                     }
                 }
                 if (!kind || !ir_fits(step)) continue;
-                int ok = 1;
-                if (!fu_ready) {
-                    fu_ready = 1;
-                    for (int i = 0; i < n; i++) {
-                        IrIns *x = &ir_a[i];
-                        int u[3], nu;
-                        ir_uses(x, u, &nu);
-                        for (int k = 0; k < nu; k++) { if (fu[u[k]] > i) fu[u[k]] = i; lu[u[k]] = i; }
-                        for (int k = 0; k < x->nargs; k++) { int v = x->args[k]; if (fu[v] > i) fu[v] = i; lu[v] = i; }
-                    }
-                }
-                if (lu[y->d] >= 0) {
-                    int f0 = fu[y->d], l0 = lu[y->d];
-                    if (e < a) ok = f0 > e && l0 < a; else ok = f0 > e && l0 <= jx && f0 > ge;
+                int ok = 1, rf = 0, rl = -1;
+                if (uc[y->d]) {             /* every use must lie inside the window the new induction variable can serve */
+                    if (e < a) { rf = e + 1; rl = a - 1; } else { rf = ge + 1; rl = jx; }
+                    ok = ir_reads_in(y->d, rf, rl) == uc[y->d];
                 }
                 if (!ok) continue;
                 {                                   /* the same derived value may already have an induction variable */
@@ -1489,11 +1497,7 @@ static int ir_iv_try(void) {
                     if (same >= 0) {
                         int old2 = y->d;
                         y->op = IR_JMP; y->lab = -1; y->d = -1;
-                        if (lu[old2] >= 0) {
-                            ir_subst_rng(old2, same, fu[old2], lu[old2]);
-                            if (fu[old2] < fu[same]) fu[same] = fu[old2];
-                            if (lu[old2] > lu[same]) lu[same] = lu[old2];
-                        }
+                        if (rl >= 0) ir_subst_rng(old2, same, rf, rl);
                         defs[old2] = 0; di[old2] = -1;
                         done = 1; ntr++; brk = 1; jx--;
                         break;
@@ -1521,16 +1525,7 @@ static int ir_iv_try(void) {
                 for (int q = 0; q < nb; q++) ir_a[at0 + q] = blk[q];
                 int c1 = ir_n - n0 - 1;
 #define IR_MAPP(p) ((p) + ((p) >= at0 ? c1 : 0) + ((p) >= ge0 + 1 ? 1 : 0))
-                if (lu[old] >= 0) ir_subst_rng(old, N, IR_MAPP(fu[old]), IR_MAPP(lu[old]));
-                for (int v = 0; v < nv0; v++) {
-                    if (fu[v] < 0x3fffffff) fu[v] = IR_MAPP(fu[v]);
-                    if (lu[v] >= 0) lu[v] = IR_MAPP(lu[v]);
-                }
-                {
-                    int pi = at0 + c1 - 1, iu[3], niu;
-                    ir_uses(&ir_a[pi], iu, &niu);
-                    for (int k = 0; k < niu; k++) if (iu[k] < nv0) { if (fu[iu[k]] > pi) fu[iu[k]] = pi; if (lu[iu[k]] < pi) lu[iu[k]] = pi; }
-                }
+                if (rl >= 0) ir_subst_rng(old, N, IR_MAPP(rf), IR_MAPP(rl));
 #undef IR_MAPP
                 n = ir_n;
                 for (int v = 0; v < ir_nv; v++) { defs[v] = 0; di[v] = -1; }
@@ -1541,7 +1536,7 @@ static int ir_iv_try(void) {
             }
         }
     }
-    free(defs); free(di); free(fu); free(lu); free(lpos); free(ind);
+    free(defs); free(di); free(lpos); free(ind); free(uc);
     return done;
 }
 /* loop test on a 32-bit counter whose sign-extended copy is already an induction variable: compare the copy instead, so the counter dies */
