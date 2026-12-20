@@ -557,6 +557,20 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                     }
                     TokVec body = {0};
                     subst(m, NULL, 0, line, hide, nh, &body);
+                    /* the body ends in a function-like macro name and `(` follows: rescan them together */
+                    if (body.n > 0 && body.a[body.n - 1].k == T_ID && body.a[body.n - 1].u.id->macro && body.a[body.n - 1].u.id->macro->fn &&
+                        i + 1 < n && is_pp(&in[i + 1], P1('('))) {
+                        int q = i + 1, dp = 0;
+                        for (; q < n; q++) {
+                            VPUSH(body, in[q]);
+                            if (is_pp(&in[q], P1('('))) dp++;
+                            else if (is_pp(&in[q], P1(')')) && --dp == 0) break;
+                        }
+                        expand(body.a, body.n, out, h2, nh + 1);
+                        free(body.a);
+                        i = q + 1;
+                        continue;
+                    }
                     expand(body.a, body.n, out, h2, nh + 1);
                     free(body.a);
                     i++;
@@ -1537,7 +1551,10 @@ static Decl declarator(Type *base) {
         base = ptr_to(base);
         while (is_kw(KW_CONST) || is_kw(KW_VOLATILE) || is_kw(KW_RESTRICT)) tp++;
     }
-    if (is_p(P1('(')) && toks[tp + 1].k == T_P && (toks[tp + 1].u.p == P1('*') || toks[tp + 1].u.p == P1('('))) {
+    int paren_name = 0;                 /* `(name)`: a parenthesised declarator name (lua.h: `lua_State *(lua_newstate) (...)`); a typedef name there is a parameter list instead */
+    if (is_p(P1('(')) && toks[tp + 1].k == T_ID && !is_type_kw(toks[tp + 1].u.id->kw) && toks[tp + 2].k == T_P && toks[tp + 2].u.p == P1(')') &&
+        !(toks[tp + 1].u.id->sym && toks[tp + 1].u.id->sym->kind == SK_TYPEDEF)) paren_name = 1;
+    if (is_p(P1('(')) && ((toks[tp + 1].k == T_P && (toks[tp + 1].u.p == P1('*') || toks[tp + 1].u.p == P1('('))) || paren_name)) {
         int save = tp;
         tp++;
         int depth = 1;
