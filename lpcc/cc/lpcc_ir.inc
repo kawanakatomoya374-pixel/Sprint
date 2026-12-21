@@ -1930,6 +1930,10 @@ static void ir_licm(void) {
         { int side = 0;
           for (int m = 0; m < ir_n && !side; m++) {
               if (m >= at && m <= jx) continue;
+              if (ir_a[m].op == IR_JTAB) {                   /* the targets of a jump table are entries as well */
+                  for (int q = 0; q < ir_a[m].ntab && !side; q++) { int tl = ir_a[m].args[q]; if (tl >= ir_lb && tl < ir_lb + ir_lcnt) { int tq = IR_LP(lpos, tl); if (tq >= L && tq <= jx) side = 1; } }
+                  continue;
+              }
               if (ir_a[m].op != IR_JMP && ir_a[m].op != IR_CJMP) continue;
               if (ir_a[m].lab < ir_lb || ir_a[m].lab >= ir_lb + ir_lcnt) continue;
               int tp_ = IR_LP(lpos, ir_a[m].lab);
@@ -1948,7 +1952,8 @@ static void ir_licm(void) {
                 ir_uses(x, u, &nu);
                 for (int q = 0; q < nu && ok; q++) if (ind[u[q]]) ok = 0;
                 if (!ok) continue;
-                if (nh >= 24) continue;                 /* a big loop that is entered often (an interpreter's dispatch) loses to the setup: hoisted values end up in stack slots */
+                { static int cap = -1, big = -1, cap2 = -1; if (cap < 0) { const char *e = getenv("LPCC_NH"); cap = e ? atoi(e) : 24; e = getenv("LPCC_BIG"); big = e ? atoi(e) : 150; e = getenv("LPCC_NH2"); cap2 = e ? atoi(e) : 0; } if (nh >= (jx - L > big ? cap2 : cap)) continue; }
+                                /* a big loop that is entered often (an interpreter's dispatch) loses to the setup: hoisted values end up in stack slots */
                 if (nh == 0) { hz = realloc(hz, sizeof(IrIns) * (size_t)(jx - at + 2)); hk = realloc(hk, sizeof(int) * (size_t)(jx - at + 2)); if (!hz || !hk) ir_bail(); }
                 hz[nh] = *x; hk[nh++] = k;
                 ind[x->d] = 0;
@@ -2668,7 +2673,7 @@ static void ir_alloc(void) {
             for (int q = 0; q < nbk; q++) {
                 int carried = ir_s[v] < bkL[q] && ir_e[v] >= bkL[q];
                 /* read before it is written in the code order (a rotated loop reads a value its condition defines): live around the back edge */
-                if (!carried && v >= ir_np && ir_s[v] >= bkL[q] && ir_s[v] < bkJ[q] && fdp[v] > ir_s[v] && fdp[v] < (1 << 30)) carried = 1;
+                if (!carried && v >= ir_np && ir_s[v] >= bkL[q] && ir_s[v] < bkJ[q] && fdp[v] > ir_s[v] && fdp[v] < (1 << 30)) { carried = 1; ir_s[v] = bkL[q]; }   /* it is live from the head of the loop to the first read as well */
                 if (carried && ir_e[v] < bkJ[q]) { ir_e[v] = bkJ[q]; again = 1; }
             }
         }
