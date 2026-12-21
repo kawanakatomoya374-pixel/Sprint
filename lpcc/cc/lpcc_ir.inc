@@ -424,11 +424,12 @@ static void ir_piece_store(int addr, int off, int bytes, int v, int sse) {
 /* small straight-line functions are kept so that later calls can paste them in */
 static int ir_lab0;
 typedef struct { Id *label; IrIns *a; int n, nv, np; u8 *fl; Type *ret; int lab0, nlab; } IrInl;
-static IrInl ir_inl[64];
+static IrInl ir_inl[512];
 static int ir_ninl;
 static void ir_inl_reset(void) { for (int i = 0; i < ir_ninl; i++) { for (int k = 0; k < ir_inl[i].n; k++) if (ir_inl[i].a[k].op == IR_CALL) free(ir_inl[i].a[k].args); free(ir_inl[i].a); free(ir_inl[i].fl); } ir_ninl = 0; }
+static int ir_hlim = 100;
 static void ir_inl_save(Id *label, Type *ft) {
-    if (ir_ninl >= 64 || ir_n > 60 || ft->va || ir_hv >= 0 || ir_npv != ft->np || ir_ret->k == K_STRUCT) return;
+    if (ir_ninl >= (lpcc_opt >= 2 ? 512 : 64) || ir_n > (lpcc_opt >= 2 ? ir_hlim : 60) || ft->va || ir_hv >= 0 || ir_npv != ft->np || ir_ret->k == K_STRUCT) return;
     int ncall = 0;
     for (int i = 0; i < ir_n; i++) {
         int op = ir_a[i].op;

@@ -22,7 +22,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-fno-ir")) lpcc_noir = 1;
         else if (!strcmp(argv[i], "-fno-vec")) lpcc_novec = 1;
         else if (!strcmp(argv[i], "-O0")) lpcc_opt = 0;
-        else if (!strcmp(argv[i], "-O") || !strcmp(argv[i], "-O1") || !strcmp(argv[i], "-O2") || !strcmp(argv[i], "-O3") || !strcmp(argv[i], "-Os")) lpcc_opt = 1;
+        else if (!strcmp(argv[i], "-O") || !strcmp(argv[i], "-O1") || !strcmp(argv[i], "-Os")) lpcc_opt = 1;
+        else if (!strcmp(argv[i], "-O2") || !strcmp(argv[i], "-O3")) lpcc_opt = 2;       /* heavy mode: more optimisation, more compile time */
         else if (!strncmp(argv[i], "-I", 2)) {
             const char *d = argv[i][2] ? argv[i] + 2 : (i + 1 < argc ? argv[++i] : "");
             if (strlen(dirs) + strlen(d) + 2 < sizeof dirs) { if (*dirs) strcat(dirs, ":"); strcat(dirs, d); }

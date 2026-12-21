@@ -1,6 +1,6 @@
 # Heavy optimisation mode (`-O2`) — design
 
-Status: design only. Nothing here is implemented yet. Default LPCC (`-O`, `-O1`, none) stays as it is: one thread, one pass over the source, the IR path described in `IR_PLAN.md`.
+Status: `-O2`/`-O3` select the heavy mode (`lpcc_opt = 2`); see section 7 for what is built and measured. Default LPCC (`-O`, `-O1`, none) stays as it is: one thread, one pass over the source, the IR path described in `IR_PLAN.md`.
 
 ## 1. Goal and budget
 
@@ -77,3 +77,15 @@ Each piece is a separate switch (`LPCC_H_<name>=0` disables it for bisecting), i
 * sqlite3.c compiles in ≤ 4× TCC's time.
 * SQLite benchmark within ~1.25× of gcc -O2 (today ≈ 1.55×); `luaV_execute` within ~1.25× (today 1.6×).
 * Default mode is byte-identical to today's output, so none of the existing numbers (bench `sort 52.1 prime 45.7 mat 8.9 str 55.7 h2 5.1 vec 27.1`) change.
+
+## 7. Status and measurements (after the implementation round)
+
+Built, and on in the default mode because they paid for themselves there: caller-saved split around calls (H1), memory operands and read-modify-write on spilled values (H2), frame-pointer-free frames with rbp allocatable, r11 allocatable, 4-instruction jump-table dispatch, tail duplication of tiny blocks that end in a jump (H5), LICM limited in loops over 150 IR instructions. SQLite whole-run instructions went from 497M to 439M (gcc: 280M); Lua fib wall time 0.50 to 0.59 s on the `-O2` build with tail duplication measured at 0.617 to 0.590.
+
+Heavy mode (`-O2`): so far only H4 inlining, with the limit raised from 60 to 100 IR instructions and the candidate table from 64 to 512 functions. SQLite instructions 439.1M to 431.8M (-1.7%), text +13%, compile time 0.22 to 0.25 s (inside the 0.26 s budget), wall time of the SQLite script unchanged, Lua fib -2.9%. Raising the limit to 200 gives -2.2% instructions for +22% text.
+
+Tried and not kept (no measurable gain, per the standing rule): H3 as an extended-basic-block extension of `ir_cse_loads` (a label with a single jump inherits the loads available at that jump; +0.1% instructions, worse); block-local register cache of spilled values (-0.25%); rdx as a home for spilled values (0%); a second allocator with live-range holes is not worth it: the spilled values of the dispatch loop are 160 slots with a flat use distribution (top 25 = 74%), and the remaining stack traffic needs more registers, not smarter assignment.
+
+Bugs found by the experiments and fixed: LICM did not see jump-table entries into a loop (Duff's device); a value read before its definition in a rotated loop was not live from the loop head.
+
+Open: dominator-scoped value numbering with alias classes (H3 proper), loop unrolling (H4), profile-free block ordering of cold paths (H5), and the time guard of section 4.
