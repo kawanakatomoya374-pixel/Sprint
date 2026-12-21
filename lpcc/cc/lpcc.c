@@ -5835,12 +5835,8 @@ static void prune_data(int tail_last) {
 
 static int cmp_i64(const void *a, const void *b) { i64 x = *(const i64 *)a, y = *(const i64 *)b; return x < y ? -1 : x > y; }
 static u8 *link_obj(size_t *outn) {
-    dmat(dlen);
-    int str_off = align_up(dlen, 16);
-    Bytes data = {0};
-    for (int i = 0; i < dlen; i++) VPUSH(data, dbytes[i]);
-    while (data.n % 16) VPUSH(data, 0);
-    for (int i = 0; i < slen; i++) VPUSH(data, sbytes[i]);
+    int str_off = align_up(dlen, 16);                  /* .data = the data, padding, then the strings; written straight into the output (the zeros of a huge array stay untouched pages) */
+    int ndata = str_off + slen;
     Bytes strtab = {0};
     VPUSH(strtab, 0);
     VEC(Id *) order = {0};
@@ -5969,7 +5965,7 @@ static u8 *link_obj(size_t *outn) {
     int n_text = add_str(&shstr, ".text"), n_data = add_str(&shstr, ".data"), n_note = add_str(&shstr, ".note.GNU-stack"), n_rt = add_str(&shstr, ".rela.text"),
         n_rd = add_str(&shstr, ".rela.data"), n_sym = add_str(&shstr, ".symtab"), n_str = add_str(&shstr, ".strtab"), n_shs = add_str(&shstr, ".shstrtab"), n_eh = add_str(&shstr, ".eh_frame"), n_reh = add_str(&shstr, ".rela.eh_frame"), n_bss = add_str(&shstr, ".bss");
     struct { const u8 *p; int n; int al; int off; } parts[9] = {
-        {code, clen, 16, 0}, {data.a, data.n, 16, 0}, {rela_t.a, rela_t.n, 8, 0}, {rela_d.a, rela_d.n, 8, 0}, {symtab.a, symtab.n, 8, 0}, {strtab.a, strtab.n, 1, 0}, {shstr.a, shstr.n, 1, 0}, {eh.a, eh.n, 8, 0}, {rela_e.a, rela_e.n, 8, 0}};
+        {code, clen, 16, 0}, {NULL, ndata, 16, 0}, {rela_t.a, rela_t.n, 8, 0}, {rela_d.a, rela_d.n, 8, 0}, {symtab.a, symtab.n, 8, 0}, {strtab.a, strtab.n, 1, 0}, {shstr.a, shstr.n, 1, 0}, {eh.a, eh.n, 8, 0}, {rela_e.a, rela_e.n, 8, 0}};
     int pos = 64;
     for (int k = 0; k < 9; k++) { pos = align_up(pos, parts[k].al); parts[k].off = pos; pos += parts[k].n; }
     pos = align_up(pos, 8);
@@ -5997,7 +5993,9 @@ static u8 *link_obj(size_t *outn) {
     size_t total = (size_t)shoff + (size_t)sh.n;
     u8 *out = calloc(1, total);
     memcpy(out, hd.a, (size_t)hd.n);
-    for (int k = 0; k < 9; k++) if (parts[k].n) memcpy(out + parts[k].off, parts[k].p, (size_t)parts[k].n);
+    for (int k = 0; k < 9; k++) if (parts[k].n && parts[k].p) memcpy(out + parts[k].off, parts[k].p, (size_t)parts[k].n);
+    if (dreal) memcpy(out + parts[1].off, dbytes, (size_t)dreal);
+    if (slen) memcpy(out + parts[1].off + str_off, sbytes, (size_t)slen);
     memcpy(out + shoff, sh.a, (size_t)sh.n);
     *outn = total;
     return out;
