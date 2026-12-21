@@ -3809,6 +3809,15 @@ static void init_data_top(Type *ty) {
 static void data_object(Id *label, Type *ty, int has_init) {
     int al = imax(ty->al, 1), sz = imax(ty->sz, 1);
     if (!has_init && al <= 16) { bss_def(label, al, sz); return; }
+    if (has_init && al <= 16) {                         /* `= {0}`, `= {}` and `= 0`: straight to .bss, no bytes made first */
+        int q = tp, br = toks[q].k == T_P && toks[q].u.p == '{';
+        if (br) q++;
+        if (toks[q].k == T_NUM && toks[q].u.v == 0 && !toks[q].lg) q++;
+        else if (!br) q = -1;
+        if (q >= 0 && br && toks[q].k == T_P && toks[q].u.p == ',') q++;
+        if (q >= 0 && br) { if (toks[q].k == T_P && toks[q].u.p == '}') q++; else q = -1; }
+        if (q >= 0 && toks[q].k == T_P && (toks[q].u.p == ';' || toks[q].u.p == ',')) { tp = q; bss_def(label, al, sz); return; }
+    }
     dlabel(label, al);
     if (!has_init) { dzero(sz); return; }
     int start = dlen, nf = dfix.n;
