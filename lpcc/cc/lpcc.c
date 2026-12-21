@@ -783,9 +783,19 @@ static int cpos(void) { return clen; }
 
 static u8 *dbytes, *sbytes;
 static int dlen, dcap, slen, scap;
+static int dreal;                       /* dbytes[0, dreal) hold bytes; [dreal, dlen) are zeros that exist only as a length (a huge array with a few values costs no memory) */
+static void dgrow(i64 n) {
+    if (n <= dcap) return;
+    while (dcap < n) dcap = dcap ? dcap * 2 : 4096;
+    dbytes = realloc(dbytes, (size_t)dcap);
+    if (!dbytes) abort();
+}
+static void dmat(i64 n) { if (n > dreal) { dgrow(n); memset(dbytes + dreal, 0, (size_t)(n - dreal)); dreal = (int)n; } }
 static void dB(int x) {
-    if (dlen == dcap) { dcap = dcap ? dcap * 2 : 4096; dbytes = realloc(dbytes, (size_t)dcap); }
+    if (dlen >= dreal) { if (!x) { dlen++; return; } dmat(dlen); }
+    dgrow(dlen + 1);
     dbytes[dlen++] = (u8)x;
+    if (dlen > dreal) dreal = dlen;
 }
 static void sB(int x) {
     if (slen == scap) { scap = scap ? scap * 2 : 4096; sbytes = realloc(sbytes, (size_t)scap); }
@@ -1011,11 +1021,12 @@ typedef struct { Id *id; i64 off; } Obj;
 typedef VEC(Obj) IdVec;
 static IdVec dobj, sobj, bobj;                     /* every data, string and .bss object in address order */
 static void bss_def(Id *name, int al, i64 sz) { bsslen = (bsslen + al - 1) / al * al; def_label(name, 4, bsslen); name->lal = al; { Obj o = {name, bsslen}; VPUSH(bobj, o); } bsslen += sz; }
-static void dlabel(Id *name, int al) { while (dlen % al) dB(0); def_label(name, 2, dlen); name->lal = al; { Obj o = {name, name->loff}; VPUSH(dobj, o); } }
-static void dzero(i64 n) { for (i64 i = 0; i < n; i++) dB(0); }
-static void dext(int n) { while (dlen < n) dB(0); }
+static void dlabel(Id *name, int al) { while (dlen % al) dlen++; def_label(name, 2, dlen); name->lal = al; { Obj o = {name, name->loff}; VPUSH(dobj, o); } }
+static void dzero(i64 n) { dlen += (int)n; }
+static void dext(int n) { if (dlen < n) dlen = n; }
 static void dput(int pos, i64 v, int size) {
     dext(pos + size);
+    dmat(pos + size);
     for (int i = 0; i < size; i++) dbytes[pos + i] = (u8)(v >> (8 * i));
 }
 
@@ -3843,8 +3854,8 @@ static void data_object(Id *label, Type *ty, int has_init) {
     init_data_top(ty);
     if (al <= 16 && dfix.n == nf && dlen == start + sz) {
         int z = 1;
-        for (int i = start; i < dlen && z; i++) if (dbytes[i]) z = 0;
-        if (z) { dlen = start; dobj.n--; bss_def(label, al, sz); }
+        for (int i = start; i < dlen && i < dreal && z; i++) if (dbytes[i]) z = 0;
+        if (z) { dlen = start; if (dreal > dlen) dreal = dlen; dobj.n--; bss_def(label, al, sz); }
     }
 }
 static void init_data(Type *ty, int pos) {
@@ -5327,9 +5338,10 @@ static u8 *link_exe(size_t *outn) {
     i64 code_base = base + hdr;
     int data_off = align_up(clen, 16);
     i64 data_base = code_base + data_off;
-    int str_off = align_up(dlen, 16);
-    i64 str_base = data_base + str_off;
-    bss_base_ = (str_base + slen + 15) / 16 * 16;
+    int str_len = align_up(slen, 16);                 /* code, strings, data, .bss: the zeros that end the data need no bytes in the file */
+    i64 str_base = data_base;
+    data_base += str_len;
+    bss_base_ = (data_base + dlen + 15) / 16 * 16;
     for (int i = 0; i < fixs.n; i++) {
         Fix *f = &fixs.a[i];
         if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
@@ -5339,9 +5351,12 @@ static u8 *link_exe(size_t *outn) {
         Fix *f = &dfix.a[i];
         if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
         i64 ad = sym_addr(f->lab, code_base, data_base, str_base) + f->off;
+        dmat(f->pos + 8);
         for (int k = 0; k < 8; k++) dbytes[f->pos + k] = (u8)(ad >> (8 * k));
     }
-    i64 filesz = hdr + data_off + str_off + slen;
+    int dfile = dreal < dlen ? dreal : dlen;
+    while (dfile > 0 && !dbytes[dfile - 1]) dfile--;
+    i64 filesz = hdr + data_off + str_len + dfile;
     Bytes h = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(h, ident[i]);
@@ -5352,8 +5367,8 @@ static u8 *link_exe(size_t *outn) {
     u8 *elf = calloc(1, (size_t)filesz);
     memcpy(elf, h.a, (size_t)h.n);
     memcpy(elf + hdr, code, (size_t)clen);
-    if (dlen) memcpy(elf + hdr + data_off, dbytes, (size_t)dlen);
-    if (slen) memcpy(elf + hdr + data_off + str_off, sbytes, (size_t)slen);
+    if (slen) memcpy(elf + hdr + data_off, sbytes, (size_t)slen);
+    if (dfile) memcpy(elf + hdr + data_off + str_len, dbytes, (size_t)dfile);
     free(h.a);
     *outn = (size_t)filesz;
     return elf;
@@ -5380,20 +5395,57 @@ static int obj_owner(IdVec *ob, i64 pos) {
 }
 /* an entry is live when its label still names this very spot (a tentative definition made twice leaves a stale entry) */
 static int obj_live(Obj *o) { return o->id->loff == o->off && o->id->ltype; }
-static void prune_sect(IdVec *ob, u8 *bytes, i64 *plen, int isdata) {
+static void prune_sect(IdVec *ob, u8 *bytes, i64 *plen, int isdata, int tail_last) {
     int n = ob->n;
     if (!n) return;
+    i64 rl = isdata ? dreal : *plen;             /* the bytes past rl are zeros that were never stored */
     i64 *delta = malloc(sizeof(i64) * (size_t)n);
-    i64 cur = ob->a[0].off;
+    i64 cur = ob->a[0].off, realend = 0;
+    int m = -1;                                  /* with tail_last: the object with the longest run of trailing zeros goes last, where the zeros need no bytes in the file */
+    i64 mtz = 4095;
+    if (tail_last) for (int i = 0; i < n; i++) {
+        Obj *o = &ob->a[i];
+        if (!obj_live(o) || !o->id->lmark) continue;
+        i64 s = o->off, e = i + 1 < n ? ob->a[i + 1].off : *plen, r = e < rl ? e : rl, z = e - r;
+        if (r < s) r = s, z = e - s;
+        while (r > s && !bytes[r - 1]) { r--; z++; }
+        if (z > mtz) { mtz = z; m = i; }
+    }
+    u8 *held = NULL; i64 hlen = 0, hhead = 0;
     for (int i = 0; i < n; i++) {
         Obj *o = &ob->a[i];
         i64 s = o->off, e = i + 1 < n ? ob->a[i + 1].off : *plen;
         delta[i] = 0;
         if (!obj_live(o)) { o->id = NULL; continue; }
         if (!o->id->lmark) { o->id->ltype = 0; o->id = NULL; continue; }
+        i64 cp = (e < rl ? e : rl) - s;           /* the stored part of this object */
+        if (cp < 0) cp = 0;
+        if (i == m) {
+            hlen = e - s; hhead = hlen - mtz; if (hhead > cp) hhead = cp;
+            held = malloc((size_t)(hhead ? hhead : 1)); memcpy(held, bytes + s, (size_t)hhead);
+            continue;
+        }
         i64 nl = (cur + o->id->lal - 1) / o->id->lal * o->id->lal;
-        if (bytes) { memset(bytes + cur, 0, (size_t)(nl - cur)); memmove(bytes + nl, bytes + s, (size_t)(e - s)); }
+        if (bytes) {
+            if (isdata) dgrow(nl + cp);
+            bytes = isdata ? dbytes : bytes;
+            if (cur < rl) memset(bytes + cur, 0, (size_t)((nl < rl ? nl : rl) - cur));
+            memmove(bytes + nl, bytes + s, (size_t)cp);
+            if (nl + cp < rl) memset(bytes + nl + cp, 0, (size_t)((nl + e - s < rl ? nl + e - s : rl) - (nl + cp)));
+            if (cp && nl + cp > realend) realend = nl + cp;
+        }
         delta[i] = nl - s; o->id->loff = nl; cur = nl + (e - s);
+    }
+    if (m >= 0) {
+        Obj *o = &ob->a[m];
+        i64 s = o->off, nl = (cur + o->id->lal - 1) / o->id->lal * o->id->lal;
+        dgrow(nl + hhead); bytes = dbytes;
+        if (cur < rl) memset(bytes + cur, 0, (size_t)((nl < rl ? nl : rl) - cur));
+        memcpy(bytes + nl, held, (size_t)hhead);
+        if (nl + hhead < rl) memset(bytes + nl + hhead, 0, (size_t)((nl + hlen < rl ? nl + hlen : rl) - (nl + hhead)));
+        if (hhead && nl + hhead > realend) realend = nl + hhead;
+        delta[m] = nl - s; o->id->loff = nl; cur = nl + hlen;
+        free(held);
     }
     if (isdata) {
         int w = 0;
@@ -5405,11 +5457,12 @@ static void prune_sect(IdVec *ob, u8 *bytes, i64 *plen, int isdata) {
             f.pos += (int)delta[o]; dfix.a[w++] = f;
         }
         dfix.n = w;
+        dreal = (int)(realend < cur ? realend : cur);
     }
     *plen = cur;
     free(delta);
 }
-static void prune_data(void) {
+static void prune_data(int tail_last) {
     if (getenv("LPCC_NOPRUNE")) return;
     for (int i = 0; i < fixs.n; i++) fixs.a[i].lab->lmark = 1;
     IdVec *sets[3] = {&dobj, &sobj, &bobj};
@@ -5422,13 +5475,14 @@ static void prune_data(void) {
         }
     }
     i64 dl = dlen, sl = slen;
-    prune_sect(&dobj, dbytes, &dl, 1); dlen = (int)dl;
-    prune_sect(&sobj, sbytes, &sl, 0); slen = (int)sl;
-    prune_sect(&bobj, NULL, &bsslen, 0);
+    prune_sect(&dobj, dbytes, &dl, 1, tail_last); dlen = (int)dl;
+    prune_sect(&sobj, sbytes, &sl, 0, 0); slen = (int)sl;
+    prune_sect(&bobj, NULL, &bsslen, 0, 0);
 }
 
 static int cmp_i64(const void *a, const void *b) { i64 x = *(const i64 *)a, y = *(const i64 *)b; return x < y ? -1 : x > y; }
 static u8 *link_obj(size_t *outn) {
+    dmat(dlen);
     int str_off = align_up(dlen, 16);
     Bytes data = {0};
     for (int i = 0; i < dlen; i++) VPUSH(data, dbytes[i]);
@@ -5666,7 +5720,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         def_label(lab_f(intern_s("__fini")), 1, cpos());
         i_mov_ri(RAX, 231); i_syscall();
     }
-    prune_data();
+    prune_data(!obj);
     res->data = obj ? link_obj(&res->n) : link_exe(&res->n);
     free(final);
     return 0;
