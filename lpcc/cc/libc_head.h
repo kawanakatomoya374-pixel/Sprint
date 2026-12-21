@@ -322,6 +322,44 @@ double sqrt(double);
 static unsigned short __builtin_bswap16(unsigned short x) { return (unsigned short)((x >> 8) | (x << 8)); }
 static unsigned __builtin_bswap32(unsigned x) { return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24); }
 static unsigned long __builtin_bswap64(unsigned long x) { return ((unsigned long)__builtin_bswap32((unsigned)x) << 32) | __builtin_bswap32((unsigned)(x >> 32)); }
+//# complex.h
+#include <math.h>
+#define complex _Complex
+#define _Complex_I (1.0fi)
+#define I _Complex_I
+#define CMPLX(x, y) ((double _Complex)(x) + _Complex_I * (double)(y))
+#define CMPLXF(x, y) ((float _Complex)(x) + _Complex_I * (float)(y))
+static double creal(double _Complex z) { return __real__ z; }
+static double cimag(double _Complex z) { return __imag__ z; }
+static float crealf(float _Complex z) { return __real__ z; }
+static float cimagf(float _Complex z) { return __imag__ z; }
+static double cabs(double _Complex z) { return hypot(__real__ z, __imag__ z); }
+static float cabsf(float _Complex z) { return (float)hypot(__real__ z, __imag__ z); }
+static double carg(double _Complex z) { return atan2(__imag__ z, __real__ z); }
+static float cargf(float _Complex z) { return (float)atan2(__imag__ z, __real__ z); }
+static double _Complex conj(double _Complex z) { double _Complex r; __real__ r = __real__ z; __imag__ r = -(__imag__ z); return r; }
+static float _Complex conjf(float _Complex z) { float _Complex r; __real__ r = __real__ z; __imag__ r = -(__imag__ z); return r; }
+static double _Complex cproj(double _Complex z) { return z; }
+static double _Complex cexp(double _Complex z) { double e = exp(__real__ z); double _Complex r; __real__ r = e * cos(__imag__ z); __imag__ r = e * sin(__imag__ z); return r; }
+static double _Complex clog(double _Complex z) { double _Complex r; __real__ r = log(cabs(z)); __imag__ r = carg(z); return r; }
+static double _Complex csqrt(double _Complex z) {
+    double x = __real__ z, y = __imag__ z;
+    double _Complex r;
+    if (x == 0 && y == 0) { __real__ r = 0; __imag__ r = y; return r; }
+    double a = sqrt((hypot(x, y) + fabs(x)) / 2);
+    if (x >= 0) { __real__ r = a; __imag__ r = y / (2 * a); }
+    else { __real__ r = fabs(y) / (2 * a); __imag__ r = copysign(a, y); }
+    return r;
+}
+static double _Complex cpow(double _Complex z, double _Complex w) { double _Complex r; if (__real__ z == 0 && __imag__ z == 0) { __real__ r = 0; __imag__ r = 0; return r; } return cexp(w * clog(z)); }
+static double _Complex csin(double _Complex z) { double x = __real__ z, y = __imag__ z; double _Complex r; __real__ r = sin(x) * cosh(y); __imag__ r = cos(x) * sinh(y); return r; }
+static double _Complex ccos(double _Complex z) { double x = __real__ z, y = __imag__ z; double _Complex r; __real__ r = cos(x) * cosh(y); __imag__ r = -(sin(x) * sinh(y)); return r; }
+static double _Complex ctan(double _Complex z) { return csin(z) / ccos(z); }
+static double _Complex csinh(double _Complex z) { double x = __real__ z, y = __imag__ z; double _Complex r; __real__ r = sinh(x) * cos(y); __imag__ r = cosh(x) * sin(y); return r; }
+static double _Complex ccosh(double _Complex z) { double x = __real__ z, y = __imag__ z; double _Complex r; __real__ r = cosh(x) * cos(y); __imag__ r = sinh(x) * sin(y); return r; }
+static double _Complex ctanh(double _Complex z) { return csinh(z) / ccosh(z); }
+static float _Complex cexpf(float _Complex z) { return (float _Complex)cexp((double _Complex)z); }
+static float _Complex csqrtf(float _Complex z) { return (float _Complex)csqrt((double _Complex)z); }
 //# assert.h
 #ifdef NDEBUG
 #undef assert

@@ -145,17 +145,17 @@ static Id *lab_g(Id *id) { return id->glab ? id->glab : (id->glab = prefixed("g_
 enum { KW_NONE, KW_AUTO, KW_BREAK, KW_CASE, KW_CHAR, KW_CONST, KW_CONTINUE, KW_DEFAULT, KW_DO, KW_DOUBLE, KW_ELSE, KW_ENUM, KW_EXTERN, KW_FLOAT, KW_FOR, KW_GOTO,
        KW_IF, KW_INLINE, KW_INT, KW_LONG, KW_REGISTER, KW_RESTRICT, KW_RETURN, KW_SHORT, KW_SIGNED, KW_SIZEOF, KW_STATIC, KW_STRUCT, KW_SWITCH, KW_TYPEDEF,
        KW_UNION, KW_UNSIGNED, KW_VOID, KW_VOLATILE, KW_WHILE, KW_BOOL, KW_STATIC_ASSERT, KW_NORETURN, KW_THREAD_LOCAL, KW_ALIGNAS, KW_ALIGNOF, KW_ATOMIC,
-       KW_GENERIC, KW_ASM, KW_DEFINED, KW_INT128 };
+       KW_GENERIC, KW_ASM, KW_DEFINED, KW_INT128, KW_COMPLEX, KW_REAL, KW_IMAG };
 static const char *const KWNAMES[] = {"", "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
        "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
        "union", "unsigned", "void", "volatile", "while", "_Bool", "_Static_assert", "_Noreturn", "_Thread_local", "_Alignas", "_Alignof", "_Atomic",
-       "_Generic", "asm", "defined", "__int128"};
+       "_Generic", "asm", "defined", "__int128", "_Complex", "__real__", "__imag__"};
 /* words that start a declaration */
 static int is_type_kw(int k) {
     switch (k) {
     case KW_CHAR: case KW_CONST: case KW_DOUBLE: case KW_ENUM: case KW_EXTERN: case KW_FLOAT: case KW_INLINE: case KW_INT: case KW_LONG: case KW_REGISTER:
     case KW_RESTRICT: case KW_SHORT: case KW_SIGNED: case KW_STATIC: case KW_STRUCT: case KW_TYPEDEF: case KW_UNION: case KW_UNSIGNED: case KW_VOID:
-    case KW_VOLATILE: case KW_BOOL: case KW_STATIC_ASSERT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ALIGNAS: case KW_ATOMIC: case KW_AUTO: case KW_INT128:
+    case KW_VOLATILE: case KW_BOOL: case KW_STATIC_ASSERT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ALIGNAS: case KW_ATOMIC: case KW_AUTO: case KW_INT128: case KW_COMPLEX:
         return 1;
     }
     return 0;
@@ -178,6 +178,7 @@ enum { T_EOF, T_ID, T_NUM, T_FLT, T_STR, T_P };
 #define P3(a, b, c) ((int)(a) | ((int)(b) << 8) | ((int)(c) << 16))
 typedef struct {
     u8 k : 3, bol : 1, sp : 1, un : 1, lg : 1, f : 1;     /* the length of a string is kept in front of its characters (TLEN) */
+    u8 im;                                                 /* a floating constant with the GNU imaginary suffix (1.5i, 2.0fj) */
     int line;
     union { Id *id; i64 v; double d; u8 *s; int p; } u;
 } Tok;
@@ -280,6 +281,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
                     t.k = T_FLT; t.u.d = strtod(buf, NULL);
                     if (s[i] == 'f' || s[i] == 'F') { t.f = 1; i++; }
                     else if (s[i] == 'l' || s[i] == 'L') i++;
+                    if ((s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) { t.im = 1; i++; }
                     isfloat = 1;
                 }
             }
@@ -305,8 +307,14 @@ static void lex(const char *src, size_t n, TokVec *out) {
                 buf[len] = 0;
                 t.k = T_FLT;
                 t.u.d = strtod(buf, NULL);
+                if ((s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) { t.im = 1; i++; }       /* 1.5i, 1.5if */
                 if (s[i] == 'f' || s[i] == 'F') { t.f = 1; i++; }
                 else if (s[i] == 'l' || s[i] == 'L') i++;
+                if ((s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) { t.im = 1; i++; }       /* 1.5fi */
+            }
+            if (!isfloat && (s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) {      /* 2i: an imaginary integer constant */
+                t.k = T_FLT; t.u.d = (double)v; t.im = 1; i++;
+                isfloat = 1;
             }
             if (!isfloat) {
                 int un = 0, lg = 0;
@@ -682,6 +690,7 @@ struct Type {
     int deftp;              /* token index of the { that defined this struct (a re-read of the same text, or a definition in a block, starts a new type) */
     int dynoff;             /* a variable-length array type: the frame slot that holds its size in bytes */
     Type *ptrto;
+    int cx;                 /* _Complex: 1 float, 2 double (a struct of the real and imaginary parts: they are passed and returned like one) */
 };
 static Type tVOID = {K_VOID, 0, 1, 1, 0}, tCHAR = {K_CHAR, 1, 1, 1, 0}, tUCHAR = {K_CHAR, 1, 1, 1, 1}, tSHORT = {K_SHORT, 1, 2, 2, 0}, tUSHORT = {K_SHORT, 1, 2, 2, 1},
     tINT = {K_INT, 1, 4, 4, 0}, tUINT = {K_INT, 1, 4, 4, 1}, tLONG = {K_LONG, 1, 8, 8, 0}, tULONG = {K_LONG, 1, 8, 8, 1},
@@ -1452,7 +1461,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                             if (bt) {
                                 TokVec it = {0};
                                 lex(bt, bl, &it);
-                                for (int k = 0; k < it.n; k++) it.a[k].line = 0;          /* declarations in a built-in header are not uses of the library */
+                                if (strcmp(hn, "complex.h")) for (int k = 0; k < it.n; k++) it.a[k].line = 0;          /* declarations in a built-in header are not uses of the library (complex.h defines functions that use it) */
                                 inc_depth++;
                                 pp_file(it.a, it.n, "");
                                 inc_depth--;
@@ -1622,8 +1631,10 @@ static Type *enum_spec(void);
 /* declspec: the type; *storage gets KW_STATIC, KW_EXTERN, KW_TYPEDEF or 0 */
 static int spec_align;      /* _Alignas of the declaration just parsed */
 static int spec_inline;     /* `inline` seen in it */
+static Type *cx_type(int dbl);
 static Type *declspec(int *storage) {
     spec_align = 0; spec_inline = 0;
+    int cplx = 0;
     int sign = 0, size = 0, seen = 0;   /* sign 1 signed 2 unsigned; size 1 short 2 long 3 long long */
     Type *base = NULL;
     *storage = 0;
@@ -1657,6 +1668,7 @@ static Type *declspec(int *storage) {
         case KW_CHAR: base = &tCHAR; seen = 1; tp++; continue;
         case KW_INT: base = &tINT; seen = 1; tp++; continue;
         case KW_INT128: base = &tI128; seen = 1; tp++; continue;
+        case KW_COMPLEX: cplx = 1; seen = 1; tp++; continue;
         case KW_BOOL: base = &tBOOL; seen = 1; tp++; continue;
         case KW_FLOAT: base = &tFLOAT; seen = 1; tp++; continue;
         case KW_DOUBLE: base = &tDOUBLE; seen = 1; tp++; continue;
@@ -1673,6 +1685,11 @@ static Type *declspec(int *storage) {
         break;
     }
     if (!seen) err("expected a type");
+    if (cplx) {
+        if (base == &tFLOAT) return cx_type(0);
+        if (!base || base == &tDOUBLE) return cx_type(1);
+        err("_Complex needs float or double");
+    }
     Type *ty = base;
     if (base == &tI128) return sign == 2 ? &tU128 : &tI128;
     if (size == 1) ty = sign == 2 ? &tUSHORT : &tSHORT;
@@ -1702,6 +1719,34 @@ static void add_member(Type *st, Id *name, Type *ty, int off, int bf) {
     st->mem = realloc(st->mem, (size_t)(st->nmem + 1) * sizeof(Member));
     st->mem[st->nmem].name = name; st->mem[st->nmem].ty = ty; st->mem[st->nmem].off = off; st->mem[st->nmem].bf = bf;
     st->nmem++;
+}
+
+static int cx_seen;
+static Type *cx_type(int dbl) {
+    static Type *cache[2];
+    if (cache[dbl]) return cache[dbl];
+    Type *t = xalloc(sizeof(Type)), *e = dbl ? &tDOUBLE : &tFLOAT;
+    t->k = K_STRUCT; t->c = 0; t->sz = e->sz * 2; t->al = e->sz; t->done = 1; t->cx = dbl ? 2 : 1;
+    add_member(t, intern_s("__re"), e, 0, 0);
+    add_member(t, intern_s("__im"), e, e->sz, 0);
+    cx_seen = 1;
+    return cache[dbl] = t;
+}
+
+/* does the type mention a complex number (the IR backend does not compute with them)? */
+static int cx_in_type(Type *t, int depth) {
+    while (t && depth < 4) {
+        if (t->cx) return 1;
+        if (t->k == K_PTR || t->k == K_ARR) { t = t->b; continue; }
+        if (t->k == K_FUNC) {
+            if (cx_in_type(t->ret, depth + 1)) return 1;
+            for (int i = 0; i < t->np; i++) if (cx_in_type(t->params[i], depth + 1)) return 1;
+            return 0;
+        }
+        if (t->k == K_STRUCT) { for (int i = 0; i < t->nmem; i++) if (cx_in_type(t->mem[i].ty, depth + 1)) return 1; }
+        return 0;
+    }
+    return 0;
 }
 
 static Type *struct_spec(int is_union) {
@@ -2177,6 +2222,7 @@ static void snapshot_restore(int c, int fl, int fs) {
 /* ---------------------------------------------------------------- expressions */
 static V expr(void);
 static V assign(void);
+static V cx_assign(V l, int op);
 static V ternary(void);
 static V binary(int minp);
 static V cast_expr(void);
@@ -2255,6 +2301,7 @@ static V assign(void) {
         if (!l.lv) err("the left side of an assignment must be an lvalue");
         int op = t->u.p;
         if (l.ty->k == K_ARR || l.ty->k == K_FUNC) err("cannot assign to an array or function");
+        if (l.ty->cx) return cx_assign(l, op);
         if (l.lv == 6) {
             int R = l.reg, dbl = l.ty->k == K_DOUBLE;
             int stmt_lhs = tp - 2 == stmt_tok;
@@ -2733,6 +2780,100 @@ static int rhs_clean(void) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- complex numbers
+   A complex value is an address (V.lv 1) of its two parts. Arithmetic runs on a pair of doubles in frame slots, one part at a time through the ordinary double
+   operators (no calls: r8-r10 and the xmm temporaries of the expressions around it stay intact). */
+static void cx_part(int op, int sa, int sb, int sd) {
+    i_ld(RAX, RBP, sa, LD_Q); i_ld(RCX, RBP, sb, LD_Q);
+    binop_regs(op, mkv(&tDOUBLE, 0), mkv(&tDOUBLE, 0));
+    i_st(RBP, sd, RAX, 8);
+}
+/* the value v (an address for a complex, else a scalar), in rax, becomes the double pair at frame offset dst */
+static void cx_to_pair(V v, int dst) {
+    if (v.ty->cx) {
+        i_mov_rr(R11, RAX);
+        for (int q = 0; q < 2; q++) {
+            if (v.ty->cx == 2) i_ld(RAX, R11, 8 * q, LD_Q);
+            else { i_ld(RAX, R11, 4 * q, LD_D); conv(&tFLOAT, &tDOUBLE); }
+            i_st(RBP, dst + 8 * q, RAX, 8);
+        }
+    } else {
+        if (v.ty->c != 1 && v.ty->c != 2) err("invalid operand of a complex operator");
+        conv(v.ty, &tDOUBLE);
+        i_st(RBP, dst, RAX, 8);
+        i_mov_ri(RAX, 0);
+        i_st(RBP, dst + 8, RAX, 8);
+    }
+}
+static V cx_from_pair(int src, Type *rt) {
+    if (rt->cx == 2) { i_lea(RAX, RBP, src); return mkv(rt, 1); }
+    int out = alloc(8, 8);
+    for (int q = 0; q < 2; q++) {
+        i_ld(RAX, RBP, src + 8 * q, LD_Q);
+        conv(&tDOUBLE, &tFLOAT);
+        i_st(RBP, out + 4 * q, RAX, 4);
+    }
+    i_lea(RAX, RBP, out);
+    return mkv(rt, 1);
+}
+static int cx_isdbl(Type *t) { return t->cx == 2 || t->k == K_DOUBLE; }
+/* left in rax, right in rcx */
+static V cx_binop(int op, V a, V b) {
+    int sa = alloc(8, 8), sb = alloc(8, 8), A = alloc(16, 8), B_ = alloc(16, 8), R = alloc(16, 8), T = alloc(16, 8), D = alloc(8, 8);
+    i_st(RBP, sa, RAX, 8); i_st(RBP, sb, RCX, 8);
+    i_ld(RAX, RBP, sa, LD_Q); cx_to_pair(a, A);
+    i_ld(RAX, RBP, sb, LD_Q); cx_to_pair(b, B_);
+    Type *rt = cx_type(cx_isdbl(a.ty) || cx_isdbl(b.ty));
+    if (op == P2('=', '=') || op == P2('!', '=')) {
+        cx_part(P2('=', '='), A, B_, R);
+        cx_part(P2('=', '='), A + 8, B_ + 8, R + 8);
+        i_ld(RAX, RBP, R, LD_Q); i_ld(RCX, RBP, R + 8, LD_Q);
+        i_alu(A_AND, RAX, RCX);
+        if (op == P2('!', '=')) i_alu_ri(A_XOR, RAX, 1);
+        return mkv(&tINT, 0);
+    }
+    if (op == P1('+') || op == P1('-')) { cx_part(op, A, B_, R); cx_part(op, A + 8, B_ + 8, R + 8); }
+    else if (op == P1('*')) {
+        cx_part(P1('*'), A, B_, T); cx_part(P1('*'), A + 8, B_ + 8, T + 8); cx_part(P1('-'), T, T + 8, R);
+        cx_part(P1('*'), A, B_ + 8, T); cx_part(P1('*'), A + 8, B_, T + 8); cx_part(P1('+'), T, T + 8, R + 8);
+    } else if (op == P1('/')) {            /* (a+bi)/(c+di) = ((ac+bd) + (bc-ad)i) / (c*c+d*d) */
+        cx_part(P1('*'), B_, B_, T); cx_part(P1('*'), B_ + 8, B_ + 8, T + 8); cx_part(P1('+'), T, T + 8, D);
+        cx_part(P1('*'), A, B_, T); cx_part(P1('*'), A + 8, B_ + 8, T + 8); cx_part(P1('+'), T, T + 8, T); cx_part(P1('/'), T, D, R);
+        cx_part(P1('*'), A + 8, B_, T); cx_part(P1('*'), A, B_ + 8, T + 8); cx_part(P1('-'), T, T + 8, T); cx_part(P1('/'), T, D, R + 8);
+    } else err("invalid operands to a complex operator");
+    return cx_from_pair(R, rt);
+}
+static V cx_assign(V l, int op) {
+    Type *lt = l.ty;
+    int sl = alloc(8, 8), P = alloc(16, 8);
+    i_st(RBP, sl, RAX, 8);
+    V r = ld(assign());
+    if (op == P1('=')) cx_to_pair(r, P);
+    else {
+        i_mov_rr(RCX, RAX);
+        i_ld(RAX, RBP, sl, LD_Q);
+        V res = cx_binop(base_op(op), mkv(lt, 1), r);
+        cx_to_pair(res, P);
+    }
+    for (int q = 0; q < 2; q++) {
+        i_ld(RAX, RBP, P + 8 * q, LD_Q);
+        if (lt->cx == 1) conv(&tDOUBLE, &tFLOAT);
+        i_ld(R11, RBP, sl, LD_Q);
+        i_st(R11, (lt->cx == 1 ? 4 : 8) * q, RAX, lt->cx == 1 ? 4 : 8);
+    }
+    i_ld(RAX, RBP, sl, LD_Q);
+    return mkv(lt, 1);
+}
+/* the value v (in rax) as a value of type to, when either side is complex */
+static V cx_convert(V v, Type *to) {
+    int P = alloc(16, 8);
+    cx_to_pair(v, P);
+    if (to->cx) return cx_from_pair(P, to);
+    i_ld(RAX, RBP, P, LD_Q);                   /* complex to real: the real part */
+    conv(&tDOUBLE, to);
+    return mkv(to, 0);
+}
+
 static V binary(int minp) {
     V l = cast_expr();
     for (;;) {
@@ -2869,7 +3010,9 @@ static V binary(int minp) {
 static void i_cmp_cc(int cc) { i_setcc(cc); i_movzx_al(); }
 
 /* left in rax, right in rcx, both rvalues; returns the result descriptor */
+static V cx_binop(int op, V a, V b);
 static V binop_regs(int op, V a, V b) {
+    if (a.ty->cx || b.ty->cx) return cx_binop(op, a, b);
     int pa = a.ty->k == K_PTR, pb = b.ty->k == K_PTR;
     if ((op == P1('+') || op == P1('-')) && (pa || pb)) {
         if (pa && pb) {
@@ -3023,6 +3166,7 @@ static V cast_expr(void) {
         }
         V v = ld(cast_expr());
         if (ty->k == K_VOID) return mkv(&tVOID, 0);
+        if ((ty->cx || v.ty->cx) && (ty->cx || ty->c == 1 || ty->c == 2)) return cx_convert(v, ty);
         if (ty->c == 1 || ty->c == 2) {
             if (v.ty->k == K_STRUCT) err("cannot cast a struct");
             conv(v.ty, ty);
@@ -3113,11 +3257,32 @@ static V incdec(V a, int plus, int post) {
 
 static V unary(void) {
     Tok *t = &toks[tp];
+    if (t->k == T_ID && (t->u.id->kw == KW_REAL || t->u.id->kw == KW_IMAG)) {       /* GNU __real__ x, __imag__ x: lvalues for a complex */
+        int im = t->u.id->kw == KW_IMAG;
+        tp++;
+        V a = cast_expr();
+        if (a.ty->cx) {
+            Type *e = a.ty->cx == 2 ? &tDOUBLE : &tFLOAT;
+            if (im) i_alu_ri(A_ADD, RAX, e->sz);
+            return mkv(e, 1);
+        }
+        a = ld(a);
+        if (a.ty->c != 1 && a.ty->c != 2) err("__real__ and __imag__ need a number");
+        if (im) { i_mov_ri(RAX, 0); if (a.ty->c == 2) return mkv(a.ty, 0); return mkv(&tINT, 0); }
+        return a;
+    }
     if (t->k == T_P) {
         int v = t->u.p;
         if (v == P1('-') || v == P1('+') || v == P1('~') || v == P1('!')) {
             tp++;
             V a = ld(cast_expr());
+            if (a.ty->cx) {
+                if (v == P1('+')) return a;
+                if (v != P1('-')) err("invalid operand of a complex operator");
+                i_mov_rr(RCX, RAX);
+                i_mov_ri(RAX, 0);
+                return cx_binop(P1('-'), mkv(&tINT, 0), a);
+            }
             if (v == P1('-') && a.ty->c == 2) {
                 i_mov_ri(RCX, a.ty->k == K_DOUBLE ? (i64)0x8000000000000000ULL : 2147483648LL);
                 i_alu(A_XOR, RAX, RCX);
@@ -3387,6 +3552,7 @@ static V call(V fv) {
         for (;;) {
             if (n >= 256) err("too many arguments");
             V a = ld(assign());
+            if (n < ft->np && (ft->params[n]->cx || a.ty->cx) && ft->params[n] != a.ty && (ft->params[n]->cx || ft->params[n]->c == 1 || ft->params[n]->c == 2)) a = cx_convert(a, ft->params[n]);
             Type *at = a.ty;
             if (at->k == K_STRUCT) {
                 int m = (at->sz + 7) / 8;
@@ -3570,6 +3736,15 @@ static V primary(void) {
         Type *nty = t->lg ? (t->un ? &tULONG : &tLONG) : (t->un ? &tUINT : &tINT);
         emit_lit(t->u.v, nty);
         return mkv(nty, 0);
+    }
+    if (t->k == T_FLT && t->im) {                   /* an imaginary constant: 0 + d*i */
+        tp++;
+        int P = alloc(16, 8);
+        i_mov_ri(RAX, 0);
+        i_st(RBP, P, RAX, 8);
+        i_mov_ri(RAX, f64_bits(t->u.d));
+        i_st(RBP, P + 8, RAX, 8);
+        return cx_from_pair(P, cx_type(!t->f));
     }
     if (t->k == T_FLT) {
         tp++;
@@ -3827,6 +4002,19 @@ static void init_local(Type *ty, int off) {
         expect(P1('}'));
         return;
     }
+    if (ty->cx) {                                   /* a complex starts like a scalar: its value (a real or a complex), with or without braces */
+        int br = accept(P1('{'));
+        V v = ld(assign());
+        int P = alloc(16, 8), es = ty->cx == 2 ? 8 : 4;
+        cx_to_pair(v, P);
+        for (int q = 0; q < 2; q++) {
+            i_ld(RAX, RBP, P + 8 * q, LD_Q);
+            if (ty->cx == 1) conv(&tDOUBLE, &tFLOAT);
+            i_st(RBP, off + es * q, RAX, es);
+        }
+        if (br) { while (accept(P1(',')) && !is_p(P1('}'))) assign(); expect(P1('}')); }       /* GCC: more elements than one are excess (a warning) */
+        return;
+    }
     if (ty->k == K_STRUCT) {
         if (!is_p(P1('{')) && init_elide_ok()) {
             for (int i = 0; i < ty->nmem; i++) {
@@ -3914,6 +4102,34 @@ static double fc_add(void) {
         else return v;
     }
 }
+/* a constant complex expression: sums and products of real and imaginary constants, as in 1.0 + 2.0*I */
+static void cc_add(double *re, double *im);
+static void cc_prim(double *re, double *im) {
+    if (accept(P1('-'))) { cc_prim(re, im); *re = -*re; *im = -*im; return; }
+    if (accept(P1('+'))) { cc_prim(re, im); return; }
+    if (is_p(P1('(')) && !type_start_at(tp + 1)) { tp++; cc_add(re, im); expect(P1(')')); return; }
+    if (is_p(P1('(')) && type_start_at(tp + 1)) { tp++; type_name(); expect(P1(')')); cc_prim(re, im); return; }
+    if (toks[tp].k == T_FLT && toks[tp].im) { *re = 0; *im = toks[tp++].u.d; return; }
+    *re = fc_prim(); *im = 0;
+}
+static void cc_mul(double *re, double *im) {
+    cc_prim(re, im);
+    for (;;) {
+        double b, d;
+        if (accept(P1('*'))) { cc_prim(&b, &d); double r2 = *re * b - *im * d; *im = *re * d + *im * b; *re = r2; }
+        else if (accept(P1('/'))) { cc_prim(&b, &d); double den = b * b + d * d, r2 = (*re * b + *im * d) / den; *im = (*im * b - *re * d) / den; *re = r2; }
+        else return;
+    }
+}
+static void cc_add(double *re, double *im) {
+    cc_mul(re, im);
+    for (;;) {
+        double b, d;
+        if (accept(P1('+'))) { cc_mul(&b, &d); *re += b; *im += d; }
+        else if (accept(P1('-'))) { cc_mul(&b, &d); *re -= b; *im -= d; }
+        else return;
+    }
+}
 static void init_data(Type *ty, int pos);
 static void init_desig_data(Type *ty, int pos) {
     Desig d = desig_target(ty, pos);
@@ -3993,6 +4209,15 @@ static void init_data(Type *ty, int pos) {
         expect(P1('}'));
         if (ty->n < 0) { ty->n = mx; ty->sz = mx * ty->b->sz; }
         dext(pos + ty->sz);
+        return;
+    }
+    if (ty->cx) {
+        int br = accept(P1('{'));
+        double fv, fi;
+        cc_add(&fv, &fi);
+        if (ty->cx == 2) { dput(pos, f64_bits(fv), 8); dput(pos + 8, f64_bits(fi), 8); } else { dput(pos, f32_bits(fv), 4); dput(pos + 4, f32_bits(fi), 4); }
+        dext(pos + ty->sz);
+        if (br) { while (accept(P1(',')) && !is_p(P1('}'))) fc_add(); expect(P1('}')); }
         return;
     }
     if (ty->k == K_STRUCT) {
@@ -5069,6 +5294,7 @@ static void statement(void) {
             if (!is_p(P1(';'))) {
                 V r = ld(expr());
                 Type *rs = cur_fn->ret;
+                if ((rs->cx || r.ty->cx) && rs != r.ty && (rs->cx || rs->c == 1 || rs->c == 2)) r = cx_convert(r, rs);
                 if (rs->k == K_STRUCT) {
                     if (rs->sz > 16) {
                         i_mov_rr(RSI, RAX);

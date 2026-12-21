@@ -44,7 +44,9 @@ static int ir_subset_ok(int t) {
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
             if (!k->u.id->kw && (k->u.id->xcls & 2)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (setjmp-like %s) line %d\n", k->u.id->s, k->line); return 0; }      /* locals must stay in memory */
+            if (cx_seen && ((k->u.id->sym && cx_in_type(k->u.id->sym->ty, 0)) || (k->u.id->tag && cx_in_type(k->u.id->tag, 0)))) return 0;     /* complex numbers: the one-pass path */
             switch (k->u.id->kw) {
+            case KW_COMPLEX: case KW_REAL: case KW_IMAG:
             case KW_ASM:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (keyword) line %d\n", k->line); return 0;
             }
@@ -3707,6 +3709,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (ir_envb(7)) fprintf(stderr, "ir try %s on=%d san=%d opt=%d brace=%d va=%d np=%d\n", name->s, on, lpcc_san, lpcc_opt, is_p(P1('{')), ft->va, ft->np);
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
     if (ft->ret->k != K_VOID && !IS_AGG(ft->ret) && !ir_scalar(ft->ret)) return 0;
+    if (cx_seen && (cx_in_type(ft, 0))) return 0;
     if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
     { static int cnt = -1; if (cnt < 0) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     ir_tick(-1);
