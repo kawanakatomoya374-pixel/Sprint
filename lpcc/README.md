@@ -122,3 +122,10 @@ and why the others did not), `LPCC_IR_DUMP=1` (optimised IR), `LPCC_IR_MAX=N` (I
 
 Compile time (LPCC compiling its own 5300 lines, best of 5): IR path about 37 ms, `-fno-ir` about 17.5 ms, `-O0` about 17 ms; TCC measured about 14 ms earlier, so the IR path is about 2.6x TCC and the one-pass path about 1.2x.
 Small files stay below TCC. The target of 2x TCC with the IR on is not reached yet; `-fno-ir` is the fast-compile mode. Where the time goes and what was tried is in `IR_PLAN.md`.
+
+## Third-party builds and embedding
+
+* Built with LPCC and checked against the gcc builds: Lua 5.4, LuaJIT, Sprint, SQLite, zlib 1.3.1 (`minigzip` output byte-identical) and **OpenSSL 3.0.15** (`no-asm no-threads no-shared`, libcrypto + libssl + the `openssl` app; linking is done by gcc/ld since LPCC emits objects with `-c`).
+  * OpenSSL: digests (md5, sha1/512, sha3, blake2), AES/ChaCha/DES/Camellia, RSA-2048 and ECDSA P-256 and Ed25519 signatures verified by the system `openssl`, X.509 generation, and a TLS 1.3 handshake in both directions all give the same results as the gcc build. Whole-tree build with `-j1`: 35 s (gcc -O3: 144 s). Speed is lower than gcc (sha256 about 4.8× slower, RSA-2048 sign about 2.8×; LPCC has no `__int128`, so the 32-bit limb paths are used).
+  * Bugs found by this port and fixed: constant expressions ignored unsigned 64-bit values (`SIZE_MAX / sizeof(void *) < INT_MAX` was 0), a dead parameter shared a register with a live one, and static initialisers such as `(T *)tab[1]` of a 2-D array.
+* **Embedding files** (an image, say): `#embed "file"` (C23) expands to the bytes as a comma-separated list; `lpcc --embed file [name] [-o out.h]` writes `const unsigned char name[] = {...}; const unsigned long name_len = N;`. Test: `lpcc/tests/embed/`.

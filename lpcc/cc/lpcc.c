@@ -1001,7 +1001,7 @@ static void to_x(int x, int r, int dbl) { sse(0x66, 0x6E, x, r, dbl); }
 static void from_x(int r, int x, int dbl) { sse(0x66, 0x7E, x, r, dbl); }
 
 /* ---------------------------------------------------------------- constant expressions (#if and C constants: one evaluator over toks / tp) */
-typedef struct { i64 v; Id *lbl; } CV;
+typedef struct { i64 v; Id *lbl; int un; } CV;   /* un: an unsigned 64-bit value (size_t, ~0UL ...) */
 static int cx_mode;
 static Type *type_name(void);
 static Type *typeof_expr_type(void);
@@ -1014,13 +1014,14 @@ static i64 cx_num(CV v) {
     if (v.lbl) err("not an integer constant");
     return v.v;
 }
-static CV cvn(i64 v) { CV c = {v, NULL}; return c; }
+static CV cvn(i64 v) { CV c = {v, NULL, 0}; return c; }
+static CV cvu(i64 v, int un) { CV c = {v, NULL, un}; return c; }
 static CV cx_cond(void);
 static Member *find_member_opt(Type *st, Id *name, int *off);
 
 static CV cx_primary(void) {
     Tok *t = &toks[tp++];
-    if (t->k == T_NUM) return cvn(t->u.v);
+    if (t->k == T_NUM) return cvu(t->u.v, (t->un && t->lg) || t->u.v < 0);
     if (t->k == T_STR && cx_mode) {
         /* adjacent literals are joined */
         int total = TLEN(t);
@@ -1034,7 +1035,7 @@ static CV cx_primary(void) {
         }
         Id *l = new_str(buf, total);
         free(buf);
-        CV c = {0, l};
+        CV c = {0, l, 0};
         return c;
     }
     if (t->k == T_P) {
@@ -1049,6 +1050,7 @@ static CV cx_primary(void) {
                     u64 m = 1ULL << (ty->sz * 8), x = (u64)v.v & (m - 1);
                     v.v = (!ty->un && x >= m / 2) ? (i64)x - (i64)m : (i64)x;
                 }
+                if (ty->c == 1) v.un = ty->un && ty->sz == 8;
                 return v;
             } else {
                 CV v = cx_cond();
@@ -1056,9 +1058,9 @@ static CV cx_primary(void) {
                 return v;
             }
         case P1('!'): return cvn(cx_num(cx_primary()) == 0);
-        case P1('-'): return cvn((i64)(0 - (u64)cx_num(cx_primary())));
+        case P1('-'): { CV v = cx_primary(); return cvu((i64)(0 - (u64)cx_num(v)), v.un); }
         case P1('+'): return cx_primary();
-        case P1('~'): return cvn(~cx_num(cx_primary()));
+        case P1('~'): { CV v = cx_primary(); return cvu(~cx_num(v), v.un); }
         case P1('&'):
             if (cx_mode && is_p(P1('(')) && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(')) {
                 /* &((T *)0)->m.n[2]: the offsetof idiom is a constant */
@@ -1130,7 +1132,7 @@ static CV cx_primary(void) {
                 Type *ty;
                 if (is_p(P1('(')) && type_start_at(tp + 1)) { tp++; ty = type_name(); expect(P1(')')); }
                 else ty = expr_type_unary();
-                return cvn(ty->sz);
+                return cvu(ty->sz, 1);
             }
             if (id->kw == KW_ALIGNOF) {
                 expect(P1('('));
@@ -1141,7 +1143,31 @@ static CV cx_primary(void) {
             Sym *s = id->sym;
             if (!s) err("'%s' is not a constant", id->s);
             if (s->kind == SK_CONST) return cvn(s->val);
-            if (s->kind == SK_GLOBAL || s->kind == SK_FUNC) { CV c = {0, s->label}; return c; }
+            if (s->kind == SK_GLOBAL || s->kind == SK_FUNC) {
+                CV c = {0, s->label};
+                Type *cur = s->ty;
+                if (s->kind == SK_GLOBAL && cur->k == K_ARR && (is_p(P1('[')) || is_p(P1('.')))) {      /* tab[1], tab[1][2].arr: an array that decays to an address */
+                    while (is_p(P1('[')) || is_p(P1('.'))) {
+                        if (is_p(P1('['))) {
+                            if (cur->k != K_ARR) err("not a constant address");
+                            tp++;
+                            CV ix = cx_cond();
+                            c.v += cx_num(ix) * cur->b->sz;
+                            cur = cur->b;
+                            if (!is_p(P1(']'))) err("expected ']'");
+                            tp++;
+                        } else {
+                            tp++;
+                            int mo;
+                            Member *mm = cur->k == K_STRUCT && toks[tp].k == T_ID ? find_member_opt(cur, toks[tp].u.id, &mo) : NULL;
+                            if (!mm) err("not a constant address");
+                            c.v += mo; cur = mm->ty; tp++;
+                        }
+                    }
+                    if (cur->k != K_ARR) err("'%s' is not a constant", id->s);
+                }
+                return c;
+            }
             err("'%s' is not a constant", id->s);
         }
         return cvn(0);          /* an unknown identifier is 0 in #if */
@@ -1167,10 +1193,11 @@ static CV cx_bin(int level) {
             int sg = op == P1('+') ? 1 : -1;
             if (l.lbl) { l.v += sg * cx_num(r); continue; }
             if (r.lbl) { if (sg < 0) err("not a constant expression"); r.v += l.v; l = r; continue; }
-            l.v = (i64)((u64)l.v + (u64)(sg * r.v));
+            l.v = (i64)((u64)l.v + (u64)(sg * r.v)); l.un |= r.un;
             continue;
         }
         i64 a = cx_num(l), b = cx_num(r), v;
+        int un = l.un || r.un;
         switch (op) {
         case P2('|', '|'): v = a != 0 || b != 0; break;
         case P2('&', '&'): v = a != 0 && b != 0; break;
@@ -1179,17 +1206,17 @@ static CV cx_bin(int level) {
         case P1('&'): v = a & b; break;
         case P2('=', '='): v = a == b; break;
         case P2('!', '='): v = a != b; break;
-        case P1('<'): v = a < b; break;
-        case P1('>'): v = a > b; break;
-        case P2('<', '='): v = a <= b; break;
-        case P2('>', '='): v = a >= b; break;
+        case P1('<'): v = un ? (u64)a < (u64)b : a < b; break;
+        case P1('>'): v = un ? (u64)a > (u64)b : a > b; break;
+        case P2('<', '='): v = un ? (u64)a <= (u64)b : a <= b; break;
+        case P2('>', '='): v = un ? (u64)a >= (u64)b : a >= b; break;
         case P2('<', '<'): v = (i64)((u64)a << (b & 63)); break;
-        case P2('>', '>'): v = a >> (b & 63); break;
+        case P2('>', '>'): v = un && l.un ? (i64)((u64)a >> (b & 63)) : a >> (b & 63); break;
         case P1('*'): v = (i64)((u64)a * (u64)b); break;
-        case P1('/'): if (b == 0) { if (cx_mode) err("division by zero in a constant"); v = 0; } else v = (b == -1) ? (i64)(0 - (u64)a) : a / b; break;
-        default: if (b == 0) { if (cx_mode) err("division by zero in a constant"); v = 0; } else v = (b == -1) ? 0 : a % b; break;
+        case P1('/'): if (b == 0) { if (cx_mode) err("division by zero in a constant"); v = 0; } else v = un ? (i64)((u64)a / (u64)b) : (b == -1) ? (i64)(0 - (u64)a) : a / b; break;
+        default: if (b == 0) { if (cx_mode) err("division by zero in a constant"); v = 0; } else v = un ? (i64)((u64)a % (u64)b) : (b == -1) ? 0 : a % b; break;
         }
-        l = cvn(v);
+        l = cvu(v, un && op != P1('<') && op != P1('>') && op != P2('<', '=') && op != P2('>', '=') && op != P2('=', '=') && op != P2('!', '=') && op != P2('|', '|') && op != P2('&', '&'));
     }
     return l;
 }
@@ -1395,6 +1422,26 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         inc_depth--;
                         /* the tokens of the included file are kept alive: their strings live in the arena, the vector itself too */
                     }
+                } else if (!strcmp(name, "embed")) {                  /* C23 #embed "file": the bytes of a file (an image, say) as a comma-separated list */
+                    if (!(rn > 0 && rest[0].k == T_STR)) fail(line, "#embed needs a \"file\"");
+                    char path[1024], full[2048];
+                    snprintf(path, sizeof path, "%.*s", TLEN(&rest[0]), (const char *)rest[0].u.s);
+                    char *text = NULL;
+                    size_t tl = 0;
+                    for (int q = -1; q < inc_dirs.n && !text; q++) {
+                        const char *dd = q < 0 ? dir : inc_dirs.a[q];
+                        if (path[0] == '/' || !dd || !*dd) snprintf(full, sizeof full, "%s", path);
+                        else snprintf(full, sizeof full, "%s/%s", dd, path);
+                        text = read_file(full, &tl);
+                    }
+                    if (!text) fail(line, "cannot open #embed \"%s\"", path);
+                    for (size_t k = 0; k < tl; k++) {
+                        if (k) { Tok c = mk_tok(T_P, line, 0); c.u.p = P1(','); VPUSH(pp_out, c); }
+                        Tok n = mk_tok(T_NUM, line, 0);
+                        n.u.v = (u8)text[k];
+                        VPUSH(pp_out, n);
+                    }
+                    free(text);
                 } else if (!strcmp(name, "error")) fail(line, "#error");
                 else if (!strcmp(name, "pragma") || !strcmp(name, "line") || !strcmp(name, "warning") || !*name) { }
                 else fail(line, "unknown directive #%s", name);

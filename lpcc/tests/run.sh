@@ -36,6 +36,8 @@ for f in lpcc/tests/asm/*.c; do
     b=$(basename "$f" .c)
     if lpcc_run "$f" -o "$T/$b.lp" 2> "$T/$b.err" && chmod +x "$T/$b.lp" && "$T/$b.lp" 2>&1 | cmp -s - "lpcc/tests/asm/$b.expect"; then pass=$((pass+1)); else echo "FAIL asm/$b: $(head -c 300 "$T/$b.err")"; fail=$((fail+1)); fi
 done
+# #embed and lpcc --embed: a binary file as a C array, both ways must give the same bytes
+if [ -n "$LPCC_NATIVE" ]; then if "$LPCC_NATIVE" --embed lpcc/tests/embed/pic.bin -o "$T/pic_gen.h" 2> "$T/embed.err" && lpcc_run lpcc/tests/embed/embed.c -I"$T" -Ilpcc/tests/embed -o "$T/embed.lp" 2>> "$T/embed.err" && chmod +x "$T/embed.lp" && "$T/embed.lp" 2>&1 | cmp -s - lpcc/tests/embed/embed.expect; then pass=$((pass+1)); else echo "FAIL embed: $(head -c 300 "$T/embed.err")"; fail=$((fail+1)); fi; fi
 # auto-vectorisation (-mavx2): same output as gcc, only if the CPU has AVX2
 if grep -q avx2 /proc/cpuinfo 2>/dev/null && command -v gcc >/dev/null 2>&1; then
     gcc -w -std=gnu11 -o "$T/vec.gcc" lpcc/tests/vec/vec_loops.c && "$T/vec.gcc" > "$T/vec.out.gcc"

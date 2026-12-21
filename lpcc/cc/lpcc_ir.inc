@@ -2710,7 +2710,7 @@ static void ir_alloc(void) {
         icr[p] = icr[p - 1] + (x->op == IR_CALL && !x->sym);
     }
     /* parameters are live from the entry */
-    for (int v = 0; v < nv; v++) if (v < ir_np) ir_s[v] = 0, ir_e[v] = ir_e[v] < 0 ? 0 : ir_e[v], ir_nd[v]++;
+    for (int v = 0; v < nv; v++) if (v < ir_np) ir_s[v] = 0, ir_e[v] = ir_e[v] < 1 ? 1 : ir_e[v], ir_nd[v]++;   /* a dead parameter still owns its register while the others arrive */
     /* loops: a backward jump keeps everything that is live at its target alive until the jump */
     int nbk = 0, *bkL = malloc(sizeof(int) * (size_t)(n + 1)), *bkJ = malloc(sizeof(int) * (size_t)(n + 1));
     if (!bkL || !bkJ) ir_bail();

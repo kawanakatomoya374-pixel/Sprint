@@ -829,6 +829,11 @@ struct stat { dev_t st_dev; ino_t st_ino; nlink_t st_nlink; mode_t st_mode; uid_
 #define S_IWUSR 0200
 #define S_IXUSR 0100
 #define S_IRWXU 0700
+#define S_IRWXG 070
+#define S_IRWXO 07
+#define S_ISUID 04000
+#define S_ISGID 02000
+#define S_ISVTX 01000
 #define S_IRGRP 040
 #define S_IWGRP 020
 #define S_IXGRP 010
@@ -847,6 +852,8 @@ mode_t umask(mode_t m);
 #define st_ctime st_ctim.tv_sec
 //# sys/ioctl.h
 int ioctl(int fd, unsigned long req, ...);
+#define FIONBIO 0x5421
+#define FIONREAD 0x541B
 //# unistd.h
 #include <sys/types.h>
 #define STDIN_FILENO 0
@@ -875,6 +882,14 @@ ssize_t pread(int fd, void *buf, size_t n, off_t off);
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off);
 uid_t geteuid(void);
 uid_t getuid(void);
+gid_t getgid(void);
+pid_t getpgrp(void);
+pid_t setsid(void);
+pid_t fork(void);
+void _exit(int c);
+int pipe(int fd[2]);
+int setpgid(pid_t p, pid_t g);
+uid_t geteuid(void);
 gid_t getegid(void);
 int fchown(int fd, uid_t u, gid_t g);
 ssize_t readlink(const char *path, char *buf, size_t n);
@@ -992,6 +1007,171 @@ int utime(const char *path, const struct utimbuf *t);
 struct passwd { char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid; char *pw_gecos; char *pw_dir; char *pw_shell; };
 struct passwd *getpwuid(uid_t uid);
 struct passwd *getpwnam(const char *name);
+//# sys/select.h
+#include <sys/types.h>
+#include <time.h>
+typedef struct { unsigned long fds_bits[16]; } fd_set;
+#define FD_SETSIZE 1024
+#define FD_SET(d, s) ((s)->fds_bits[(d) / 64] |= 1UL << ((d) % 64))
+#define FD_CLR(d, s) ((s)->fds_bits[(d) / 64] &= ~(1UL << ((d) % 64)))
+#define FD_ISSET(d, s) (((s)->fds_bits[(d) / 64] >> ((d) % 64)) & 1)
+#define FD_ZERO(s) do { for (int __i = 0; __i < 16; __i++) (s)->fds_bits[__i] = 0; } while (0)
+struct timeval;
+int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t);
+//# sys/socket.h
+#include <sys/types.h>
+#include <sys/select.h>
+typedef unsigned int socklen_t;
+typedef unsigned short sa_family_t;
+struct sockaddr { sa_family_t sa_family; char sa_data[14]; };
+struct sockaddr_storage { sa_family_t ss_family; char __pad[126]; };
+struct iovec { void *iov_base; size_t iov_len; };
+struct msghdr { void *msg_name; socklen_t msg_namelen; struct iovec *msg_iov; size_t msg_iovlen; void *msg_control; size_t msg_controllen; int msg_flags; };
+#define AF_UNSPEC 0
+#define AF_UNIX 1
+#define AF_LOCAL 1
+#define AF_INET 2
+#define AF_INET6 10
+#define PF_UNSPEC 0
+#define PF_INET 2
+#define PF_INET6 10
+#define SOCK_STREAM 1
+#define SOCK_DGRAM 2
+#define SOCK_RAW 3
+#define SOCK_NONBLOCK 04000
+#define SOCK_CLOEXEC 02000000
+#define SOL_SOCKET 1
+#define SO_REUSEADDR 2
+#define SO_ERROR 4
+#define SO_TYPE 3
+#define SO_BROADCAST 6
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
+#define SO_KEEPALIVE 9
+#define SO_LINGER 13
+struct linger { int l_onoff; int l_linger; };
+#define SO_RCVTIMEO 20
+#define SO_SNDTIMEO 21
+#define SOMAXCONN 4096
+#define MSG_PEEK 2
+#define MSG_DONTWAIT 64
+#define MSG_NOSIGNAL 0x4000
+#define SHUT_RD 0
+#define SHUT_WR 1
+#define SHUT_RDWR 2
+int socket(int domain, int type, int protocol);
+int bind(int fd, const struct sockaddr *a, socklen_t l);
+int listen(int fd, int backlog);
+int accept(int fd, struct sockaddr *a, socklen_t *l);
+int connect(int fd, const struct sockaddr *a, socklen_t l);
+int getsockname(int fd, struct sockaddr *a, socklen_t *l);
+int getpeername(int fd, struct sockaddr *a, socklen_t *l);
+int getsockopt(int fd, int lvl, int name, void *v, socklen_t *l);
+int setsockopt(int fd, int lvl, int name, const void *v, socklen_t l);
+ssize_t send(int fd, const void *b, size_t n, int fl);
+ssize_t recv(int fd, void *b, size_t n, int fl);
+ssize_t sendto(int fd, const void *b, size_t n, int fl, const struct sockaddr *a, socklen_t l);
+ssize_t recvfrom(int fd, void *b, size_t n, int fl, struct sockaddr *a, socklen_t *l);
+ssize_t sendmsg(int fd, const struct msghdr *m, int fl);
+ssize_t recvmsg(int fd, struct msghdr *m, int fl);
+int shutdown(int fd, int how);
+//# sys/un.h
+#include <sys/socket.h>
+struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
+//# netinet/in.h
+#include <sys/socket.h>
+#include <stdint.h>
+typedef unsigned short in_port_t;
+typedef unsigned int in_addr_t;
+struct in_addr { in_addr_t s_addr; };
+struct in6_addr { union { unsigned char __u6_addr8[16]; unsigned short __u6_addr16[8]; unsigned int __u6_addr32[4]; } __in6_u; };
+#define s6_addr __in6_u.__u6_addr8
+struct sockaddr_in { sa_family_t sin_family; in_port_t sin_port; struct in_addr sin_addr; unsigned char sin_zero[8]; };
+struct sockaddr_in6 { sa_family_t sin6_family; in_port_t sin6_port; uint32_t sin6_flowinfo; struct in6_addr sin6_addr; uint32_t sin6_scope_id; };
+#define INADDR_ANY ((in_addr_t)0)
+#define INADDR_LOOPBACK ((in_addr_t)0x7f000001)
+#define IPPROTO_IP 0
+#define IPPROTO_TCP 6
+#define IPPROTO_UDP 17
+#define IPPROTO_IPV6 41
+#define IPV6_V6ONLY 26
+#define INET_ADDRSTRLEN 16
+#define INET6_ADDRSTRLEN 46
+uint32_t htonl(uint32_t x);
+uint16_t htons(uint16_t x);
+uint32_t ntohl(uint32_t x);
+uint16_t ntohs(uint16_t x);
+//# netinet/tcp.h
+#define TCP_NODELAY 1
+#define TCP_MAXSEG 2
+#define TCP_CORK 3
+#define TCP_KEEPIDLE 4
+//# arpa/inet.h
+#include <netinet/in.h>
+int inet_pton(int af, const char *src, void *dst);
+const char *inet_ntop(int af, const void *src, char *dst, socklen_t size);
+in_addr_t inet_addr(const char *s);
+char *inet_ntoa(struct in_addr in);
+//# netdb.h
+#include <sys/socket.h>
+#include <netinet/in.h>
+struct addrinfo { int ai_flags; int ai_family; int ai_socktype; int ai_protocol; socklen_t ai_addrlen; struct sockaddr *ai_addr; char *ai_canonname; struct addrinfo *ai_next; };
+struct hostent { char *h_name; char **h_aliases; int h_addrtype; int h_length; char **h_addr_list; };
+struct servent { char *s_name; char **s_aliases; int s_port; char *s_proto; };
+#define h_addr h_addr_list[0]
+#define AI_PASSIVE 1
+#define AI_CANONNAME 2
+#define AI_NUMERICHOST 4
+#define AI_NUMERICSERV 0x400
+#define NI_NUMERICHOST 1
+#define NI_NUMERICSERV 2
+#define NI_MAXHOST 1025
+#define NI_MAXSERV 32
+#define EAI_NONAME -2
+#define EAI_AGAIN -3
+#define EAI_FAIL -4
+#define EAI_FAMILY -6
+#define EAI_SOCKTYPE -7
+#define EAI_SERVICE -8
+#define EAI_MEMORY -10
+#define EAI_SYSTEM -11
+int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
+void freeaddrinfo(struct addrinfo *res);
+const char *gai_strerror(int e);
+int getnameinfo(const struct sockaddr *a, socklen_t l, char *host, socklen_t hl, char *serv, socklen_t sl, int flags);
+extern int *__h_errno_location(void);
+#define h_errno (*__h_errno_location())
+#define HOST_NOT_FOUND 1
+#define TRY_AGAIN 2
+#define NO_RECOVERY 3
+#define NO_DATA 4
+struct hostent *gethostbyname(const char *name);
+struct servent *getservbyname(const char *name, const char *proto);
+//# syslog.h
+#define LOG_EMERG 0
+#define LOG_ALERT 1
+#define LOG_CRIT 2
+#define LOG_ERR 3
+#define LOG_WARNING 4
+#define LOG_NOTICE 5
+#define LOG_INFO 6
+#define LOG_DEBUG 7
+#define LOG_PID 1
+#define LOG_CONS 2
+#define LOG_USER 8
+#define LOG_DAEMON 24
+void openlog(const char *ident, int option, int facility);
+void syslog(int pri, const char *fmt, ...);
+void closelog(void);
+//# poll.h
+struct pollfd { int fd; short events; short revents; };
+#define POLLIN 1
+#define POLLPRI 2
+#define POLLOUT 4
+#define POLLERR 8
+#define POLLHUP 16
+#define POLLNVAL 32
+int poll(struct pollfd *fds, unsigned long n, int timeout);
 //# setjmp.h
 typedef long jmp_buf[25];
 typedef long sigjmp_buf[25];
