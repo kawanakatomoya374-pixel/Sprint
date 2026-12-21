@@ -112,9 +112,8 @@ static int name_cls(const char *s) {
     for (size_t i = 0; i < sizeof tb / sizeof *tb; i++) if (!strcmp(s, tb[i].n)) return tb[i].c;
     return 0;
 }
-static Id *intern(const char *s, int n) {
+static Id *intern_h(const char *s, int n, unsigned h) {
     if (!idtab) { idcap = 4096; idtab = calloc(idcap, sizeof(Id *)); }
-    unsigned h = hash_str(s, n);
     for (Id *e = idtab[h & (idcap - 1)]; e; e = e->next)
         if (e->h == h && e->len == n && memcmp(e->s, s, (size_t)n) == 0) return e;
     Id *e = xalloc(sizeof(Id));
@@ -132,6 +131,7 @@ static Id *intern(const char *s, int n) {
     idtab[h & (idcap - 1)] = e;
     return e;
 }
+static Id *intern(const char *s, int n) { return intern_h(s, n, hash_str(s, n)); }
 static Id *intern_s(const char *s) { return intern(s, (int)strlen(s)); }
 static Id *prefixed(const char *pre, Id *id) {
     char buf[512];
@@ -242,7 +242,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
     lex_bias = 0;
     while (i < n) {
         int c = s[i];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') { sp = 1; i++; continue; }
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') { sp = 1; do i++; while (s[i] == ' '); continue; }
         if (c == '\n') { line++; bol = 1; sp = 0; i++; continue; }
         Tok t;
         memset(&t, 0, sizeof t);
@@ -252,9 +252,10 @@ static void lex(const char *src, size_t n, TokVec *out) {
         else if (c == 'u' && s[i + 1] == '8' && s[i + 2] == '"') { pw = 1; i += 2; c = s[i]; }
         if (!pw && is_idst(c)) {
             size_t st = i++;
-            while (is_idst(s[i]) || is_dig(s[i])) i++;
+            unsigned h = (2166136261u ^ (u8)c) * 16777619u;     /* the hash of intern(), taken while the name is scanned */
+            while (cty[s[i]] & 3) { h = (h ^ s[i]) * 16777619u; i++; }
             t.k = T_ID;
-            t.u.id = intern((const char *)s + st, (int)(i - st));
+            t.u.id = intern_h((const char *)s + st, (int)(i - st), h);
         } else if (c == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X') && !is_hexd(s[i + 2])) {    /* a bare `0x` (left side of `0x##digits`) */
             t.k = T_ID; t.u.id = intern((const char *)s + i, 2); i += 2;
         } else if (is_dig(c) || (c == '.' && is_dig(s[i + 1]))) {
