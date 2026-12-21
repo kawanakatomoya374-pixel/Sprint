@@ -1274,9 +1274,11 @@ static void ir_decl(void) {
             if (dt->sz <= 0 || dt->vtp || dt->n < -1 || (dt->k == K_ARR && dt->n <= 0) || dt->sz > 4096) ir_bail();
             for (Type *z = dt; z->k == K_ARR; z = z->b) if (z->n <= 0 || z->b->vtp) ir_bail();
             if (ir_nslots >= 120) ir_bail();
+            if (dt->al > 16 || dal > 16) ir_bail();
             slot = ir_nslots++; ir_slots[slot].fixed = 0; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->al > 16 ? 16 : dt->al < 1 ? 1 : dt->al;
         } else {
             ir_ty_ok(dt);
+            if (atk && dal > 16) ir_bail();
             if (atk) { if (ir_nslots >= 120) ir_bail(); slot = ir_nslots++; ir_slots[slot].fixed = 0; ir_slots[slot].size = dt->sz; ir_slots[slot].al = dt->sz; }
             else v = ir_isfl(dt) ? ir_vrf() : ir_vr();
         }

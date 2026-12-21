@@ -714,7 +714,7 @@ static int imax(int a, int b) { return a > b ? a : b; }
 static int imin(int a, int b) { return a < b ? a : b; }
 
 /* ---------------------------------------------------------------- symbols and parser state */
-enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG, SK_XREG };
+enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG, SK_XREG, SK_ALN };
 struct Sym { int kind; Type *ty; int off, szoff, reg; i64 val; Id *label; Sym *prev; Id *id; };
 static int xreg_slot[16], xreg_used;
 static int xreg_free;         /* xmm14 and xmm15 that can hold a float local right now */
@@ -1836,7 +1836,7 @@ static int is_vla_dim(void) {
         else if (t->k == T_P && (t->u.p == P1(']') || t->u.p == P1(')'))) depth--;
         else if (t->k == T_ID && t->u.id->kw != KW_SIZEOF) {
             Sym *sy = t->u.id->sym;
-            if (sy && (sy->kind == SK_LOCAL || sy->kind == SK_GLOBAL || sy->kind == SK_VLA || sy->kind == SK_REG)) return 1;
+            if (sy && (sy->kind == SK_LOCAL || sy->kind == SK_GLOBAL || sy->kind == SK_VLA || sy->kind == SK_ALN || sy->kind == SK_REG)) return 1;
         }
         k++;
     }
@@ -3652,6 +3652,7 @@ static V primary(void) {
         case SK_XREG: { V v = mkv(s->ty, 6); v.reg = s->reg; return v; }
         case SK_GLOBAL: i_mov_sym(RAX, s->label); return mkv(s->ty, 1);
         case SK_VLA: i_ld(RAX, RBP, s->off, LD_Q); vla_last = s->szoff; return mkv(s->ty, 1);
+        case SK_ALN: i_ld(RAX, RBP, s->off, LD_Q); return mkv(s->ty, 1);      /* an over-aligned local: its address was computed at the declaration */
         case SK_FUNC: { i_mov_sym(RAX, s->label); V v = mkv(s->ty, 1); v.label = s->label; return v; }
         case SK_CONST: emit_lit(s->val, &tINT); return mkv(&tINT, 0);
         }
@@ -4538,6 +4539,37 @@ static void local_decl(void) {
                     conv(v.ty, ty);
                     i_mov_rr(rg, RAX);
                     if (br) { accept(P1(',')); expect(P1('}')); }
+                }
+                if (!accept(P1(','))) break;
+                continue;
+            }
+            if (imax(ty->al, decl_align) > 16 && ty->sz > 0 && ty->k != K_FUNC) {
+                /* the frame is only 16-byte aligned: reserve size + al - 1 bytes and keep the aligned address in a slot */
+                int al = imax(ty->al, decl_align);
+                if (al > 4096) al = 4096;
+                int area = alloc(ty->sz + al - 1, 16);
+                int ps = alloc(8, 8);
+                i_lea(RAX, RBP, area);
+                i_alu_ri(A_ADD, RAX, al - 1);
+                i_alu_ri(A_AND, RAX, -(i64)al);
+                i_st(RBP, ps, RAX, LD_Q);
+                Sym *s = declare(d.name, SK_ALN, ty);
+                s->off = ps;
+                if (accept(P1('='))) {
+                    int tmp = alloc(ty->sz, 16);
+                    if (ty->k == K_ARR || ty->k == K_STRUCT) {
+                        if (is_p(P1('{')) || toks[tp].k == T_STR) {
+                            i_lea(RDI, RBP, tmp);
+                            i_zero_eax();
+                            i_mov_ri(RCX, ty->sz);
+                            i_rep(REP_STOSB);
+                        }
+                    }
+                    init_local(ty, tmp);
+                    i_lea(RSI, RBP, tmp);
+                    i_ld(RDI, RBP, ps, LD_Q);
+                    i_mov_ri(RCX, ty->sz);
+                    i_rep(REP_MOVSB);
                 }
                 if (!accept(P1(','))) break;
                 continue;
