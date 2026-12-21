@@ -1233,7 +1233,7 @@ static int ta_f64_guard_false(TraceAsm *a, SpTIROp op, unsigned target) {
     case SP_TIR_FSUB: case SP_TIR_FMUL: case SP_TIR_FDIV:
     case SP_TIR_FNEG: case SP_TIR_ICMP_EQ: case SP_TIR_ICMP_NE:
     case SP_TIR_ICMP_LT: case SP_TIR_ICMP_LE: case SP_TIR_ICMP_GT:
-    case SP_TIR_ICMP_GE: case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LDLOC: case SP_TIR_STLOC: case SP_TIR_LOOP:
+    case SP_TIR_ICMP_GE: case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_FFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LDLOC: case SP_TIR_STLOC: case SP_TIR_LOOP:
     case SP_TIR_RETURN:
         return 0;
     default:
@@ -1324,7 +1324,7 @@ static uint8_t ta_cmp_cc(SpTIROp op) {
     case SP_TIR_IMOD: case SP_TIR_INEG: case SP_TIR_FADD: case SP_TIR_FSUB: case SP_TIR_FMUL:
     case SP_TIR_FDIV: case SP_TIR_FNEG: case SP_TIR_FCMP_EQ: case SP_TIR_FCMP_NE:
     case SP_TIR_FCMP_LT: case SP_TIR_FCMP_LE: case SP_TIR_FCMP_GT: case SP_TIR_FCMP_GE:
-    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LDLOC: case SP_TIR_STLOC: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
+    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_FFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LDLOC: case SP_TIR_STLOC: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
     default: return 0U;
     }
 }
@@ -1341,7 +1341,7 @@ static uint8_t ta_cmp_false_cc(SpTIROp op) {
     case SP_TIR_IMOD: case SP_TIR_INEG: case SP_TIR_FADD: case SP_TIR_FSUB: case SP_TIR_FMUL:
     case SP_TIR_FDIV: case SP_TIR_FNEG: case SP_TIR_FCMP_EQ: case SP_TIR_FCMP_NE:
     case SP_TIR_FCMP_LT: case SP_TIR_FCMP_LE: case SP_TIR_FCMP_GT: case SP_TIR_FCMP_GE:
-    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LDLOC: case SP_TIR_STLOC: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
+    case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE: case SP_TIR_FLOAD: case SP_TIR_VFIELD: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_FFCALL: case SP_TIR_UCELL: case SP_TIR_NEWINST: case SP_TIR_FSTORE: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR: case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_CGUARD: case SP_TIR_LDLOC: case SP_TIR_STLOC: case SP_TIR_LOOP: case SP_TIR_RETURN: return 0U;
     default: return 0U;
     }
 }
@@ -1597,7 +1597,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
             for (size_t i = 0U; i < ir->count; i++)
                 if (ir->inst[i].dst > 0U && ir->inst[i].dst <= ir->nvalues && !def[ir->inst[i].dst]) def[ir->inst[i].dst] = (uint32_t)i + 1U;
             for (size_t i = 0U; i < ir->count; i++) {
-                if (ir->inst[i].op != SP_TIR_FCALL1) continue;
+                if (ir->inst[i].op != SP_TIR_FCALL1 && ir->inst[i].op != SP_TIR_FFCALL) continue;
                 for (uint32_t v = 1U; v <= ir->nvalues; v++) {
                     uint8_t r = regs[v];
                     if (r >= 32U) continue;
@@ -1638,7 +1638,20 @@ static int ta_emit_module_stores(const SpTraceIR *ir, const int32_t *phi_local, 
 
 static _Thread_local size_t fail_at;
 /* call *r10 (a C function of one double) saving only the caller-saved registers that hold live values: the stack stays 16-byte aligned at the call */
-static int ta_fcall_live(TraceAsm *a, uint32_t live) {
+/* C functions known to have no effect besides their result (errno aside): a trace may re-run an iteration after a deoptimisation, so only
+ * these are called from compiled traces */
+static int trace_ffi_pure(const void *fn) {
+    static double (*const f1[])(double) = {sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, exp2, log, log2, log10, sqrt, cbrt, fabs, floor, ceil, round, trunc};
+    static double (*const f2[])(double, double) = {pow, hypot, fmod, atan2, fmin, fmax, fdim, copysign};
+    int (*fa)(int) = abs;
+    long (*fl)(long) = labs;
+    long long (*fll)(long long) = llabs;
+    const uintptr_t u = (uintptr_t)fn;
+    for (size_t i = 0U; i < sizeof f1 / sizeof f1[0]; i++) if (u == (uintptr_t)f1[i]) return 1;
+    for (size_t i = 0U; i < sizeof f2 / sizeof f2[0]; i++) if (u == (uintptr_t)f2[i]) return 1;
+    return u == (uintptr_t)fa || u == (uintptr_t)fl || u == (uintptr_t)fll;
+}
+static int ta_fcall_live(TraceAsm *a, uint32_t live, const uint8_t *pre, size_t npre, const uint8_t *post, size_t npost) {
     static const uint8_t gpr[7] = {0U, 1U, 2U, 6U, 7U, 8U, 9U};
     uint8_t g[8], x[14], b[16];
     unsigned ng = 0U, nx = 0U;
@@ -1665,7 +1678,9 @@ static int ta_fcall_live(TraceAsm *a, uint32_t live) {
         o[n++] = (uint8_t)d; o[n++] = (uint8_t)(d >> 8); o[n++] = 0U; o[n++] = 0U;
         if (!ta_raw_bytes(a, o, n)) return 0;
     }
+    if (npre && !ta_raw_bytes(a, pre, npre)) return 0;
     { static const uint8_t call[3] = {0x41U, 0xffU, 0xd2U}; if (!ta_raw_bytes(a, call, 3U)) return 0; }
+    if (npost && !ta_raw_bytes(a, post, npost)) return 0;
     for (unsigned k = 0U; k < nx; k++) {
         uint8_t o[9]; size_t n = 0U; uint32_t d = 16U * k;
         if (x[k] >= 8U) o[n++] = 0x44U;
@@ -1933,8 +1948,46 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (in->aux == 1U && (!ta_isx(ra) || !ta_sse_rr(a, 0x66U, 0xefU, 1U, 1U, 0) ||
                                   !ta_sse_rr(a, 0x66U, 0x2eU, (uint8_t)(ra - TA_XBASE), 1U, 0) || !ta_jcc(a, 0x86U, TA_DEOPT))) goto done;   /* log: x > 0 */
             if (!ta_isx(dst) || !ta_isx(ra) || !ta_movapd(a, 0U, (uint8_t)(ra - TA_XBASE)) || !ta_reg_imm(a, 10U, in->imm) ||
-                !ta_fcall_live(a, ta_cmask ? ta_cmask[i] : 0xffffffffU) || !ta_movapd(a, (uint8_t)(dst - TA_XBASE), 0U)) goto done;
+                !ta_fcall_live(a, ta_cmask ? ta_cmask[i] : 0xffffffffU, NULL, 0U, NULL, 0U) || !ta_movapd(a, (uint8_t)(dst - TA_XBASE), 0U)) goto done;
             break;
+        case SP_TIR_FFCALL: {   /* a pure scalar C function: fp arguments in xmm0 / xmm1, integer ones in rdi / rsi; only the live registers are saved */
+            uint8_t pre[32], post[8];
+            size_t np = 0U, nq = 0U;
+            unsigned nf = 0U, ni = 0U;
+            uint8_t isrc[2];
+            const unsigned argc = in->aux & 3U;
+            const uint8_t srcs[2] = {ra, rb};
+            const int fret = in->type == SP_TIR_T_F64;
+            if (dst == UINT8_MAX || (fret ? !ta_isx(dst) : dst >= 16U)) goto done;
+            for (unsigned k = 0U; k < argc; k++) {
+                if (in->aux & (4U << k)) {
+                    if (!ta_isx(srcs[k]) || !ta_movapd(a, (uint8_t)nf, (uint8_t)(srcs[k] - TA_XBASE))) goto done;
+                    nf++;
+                } else {
+                    if (srcs[k] >= 16U) goto done;
+                    isrc[ni++] = srcs[k];
+                }
+            }
+            for (unsigned k = 0U; k < ni; k++) {   /* a parallel move through the stack: the sources may be rdi / rsi themselves */
+                if (isrc[k] >= 8U) pre[np++] = 0x41U;
+                pre[np++] = (uint8_t)(0x50U | (isrc[k] & 7U));
+            }
+            for (unsigned k = ni; k-- > 0U;) pre[np++] = (uint8_t)(0x58U | (k == 0U ? 7U : 6U));   /* pop rdi / rsi */
+            if (!fret) {
+                switch ((in->aux >> 8) & 15U) {
+                case 1U: { static const uint8_t e[3] = {0x4cU, 0x63U, 0xd0U}; memcpy(post, e, 3U); nq = 3U; break; }              /* movsxd r10, eax */
+                case 2U: { static const uint8_t e[3] = {0x41U, 0x89U, 0xc2U}; memcpy(post, e, 3U); nq = 3U; break; }              /* mov r10d, eax */
+                case 3U: { static const uint8_t e[4] = {0x4cU, 0x0fU, 0xbfU, 0xd0U}; memcpy(post, e, 4U); nq = 4U; break; }       /* movsx r10, ax */
+                case 4U: { static const uint8_t e[4] = {0x44U, 0x0fU, 0xb7U, 0xd0U}; memcpy(post, e, 4U); nq = 4U; break; }       /* movzx r10d, ax */
+                case 5U: { static const uint8_t e[4] = {0x4cU, 0x0fU, 0xbeU, 0xd0U}; memcpy(post, e, 4U); nq = 4U; break; }       /* movsx r10, al */
+                case 6U: { static const uint8_t e[4] = {0x44U, 0x0fU, 0xb6U, 0xd0U}; memcpy(post, e, 4U); nq = 4U; break; }       /* movzx r10d, al */
+                default: { static const uint8_t e[3] = {0x49U, 0x89U, 0xc2U}; memcpy(post, e, 3U); nq = 3U; break; }              /* mov r10, rax */
+                }
+            }
+            if (!ta_reg_imm(a, 10U, in->imm) || !ta_fcall_live(a, ta_cmask ? ta_cmask[i] : 0xffffffffU, pre, np, post, nq)) goto done;
+            if (fret ? !ta_movapd(a, (uint8_t)(dst - TA_XBASE), 0U) : !ta_reg_mov(a, dst, 10U)) goto done;
+            break;
+        }
         case SP_TIR_B2I:   /* the comparison's register already holds 0 or 1 */
             if (dst >= 16U || ra >= 16U || !ta_reg_mov(a, dst, ra)) goto done;
             break;
@@ -1969,7 +2022,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 case SP_TIR_ISUB: case SP_TIR_IMUL: case SP_TIR_IDIV: case SP_TIR_IMOD: case SP_TIR_INEG: case SP_TIR_FADD: case SP_TIR_FSUB:
                 case SP_TIR_FMUL: case SP_TIR_FDIV: case SP_TIR_FNEG: case SP_TIR_ICMP_EQ: case SP_TIR_ICMP_NE: case SP_TIR_ICMP_LT:
                 case SP_TIR_ICMP_LE: case SP_TIR_ICMP_GT: case SP_TIR_ICMP_GE: case SP_TIR_GUARD_TRUE: case SP_TIR_ALOAD: case SP_TIR_ASTORE:
-                case SP_TIR_FLOAD: case SP_TIR_FSTORE: case SP_TIR_NEWINST: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_UCELL:
+                case SP_TIR_FLOAD: case SP_TIR_FSTORE: case SP_TIR_NEWINST: case SP_TIR_SLOAD: case SP_TIR_LEAFCALL: case SP_TIR_FFCALL: case SP_TIR_UCELL:
                 case SP_TIR_VFIELD: case SP_TIR_CGUARD: case SP_TIR_IAND: case SP_TIR_IOR: case SP_TIR_IXOR: case SP_TIR_ISHL: case SP_TIR_ISHR:
                 case SP_TIR_I2F: case SP_TIR_B2I: case SP_TIR_FCALL1: case SP_TIR_FSQRT: case SP_TIR_FABS: case SP_TIR_FFLOOR: case SP_TIR_ALEN: case SP_TIR_LOOP:
                 case SP_TIR_LDLOC: case SP_TIR_STLOC:
@@ -2254,6 +2307,7 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_UCELL: return (uint8_t)T_CELL;
         case SP_TIR_SLOAD: return (uint8_t)T_INT;
         case SP_TIR_LEAFCALL: return in->type == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : (uint8_t)T_INT;
+        case SP_TIR_FFCALL: return in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_INT;
         case SP_TIR_NEWINST:   /* the top bits mark a sunk array / table literal (imm = flags | element count); an instance carries its class pointer, which may have a tag
                                * in its own top byte on Android (pointer tagging): a literal is told by a small count under the flags */
             return ((in->imm >> 63) != 0U && (in->imm & ((UINT64_C(1) << 62) - 1U)) < (UINT64_C(1) << 32)) ? ((in->imm >> 62) & 1U ? (uint8_t)T_TABLE : (uint8_t)T_ARRAY) : (uint8_t)T_INSTANCE;
@@ -3806,7 +3860,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                     if (ep != NULL && ep != wp && ep->ndefaults > 0 && ep->default_pcs != NULL && !ep->has_rest && steps[k].pc == ep->default_pcs[ep->ndefaults]) entry_pc = steps[k].pc;
                 }
                 if (k >= count || (steps[k].pc != 0U && steps[k].pc != entry_pc)) {
-                    if (lvl == 0U && (po->arg == 1U || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
+                    if (lvl == 0U && (po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
                         po->native = 1U;   /* math.sin(x) and the like: the builder turns it into an IR call */
                         cur = k;
                         pc += clen;
@@ -4531,6 +4585,33 @@ walked:
                         if (ir->value_types[av] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, av, &av)) goto done;
                         if (ir->value_types[av] != SP_TIR_T_F64) { why = "native call: argument type"; goto done; }
                         if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf) || !sp_tir_emit_fcall(ir, SP_TIR_FSQRT, 0U, 0U, av, &r)) goto done;
+                        stack[depth++] = r;
+                        break;
+                    }
+                }
+                if (nf != NULL && nf->nat != NULL && (n == 1U || n == 2U) && ffi_jit_safe(nf->nat) && ir->value_types[fv] == SP_TIR_T_REF &&
+                    trace_ir_runtime_type(ir, fv) == (uint8_t)T_FUNCTION) {   /* a prepared pure C function of up to two numbers: one instruction */
+                    FfiJit fi;
+                    if (ffi_jit_info(nf->nat, &fi) && (unsigned)fi.nargs == n && trace_ffi_pure(fi.fn) && fi.ret != FFJ_VOID && fi.ret != FFJ_F32) {
+                        SpTIRValue av[2] = {args[0], n == 2U ? args[1] : 0U};
+                        unsigned aux = n, ext = 0U;
+                        int okargs = 1;
+                        for (unsigned k = 0U; k < n && okargs; k++) {
+                            if (fi.cls[k] == 'd') {
+                                if (ir->value_types[av[k]] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, av[k], &av[k])) goto done;
+                                if (ir->value_types[av[k]] != SP_TIR_T_F64) okargs = 0;
+                                aux |= 4U << k;
+                            } else if (ir->value_types[av[k]] != SP_TIR_T_I64) okargs = 0;
+                        }
+                        if (!okargs) { why = "ffi call: argument type"; goto done; }
+                        switch (fi.ret) {
+                        case FFJ_I32: ext = 1U; break; case FFJ_U32: ext = 2U; break; case FFJ_I16: ext = 3U; break;
+                        case FFJ_U16: ext = 4U; break; case FFJ_I8: ext = 5U; break; case FFJ_U8: ext = 6U; break;
+                        default: break;
+                        }
+                        aux |= ext << 8;
+                        if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf) ||
+                            !sp_tir_emit_ffcall(ir, fi.ret == FFJ_F64 ? SP_TIR_T_F64 : SP_TIR_T_I64, (uint64_t)(uintptr_t)fi.fn, aux, av[0], av[1], &r)) { why = "ffi call operands"; goto done; }
                         stack[depth++] = r;
                         break;
                     }
