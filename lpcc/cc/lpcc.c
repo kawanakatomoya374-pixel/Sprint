@@ -3997,7 +3997,7 @@ static void init_data(Type *ty, int pos) {
 
 
 /* ---------------------------------------------------------------- inline assembly: a small Intel-syntax x86-64 assembler */
-typedef struct { int kind, reg, size; int base, index, scale; i64 disp; Id *sym; int rip; } AOp;   /* kind: 1 register, 2 immediate, 3 memory, 4 a bare symbol; rip: [rip + sym + disp] */
+typedef struct { int kind, reg, size; int base, index, scale; i64 disp; Id *sym; int rip; char ln[24]; } AOp;   /* kind: 1 register, 2 immediate, 3 memory, 4 a bare symbol; rip: [rip + sym + disp] */
 static const char *const R64N[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
 static const char *const R32N[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"};
 static const char *const R16N[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"};
@@ -4030,6 +4030,50 @@ static int a_word(const char **pp, char *buf, int cap) {
     buf[n] = 0;
     *pp = p;
     return n;
+}
+static int a_ident_len(const char *p);
+/* labels inside one asm statement:  name:  and the numeric 1: with 1f / 1b; jumps to them are always rel32 and patched when the statement ends */
+typedef struct { char name[32]; int pos; } ALab;
+typedef struct { int pos, nd; char name[32]; } AFix;
+static ALab alabs[64]; static AFix afixs[64]; static int nalabs, nafixs;
+static const char *asm_text;
+static int a_is_label(const char *p, int n) {          /* is  name  defined as a label by the statement being assembled? */
+    for (const char *t = asm_text; t && *t; t++) {
+        if ((t == asm_text || t[-1] == '\n' || t[-1] == ';' || t[-1] == ' ' || t[-1] == '\t') && !strncmp(t, p, (size_t)n) && !a_ident_len(t + n)) {
+            const char *q = t + n;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == ':') return 1;
+        }
+    }
+    return 0;
+}
+static void a_label_def(const char *name, int n) {
+    if (nalabs >= 64 || n >= 32) aerr("too many labels", name);
+    memcpy(alabs[nalabs].name, name, (size_t)n); alabs[nalabs].name[n] = 0; alabs[nalabs++].pos = cpos();
+}
+static void a_jump_local(const char *name) {            /* the rel32 field is at the end of what was just emitted */
+    if (nafixs >= 64) aerr("too many jumps", name);
+    AFix *f = &afixs[nafixs++];
+    f->pos = cpos(); f->nd = nalabs;
+    { size_t l = strlen(name); if (l > 31) l = 31; memcpy(f->name, name, l); f->name[l] = 0; }
+    B4(0);
+}
+static void a_patch_labels(void) {
+    for (int i = 0; i < nafixs; i++) {
+        AFix *f = &afixs[i];
+        int len = (int)strlen(f->name), dir = f->name[len - 1];
+        char key[32];
+        int isnum = f->name[0] >= '0' && f->name[0] <= '9' && (dir == 'f' || dir == 'b');
+        memcpy(key, f->name, (size_t)len + 1);
+        if (isnum) key[len - 1] = 0;
+        int t = -1;
+        if (isnum && dir == 'b') { for (int k = f->nd - 1; k >= 0; k--) if (!strcmp(alabs[k].name, key)) { t = k; break; } }
+        else if (isnum) { for (int k = f->nd; k < nalabs; k++) if (!strcmp(alabs[k].name, key)) { t = k; break; } }
+        else for (int k = 0; k < nalabs; k++) if (!strcmp(alabs[k].name, key)) { t = k; break; }
+        if (t < 0) aerr("undefined label", f->name);
+        put32(code, f->pos, alabs[t].pos - (f->pos + 4));
+    }
+    nalabs = nafixs = 0;
 }
 /* a symbol named in inline asm: a function or a global the C code knows, else a function of that name */
 static Id *a_symbol(const char *s, int n) {
@@ -4093,7 +4137,13 @@ static void a_operand(const char **pp, AOp *o, int *szhint) {
     if ((*p >= '0' && *p <= '9') || *p == '-' || *p == '+') {
         i64 v; int neg = 0;
         if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+        const char *st = p;
         p = a_number(p, &v);
+        if (!neg && st[0] >= '0' && st[0] <= '9' && !(st[1] == 'x' || st[1] == 'X') && (*p == 'f' || *p == 'b') && !a_ident_len(p + 1) && p - st < 20) {     /* 1f, 1b: the next or the previous  1:  */
+            memcpy(o->ln, st, (size_t)(p - st + 1)); o->ln[p - st + 1] = 0;
+            o->kind = 4; *pp = p + 1;
+            return;
+        }
         o->kind = 2; o->disp = neg ? -v : v;
         *pp = p;
         return;
@@ -4104,6 +4154,7 @@ static void a_operand(const char **pp, AOp *o, int *szhint) {
     if (r < 0) {                                                /* a symbol: sym, or sym[rip] */
         int n = a_ident_len(p);
         if (!n) aerr("unknown register", w);
+        if (a_is_label(p, n)) { memcpy(o->ln, p, (size_t)(n < 23 ? n : 23)); o->ln[n < 23 ? n : 23] = 0; o->kind = 4; *pp = askip(p + n); return; }
         o->kind = 4; o->sym = a_symbol(p, n);
         p = askip(p + n);
         if (*p == '[') {
@@ -4234,6 +4285,7 @@ static int asm_vex(const char *m, AOp *o, int n) {
 }
 static void asm_insn_x(const char *line) {
     const char *p = askip(line);
+    { int ln = a_ident_len(p); if (ln) { const char *q = askip(p + ln); if (*q == ':') { a_label_def(p, ln); p = askip(q + 1); } } }
     char m[32];
     if (!a_word(&p, m, sizeof m)) return;
     AOp o[3];
@@ -4247,6 +4299,13 @@ static void asm_insn_x(const char *line) {
     }
     p = askip(p);
     if (*p && *p != '#') aerr("junk after operands", p);
+    if (m[0] == 'j' && n == 1 && o[0].kind == 4 && (!strcmp(m, "jmp") || cc_of(m + 1) >= 0)) {
+        int cc = strcmp(m, "jmp") ? cc_of(m + 1) : -1;
+        if (cc < 0) B(0xE9); else { B(0x0F); B(0x80 + cc); }
+        if (o[0].ln[0]) a_jump_local(o[0].ln);
+        else { Fix f = {cpos(), o[0].sym, 0, 0}; VPUSH(fixs, f); B4(0); }
+        return;
+    }
     if (strcmp(m, "call") && strcmp(m, "jmp")) for (int i = 0; i < n; i++) if (o[i].kind == 4) { o[i].kind = 3; o[i].rip = 1; }     /* mov eax, counter  reads the variable */
     /* no-operand instructions */
     struct { const char *nm; int op, len; } fixed[] = {{"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
@@ -4346,6 +4405,7 @@ static void asm_insn(const char *line) {
 }
 static void asm_assemble(const char *text, int line) {
     asm_line = line;
+    asm_text = text; nalabs = nafixs = 0;
     char buf[512];
     const char *p = text;
     while (*p) {
@@ -4355,6 +4415,8 @@ static void asm_assemble(const char *text, int line) {
         if (*p) p++;
         asm_insn(buf);
     }
+    a_patch_labels();
+    asm_text = NULL;
 }
 
 /* asm [volatile] ("template" : outputs : inputs : clobbers);  Intel syntax; %0 %1 or %[name] name the operands */
