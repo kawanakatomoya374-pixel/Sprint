@@ -137,12 +137,21 @@ static int ir_norm(int v, Type *t) {
     if (t->k == K_PTR || t->sz >= 4) return v;
     return ir_ext(v, t->sz * 8, t->un);
 }
-static int ir_fconv_i2f(int v, Type *from) {
-    if (from->k == K_PTR || (from->k == K_LONG && from->un)) ir_bail();
+static int ir_fconv_i2f(int v, Type *from, int single) {
+    if (from->k == K_PTR || (from->k == K_LONG && from->un)) {      /* 64 bits unsigned: with the top bit set convert (v >> 1) | (v & 1) and double the result (no branch) */
+        int s = ir_bin(B_SHR, v, ir_const(63), 64), m = ir_bin(B_SUB, ir_const(0), s, 64);
+        int h1 = ir_bin(B_SHR, v, ir_const(1), 64), h2 = ir_bin(B_AND, v, ir_const(1), 64);      /* one statement each: the order of evaluation of arguments differs between compilers, and the compiler must compile itself to a fixed point */
+        int h = ir_bin(B_OR, h1, h2, 64), vh = ir_bin(B_XOR, v, h, 64), vm = ir_bin(B_AND, vh, m, 64);
+        int x = ir_bin(B_XOR, v, vm, 64);
+        int d = ir_vrf(); IrIns *i = ir_new(IR_I2F); i->d = d; i->a = x; i->w = 64; i->k = (u8)single;
+        int s1 = ir_bin(B_ADD, s, ir_const(1), 64); int f = ir_vrf(); IrIns *j = ir_new(IR_I2F); j->d = f; j->a = s1; j->w = 64; j->k = (u8)single;
+        int r = ir_vrf(); IrIns *b = ir_new(IR_FBIN); b->d = r; b->a = d; b->b = f; b->k = 2; b->w = (u8)(single ? 32 : 0);
+        return r;
+    }
     if (from->k == K_INT && from->un) v = ir_ext(v, 32, 1);
     int d = ir_vrf();
     IrIns *i = ir_new(IR_I2F);
-    i->d = d; i->a = v; i->w = (u8)(from->sz == 8 || (from->k == K_INT && from->un) ? 64 : 32);
+    i->d = d; i->a = v; i->w = (u8)(from->sz == 8 || (from->k == K_INT && from->un) ? 64 : 32); i->k = (u8)single;
     return d;
 }
 static int ir_fconv_f2i(int v, Type *to, int single) {
@@ -159,9 +168,7 @@ static int ir_conv(int v, Type *from, Type *to) {
             if (ir_isf32(from) == ir_isf32(to)) return v;
             int d = ir_vrf(); IrIns *i = ir_new(IR_F2F); i->d = d; i->a = v; i->k = (u8)ir_isf32(from); return d;
         }
-        int d = ir_fconv_i2f(v, from);
-        if (ir_isf32(to)) ir_a[ir_n - 1].k = 1;
-        return d;
+        return ir_fconv_i2f(v, from, ir_isf32(to));
     }
     if (ir_isfl(from)) return ir_fconv_f2i(v, to, ir_isf32(from));
     int fs = from->k == K_PTR ? 8 : from->sz, ts = to->k == K_PTR ? 8 : to->sz;
@@ -715,6 +722,19 @@ static IrE ir_call_to(Id *flabel, Type *ft, int tgt) {        /* tgt >= 0: an in
 static IrE ir_incdec(IrE lv, int delta, int post) {
     if (lv.kind != 1 && lv.kind != 2 && lv.kind != 4) ir_bail();
     Type *t = lv.ty;
+    if (IS128(t)) {
+        if (lv.kind != 2) ir_bail();
+        int al, ah, ol, oh;
+        ir_get128(lv, &al, &ah);
+        ol = ir_vr(); ir_mov(ol, al);
+        oh = ir_vr(); ir_mov(oh, ah);        /* the old value, before the store */
+        int one = ir_const(1), lo, hi;
+        if (delta > 0) { lo = ir_bin(B_ADD, al, one, 64); hi = ir_bin(B_ADD, ah, ir_setcc(CC_B, lo, al, 64), 64); }
+        else { int c = ir_setcc(CC_E, al, ir_const(0), 64); lo = ir_bin(B_SUB, al, one, 64); hi = ir_bin(B_SUB, ah, c, 64); }
+        IrE nv = ir_val128(lo, hi, t);
+        ir_store(lv, nv);
+        return post ? ir_val128(ol, oh, t) : nv;
+    }
     if (ir_isfl(t)) {
         int old = ir_rv(lv), copy = -1, sg = ir_isf32(t);
         if (post) { copy = ir_vrf(); ir_mov(copy, old); }
