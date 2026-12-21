@@ -1089,6 +1089,7 @@ static CV cx_primary(void) {
                 expect(P1(')'));
                 CV v = cx_primary();
                 if (v.lbl) { if (ty->k == K_PTR) v.ps = ty->b->sz > 0 ? ty->b->sz : 1; return v; }
+                if (ty->k == K_PTR) v.ps = ty->b->sz > 0 ? ty->b->sz : 1; else v.ps = 0;
                 if (ty->c == 1 && ty->sz < 8) {
                     u64 m = 1ULL << (ty->sz * 8), x = (u64)v.v & (m - 1);
                     v.v = (!ty->un && x >= m / 2) ? (i64)x - (i64)m : (i64)x;
@@ -1239,7 +1240,13 @@ static CV cx_bin(int level) {
             int sg = op == P1('+') ? 1 : -1;
             if (l.lbl) { l.v += sg * cx_num(r) * (l.ps > 0 ? l.ps : 1); continue; }
             if (r.lbl) { if (sg < 0) err("not a constant expression"); r.v += l.v * (r.ps > 0 ? r.ps : 1); l = r; continue; }
-            l.v = (i64)((u64)l.v + (u64)(sg * r.v)); l.un |= r.un;
+            if (l.ps > 0 && r.ps > 0) {                 /* pointer - pointer: a count of elements */
+                if (sg > 0) err("not a constant expression");
+                l.v = (i64)((u64)l.v - (u64)r.v) / l.ps; l.ps = 0; l.un = 0;
+                continue;
+            }
+            if (r.ps > 0) { if (sg < 0) err("not a constant expression"); l.v = (i64)((u64)l.v * (u64)r.ps + (u64)r.v); l.ps = r.ps; l.un |= r.un; continue; }
+            l.v = (i64)((u64)l.v + (u64)(sg * r.v) * (u64)(l.ps > 0 ? l.ps : 1)); l.un |= r.un;
             continue;
         }
         i64 a = cx_num(l), b = cx_num(r), v;
