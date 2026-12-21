@@ -4034,7 +4034,7 @@ static int a_word(const char **pp, char *buf, int cap) {
 static int a_ident_len(const char *p);
 /* labels inside one asm statement:  name:  and the numeric 1: with 1f / 1b; jumps to them are always rel32 and patched when the statement ends */
 typedef struct { char name[32]; int pos; } ALab;
-typedef struct { int pos, nd; char name[32]; } AFix;
+typedef struct { int pos, nd, rel8; char name[32]; } AFix;
 static ALab alabs[64]; static AFix afixs[64]; static int nalabs, nafixs;
 static const char *asm_text;
 static int a_is_label(const char *p, int n) {          /* is  name  defined as a label by the statement being assembled? */
@@ -4051,12 +4051,12 @@ static void a_label_def(const char *name, int n) {
     if (nalabs >= 64 || n >= 32) aerr("too many labels", name);
     memcpy(alabs[nalabs].name, name, (size_t)n); alabs[nalabs].name[n] = 0; alabs[nalabs++].pos = cpos();
 }
-static void a_jump_local(const char *name) {            /* the rel32 field is at the end of what was just emitted */
+static void a_jump_local(const char *name, int rel8) {  /* the rel32 (or rel8) field is at the end of what was just emitted */
     if (nafixs >= 64) aerr("too many jumps", name);
     AFix *f = &afixs[nafixs++];
-    f->pos = cpos(); f->nd = nalabs;
+    f->pos = cpos(); f->nd = nalabs; f->rel8 = rel8;
     { size_t l = strlen(name); if (l > 31) l = 31; memcpy(f->name, name, l); f->name[l] = 0; }
-    B4(0);
+    if (rel8) B(0); else B4(0);
 }
 static void a_patch_labels(void) {
     for (int i = 0; i < nafixs; i++) {
@@ -4071,7 +4071,11 @@ static void a_patch_labels(void) {
         else if (isnum) { for (int k = f->nd; k < nalabs; k++) if (!strcmp(alabs[k].name, key)) { t = k; break; } }
         else for (int k = 0; k < nalabs; k++) if (!strcmp(alabs[k].name, key)) { t = k; break; }
         if (t < 0) aerr("undefined label", f->name);
-        put32(code, f->pos, alabs[t].pos - (f->pos + 4));
+        if (f->rel8) {
+            int d = alabs[t].pos - (f->pos + 1);
+            if (d < -128 || d > 127) aerr("jump out of range (rel8)", f->name);
+            code[f->pos] = (u8)d;
+        } else put32(code, f->pos, alabs[t].pos - (f->pos + 4));
     }
     nalabs = nafixs = 0;
 }
@@ -4299,10 +4303,18 @@ static void asm_insn_x(const char *line) {
     }
     p = askip(p);
     if (*p && *p != '#') aerr("junk after operands", p);
+    { static const struct { const char *nm; int op, p67; } lp[] = {{"loop", 0xE2, 0}, {"loope", 0xE1, 0}, {"loopz", 0xE1, 0}, {"loopne", 0xE0, 0}, {"loopnz", 0xE0, 0}, {"jrcxz", 0xE3, 0}, {"jecxz", 0xE3, 1}};
+      for (size_t i = 0; i < sizeof lp / sizeof *lp; i++) if (!strcmp(m, lp[i].nm)) {
+          if (n != 1 || o[0].kind != 4 || !o[0].ln[0]) aerr("a label in this asm statement expected", m);
+          if (lp[i].p67) B(0x67);
+          B(lp[i].op);
+          a_jump_local(o[0].ln, 1);
+          return;
+      } }
     if (m[0] == 'j' && n == 1 && o[0].kind == 4 && (!strcmp(m, "jmp") || cc_of(m + 1) >= 0)) {
         int cc = strcmp(m, "jmp") ? cc_of(m + 1) : -1;
         if (cc < 0) B(0xE9); else { B(0x0F); B(0x80 + cc); }
-        if (o[0].ln[0]) a_jump_local(o[0].ln);
+        if (o[0].ln[0]) a_jump_local(o[0].ln, 0);
         else { Fix f = {cpos(), o[0].sym, 0, 0}; VPUSH(fixs, f); B4(0); }
         return;
     }
