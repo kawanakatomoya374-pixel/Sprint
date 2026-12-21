@@ -1240,6 +1240,7 @@ static void ir_init_slot(int addr, Type *dt) {
 }
 static void ir_decl(void) {
     int storage;
+    int dstart = tp;
     Type *base = declspec(&storage);
     int dal = spec_align;
     if (storage != 0 && storage != KW_REGISTER && storage != KW_STATIC) ir_bail();
@@ -1247,6 +1248,7 @@ static void ir_decl(void) {
     for (;;) {
         Decl d = declarator(base);
         if (!d.name) ir_bail();
+        { int aa = attr_align_of(dstart, tp); if (aa > dal) dal = aa; }
         if (storage == KW_STATIC) {
             Type *dt = d.ty;
             if (dt->k == K_FUNC || dt->vtp || dt->sz <= 0 && !(dt->k == K_ARR && is_p(P1('=')))) ir_bail();

@@ -1507,9 +1507,38 @@ static void pp_file(Tok *in, int nin, const char *dir) {
     free(stack.a);
 }
 
+/* __attribute__((aligned(N))) is dropped from the token stream, but its N is kept: pp_al[i] = log2(N)+1 for the token that came right before it */
+static u8 *pp_al;
+static void attr_aligned(const Tok *a, int from, int to, int at) {   /* tokens from..to are the ( ... ) of an attribute */
+    for (int i = from; i < to; i++) {
+        if (a[i].k != T_ID) continue;
+        const char *n = a[i].u.id->s;
+        if (strcmp(n, "aligned") && strcmp(n, "__aligned__")) continue;
+        i64 v = 16;
+        if (i + 2 < to && is_pp(&a[i + 1], P1('(')) && a[i + 2].k == T_NUM) v = a[i + 2].u.v;
+        int l = 0;
+        while (l < 13 && ((i64)1 << l) < v) l++;
+        if (v > 0 && v <= 4096 && pp_al[at] < l + 1) pp_al[at] = (u8)(l + 1);
+    }
+}
+/* the alignment asked for by attributes in the tokens [from, to) and the one just in front of them */
+static int attr_align_of(int from, int to) {
+    int r = 0;
+    if (!pp_al) return 0;
+    if (from > 0) from--;
+    for (int i = from; i < to && i < ntoks; i++) if (pp_al[i] && (1 << (pp_al[i] - 1)) > r) r = 1 << (pp_al[i] - 1);
+    return r;
+}
+static int attr_raw(int from, int to) {    /* the alignment attached to the tokens [from, to) */
+    int r = 0;
+    if (!pp_al) return 0;
+    for (int i = from < 0 ? 0 : from; i < to && i < ntoks; i++) if (pp_al[i] && (1 << (pp_al[i] - 1)) > r) r = 1 << (pp_al[i] - 1);
+    return r;
+}
 static void preprocess(TokVec *raw, const char *dir) {
     pp_out.n = 0;
     pp_file(raw->a, raw->n, dir);
+    free(pp_al); pp_al = NULL;
     /* GNU attributes carry no meaning for the code LPCC makes: drop `__attribute__((...))` */
     int w = 0;
     for (int r = 0; r < pp_out.n; r++) {
@@ -1520,6 +1549,8 @@ static void preprocess(TokVec *raw, const char *dir) {
                 if (is_pp(&pp_out.a[q], P1('('))) d++;
                 else if (is_pp(&pp_out.a[q], P1(')')) && --d == 0) break;
             }
+            if (!pp_al) pp_al = calloc((size_t)pp_out.n + 2, 1);
+            if (w > 0) attr_aligned(pp_out.a, r + 2, q, w - 1); else attr_aligned(pp_out.a, r + 2, q, 0);
             r = q;
             continue;
         }
@@ -1655,6 +1686,7 @@ static void add_member(Type *st, Id *name, Type *ty, int off, int bf) {
 
 static Type *struct_spec(int is_union) {
     Id *tag = NULL;
+    int sattr = attr_raw(tp - 1, tp);       /* struct __attribute__((aligned(N))) tag { } */
     if (toks[tp].k == T_ID) tag = toks[tp++].u.id;
     Type *st = NULL;
     if (tag && tag->tag && !(tag->tag->done && is_p(P1('{')) && (tag->tag->deftp == tp || scope_mark.n > 1))) st = tag->tag;
@@ -1669,6 +1701,7 @@ static Type *struct_spec(int is_union) {
         int off = 0, bo = 0, al = 1;
         while (!is_p(P1('}'))) {
             int storage;
+            int mstart = tp;
             Type *base = declspec(&storage);
             int msa = spec_align;
             if (is_p(P1(';'))) {
@@ -1687,7 +1720,7 @@ static Type *struct_spec(int is_union) {
                 int w = -1;
                 if (accept(P1(':'))) w = (int)const_int();
                 if (!d.name && w < 0) err("a member needs a name");
-                int a = imax(d.ty->al, msa);
+                int a = imax(d.ty->al, imax(msa, attr_raw(mstart, tp)));
                 Type *ut = d.ty;
                 if (w >= 0) {
                     int u = ut->sz * 8;
@@ -1723,6 +1756,7 @@ static Type *struct_spec(int is_union) {
         }
         if (!is_union) off = (bo + 7) / 8;
         expect(P1('}'));
+        al = imax(al, imax(sattr, attr_raw(tp - 1, tp)));
         st->sz = align_up(off, al);
         st->al = al;
         st->done = 1;
@@ -4443,11 +4477,13 @@ static Type *vla_resolve(Type *t, int *dyn) {
 static void local_decl(void) {
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
+    int dstart = tp;
     Type *base = declspec(&storage);
     int decl_align = spec_align;
     if (accept(P1(';'))) return;
     for (;;) {
         Decl d = declarator(base);
+        { int aa = attr_align_of(dstart, tp); if (aa > decl_align) decl_align = aa; }
         if (!d.name) err("a declaration needs a name");
         if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
         else if (d.ty->k == K_FUNC) { Sym *s = declare(d.name, SK_FUNC, d.ty); s->label = lab_f(d.name); }
@@ -5109,11 +5145,13 @@ static void external_decl(void) {
     if (is_p(P1(';'))) { tp++; return; }          /* a stray ; at file scope (GNU allows it) */
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
+    int dstart = tp;
     Type *base = declspec(&storage);
     int file_align = spec_align;
     if (accept(P1(';'))) return;
     for (;;) {
         Decl d = declarator(base);
+        { int aa = attr_align_of(dstart, tp); if (aa > file_align) file_align = aa; }
         if (!d.name) err("a declaration needs a name");
         if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
         else if (d.ty->k == K_FUNC) {
@@ -5735,6 +5773,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     if (!pp_out.a) { pp_out.cap = raw.n + (raw.n >> 2) + 64; pp_out.a = malloc((size_t)pp_out.cap * sizeof(Tok)); if (!pp_out.a) abort(); }   /* address space only: untouched pages cost nothing */
     preprocess(&raw, dir);
     free(raw.a);
+    u8 *user_al = pp_al; pp_al = NULL;
     pp_out.a = realloc(pp_out.a, (size_t)(pp_out.n ? pp_out.n : 1) * sizeof(Tok));
     Tok *user = pp_out.a;
     int nuser = pp_out.n;
@@ -5747,7 +5786,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = NULL;
     if (!obj) compile_lib(user, nuser);
     for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = final[i];
-    toks = user; ntoks = nuser; tp = 0;
+    toks = user; ntoks = nuser; tp = 0; pp_al = user_al;
     {
         int rel_mark = 0;
         size_t tbytes = (size_t)ntoks * sizeof(Tok);
