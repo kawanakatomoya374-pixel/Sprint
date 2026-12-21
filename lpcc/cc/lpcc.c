@@ -3831,6 +3831,7 @@ static void init_local(Type *ty, int off) {
     }
     V v = ld(assign());
     conv(v.ty, ty);
+    if (ty->bw > 0) { i_lea(RDX, RBP, off); bf_store(ty); return; }       /* a bit-field: merge into its unit */
     i_st(RBP, off, RAX, ty->sz);
 }
 static void init_desig_local(Type *ty, int off) {
@@ -3992,6 +3993,14 @@ static void init_data(Type *ty, int pos) {
         Fix f = {pos, v.lbl, 0, v.v};
         VPUSH(dfix, f);
         dext(pos + 8);
+        return;
+    }
+    if (ty->bw > 0) {                                   /* a bit-field: merge into the bytes of its unit that are already there */
+        u64 old = 0, mask = ty->bw >= 64 ? ~0ULL : (1ULL << ty->bw) - 1;
+        dext(pos + ty->sz);
+        for (int k = 0; k < ty->sz; k++) old |= (u64)(pos + k < dreal ? dbytes[pos + k] : 0) << (8 * k);
+        old = (old & ~(mask << ty->bs)) | (((u64)v.v & mask) << ty->bs);
+        dput(pos, (i64)old, ty->sz);
         return;
     }
     if (IS128(ty)) { dput(pos, v.v, 8); dput(pos + 8, ty->un || !v.un ? (v.v < 0 && !ty->un && !v.un ? -1 : 0) : 0, 8); return; }      /* the high half is the sign of the 64-bit constant */
