@@ -223,6 +223,11 @@ $(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/pr
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
 
+# LPCC as a static-PIE Linux program: the form SprintOS's Linux layer (linuxd) can load (a fixed-address ET_EXEC below 512 GiB cannot be)
+$(BUILD)/lpcc-pie: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+	@mkdir -p $(BUILD)
+	$(CC) -O2 -static-pie -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
+
 # compile the C programs of lpcc/tests (with build/lpcc and through the Sprint module) and compare them with gcc
 .PHONY: lpcc-test
 lpcc-test: $(BUILD)/sprint $(BUILD)/lpcc
