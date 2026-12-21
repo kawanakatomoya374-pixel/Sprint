@@ -1044,7 +1044,7 @@ static void to_x(int x, int r, int dbl) { sse(0x66, 0x6E, x, r, dbl); }
 static void from_x(int r, int x, int dbl) { sse(0x66, 0x7E, x, r, dbl); }
 
 /* ---------------------------------------------------------------- constant expressions (#if and C constants: one evaluator over toks / tp) */
-typedef struct { i64 v; Id *lbl; int un; } CV;   /* un: an unsigned 64-bit value (size_t, ~0UL ...) */
+typedef struct { i64 v; Id *lbl; int un; int ps; } CV;      /* ps: size of the object a label address points to (what `+ n` scales by; 0 means 1) */   /* un: an unsigned 64-bit value (size_t, ~0UL ...) */
 static int cx_mode;
 static Type *type_name(void);
 static Type *typeof_expr_type(void);
@@ -1088,7 +1088,7 @@ static CV cx_primary(void) {
                 Type *ty = type_name();
                 expect(P1(')'));
                 CV v = cx_primary();
-                if (v.lbl) return v;
+                if (v.lbl) { if (ty->k == K_PTR) v.ps = ty->b->sz > 0 ? ty->b->sz : 1; return v; }
                 if (ty->c == 1 && ty->sz < 8) {
                     u64 m = 1ULL << (ty->sz * 8), x = (u64)v.v & (m - 1);
                     v.v = (!ty->un && x >= m / 2) ? (i64)x - (i64)m : (i64)x;
@@ -1144,7 +1144,7 @@ static CV cx_primary(void) {
                 Tok *n = &toks[tp++];
                 Sym *s = n->k == T_ID ? n->u.id->sym : NULL;
                 if (!s || s->kind == SK_LOCAL) err("not a constant address");
-                CV c = {0, s->label};
+                CV c = {0, s->label, 0, 0};
                 Type *cur = s->ty;
                 while (is_p(P1('[')) || is_p(P1('.'))) {          /* &arr[3], &obj.member, &arr[2].member */
                     if (is_p(P1('['))) {
@@ -1163,6 +1163,7 @@ static CV cx_primary(void) {
                         c.v += mo; cur = mm->ty; tp++;
                     }
                 }
+                c.ps = cur->sz > 0 ? cur->sz : 1;
                 return c;
             }
             break;
@@ -1187,8 +1188,9 @@ static CV cx_primary(void) {
             if (!s) err("'%s' is not a constant", id->s);
             if (s->kind == SK_CONST) return cvn(s->val);
             if (s->kind == SK_GLOBAL || s->kind == SK_FUNC) {
-                CV c = {0, s->label};
+                CV c = {0, s->label, 0, 1};
                 Type *cur = s->ty;
+                if (s->kind == SK_GLOBAL && cur->k == K_ARR) c.ps = cur->b->sz > 0 ? cur->b->sz : 1;
                 if (s->kind == SK_GLOBAL && cur->k == K_ARR && (is_p(P1('[')) || is_p(P1('.')))) {      /* tab[1], tab[1][2].arr: an array that decays to an address */
                     while (is_p(P1('[')) || is_p(P1('.'))) {
                         if (is_p(P1('['))) {
@@ -1208,6 +1210,7 @@ static CV cx_primary(void) {
                         }
                     }
                     if (cur->k != K_ARR) err("'%s' is not a constant", id->s);
+                    c.ps = cur->b->sz > 0 ? cur->b->sz : 1;
                 }
                 return c;
             }
@@ -1234,8 +1237,8 @@ static CV cx_bin(int level) {
         CV r = cx_bin(level + 1);
         if (op == P1('+') || op == P1('-')) {
             int sg = op == P1('+') ? 1 : -1;
-            if (l.lbl) { l.v += sg * cx_num(r); continue; }
-            if (r.lbl) { if (sg < 0) err("not a constant expression"); r.v += l.v; l = r; continue; }
+            if (l.lbl) { l.v += sg * cx_num(r) * (l.ps > 0 ? l.ps : 1); continue; }
+            if (r.lbl) { if (sg < 0) err("not a constant expression"); r.v += l.v * (r.ps > 0 ? r.ps : 1); l = r; continue; }
             l.v = (i64)((u64)l.v + (u64)(sg * r.v)); l.un |= r.un;
             continue;
         }
