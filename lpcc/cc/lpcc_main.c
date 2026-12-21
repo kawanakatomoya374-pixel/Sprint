@@ -86,7 +86,8 @@ int main(int argc, char **argv) {
         int need = 0;
         for (int k = 0; k < 3 && !need; k++) {
             size_t l = strlen(nm[k]);
-            for (size_t q = 0; q + l <= got && !need; q++) if (!memcmp(src + prelen + q, nm[k], l)) need = 1;
+            const char *b = src + prelen, *e = b + got;
+            for (const char *q; !need && b + l <= e && (q = memchr(b, '_', (size_t)(e - b))) != NULL; b = q + 1) if (q + l <= e && !memcmp(q, nm[k], l)) need = 1;   /* every name starts with '_': skip the rest cheaply */
         }
         if (need) {   /* a second include is a no-op */
             const char *inc = "#" "include <__builtin.h>\n";

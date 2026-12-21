@@ -1565,6 +1565,7 @@ static int *ir_svl, ir_nsvl;
 static u8 *ir_svs;                /* the slot already holds the register's value (straight-line code since the last store) */
 static int *ir_ra;                /* a spilled single-def address of a frame slot: slot+1, rebuilt with lea at each use */
 static long *ir_wt;
+static char *ir_ab;               /* the block that holds all the per-vreg tables */
 static int *ir_nu;                /* how many operands read each vreg (the whole function) */
 enum { CC_P = 10 };
 static int ir_csused, ir_np, ir_nsl, *ir_sl;
@@ -2961,10 +2962,26 @@ static int ir_rdxgate(void) { static int mx = -2, cn; if (mx == -2) { const char
 static void ir_alloc(void) {
     int nv = ir_nv, n = ir_n;
     size_t sz = (size_t)(nv ? nv : 1) * sizeof(int);
-    ir_s = malloc(sz); ir_e = malloc(sz); ir_loc = malloc(sz); ir_nd = calloc(nv ? nv : 1, sizeof(int));
-    ir_cv = calloc(nv ? nv : 1, sizeof(i64)); ir_imm = calloc(nv ? nv : 1, 1); ir_need = calloc(nv ? nv : 1, 1); ir_ra = calloc(nv ? nv : 1, sizeof(int)); ir_sv = calloc(nv ? nv : 1, 1); ir_svs = calloc(nv ? nv : 1, 1); ir_nsvl = 0;
-    ir_wt = calloc(nv ? nv : 1, sizeof(long));
-    ir_nu = calloc(nv ? nv : 1, sizeof(int));
+    {   /* one zeroed block holds every per-vreg table (8-byte ones first, so each stays aligned) */
+        size_t m = (size_t)(nv ? nv : 1);
+        char *blk = calloc(m, 2 * sizeof(long) + 6 * sizeof(int) + 4);
+        if (!blk) ir_bail();
+        ir_ab = blk;
+        ir_cv = (i64 *)blk; blk += m * sizeof(i64);
+        ir_wt = (long *)blk; blk += m * sizeof(long);
+        ir_s = (int *)blk; blk += m * sizeof(int);
+        ir_e = (int *)blk; blk += m * sizeof(int);
+        ir_loc = (int *)blk; blk += m * sizeof(int);
+        ir_nd = (int *)blk; blk += m * sizeof(int);
+        ir_ra = (int *)blk; blk += m * sizeof(int);
+        ir_nu = (int *)blk; blk += m * sizeof(int);
+        ir_imm = (unsigned char *)blk; blk += m;
+        ir_need = (unsigned char *)blk; blk += m;
+        ir_sv = (unsigned char *)blk; blk += m;
+        ir_svs = (unsigned char *)blk;
+    }
+    ir_nsvl = 0;
+    (void)sz;
     if (!ir_nu) ir_bail();
     for (int i = 0; i < n; i++) { ir_count_uses(&ir_a[i], ir_nu); if (ir_a[i].op == IR_CALL && ir_a[i].c >= 0) ir_nu[ir_a[i].c] += 2; }
     int *lpos = ir_lpos_new();
@@ -3192,7 +3209,7 @@ static void ir_alloc(void) {
 }
 static void ir_free(void) {
     free(ir_sl); ir_sl = NULL;
-    free(ir_s); free(ir_e); free(ir_loc); free(ir_nd); free(ir_cv); free(ir_imm); free(ir_need); free(ir_ra); free(ir_sv); free(ir_svs); free(ir_svl); ir_svl = NULL; free(ir_wt); free(ir_nu); ir_nu = NULL;
+    free(ir_ab); ir_ab = NULL; free(ir_svl); ir_svl = NULL; ir_nu = NULL;
     ir_s = ir_e = ir_loc = ir_nd = NULL; ir_cv = NULL; ir_imm = ir_need = NULL; ir_ra = NULL; ir_sv = NULL; ir_svs = NULL; ir_wt = NULL;
 }
 
@@ -3734,7 +3751,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (ft->ret->k != K_VOID && !IS_AGG(ft->ret) && !ir_scalar(ft->ret)) return 0;
     if (cx_seen && (cx_in_type(ft, 0))) return 0;
     if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
-    { static int cnt = -1; if (cnt < 0) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
+    { static int cnt = -1, init; if (!init) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; init = 1; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     ir_tick(-1);
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab;
