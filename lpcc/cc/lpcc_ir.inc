@@ -2968,6 +2968,13 @@ static void ir_alloc(void) {
         if (x->op == IR_MOV && x->d >= 0 && x->a >= 0 && !ir_fl[x->d]) { if (hc[x->d] < 0) hc[x->d] = x->a; if (hc[x->a] < 0) hc[x->a] = x->d; }
         if (x->op == IR_CALL) for (int k = 0; k < x->nargs; k++) { int ai = x->args[x->nargs + k]; if ((ai & 15) == 0 && ((ai >> 4) & 255) < 6 && hr[x->args[k]] < 0) hr[x->args[k]] = ARG_REGS[(ai >> 4) & 255]; }
     }
+    /* short-lived temporaries: with 0..4 registers kept for them alone, the one that leaves the least spilled weight wins (a long-lived value cannot be split, so a round of unrolled code would otherwise spill every temporary) */
+    int icsv = ir_csused, bestres = 0, nres_try = 1, *lsv = NULL, *lloc = NULL, icsbest = 0; long bestcost = -1;
+    for (int res = 0; res < nres_try; res++) {
+    unsigned resmask = 0;
+    { int got = 0; for (int k = IR_NCL - 1; k >= 0 && got < res; k--) if (IR_CL[k] != 11) { resmask |= 1u << IR_CL[k]; got++; } }
+    for (int v = 0; v < nv; v++) { ir_loc[v] = -1; ir_sv[v] = 0; }
+    ir_csused = icsv;
     int act[24], na = 0;
     for (int oi = 0; oi < no; oi++) {
         int v = order[oi];
@@ -2977,6 +2984,8 @@ static void ir_alloc(void) {
         crosses = cross[ir_e[v] - 1] - cross[ir_s[v]] > 0;
         unsigned busy = 0;
         int fl = ir_fl[v];
+        int shortv = !fl && !crosses && ir_e[v] - ir_s[v] <= 16;
+        if (!shortv) busy |= resmask;
         for (int k = 0; k < na; k++) if (ir_fl[act[k]] == fl) busy |= 1u << ir_loc[act[k]];
         if (!fl && icr[ir_e[v] > n + 1 ? n + 1 : ir_e[v]] - icr[ir_s[v] > 0 ? ir_s[v] - 1 : 0] > 0) busy |= 1u << 11;
         int pick = -1;
@@ -3005,6 +3014,7 @@ static void ir_alloc(void) {
                 int cs = IR_ISCS(r);
                 if (crosses && !cs) continue;
                 if (r == 11 && (busy >> 11 & 1)) continue;
+                if (!shortv && (resmask >> r & 1)) continue;
                 if (victim < 0 || ir_wt[act[k]] < ir_wt[act[victim]]) victim = k;
             }
             if (victim >= 0 && ir_wt[act[victim]] < ir_wt[v]) {
@@ -3022,6 +3032,20 @@ static void ir_alloc(void) {
         }
         if (pick >= 0) { ir_loc[v] = pick; act[na++] = v; if (IR_ISCS(pick)) ir_csused |= 1 << pick; }
     }
+    {   /* the cost of this try: weight left in memory */
+        long cost = 0; int shsp = 0;
+        for (int q = 0; q < no; q++) { int v = order[q]; if (ir_loc[v] < 0 && !ir_fl[v]) { cost += ir_wt[v]; if (ir_e[v] - ir_s[v] <= 16) shsp = 1; } }
+        if (bestcost < 0 || cost < bestcost) {
+            if (!lloc) { lloc = malloc(sz); lsv = malloc(sz); }
+            if (!lloc || !lsv) ir_bail();
+            memcpy(lloc, ir_loc, sz); for (int v = 0; v < nv; v++) lsv[v] = ir_sv[v]; icsbest = ir_csused; bestcost = cost; bestres = res;
+        }
+        if (res == 0 && shsp && !getenv("LPCC_NORES")) nres_try = 5;
+    }
+    }
+    (void)bestres;
+    memcpy(ir_loc, lloc, sz); for (int v = 0; v < nv; v++) ir_sv[v] = (unsigned char)lsv[v]; ir_csused = icsbest;
+    free(lloc); free(lsv);
     free(order); free(icr); free(ccw); free(lpos); free(cross); free(depth); free(hr); free(hc);
     ir_sl = malloc(sz);
     if (!ir_sl) ir_bail();
