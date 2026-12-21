@@ -88,4 +88,6 @@ Tried and not kept (no measurable gain, per the standing rule): H3 as an extende
 
 Bugs found by the experiments and fixed: LICM did not see jump-table entries into a loop (Duff's device); a value read before its definition in a rotated loop was not live from the loop head.
 
-Open: dominator-scoped value numbering with alias classes (H3 proper), loop unrolling (H4), profile-free block ordering of cold paths (H5), and the time guard of section 4.
+Loop unrolling x2 (any small innermost rotated loop: copy of body plus an inverted exit test, no trip count needed) was built and measured under `-O2`: SQLite +3.9% instructions (431.8M to 448.5M), bench mat 8.9 to 9.8, str 54.7 to 56.1, vec 27.1 to 29.5. The saved back-edge branch does not pay for the extra register pressure and the repeated condition; gcc -O2 does not unroll either. Dropped.
+
+Open: dominator-scoped value numbering with alias classes (H3 proper), profile-free block ordering of cold paths (H5), and the time guard of section 4.
