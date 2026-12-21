@@ -804,6 +804,7 @@ static IrE ir_primary(void) {
         return ir_val(d, ptr_to(&tCHAR));
     }
     if (t->k == T_P && t->u.p == P1('(')) {
+        if (toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('{')) ir_bail();      /* a statement expression: the one-pass path */
         tp++;
         IrE e = ir_expr();
         expect(P1(')'));

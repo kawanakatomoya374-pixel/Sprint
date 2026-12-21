@@ -3548,6 +3548,7 @@ static void static_assert_decl(void) {
 
 static Id *goto_labels_find(Id *name);
 
+static V stmt_expr(void);
 static V primary(void) {
     Tok *t = &toks[tp];
     if (t->k == T_ID && t->u.id->kw == KW_GENERIC) return generic_select();
@@ -3579,6 +3580,7 @@ static V primary(void) {
     }
     if (t->k == T_P && t->u.p == P1('(')) {
         tp++;
+        if (is_p(P1('{'))) { V v = stmt_expr(); expect(P1(')')); return v; }       /* ({ statements; value; }) */
         V v = expr();
         expect(P1(')'));
         return v;
@@ -4599,6 +4601,38 @@ static void statement(void);
 static void local_decl(void);
 static int try_reg(Id *name, Type *ty, int min);
 static int try_xreg(Id *name, Type *ty, int min);
+/* does the statement at tp start as an expression statement? (not a block, a keyword statement, a label or a declaration) */
+static int stmt_is_expr(void) {
+    Tok *t = &toks[tp];
+    if (t->k == T_P) return t->u.p != P1('{') && t->u.p != P1(';');
+    if (t->k != T_ID) return 1;
+    switch (t->u.id->kw) {
+    case KW_ASM: case KW_IF: case KW_WHILE: case KW_DO: case KW_FOR: case KW_RETURN: case KW_BREAK: case KW_CONTINUE: case KW_GOTO: case KW_SWITCH: case KW_CASE: case KW_DEFAULT: return 0;
+    }
+    Tok *pk = &toks[tp + 1];
+    if (pk->k == T_P && pk->u.p == P1(':') && !is_type_kw(t->u.id->kw)) return 0;
+    return !is_type_start();
+}
+/* GNU statement expression: tp is at the '{'; the value is the last statement when that is an expression statement, else void */
+static V stmt_expr(void) {
+    tp++;
+    push_scope();
+    V res = mkv(&tVOID, 0);
+    while (!is_p(P1('}'))) {
+        if (toks[tp].k == T_EOF) err("missing '}'");
+        if (stmt_is_expr()) {
+            stmt_tok = tp;
+            V v = ld(expr());
+            expect(P1(';'));
+            res = is_p(P1('}')) ? v : mkv(&tVOID, 0);
+        } else { statement(); res = mkv(&tVOID, 0); }
+    }
+    expect(P1('}'));
+    int sv = scope_vla.a[scope_vla.n - 1];
+    if (sv) i_ld(RSP, RBP, sv, LD_Q);
+    pop_scope();
+    return res;
+}
 static void block_items(void) {
     push_scope();
     while (!is_p(P1('}'))) {
