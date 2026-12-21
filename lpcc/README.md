@@ -129,3 +129,14 @@ Small files stay below TCC. The target of 2x TCC with the IR on is not reached y
   * OpenSSL: digests (md5, sha1/512, sha3, blake2), AES/ChaCha/DES/Camellia, RSA-2048 and ECDSA P-256 and Ed25519 signatures verified by the system `openssl`, X.509 generation, and a TLS 1.3 handshake in both directions all give the same results as the gcc build. Whole-tree build with `-j1`: 35 s (gcc -O3: 144 s). Speed is lower than gcc (sha256 about 4.8× slower, RSA-2048 sign about 2.8×; LPCC has no `__int128`, so the 32-bit limb paths are used).
   * Bugs found by this port and fixed: constant expressions ignored unsigned 64-bit values (`SIZE_MAX / sizeof(void *) < INT_MAX` was 0), a dead parameter shared a register with a live one, and static initialisers such as `(T *)tab[1]` of a 2-D array.
 * **Embedding files** (an image, say): `#embed "file"` (C23) expands to the bytes as a comma-separated list; `lpcc --embed file [name] [-o out.h]` writes `const unsigned char name[] = {...}; const unsigned long name_len = N;`. Test: `lpcc/tests/embed/`.
+
+## `__int128`
+
+`__int128`, `unsigned __int128`, `__int128_t`, `__uint128_t` and `__SIZEOF_INT128__` are supported **in the IR backend** (the default at `-O1` and up; the one-pass backend of `-O0` / `-fno-ir` reports an error instead of miscompiling).
+
+* A temporary is a pair of 64-bit virtual registers (`IrE.h` is the high half); a variable, struct member, array element or global lives in 16 bytes of memory.
+* `+ - * & | ^ ~ unary-`, comparisons, `?:`, conversions to and from every integer type and constant shifts are inlined (`add`/carry through `setb`, `*` through a new `B_MULH` = `mul rcx`; a zero-extended operand drops its cross terms). `/ %` and variable shifts are calls to `__udivti3`, `__divti3`, `__ashlti3`... (built-in library functions, pulled in only when the file mentions `__int128`).
+* Passed and returned like a 16-byte struct of two integers (SysV): two registers, `rax:rdx` for the result.
+* Not supported: conversions to and from `float`/`double`, `++`/`--`, bit-fields, 16-byte literals, `printf` of a 128-bit value (cast the halves).
+* Tests: `lpcc/tests/t_int128.c`, `t_int128_calls.c` (output compared with gcc).
+* Side effects found while doing this for OpenSSL: a function defined without `static` after a `static` declaration now keeps internal linkage (C11 6.2.2); OpenSSL's curve25519/448, P-224/256/384/521 and poly1305 now use their 64-bit `__int128` code paths, and RSA/ECDSA/Ed25519/Ed448/X25519 still verify against the system `openssl`.

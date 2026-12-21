@@ -2167,3 +2167,65 @@ int munmap(void *addr, size_t len) { return (int)__syscall(11, (long)addr, len, 
 int mprotect(void *addr, size_t len, int prot) { return (int)__syscall(10, (long)addr, len, prot); }
 //@ madvise : 
 int madvise(void *addr, size_t len, int advice) { return (int)__syscall(28, (long)addr, len, advice); }
+//@ __udivmodti4 : 
+unsigned __int128 __udivmodti4(unsigned __int128 a, unsigned __int128 b, unsigned __int128 *rem) {
+    unsigned __int128 q = 0, r = 0;
+    if ((unsigned long)(a >> 64) == 0 && (unsigned long)(b >> 64) == 0) {
+        unsigned long x = (unsigned long)a, y = (unsigned long)b;
+        if (rem) *rem = x % y;
+        return x / y;
+    }
+    for (int i = 0; i < 128; i++) {          /* shift-subtract: one quotient bit per step */
+        int top = (int)(r >> 127);
+        r = (r << 1) | (a >> 127); a <<= 1; q <<= 1;
+        if (top || r >= b) { r -= b; q |= 1; }
+    }
+    if (rem) *rem = r;
+    return q;
+}
+//@ __udivti3 : __udivmodti4
+unsigned __int128 __udivti3(unsigned __int128 a, unsigned __int128 b) { return __udivmodti4(a, b, 0); }
+//@ __umodti3 : __udivmodti4
+unsigned __int128 __umodti3(unsigned __int128 a, unsigned __int128 b) { unsigned __int128 r; __udivmodti4(a, b, &r); return r; }
+//@ __divti3 : __udivmodti4
+__int128 __divti3(__int128 a, __int128 b) {
+    int neg = 0;
+    unsigned __int128 x = a, y = b;
+    if (a < 0) { x = -x; neg ^= 1; }
+    if (b < 0) { y = -y; neg ^= 1; }
+    unsigned __int128 q = __udivmodti4(x, y, 0);
+    return neg ? -(__int128)q : (__int128)q;
+}
+//@ __modti3 : __udivmodti4
+__int128 __modti3(__int128 a, __int128 b) {
+    unsigned __int128 x = a, y = b, r;
+    if (a < 0) x = -x;
+    if (b < 0) y = -y;
+    __udivmodti4(x, y, &r);
+    return a < 0 ? -(__int128)r : (__int128)r;
+}
+//@ __ashlti3 : 
+unsigned __int128 __ashlti3(unsigned __int128 a, int n) {
+    n &= 127;
+    if (n == 0) return a;
+    unsigned long lo = (unsigned long)a, hi = (unsigned long)(a >> 64);
+    if (n >= 64) { hi = lo << (n - 64); lo = 0; } else { hi = (hi << n) | (lo >> (64 - n)); lo <<= n; }
+    return ((unsigned __int128)hi << 64) | lo;
+}
+//@ __lshrti3 : 
+unsigned __int128 __lshrti3(unsigned __int128 a, int n) {
+    n &= 127;
+    if (n == 0) return a;
+    unsigned long lo = (unsigned long)a, hi = (unsigned long)(a >> 64);
+    if (n >= 64) { lo = hi >> (n - 64); hi = 0; } else { lo = (lo >> n) | (hi << (64 - n)); hi >>= n; }
+    return ((unsigned __int128)hi << 64) | lo;
+}
+//@ __ashrti3 : 
+__int128 __ashrti3(__int128 a, int n) {
+    n &= 127;
+    if (n == 0) return a;
+    unsigned long lo = (unsigned long)a;
+    long hi = (long)(a >> 64);
+    if (n >= 64) { lo = (unsigned long)(hi >> (n - 64)); hi >>= 63; } else { lo = (lo >> n) | ((unsigned long)hi << (64 - n)); hi >>= n; }
+    return (__int128)(((unsigned __int128)(unsigned long)hi << 64) | lo);
+}

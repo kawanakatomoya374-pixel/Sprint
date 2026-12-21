@@ -8,6 +8,16 @@
 #define __x86_64__ 1
 #define __linux__ 1
 #define __CHAR_BIT__ 8
+#define __SIZEOF_INT128__ 16
+typedef __int128 __int128_t;
+typedef unsigned __int128 __uint128_t;
+unsigned __int128 __udivti3(unsigned __int128, unsigned __int128);
+unsigned __int128 __umodti3(unsigned __int128, unsigned __int128);
+__int128 __divti3(__int128, __int128);
+__int128 __modti3(__int128, __int128);
+unsigned __int128 __ashlti3(unsigned __int128, int);
+unsigned __int128 __lshrti3(unsigned __int128, int);
+__int128 __ashrti3(__int128, int);
 typedef unsigned long size_t;
 typedef long ssize_t;
 typedef long intptr_t;

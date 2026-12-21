@@ -135,17 +135,17 @@ static Id *lab_g(Id *id) { return id->glab ? id->glab : (id->glab = prefixed("g_
 enum { KW_NONE, KW_AUTO, KW_BREAK, KW_CASE, KW_CHAR, KW_CONST, KW_CONTINUE, KW_DEFAULT, KW_DO, KW_DOUBLE, KW_ELSE, KW_ENUM, KW_EXTERN, KW_FLOAT, KW_FOR, KW_GOTO,
        KW_IF, KW_INLINE, KW_INT, KW_LONG, KW_REGISTER, KW_RESTRICT, KW_RETURN, KW_SHORT, KW_SIGNED, KW_SIZEOF, KW_STATIC, KW_STRUCT, KW_SWITCH, KW_TYPEDEF,
        KW_UNION, KW_UNSIGNED, KW_VOID, KW_VOLATILE, KW_WHILE, KW_BOOL, KW_STATIC_ASSERT, KW_NORETURN, KW_THREAD_LOCAL, KW_ALIGNAS, KW_ALIGNOF, KW_ATOMIC,
-       KW_GENERIC, KW_ASM, KW_DEFINED };
+       KW_GENERIC, KW_ASM, KW_DEFINED, KW_INT128 };
 static const char *const KWNAMES[] = {"", "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
        "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
        "union", "unsigned", "void", "volatile", "while", "_Bool", "_Static_assert", "_Noreturn", "_Thread_local", "_Alignas", "_Alignof", "_Atomic",
-       "_Generic", "asm", "defined"};
+       "_Generic", "asm", "defined", "__int128"};
 /* words that start a declaration */
 static int is_type_kw(int k) {
     switch (k) {
     case KW_CHAR: case KW_CONST: case KW_DOUBLE: case KW_ENUM: case KW_EXTERN: case KW_FLOAT: case KW_INLINE: case KW_INT: case KW_LONG: case KW_REGISTER:
     case KW_RESTRICT: case KW_SHORT: case KW_SIGNED: case KW_STATIC: case KW_STRUCT: case KW_TYPEDEF: case KW_UNION: case KW_UNSIGNED: case KW_VOID:
-    case KW_VOLATILE: case KW_BOOL: case KW_STATIC_ASSERT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ALIGNAS: case KW_ATOMIC: case KW_AUTO:
+    case KW_VOLATILE: case KW_BOOL: case KW_STATIC_ASSERT: case KW_NORETURN: case KW_THREAD_LOCAL: case KW_ALIGNAS: case KW_ATOMIC: case KW_AUTO: case KW_INT128:
         return 1;
     }
     return 0;
@@ -662,6 +662,9 @@ struct Type {
 static Type tVOID = {K_VOID, 0, 1, 1, 0}, tCHAR = {K_CHAR, 1, 1, 1, 0}, tUCHAR = {K_CHAR, 1, 1, 1, 1}, tSHORT = {K_SHORT, 1, 2, 2, 0}, tUSHORT = {K_SHORT, 1, 2, 2, 1},
     tINT = {K_INT, 1, 4, 4, 0}, tUINT = {K_INT, 1, 4, 4, 1}, tLONG = {K_LONG, 1, 8, 8, 0}, tULONG = {K_LONG, 1, 8, 8, 1},
     tFLOAT = {K_FLOAT, 2, 4, 4, 0}, tDOUBLE = {K_DOUBLE, 2, 8, 8, 0};
+static Type tI128 = {K_LONG, 1, 16, 16, 0}, tU128 = {K_LONG, 1, 16, 16, 1};   /* __int128: a 16-byte integer; only the IR builder computes with it (see lpcc_ir.inc) */
+#define IS128(t) ((t)->c == 1 && (t)->sz == 16)
+#define IS_AGG(t) ((t)->k == K_STRUCT || IS128(t))      /* passed and returned like a 16-byte struct of two integers */
 static Type tBOOL = {.k = K_CHAR, .c = 1, .sz = 1, .al = 1, .un = 1, .isb = 1};
 
 static Type *ptr_to(Type *t) {
@@ -1561,6 +1564,7 @@ static Type *declspec(int *storage) {
         case KW_VOID: base = &tVOID; seen = 1; tp++; continue;
         case KW_CHAR: base = &tCHAR; seen = 1; tp++; continue;
         case KW_INT: base = &tINT; seen = 1; tp++; continue;
+        case KW_INT128: base = &tI128; seen = 1; tp++; continue;
         case KW_BOOL: base = &tBOOL; seen = 1; tp++; continue;
         case KW_FLOAT: base = &tFLOAT; seen = 1; tp++; continue;
         case KW_DOUBLE: base = &tDOUBLE; seen = 1; tp++; continue;
@@ -1578,6 +1582,7 @@ static Type *declspec(int *storage) {
     }
     if (!seen) err("expected a type");
     Type *ty = base;
+    if (base == &tI128) return sign == 2 ? &tU128 : &tI128;
     if (size == 1) ty = sign == 2 ? &tUSHORT : &tSHORT;
     else if (size >= 2 && base == &tDOUBLE) ty = &tDOUBLE;
     else if (size >= 2) ty = sign == 2 ? &tULONG : &tLONG;
@@ -1850,6 +1855,7 @@ static void load_ty(Type *t, int dst, int base, i64 disp) {
 static void store_ty(Type *t, int r) { i_st(r, 0, RAX, t->sz == 1 ? 1 : t->sz == 2 ? 2 : t->sz == 4 ? 4 : 8); }
 
 static void conv(Type *a, Type *b) {
+    if (IS128(a) || IS128(b)) err("__int128 is only supported in functions the IR backend takes (not -O0, -fno-ir, or a construct it gives up on)");
     if (b->isb) {
         if (a->isb || !(a->c == 1 || a->c == 2 || a->k == K_PTR)) return;
         if (a->c == 2) i_shift_imm(S_SHL, RAX, a->k == K_DOUBLE ? 1 : 33);     /* drop the sign bit: -0.0 is false too */
@@ -1977,6 +1983,7 @@ static void bf_store(Type *t) {
 
 static V ld(V v) {
     Type *t = v.ty;
+    if (IS128(t)) err("__int128 is only supported in functions the IR backend takes (not -O0, -fno-ir, or a construct it gives up on)");
     if (t->k == K_ARR) return mkv(ptr_to(t->b), 0);
     if (t->k == K_FUNC) return mkv(ptr_to(t), 0);
     if (t->k == K_STRUCT) return v;
@@ -3176,7 +3183,9 @@ static V postfix(V *v0) {
 /* ---- System V argument classification */
 static const int ARG_REGS[6] = {7, 6, 2, 1, 8, 9};
 static void leaf_cls(Type *ty, int base, int *cls, int ncls) {
-    if (ty->k == K_STRUCT) {
+    if (IS128(ty)) {
+        if (base / 8 + 1 < ncls) cls[base / 8] = cls[base / 8 + 1] = 1;
+    } else if (ty->k == K_STRUCT) {
         for (int i = 0; i < ty->nmem; i++) leaf_cls(ty->mem[i].ty, base + ty->mem[i].off, cls, ncls);
     } else if (ty->k == K_ARR) {
         for (i64 i = 0; i < ty->n; i++) leaf_cls(ty->b, base + (int)i * ty->b->sz, cls, ncls);
@@ -3204,7 +3213,7 @@ static Plan abi_plan(Type **types, int n, int ni0) {
         Type *t = types[i];
         Item *it = &p.items[i];
         it->t = t; it->m = 1;
-        if (t->k == K_STRUCT) {
+        if (IS_AGG(t)) {
             it->m = (t->sz + 7) / 8;
             int cls[2];
             int nc = struct_classes(t, cls);
@@ -3873,6 +3882,7 @@ static void init_data(Type *ty, int pos) {
         dext(pos + 8);
         return;
     }
+    if (IS128(ty)) { dput(pos, v.v, 8); dput(pos + 8, ty->un || !v.un ? (v.v < 0 && !ty->un && !v.un ? -1 : 0) : 0, 8); return; }      /* the high half is the sign of the 64-bit constant */
     dput(pos, v.v, ty->sz);
 }
 
@@ -5046,6 +5056,7 @@ static void external_decl(void) {
         else if (d.ty->k == K_FUNC) {
             Sym *s = declare(d.name, SK_FUNC, d.ty);
             s->label = lab_f(d.name);
+            if (storage == KW_STATIC) s->label->lstatic = 1;        /* a later declaration without 'static' keeps the internal linkage (C11 6.2.2) */
             if (is_p(P1('{'))) { function_body(d.name, d.ty, d.ty->pnames, storage); return; }
         } else {
             Id *label = lab_g(d.name);
@@ -5152,6 +5163,11 @@ static void compile_lib(Tok *user, int n) {
     for (int c = 0; c < chunks.n; c++) chunks.a[c].id->chunk = c + 1;
     char *used = calloc((size_t)chunks.n + 1, 1);
     for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].line && user[i].u.id->chunk) used[user[i].u.id->chunk - 1] = 1;
+    for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].line && (user[i].u.id->kw == KW_INT128 || !strcmp(user[i].u.id->s, "__int128_t") || !strcmp(user[i].u.id->s, "__uint128_t"))) {
+        static const char *const hf[] = {"__udivti3", "__umodti3", "__divti3", "__modti3", "__ashlti3", "__lshrti3", "__ashrti3"};      /* 16-byte division and variable shifts are runtime calls */
+        for (int q = 0; q < 7; q++) { Id *h = intern_s(hf[q]); if (h->chunk) used[h->chunk - 1] = 1; }
+        break;
+    }
     if (lpcc_san) { Id *uf = intern_s("__ub_fail"); if (uf->chunk) used[uf->chunk - 1] = 1; }
     for (int c = 0; c < chunks.n; c++) if (used[c]) need_chunk(c);
     free(used);
