@@ -76,11 +76,27 @@ int main(int argc, char **argv) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *src = malloc(prelen + (size_t)n + 1);
+    char *src = malloc(prelen + (size_t)n + 64);
     memcpy(src, pre, prelen);
-    for (size_t q = 0; q < prelen; q++) if (pre[q] == '\n') lpcc_line_bias++;
-    size_t got = prelen + fread(src + prelen, 1, (size_t)n, f);
+    size_t got = fread(src + prelen, 1, (size_t)n, f);
     fclose(f);
+    {   /* a source that names a GCC builtin gets <__builtin.h> without -D__GNUC__ */
+        static const char *const nm[] = {"__builtin_", "__atomic_", "__sync_"};
+        int need = 0;
+        for (int k = 0; k < 3 && !need; k++) {
+            size_t l = strlen(nm[k]);
+            for (size_t q = 0; q + l <= got && !need; q++) if (!memcmp(src + prelen + q, nm[k], l)) need = 1;
+        }
+        if (need) {   /* a second include is a no-op */
+            const char *inc = "#" "include <__builtin.h>\n";
+            size_t il = strlen(inc);
+            memmove(src + prelen + il, src + prelen, got);
+            memcpy(src + prelen, inc, il);
+            prelen += il;
+        }
+    }
+    for (size_t q = 0; q < prelen; q++) if (src[q] == '\n') lpcc_line_bias++;
+    got += prelen;
     unsigned char *res;
     size_t rn;
     int csize;

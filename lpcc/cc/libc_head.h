@@ -281,6 +281,44 @@ static int __builtin_clz(unsigned x) { int n = 0; if (!(x & 0xffff0000u)) { n +=
 static int __builtin_clzll(unsigned long x) { return (x >> 32) ? __builtin_clz((unsigned)(x >> 32)) : 32 + __builtin_clz((unsigned)x); }
 static int __builtin_ffs(int x) { return x ? __builtin_ctz((unsigned)x) + 1 : 0; }
 static int __builtin_popcount(unsigned x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
+static int __builtin_popcountl(unsigned long x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
+static int __builtin_popcountll(unsigned long long x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
+static int __builtin_parity(unsigned x) { return __builtin_popcount(x) & 1; }
+static int __builtin_parityl(unsigned long x) { return __builtin_popcountl(x) & 1; }
+static int __builtin_parityll(unsigned long long x) { return __builtin_popcountll(x) & 1; }
+static int __builtin_ffsl(long x) { return x ? __builtin_ctzll((unsigned long)x) + 1 : 0; }
+static int __builtin_ffsll(long long x) { return x ? __builtin_ctzll((unsigned long)x) + 1 : 0; }
+static int __builtin_clzl(unsigned long x) { return __builtin_clzll(x); }
+static int __builtin_ctzl(unsigned long x) { return __builtin_ctzll(x); }
+#define __builtin_add_overflow(a, b, r) (*(r) = (__typeof__(*(r)))((unsigned long long)(a) + (unsigned long long)(b)), sizeof(*(r)) < 8 ? (long long)*(r) != (long long)(a) + (long long)(b) : ((__typeof__(*(r)))-1 < 0 ? ((((long long)(a) ^ (long long)*(r)) & ((long long)(b) ^ (long long)*(r))) < 0) : ((unsigned long long)*(r) < (unsigned long long)(a))))
+#define __builtin_sub_overflow(a, b, r) (*(r) = (__typeof__(*(r)))((unsigned long long)(a) - (unsigned long long)(b)), sizeof(*(r)) < 8 ? (long long)*(r) != (long long)(a) - (long long)(b) : ((__typeof__(*(r)))-1 < 0 ? ((((long long)(a) ^ (long long)(b)) & ((long long)(a) ^ (long long)*(r))) < 0) : ((unsigned long long)(a) < (unsigned long long)(b))))
+#define __builtin_mul_overflow(a, b, r) (*(r) = (__typeof__(*(r)))((unsigned long long)(a) * (unsigned long long)(b)), sizeof(*(r)) < 8 ? (long long)*(r) != (long long)(a) * (long long)(b) : ((__typeof__(*(r)))-1 < 0 ? ((long long)(a) != 0 && ((long long)*(r) / (long long)(a) != (long long)(b) || ((long long)(a) == -1 && (long long)(b) < 0 && (long long)*(r) < 0))) : ((unsigned long long)(a) != 0 && (unsigned long long)*(r) / (unsigned long long)(a) != (unsigned long long)(b))))
+void *memcpy(void *, const void *, unsigned long);
+void *memmove(void *, const void *, unsigned long);
+void *memset(void *, int, unsigned long);
+int memcmp(const void *, const void *, unsigned long);
+unsigned long strlen(const char *);
+int strcmp(const char *, const char *);
+char *strcpy(char *, const char *);
+int abs(int);
+long labs(long);
+double fabs(double);
+double sqrt(double);
+#define __builtin_memcpy memcpy
+#define __builtin_memmove memmove
+#define __builtin_memset memset
+#define __builtin_memcmp memcmp
+#define __builtin_strlen strlen
+#define __builtin_strcmp strcmp
+#define __builtin_strcpy strcpy
+#define __builtin_abs abs
+#define __builtin_labs labs
+#define __builtin_fabs fabs
+#define __builtin_sqrt sqrt
+#define __builtin_alloca(n) alloca(n)
+#define __builtin_inf() (1.0 / 0.0)
+#define __builtin_huge_val() (1.0 / 0.0)
+#define __builtin_nan(s) (0.0 / 0.0)
 static unsigned short __builtin_bswap16(unsigned short x) { return (unsigned short)((x >> 8) | (x << 8)); }
 static unsigned __builtin_bswap32(unsigned x) { return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24); }
 static unsigned long __builtin_bswap64(unsigned long x) { return ((unsigned long)__builtin_bswap32((unsigned)x) << 32) | __builtin_bswap32((unsigned)(x >> 32)); }
