@@ -88,7 +88,7 @@ struct Id {
     Sym *sym;
     Type *tag;
     Id *flab, *glab;        /* "f_name", "g_name" */
-    int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string */
+    int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string, 4 .bss */
     i64 loff;
     int lstatic;
     int chunk;              /* 1 + index of the built-in library function of this name */
@@ -986,6 +986,8 @@ static void end_function(void) {
     fixl.n = 0;
 }
 
+static i64 bsslen;                                      /* zero-initialised objects live in .bss: no bytes in the file, none held while compiling */
+static void bss_def(Id *name, int al, i64 sz) { bsslen = (bsslen + al - 1) / al * al; def_label(name, 4, bsslen); bsslen += sz; }
 static void dlabel(Id *name, int al) { while (dlen % al) dB(0); def_label(name, 2, dlen); }
 static void dzero(i64 n) { for (i64 i = 0; i < n; i++) dB(0); }
 static void dext(int n) { while (dlen < n) dB(0); }
@@ -3798,6 +3800,20 @@ static void init_data_top(Type *ty) {
     init_data(ty, start);
     dext(start + imax(ty->sz, 1));
 }
+/* define a global object: `= init` follows when has_init; an all-zero object without addresses moves to .bss */
+static void data_object(Id *label, Type *ty, int has_init) {
+    int al = imax(ty->al, 1), sz = imax(ty->sz, 1);
+    if (!has_init && al <= 16) { bss_def(label, al, sz); return; }
+    dlabel(label, al);
+    if (!has_init) { dzero(sz); return; }
+    int start = dlen, nf = dfix.n;
+    init_data_top(ty);
+    if (al <= 16 && dfix.n == nf && dlen == start + sz) {
+        int z = 1;
+        for (int i = start; i < dlen && z; i++) if (dbytes[i]) z = 0;
+        if (z) { dlen = start; bss_def(label, al, sz); }
+    }
+}
 static void init_data(Type *ty, int pos) {
     if (ty->k == K_ARR) {
         if (toks[tp].k == T_STR && STRW(&toks[tp]) > 1 && ty->b->sz == STRW(&toks[tp])) {
@@ -4395,12 +4411,10 @@ static void local_decl(void) {
             char nm[512];
             int n = snprintf(nm, sizeof nm, "g_%s_%s_%d", cur_fn->name->s, d.name->s, ++nstr);
             Id *label = intern(nm, n);
-            dlabel(label, imax(d.ty->al, 1));
             label->lstatic = 1;
             Sym *s = declare(d.name, SK_GLOBAL, d.ty);
             s->label = label;
-            if (accept(P1('='))) init_data_top(d.ty);
-            else dzero(imax(d.ty->sz, 1));
+            data_object(label, d.ty, accept(P1('=')));
         } else if (vla_has(d.ty)) {
             int *sv = &scope_vla.a[scope_vla.n - 1];
             if (!*sv) { int o = alloc(8, 8); i_st(RBP, o, RSP, 8); *sv = o; }
@@ -5067,15 +5081,12 @@ static void external_decl(void) {
             Sym *s;
             if (storage == KW_EXTERN) { s = declare(d.name, SK_GLOBAL, ty); s->label = label; }
             else {
-                dlabel(label, imax(ty->al, 1));
                 if (storage == KW_STATIC) label->lstatic = 1;
                 s = declare(d.name, SK_GLOBAL, ty);
                 s->label = label;
-                if (accept(P1('='))) init_data_top(ty);
-                else {
-                    if (ty->k == K_ARR && ty->n < 0) err("array size missing");
-                    dzero(imax(ty->sz, 1));
-                }
+                int hi = accept(P1('='));
+                if (!hi && ty->k == K_ARR && ty->n < 0) err("array size missing");
+                data_object(label, ty, hi);
             }
         }
         if (!accept(P1(','))) break;
@@ -5269,9 +5280,11 @@ typedef VEC(u8) Bytes;
 static void le(Bytes *b, u64 v, int n) { for (int i = 0; i < n; i++) VPUSH(*b, (u8)(v >> (8 * i))); }
 static const char *label_name(Id *l) { return l->s + 2; }
 
+static i64 bss_base_;
 static i64 sym_addr(Id *l, i64 code_base, i64 data_base, i64 str_base) {
     if (l->ltype == 1) return code_base + l->loff;
     if (l->ltype == 2) return data_base + l->loff;
+    if (l->ltype == 4) return bss_base_ + l->loff;
     return str_base + l->loff;
 }
 
@@ -5283,6 +5296,7 @@ static u8 *link_exe(size_t *outn) {
     i64 data_base = code_base + data_off;
     int str_off = align_up(dlen, 16);
     i64 str_base = data_base + str_off;
+    bss_base_ = (str_base + slen + 15) / 16 * 16;
     for (int i = 0; i < fixs.n; i++) {
         Fix *f = &fixs.a[i];
         if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
@@ -5301,7 +5315,7 @@ static u8 *link_exe(size_t *outn) {
     Id *st = intern_s("_start");
     le(&h, 2, 2); le(&h, 0x3e, 2); le(&h, 1, 4); le(&h, (u64)(code_base + st->loff), 8); le(&h, 64, 8); le(&h, 0, 8); le(&h, 0, 4);
     le(&h, 64, 2); le(&h, 56, 2); le(&h, 1, 2); le(&h, 64, 2); le(&h, 0, 2); le(&h, 0, 2);
-    le(&h, 1, 4); le(&h, 7, 4); le(&h, 0, 8); le(&h, (u64)base, 8); le(&h, (u64)base, 8); le(&h, (u64)filesz, 8); le(&h, (u64)filesz, 8); le(&h, 0x1000, 8);
+    le(&h, 1, 4); le(&h, 7, 4); le(&h, 0, 8); le(&h, (u64)base, 8); le(&h, (u64)base, 8); le(&h, (u64)filesz, 8); le(&h, (u64)(bss_base_ - base + bsslen), 8); le(&h, 0x1000, 8);
     u8 *elf = calloc(1, (size_t)filesz);
     memcpy(elf, h.a, (size_t)h.n);
     memcpy(elf + hdr, code, (size_t)clen);
@@ -5344,14 +5358,14 @@ static u8 *link_obj(size_t *outn) {
     for (int i = 0; i < order.n; i++) {
         Id *l = order.a[i];
         if (!l->lstatic) continue;
-        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 2 : 1, l->ltype == 1 ? 1 : 2, l->loff};
+        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 2 : 1, l->ltype == 1 ? 1 : l->ltype == 4 ? 11 : 2, l->loff};
         VPUSH(recs, r);
     }
-    nloc = 3 + recs.n;
+    nloc = 4 + recs.n;
     for (int i = 0; i < order.n; i++) {
         Id *l = order.a[i];
         if (l->lstatic) continue;
-        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 0x12 : 0x11, l->ltype == 1 ? 1 : 2, l->loff};
+        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 0x12 : 0x11, l->ltype == 1 ? 1 : l->ltype == 4 ? 11 : 2, l->loff};
         VPUSH(recs, r);
     }
     /* undefined symbols get a record on first use: remember them by label */
@@ -5362,7 +5376,7 @@ static u8 *link_obj(size_t *outn) {
         Id *l = f->lab;
         if (l->ltype) {
             if (l->ltype == 1) put32(code, f->pos, l->loff - (f->pos + 4));
-            else { Rel r = {f->pos, 2, 2, (l->ltype == 2 ? l->loff : str_off + l->loff) - 4 + (f->kind == 3 ? f->off : 0)}; VPUSH(rt, r); }
+            else { Rel r = {f->pos, l->ltype == 4 ? 3 : 2, 2, (l->ltype == 2 || l->ltype == 4 ? l->loff : str_off + l->loff) - 4 + (f->kind == 3 ? f->off : 0)}; VPUSH(rt, r); }
         } else {
             int idx = -1;
             for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;
@@ -5375,7 +5389,7 @@ static u8 *link_obj(size_t *outn) {
         Fix *f = &dfix.a[i];
         Id *l = f->lab;
         if (l->ltype == 1) { Rel r = {f->pos, 1, 1, l->loff + f->off}; VPUSH(rd, r); }
-        else if (l->ltype) { Rel r = {f->pos, 2, 1, (l->ltype == 2 ? l->loff : str_off + l->loff) + f->off}; VPUSH(rd, r); }
+        else if (l->ltype) { Rel r = {f->pos, l->ltype == 4 ? 3 : 2, 1, (l->ltype == 2 || l->ltype == 4 ? l->loff : str_off + l->loff) + f->off}; VPUSH(rd, r); }
         else {
             int idx = -1;
             for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;
@@ -5384,14 +5398,14 @@ static u8 *link_obj(size_t *outn) {
             VPUSH(rd, r);
         }
     }
-    int first_undef = 3 + recs.n;
+    int first_undef = 4 + recs.n;
     for (int k = 0; k < undef.n; k++) {
         SymRec r = {add_str(&strtab, label_name(undef.a[k])), 0x10, 0, 0};
         VPUSH(recs, r);
     }
     Bytes symtab = {0};
     for (int k = 0; k < 24; k++) VPUSH(symtab, 0);
-    for (int sec = 1; sec <= 2; sec++) { le(&symtab, 0, 4); le(&symtab, 3, 1); le(&symtab, 0, 1); le(&symtab, (u64)sec, 2); le(&symtab, 0, 8); le(&symtab, 0, 8); }
+    for (int sx = 0; sx < 3; sx++) { int sec = sx < 2 ? sx + 1 : 11; le(&symtab, 0, 4); le(&symtab, 3, 1); le(&symtab, 0, 1); le(&symtab, (u64)sec, 2); le(&symtab, 0, 8); le(&symtab, 0, 8); }
     i64 *fstart = malloc(sizeof(i64) * (size_t)(recs.n ? recs.n : 1));
     int nfs = 0;
     for (int k = 0; k < recs.n; k++) if ((recs.a[k].info & 15) == 2 && recs.a[k].shndx == 1) fstart[nfs++] = (i64)recs.a[k].value;
@@ -5457,7 +5471,7 @@ static u8 *link_obj(size_t *outn) {
     Bytes shstr = {0};
     VPUSH(shstr, 0);
     int n_text = add_str(&shstr, ".text"), n_data = add_str(&shstr, ".data"), n_note = add_str(&shstr, ".note.GNU-stack"), n_rt = add_str(&shstr, ".rela.text"),
-        n_rd = add_str(&shstr, ".rela.data"), n_sym = add_str(&shstr, ".symtab"), n_str = add_str(&shstr, ".strtab"), n_shs = add_str(&shstr, ".shstrtab"), n_eh = add_str(&shstr, ".eh_frame"), n_reh = add_str(&shstr, ".rela.eh_frame");
+        n_rd = add_str(&shstr, ".rela.data"), n_sym = add_str(&shstr, ".symtab"), n_str = add_str(&shstr, ".strtab"), n_shs = add_str(&shstr, ".shstrtab"), n_eh = add_str(&shstr, ".eh_frame"), n_reh = add_str(&shstr, ".rela.eh_frame"), n_bss = add_str(&shstr, ".bss");
     struct { const u8 *p; int n; int al; int off; } parts[9] = {
         {code, clen, 16, 0}, {data.a, data.n, 16, 0}, {rela_t.a, rela_t.n, 8, 0}, {rela_d.a, rela_d.n, 8, 0}, {symtab.a, symtab.n, 8, 0}, {strtab.a, strtab.n, 1, 0}, {shstr.a, shstr.n, 1, 0}, {eh.a, eh.n, 8, 0}, {rela_e.a, rela_e.n, 8, 0}};
     int pos = 64;
@@ -5478,11 +5492,12 @@ static u8 *link_obj(size_t *outn) {
     SH(n_shs, 3, 0, parts[6].off, parts[6].n, 0, 0, 1, 0);
     SH(n_eh, 1, 2, parts[7].off, parts[7].n, 0, 0, 8, 0);
     SH(n_reh, 4, 0x40, parts[8].off, parts[8].n, 6, 9, 8, 24);
+    SH(n_bss, 8, 3, pos, bsslen, 0, 0, 16, 0);
     Bytes hd = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(hd, ident[i]);
     le(&hd, 1, 2); le(&hd, 0x3e, 2); le(&hd, 1, 4); le(&hd, 0, 8); le(&hd, 0, 8); le(&hd, (u64)shoff, 8); le(&hd, 0, 4);
-    le(&hd, 64, 2); le(&hd, 0, 2); le(&hd, 0, 2); le(&hd, 64, 2); le(&hd, 11, 2); le(&hd, 8, 2);
+    le(&hd, 64, 2); le(&hd, 0, 2); le(&hd, 0, 2); le(&hd, 64, 2); le(&hd, 12, 2); le(&hd, 8, 2);
     size_t total = (size_t)shoff + (size_t)sh.n;
     u8 *out = calloc(1, total);
     memcpy(out, hd.a, (size_t)hd.n);
