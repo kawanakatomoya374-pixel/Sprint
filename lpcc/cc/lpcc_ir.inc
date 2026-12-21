@@ -2343,7 +2343,7 @@ static void ir_opt(void) {
         uses = calloc((size_t)(nv ? nv : 1), sizeof(int)); defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
         if (!uses || !defs) ir_bail();
     }
-    for (int pass = 0; pass < 3; pass++) {
+    for (int pass = 0; pass < (phase == 0 ? 3 : 2); pass++) {       /* a third pass after the loop work found nothing worth its scans */
         memset(uses, 0, sizeof(int) * (size_t)(nv ? nv : 1)); memset(defs, 0, sizeof(int) * (size_t)(nv ? nv : 1));
         int *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
         if (!di) ir_bail();
