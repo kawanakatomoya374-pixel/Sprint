@@ -92,7 +92,8 @@ struct Id {
     i64 loff;
     int lstatic;
     int xcls;               /* name class, set when interned: 1 __attribute, 2 setjmp-like (IR), 4 typeof, 8 setjmp/longjmp/vfork, 16 __int128_t */
-    int lal, lmark, fmark, fidx;         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
+    int lal, lmark, fmark, fidx;
+    int linl, lextern;      /* function: defined with plain `inline` (no external definition by itself), and whether a declaration gives it one (no `inline`, or extern) */         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     Id *next;
@@ -1613,8 +1614,9 @@ static Type *enum_spec(void);
 
 /* declspec: the type; *storage gets KW_STATIC, KW_EXTERN, KW_TYPEDEF or 0 */
 static int spec_align;      /* _Alignas of the declaration just parsed */
+static int spec_inline;     /* `inline` seen in it */
 static Type *declspec(int *storage) {
-    spec_align = 0;
+    spec_align = 0; spec_inline = 0;
     int sign = 0, size = 0, seen = 0;   /* sign 1 signed 2 unsigned; size 1 short 2 long 3 long long */
     Type *base = NULL;
     *storage = 0;
@@ -1628,7 +1630,8 @@ static Type *declspec(int *storage) {
             tp++;
             if (is_p(P1('(')) && !seen) { tp++; base = type_name(); expect(P1(')')); seen = 1; }     /* _Atomic(T): atomic operations go through <stdatomic.h> */
             continue;
-        case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_INLINE: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL:
+        case KW_INLINE: spec_inline = 1; tp++; continue;
+        case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL:
             tp++; continue;
         case KW_ALIGNAS: {
             tp++;
@@ -5326,7 +5329,7 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     int s0 = clen;
     function_body_x(name, ft, pnames, storage);
     Id *l = lab_f(name);
-    if (l->lstatic && l->ltype == 1 && l->loff >= s0 && l->loff < clen) { FRng r = {l, s0, clen}; VPUSH(frng, r); }
+    if ((l->lstatic || l->linl) && l->ltype == 1 && l->loff >= s0 && l->loff < clen) { FRng r = {l, s0, clen}; VPUSH(frng, r); }
 }
 static void external_decl(void) {
     skip_pragma_op();
@@ -5336,7 +5339,7 @@ static void external_decl(void) {
     int storage;
     int dstart = tp;
     Type *base = declspec(&storage);
-    int file_align = spec_align;
+    int file_align = spec_align, file_inl = spec_inline;
     if (accept(P1(';'))) return;
     for (;;) {
         Decl d = declarator(base);
@@ -5346,6 +5349,7 @@ static void external_decl(void) {
         else if (d.ty->k == K_FUNC) {
             Sym *s = declare(d.name, SK_FUNC, d.ty);
             s->label = lab_f(d.name);
+            if (storage != KW_STATIC && storage != KW_TYPEDEF) { if (!file_inl || storage == KW_EXTERN) s->label->lextern = 1; else s->label->linl = 1; }
             if (storage == KW_STATIC) s->label->lstatic = 1;        /* a later declaration without 'static' keeps the internal linkage (C11 6.2.2) */
             if (is_p(P1('{'))) { function_body(d.name, d.ty, d.ty->pnames, storage); return; }
         } else {
@@ -5763,6 +5767,7 @@ static void prune_code(void) {
         else { if (lo[o] < 0) lo[o] = k; hi[o] = k + 1; }
     }
     for (int i = 0; i < dfix.n; i++) dfix.a[i].lab->fmark = 1;
+    for (int i = 0; i < frng.n; i++) if (!frng.a[i].id->lstatic && frng.a[i].id->lextern) frng.a[i].id->fmark = 1;     /* an inline function that also has an external definition is an entry point */
     VEC(int) work = {0};
     for (int i = 0; i < frng.n; i++) if (frng.a[i].id->fmark) VPUSH(work, i);
     while (work.n) {
