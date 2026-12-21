@@ -2037,6 +2037,52 @@ static void ir_dump(const char *tag) {
     for (int i = 0; i < ir_n; i++) { IrIns *x = &ir_a[i];
         fprintf(stderr, "%3d: op=%d k=%d w=%d sg=%d cc=%d d=%d a=%d b=%d c=%d lab=%d imm=%ld%s\n", i, x->op, x->k, x->w, x->sg, x->cc, x->d, x->a, x->b, x->c, x->lab, (long)x->imm, x->sym ? " sym" : ""); }
 }
+/* tail duplication: a jump to a tiny block that ends in a jump or a return is replaced by a copy of the block
+   (a loop's "pOp++; goto top" block that every case jumps to costs one jump per iteration) */
+static void ir_taildup(void) {
+    static int off = -1; if (off < 0) off = getenv("LPCC_NOTD") != NULL;
+    if (off || ir_n < 16) return;
+    int *lpos = ir_lpos_new();
+    int add = 0;
+    #define TD_MAX 3
+    for (int i = 0; i < ir_n; i++) {
+        IrIns *x = &ir_a[i];
+        if (x->op != IR_JMP || x->lab < 0) continue;
+        int p = IR_LP(lpos, x->lab);
+        if (p < 0 || p == i) continue;
+        int k = p, ni = 0, ok = 0;
+        while (k < ir_n && ir_a[k].op == IR_LABEL) k++;
+        for (; k < ir_n && ni <= TD_MAX; k++) {
+            IrIns *y = &ir_a[k];
+            if (y->op == IR_JMP) { ok = y->lab >= 0 && y->lab != x->lab && ir_a[i].lab != y->lab; ni++; break; }
+            if (y->op == IR_RET) { ok = 1; ni++; break; }
+            if (y->op == IR_LABEL || y->op == IR_CJMP || y->op == IR_JTAB || y->op == IR_CALL || y->op == IR_COPY || y->args) break;
+            ni++;
+        }
+        if (ok && ni <= TD_MAX + 1) { x->imm = ni; add += ni - 1; }
+        else x->imm = 0;
+    }
+    if (add) {
+        IrIns *na = malloc(sizeof(IrIns) * (size_t)(ir_n + add + 1));
+        if (!na) ir_bail();
+        int w = 0;
+        for (int i = 0; i < ir_n; i++) {
+            IrIns *x = &ir_a[i];
+            if (x->op == IR_JMP && x->lab >= 0 && x->imm > 0) {
+                int p = IR_LP(lpos, x->lab), k = p, ni = (int)x->imm;
+                while (ir_a[k].op == IR_LABEL) k++;
+                for (int q = 0; q < ni; q++) { na[w] = ir_a[k + q]; if (na[w].op == IR_JMP) na[w].imm = 0; w++; }
+                continue;
+            }
+            na[w++] = *x;
+        }
+        if (w > ir_cap) { ir_a = realloc(ir_a, sizeof(IrIns) * (size_t)w); if (!ir_a) ir_bail(); ir_cap = w; }
+        memcpy(ir_a, na, sizeof(IrIns) * (size_t)w);
+        free(na);
+        ir_n = w;
+    }
+    free(lpos);
+}
 static void ir_opt(void) {
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
@@ -2187,6 +2233,7 @@ static void ir_opt(void) {
     }
     if (hl) ir_licm();
     free(uses); free(defs);
+    ir_taildup();
     int j = 0;                                      /* a jump to the label that follows is no jump */
     for (int i = 0; i < ir_n; i++) {
         IrIns *x = &ir_a[i];
