@@ -2803,6 +2803,8 @@ static void ir_to(int r, int v) {               /* r = v */
     if (ir_imm[v] && !ir_need[v]) { i_mov_ri(r, ir_cv[v]); return; }
     ir_ldv(r, v);
 }
+static int getenv_nomem(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOMEM") != NULL; return v; }
+static int ir_inmem(int v) { return ir_loc[v] < 0 && !IR_IMM_OK(v) && !ir_ra[v] && !getenv_nomem(); }
 static void ir_alu(int w, int op, int d, int sr) { rr(w == 64, ALU_OPS[op], sr, d); }
 static void ir_alu_ri(int w, int op, int r, i64 imm) {
     rexop(w == 64, 0, r, 0);
@@ -2968,8 +2970,12 @@ static void ir_emit(IrIns *i, int lret, int last) {
         int op = k == B_ADD ? A_ADD : k == B_SUB ? A_SUB : k == B_AND ? A_AND : k == B_OR ? A_OR : A_XOR;
         if (immb) ir_alu_ri(w, op, rd, ir_cv[b]);
         else {
-            int rb = ir_src(b, RCX);
-            if (k == B_MUL) rr(w == 64, 0x0FAF, rd, rb); else ir_alu(w, op, rd, rb);
+            if (ir_inmem(b)) {                      /* the operand is in its stack slot: use it as the memory operand */
+                if (k == B_MUL) rm_mem(w == 64, 0x0FAF, rd, RBP, ir_slot(b)); else rm_mem(w == 64, ALU_OPS[op] + 2, rd, RBP, ir_slot(b));
+            } else {
+                int rb = ir_src(b, RCX);
+                if (k == B_MUL) rr(w == 64, 0x0FAF, rd, rb); else ir_alu(w, op, rd, rb);
+            }
         }
         if (rd != real) i_mov_rr(real, rd);
         ir_fin(i->d, real);
@@ -3001,10 +3007,18 @@ static void ir_emit(IrIns *i, int lret, int last) {
             ir_fin(i->d, rd0);
             break;
         }
+        if (ir_inmem(i->a) && ir_imm[i->b] && ir_fits(ir_cv[i->b])) {         /* cmp [slot], imm */
+            i64 iv = ir_cv[i->b];
+            if (iv >= -128 && iv <= 127) { rm_mem(i->w == 64, 0x83, 7, RBP, ir_slot(i->a)); B((int)(iv & 255)); }
+            else { rm_mem(i->w == 64, 0x81, 7, RBP, ir_slot(i->a)); B4(iv); }
+        } else if (ir_inmem(i->a) && !IR_IMM_OK(i->b)) { int rb = ir_src(i->b, RCX); rm_mem(i->w == 64, 0x39, rb, RBP, ir_slot(i->a)); }
+        else {
         int ra = ir_src(i->a, RAX);
         if (ir_imm[i->b] && ir_cv[i->b] == 0 && (i->cc == CC_E || i->cc == CC_NE || i->cc == CC_L || i->cc == CC_GE)) { rr(i->w == 64, 0x85, ra, ra); }
         else if (ir_imm[i->b] && ir_fits(ir_cv[i->b])) ir_alu_ri(i->w, A_CMP, ra, ir_cv[i->b]);
+        else if (ir_inmem(i->b)) rm_mem(i->w == 64, 0x3B, ra, RBP, ir_slot(i->b));
         else ir_alu(i->w, A_CMP, ra, ir_src(i->b, RCX));
+        }
         if (i->op == IR_CJMP) { i_jcc(i->cc, i->lab); break; }
         i_setcc(i->cc); i_movzx_al();
         int rd = ir_dst(i->d);
