@@ -3997,7 +3997,7 @@ static void init_data(Type *ty, int pos) {
 
 
 /* ---------------------------------------------------------------- inline assembly: a small Intel-syntax x86-64 assembler */
-typedef struct { int kind, reg, size; int base, index, scale; i64 disp; } AOp;   /* kind: 1 register, 2 immediate, 3 memory */
+typedef struct { int kind, reg, size; int base, index, scale; i64 disp; Id *sym; int rip; } AOp;   /* kind: 1 register, 2 immediate, 3 memory, 4 a bare symbol; rip: [rip + sym + disp] */
 static const char *const R64N[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
 static const char *const R32N[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"};
 static const char *const R16N[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"};
@@ -4031,6 +4031,19 @@ static int a_word(const char **pp, char *buf, int cap) {
     *pp = p;
     return n;
 }
+/* a symbol named in inline asm: a function or a global the C code knows, else a function of that name */
+static Id *a_symbol(const char *s, int n) {
+    Id *id = intern(s, n);
+    Sym *sy = id->sym;
+    if (sy && (sy->kind == SK_FUNC || sy->kind == SK_GLOBAL)) return sy->label;
+    if (sy) aerr("not a function or global variable", id->s);
+    return lab_f(id);
+}
+static int a_ident_len(const char *p) {
+    int n = 0;
+    while ((p[n] >= 'a' && p[n] <= 'z') || (p[n] >= 'A' && p[n] <= 'Z') || (p[n] >= '0' && p[n] <= '9') || p[n] == '_' || p[n] == '.' || p[n] == '$') n++;
+    return n;
+}
 static void a_operand(const char **pp, AOp *o, int *szhint) {
     const char *p = askip(*pp);
     char w[32];
@@ -4060,12 +4073,20 @@ static void a_operand(const char **pp, AOp *o, int *szhint) {
             const char *q = p;
             if (!a_word(&q, w, sizeof w)) aerr("bad address", p);
             int sz, r = reg_lookup(w, &sz);
-            if (r < 0) aerr("unknown register in address", w);
+            if (r < 0 && !strcmp(w, "rip")) { o->rip = 1; p = askip(q); sign = 1; continue; }
+            if (r < 0) {                                        /* [rip + symbol + 8] */
+                int n = a_ident_len(p);
+                if (!n || o->sym) aerr("unknown register in address", w);
+                o->sym = a_symbol(p, n);
+                p = askip(p + n); sign = 1; continue;
+            }
             p = askip(q);
             if (*p == '*') { p++; i64 v; p = a_number(askip(p), &v); o->index = r; o->scale = (int)v; }
             else if (o->base < 0) o->base = r; else if (o->index < 0) o->index = r; else aerr("too many registers in address", p);
             sign = 1;
         }
+        if (o->sym && !o->rip) aerr("a symbol in an address needs rip", p);
+        if (o->rip && o->base >= 0) aerr("rip cannot be combined with a register", p);
         *pp = p;
         return;
     }
@@ -4080,7 +4101,18 @@ static void a_operand(const char **pp, AOp *o, int *szhint) {
     const char *q = p;
     if (!a_word(&q, w, sizeof w)) aerr("bad operand", p);
     int sz, r = reg_lookup(w, &sz);
-    if (r < 0) aerr("unknown register", w);
+    if (r < 0) {                                                /* a symbol: sym, or sym[rip] */
+        int n = a_ident_len(p);
+        if (!n) aerr("unknown register", w);
+        o->kind = 4; o->sym = a_symbol(p, n);
+        p = askip(p + n);
+        if (*p == '[') {
+            const char *t = askip(p + 1); char rw[8]; const char *t2 = t;
+            if (a_word(&t2, rw, sizeof rw) && !strcmp(rw, "rip") && *askip(t2) == ']') { o->kind = 3; o->rip = 1; p = askip(t2) + 1; }
+        }
+        *pp = p;
+        return;
+    }
     o->kind = 1; o->reg = r; o->size = sz;
     *pp = q;
 }
@@ -4105,6 +4137,12 @@ static void a_modrm(int size, int op, int reg, const AOp *rm, int byte_regs) {
 static void a_modrm_tail(int reg, const AOp *rm) {
     if (rm->kind == 1) { B(0xC0 | ((reg & 7) << 3) | (rm->reg & 7)); return; }
     i64 d = rm->disp;
+    if (rm->rip) {
+        B(((reg & 7) << 3) | 5);
+        if (rm->sym) { Fix f = {cpos(), rm->sym, 3, d}; VPUSH(fixs, f); B4(0); }
+        else B4(d);
+        return;
+    }
     if (rm->base < 0 && rm->index < 0) { B(((reg & 7) << 3) | 4); B(0x25); B4(d); return; }
     if (rm->index >= 0 || (rm->base & 7) == 4 || rm->base < 0) {
         int mod = rm->base < 0 ? 0 : (d == 0 && (rm->base & 7) != 5) ? 0 : (d >= -128 && d <= 127) ? 1 : 2;
@@ -4194,7 +4232,7 @@ static int asm_vex(const char *m, AOp *o, int n) {
     if (fl & VXIMM) B(imm);
     return 1;
 }
-static void asm_insn(const char *line) {
+static void asm_insn_x(const char *line) {
     const char *p = askip(line);
     char m[32];
     if (!a_word(&p, m, sizeof m)) return;
@@ -4209,6 +4247,7 @@ static void asm_insn(const char *line) {
     }
     p = askip(p);
     if (*p && *p != '#') aerr("junk after operands", p);
+    if (strcmp(m, "call") && strcmp(m, "jmp")) for (int i = 0; i < n; i++) if (o[i].kind == 4) { o[i].kind = 3; o[i].rip = 1; }     /* mov eax, counter  reads the variable */
     /* no-operand instructions */
     struct { const char *nm; int op, len; } fixed[] = {{"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
         {"lfence", 0x0FAEE8, 3}, {"sfence", 0x0FAEF8, 3}, {"cqo", 0x4899, 2}, {"cdq", 0x99, 1}, {"cdqe", 0x4898, 2}, {"int3", 0xCC, 1}, {"hlt", 0xF4, 1}, {"leave", 0xC9, 1}, {"ud2", 0x0F0B, 2}, {"cld", 0xFC, 1}, {"std", 0xFD, 1}, {"vzeroupper", 0xC5F877, 3}, {"vzeroall", 0xC5FC77, 3}};
@@ -4293,8 +4332,17 @@ static void asm_insn(const char *line) {
     if (!strcmp(m, "bswap")) { a_rex(o[0].size == 8, 0, o[0].reg, 0, 0); B(0x0F); B(0xC8 + (o[0].reg & 7)); return; }
     if (!strncmp(m, "set", 3) && cc_of(m + 3) >= 0) { a_modrm(1, 0x0F90 + cc_of(m + 3), 0, &o[0], 0); return; }
     if (!strncmp(m, "cmov", 4) && cc_of(m + 4) >= 0) { a_modrm(size, 0x0F40 + cc_of(m + 4), o[0].reg, &o[1], 0); return; }
+    if ((!strcmp(m, "jmp") || !strcmp(m, "call")) && o[0].kind == 4) { B(m[0] == 'j' ? 0xE9 : 0xE8); Fix f = {cpos(), o[0].sym, 0, 0}; VPUSH(fixs, f); B4(0); return; }
     if (!strcmp(m, "jmp") || !strcmp(m, "call")) { a_modrm(4, 0xFF, m[0] == 'j' ? 4 : 2, &o[0], 0); return; }
     aerr("unknown instruction", m);
+}
+static void asm_insn(const char *line) {
+    int nf = fixs.n, c0 = clen;
+    asm_insn_x(line);
+    for (int i = nf; i < fixs.n; i++) {                 /* [rip + sym]: the displacement is relative to the end of the instruction, an immediate may follow it */
+        Fix *f = &fixs.a[i];
+        if (f->kind == 3 && f->pos >= c0) f->off -= clen - (f->pos + 4);
+    }
 }
 static void asm_assemble(const char *text, int line) {
     asm_line = line;
