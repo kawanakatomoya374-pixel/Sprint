@@ -91,6 +91,7 @@ struct Id {
     int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string, 4 .bss */
     i64 loff;
     int lstatic;
+    int lal, lmark;         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     Id *next;
@@ -987,8 +988,11 @@ static void end_function(void) {
 }
 
 static i64 bsslen;                                      /* zero-initialised objects live in .bss: no bytes in the file, none held while compiling */
-static void bss_def(Id *name, int al, i64 sz) { bsslen = (bsslen + al - 1) / al * al; def_label(name, 4, bsslen); bsslen += sz; }
-static void dlabel(Id *name, int al) { while (dlen % al) dB(0); def_label(name, 2, dlen); }
+typedef struct { Id *id; i64 off; } Obj;
+typedef VEC(Obj) IdVec;
+static IdVec dobj, sobj, bobj;                     /* every data, string and .bss object in address order */
+static void bss_def(Id *name, int al, i64 sz) { bsslen = (bsslen + al - 1) / al * al; def_label(name, 4, bsslen); name->lal = al; { Obj o = {name, bsslen}; VPUSH(bobj, o); } bsslen += sz; }
+static void dlabel(Id *name, int al) { while (dlen % al) dB(0); def_label(name, 2, dlen); name->lal = al; { Obj o = {name, name->loff}; VPUSH(dobj, o); } }
 static void dzero(i64 n) { for (i64 i = 0; i < n; i++) dB(0); }
 static void dext(int n) { while (dlen < n) dB(0); }
 static void dput(int pos, i64 v, int size) {
@@ -1503,7 +1507,8 @@ static int nstr;
 
 static Id *new_str(const u8 *s, int n) {
     Id *l = xalloc(sizeof(Id));
-    l->ltype = 3; l->loff = slen;
+    l->ltype = 3; l->loff = slen; l->lal = 1;
+    { Obj o = {l, l->loff}; VPUSH(sobj, o); }
     for (int i = 0; i < n; i++) sB(s[i]);
     sB(0);
     return l;
@@ -3811,7 +3816,7 @@ static void data_object(Id *label, Type *ty, int has_init) {
     if (al <= 16 && dfix.n == nf && dlen == start + sz) {
         int z = 1;
         for (int i = start; i < dlen && z; i++) if (dbytes[i]) z = 0;
-        if (z) { dlen = start; bss_def(label, al, sz); }
+        if (z) { dlen = start; dobj.n--; bss_def(label, al, sz); }
     }
 }
 static void init_data(Type *ty, int pos) {
@@ -5338,6 +5343,62 @@ static int add_str(Bytes *tab, const char *s) {
     return o;
 }
 
+
+/* drop static data, strings and .bss objects that nothing refers to (also the copies an abandoned IR attempt left behind) */
+static int obj_owner(IdVec *ob, i64 pos) {
+    int lo = 0, hi = ob->n - 1, r = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (ob->a[m].off <= pos) { r = m; lo = m + 1; } else hi = m - 1; }
+    return r;
+}
+/* an entry is live when its label still names this very spot (a tentative definition made twice leaves a stale entry) */
+static int obj_live(Obj *o) { return o->id->loff == o->off && o->id->ltype; }
+static void prune_sect(IdVec *ob, u8 *bytes, i64 *plen, int isdata) {
+    int n = ob->n;
+    if (!n) return;
+    i64 *delta = malloc(sizeof(i64) * (size_t)n);
+    i64 cur = ob->a[0].off;
+    for (int i = 0; i < n; i++) {
+        Obj *o = &ob->a[i];
+        i64 s = o->off, e = i + 1 < n ? ob->a[i + 1].off : *plen;
+        delta[i] = 0;
+        if (!obj_live(o)) { o->id = NULL; continue; }
+        if (!o->id->lmark) { o->id->ltype = 0; o->id = NULL; continue; }
+        i64 nl = (cur + o->id->lal - 1) / o->id->lal * o->id->lal;
+        if (bytes) { memset(bytes + cur, 0, (size_t)(nl - cur)); memmove(bytes + nl, bytes + s, (size_t)(e - s)); }
+        delta[i] = nl - s; o->id->loff = nl; cur = nl + (e - s);
+    }
+    if (isdata) {
+        int w = 0;
+        for (int i = 0; i < dfix.n; i++) {
+            Fix f = dfix.a[i];
+            int o = obj_owner(ob, f.pos);
+            if (o < 0) { dfix.a[w++] = f; continue; }
+            if (!ob->a[o].id) continue;
+            f.pos += (int)delta[o]; dfix.a[w++] = f;
+        }
+        dfix.n = w;
+    }
+    *plen = cur;
+    free(delta);
+}
+static void prune_data(void) {
+    if (getenv("LPCC_NOPRUNE")) return;
+    for (int i = 0; i < fixs.n; i++) fixs.a[i].lab->lmark = 1;
+    IdVec *sets[3] = {&dobj, &sobj, &bobj};
+    for (int k = 0; k < 3; k++) for (int i = 0; i < sets[k]->n; i++) { Id *l = sets[k]->a[i].id; if (k != 1 && !l->lstatic) l->lmark = 1; }
+    for (int ch = 1; ch;) {
+        ch = 0;
+        for (int i = 0; i < dfix.n; i++) {
+            int o = obj_owner(&dobj, dfix.a[i].pos);
+            if (o >= 0 && obj_live(&dobj.a[o]) && dobj.a[o].id->lmark && !dfix.a[i].lab->lmark) { dfix.a[i].lab->lmark = 1; ch = 1; }
+        }
+    }
+    i64 dl = dlen, sl = slen;
+    prune_sect(&dobj, dbytes, &dl, 1); dlen = (int)dl;
+    prune_sect(&sobj, sbytes, &sl, 0); slen = (int)sl;
+    prune_sect(&bobj, NULL, &bsslen, 0);
+}
+
 static int cmp_i64(const void *a, const void *b) { i64 x = *(const i64 *)a, y = *(const i64 *)b; return x < y ? -1 : x > y; }
 static u8 *link_obj(size_t *outn) {
     int str_off = align_up(dlen, 16);
@@ -5577,6 +5638,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         def_label(lab_f(intern_s("__fini")), 1, cpos());
         i_mov_ri(RAX, 231); i_syscall();
     }
+    prune_data();
     res->data = obj ? link_obj(&res->n) : link_exe(&res->n);
     free(final);
     return 0;
