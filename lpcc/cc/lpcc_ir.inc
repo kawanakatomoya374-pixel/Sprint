@@ -3041,13 +3041,12 @@ static void ir_emit(IrIns *i, int lret, int last) {
         i_jcc(CC_A, i->lab);
         int ltab = nl();
         B(0x48); B(0x8D); B(0x15); VPUSH(fixl, cpos()); VPUSH(fixl, ltab); B4(0);
-        B(0x48); B(0x8D); B(0x14); B(0x8A);
-        B(0x48); B(0x63); B(0x0A);
-        B(0x48); B(0x8D); B(0x52); B(0x04);
+        B(0x48); B(0x63); B(0x0C); B(0x8A);                     /* movsxd rcx,[rdx+rcx*4] */
         B(0x48); B(0x01); B(0xD1);
         B(0xFF); B(0xE1);
         lab(ltab);
-        for (int q = 0; q < i->ntab; q++) { VPUSH(fixl, cpos()); VPUSH(fixl, i->args[q]); B4(0); }
+        VPUSH(fixl, cpos() | 0x20000000); VPUSH(fixl, 0);       /* the table base for the entries that follow */
+        for (int q = 0; q < i->ntab; q++) { VPUSH(fixl, cpos() | 0x40000000); VPUSH(fixl, i->args[q]); B4(0); }
         break;
     }
     case IR_FCONST: {

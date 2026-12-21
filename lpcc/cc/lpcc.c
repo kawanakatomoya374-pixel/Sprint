@@ -967,10 +967,15 @@ static void i_mov_sym(int r, Id *name) {
 }
 static void put32(u8 *a, int pos, i64 v) { a[pos] = (u8)v; a[pos + 1] = (u8)(v >> 8); a[pos + 2] = (u8)(v >> 16); a[pos + 3] = (u8)(v >> 24); }
 static void end_function(void) {
+    int jbase = 0;
     for (int i = 0; i < fixl.n; i += 2) {
-        int pos = fixl.a[i], target = labpos.a[fixl.a[i + 1]];
+        int pos = fixl.a[i], target;
+        if (pos & 0x20000000) { jbase = pos & 0x1fffffff; continue; }       /* jump table: entries are relative to its start */
+        int rel = pos & 0x40000000;
+        pos &= 0x1fffffff;
+        target = labpos.a[fixl.a[i + 1]];
         if (target < 0) fail(0, "a label is used but never defined (goto?)");
-        put32(code, pos, target - (pos + 4));
+        put32(code, pos, rel ? target - jbase : target - (pos + 4));
     }
     fixl.n = 0;
 }
@@ -4879,7 +4884,7 @@ static void insert_code(int at, const u8 *b, int n) {
     for (int i = 0; i < n; i++) B(0);
     memmove(code + at + n, code + at, (size_t)(clen - n - at));
     memcpy(code + at, b, (size_t)n);
-    for (int i = 0; i < fixl.n; i += 2) if (fixl.a[i] >= at) fixl.a[i] += n;
+    for (int i = 0; i < fixl.n; i += 2) if ((fixl.a[i] & 0x1fffffff) >= at) fixl.a[i] += n;
     for (int i = fn_fixs0; i < fixs.n; i++) if (fixs.a[i].pos >= at) fixs.a[i].pos += n;
     for (int i = fn_lab0; i < labpos.n; i++) if (labpos.a[i] >= at) labpos.a[i] += n;
 }
