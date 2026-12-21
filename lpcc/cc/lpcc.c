@@ -1020,8 +1020,9 @@ static i64 bsslen;                                      /* zero-initialised obje
 typedef struct { Id *id; i64 off; } Obj;
 typedef VEC(Obj) IdVec;
 static IdVec dobj, sobj, bobj;                     /* every data, string and .bss object in address order */
-static void bss_def(Id *name, int al, i64 sz) { bsslen = (bsslen + al - 1) / al * al; def_label(name, 4, bsslen); name->lal = al; { Obj o = {name, bsslen}; VPUSH(bobj, o); } bsslen += sz; }
-static void dlabel(Id *name, int al) { while (dlen % al) dlen++; def_label(name, 2, dlen); name->lal = al; { Obj o = {name, name->loff}; VPUSH(dobj, o); } }
+static int dmaxal = 16, bmaxal = 16;                    /* the largest alignment asked of the data and .bss sections (up to a page) */
+static void bss_def(Id *name, int al, i64 sz) { if (al > bmaxal) bmaxal = al; bsslen = (bsslen + al - 1) / al * al; def_label(name, 4, bsslen); name->lal = al; { Obj o = {name, bsslen}; VPUSH(bobj, o); } bsslen += sz; }
+static void dlabel(Id *name, int al) { if (al > dmaxal) dmaxal = al > 4096 ? 4096 : al; while (dlen % al) dlen++; def_label(name, 2, dlen); name->lal = al; { Obj o = {name, name->loff}; VPUSH(dobj, o); } }
 static void dzero(i64 n) { dlen += (int)n; }
 static void dext(int n) { if (dlen < n) dlen = n; }
 static void dput(int pos, i64 v, int size) {
@@ -3836,10 +3837,10 @@ static void init_data_top(Type *ty) {
     dext(start + imax(ty->sz, 1));
 }
 /* define a global object: `= init` follows when has_init; an all-zero object without addresses moves to .bss */
-static void data_object(Id *label, Type *ty, int has_init) {
-    int al = imax(ty->al, 1), sz = imax(ty->sz, 1);
-    if (!has_init && al <= 16) { bss_def(label, al, sz); return; }
-    if (has_init && al <= 16) {                         /* `= {0}`, `= {}` and `= 0`: straight to .bss, no bytes made first */
+static void data_object(Id *label, Type *ty, int has_init, int extra_al) {
+    int al = imax(imax(ty->al, extra_al), 1), sz = imax(ty->sz, 1);
+    if (!has_init && al <= 4096) { bss_def(label, al, sz); return; }
+    if (has_init && al <= 4096) {                         /* `= {0}`, `= {}` and `= 0`: straight to .bss, no bytes made first */
         int q = tp, br = toks[q].k == T_P && toks[q].u.p == '{';
         if (br) q++;
         if (toks[q].k == T_NUM && toks[q].u.v == 0 && !toks[q].lg) q++;
@@ -3852,7 +3853,7 @@ static void data_object(Id *label, Type *ty, int has_init) {
     if (!has_init) { dzero(sz); return; }
     int start = dlen, nf = dfix.n;
     init_data_top(ty);
-    if (al <= 16 && dfix.n == nf && dlen == start + sz) {
+    if (al <= 4096 && dfix.n == nf && dlen == start + sz) {
         int z = 1;
         for (int i = start; i < dlen && i < dreal && z; i++) if (dbytes[i]) z = 0;
         if (z) { dlen = start; if (dreal > dlen) dreal = dlen; dobj.n--; bss_def(label, al, sz); }
@@ -4458,7 +4459,7 @@ static void local_decl(void) {
             label->lstatic = 1;
             Sym *s = declare(d.name, SK_GLOBAL, d.ty);
             s->label = label;
-            data_object(label, d.ty, accept(P1('=')));
+            data_object(label, d.ty, accept(P1('=')), decl_align);
         } else if (vla_has(d.ty)) {
             int *sv = &scope_vla.a[scope_vla.n - 1];
             if (!*sv) { int o = alloc(8, 8); i_st(RBP, o, RSP, 8); *sv = o; }
@@ -5109,6 +5110,7 @@ static void external_decl(void) {
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
     Type *base = declspec(&storage);
+    int file_align = spec_align;
     if (accept(P1(';'))) return;
     for (;;) {
         Decl d = declarator(base);
@@ -5130,7 +5132,7 @@ static void external_decl(void) {
                 s->label = label;
                 int hi = accept(P1('='));
                 if (!hi && ty->k == K_ARR && ty->n < 0) err("array size missing");
-                data_object(label, ty, hi);
+                data_object(label, ty, hi, file_align);
             }
         }
         if (!accept(P1(','))) break;
@@ -5366,8 +5368,9 @@ static u8 *link_exe(size_t *outn) {
     int str_len = align_up(slen, 16);                 /* code, strings, data, .bss: the zeros that end the data need no bytes in the file */
     i64 str_base = data_base;
     data_base += str_len;
+    data_base = (data_base + dmaxal - 1) / dmaxal * dmaxal;
     if (ng) data_base = (data_base + 4095) / 4096 * 4096;     /* data pieces start on pages, so the zero gaps between them can be left out */
-    bss_base_ = (data_base + dlen + 15) / 16 * 16;
+    bss_base_ = (data_base + dlen + bmaxal - 1) / bmaxal * bmaxal;
     for (int i = 0; i < fixs.n; i++) {
         Fix *f = &fixs.a[i];
         if (!f->lab->ltype) fail(0, "undefined symbol '%s'", label_name(f->lab));
@@ -5389,7 +5392,7 @@ static u8 *link_exe(size_t *outn) {
         pend[j] = j < ng ? gaps[j].g0 : dfile;
         if (j == 0) pfo[j] = dfoff; else pfo[j] = (pfo[j - 1] + (pend[j - 1] - pstart[j - 1]) + 4095) / 4096 * 4096;
     }
-    i64 filesz = ng ? pfo[ng] + (pend[ng] - pstart[ng]) : hdr + data_off + str_len + dfile;
+    i64 filesz = ng ? pfo[ng] + (pend[ng] - pstart[ng]) : dfoff + dfile;
     Bytes h = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(h, ident[i]);
@@ -5666,7 +5669,7 @@ static u8 *link_obj(size_t *outn) {
 #define SH(name, ty, flags, off, size, link, info, al, ent) do { le(&sh, (u64)(name), 4); le(&sh, (u64)(ty), 4); le(&sh, (u64)(flags), 8); le(&sh, 0, 8); le(&sh, (u64)(off), 8); \
         le(&sh, (u64)(size), 8); le(&sh, (u64)(link), 4); le(&sh, (u64)(info), 4); le(&sh, (u64)(al), 8); le(&sh, (u64)(ent), 8); } while (0)
     SH(n_text, 1, 6, parts[0].off, parts[0].n, 0, 0, 16, 0);
-    SH(n_data, 1, 3, parts[1].off, parts[1].n, 0, 0, 16, 0);
+    SH(n_data, 1, 3, parts[1].off, parts[1].n, 0, 0, dmaxal, 0);
     SH(n_note, 1, 0, pos, 0, 0, 0, 1, 0);
     SH(n_rt, 4, 0x40, parts[2].off, parts[2].n, 6, 1, 8, 24);
     SH(n_rd, 4, 0x40, parts[3].off, parts[3].n, 6, 2, 8, 24);
@@ -5675,7 +5678,7 @@ static u8 *link_obj(size_t *outn) {
     SH(n_shs, 3, 0, parts[6].off, parts[6].n, 0, 0, 1, 0);
     SH(n_eh, 1, 2, parts[7].off, parts[7].n, 0, 0, 8, 0);
     SH(n_reh, 4, 0x40, parts[8].off, parts[8].n, 6, 9, 8, 24);
-    SH(n_bss, 8, 3, pos, bsslen, 0, 0, 16, 0);
+    SH(n_bss, 8, 3, pos, bsslen, 0, 0, bmaxal, 0);
     Bytes hd = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(hd, ident[i]);

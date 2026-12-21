@@ -1241,6 +1241,7 @@ static void ir_init_slot(int addr, Type *dt) {
 static void ir_decl(void) {
     int storage;
     Type *base = declspec(&storage);
+    int dal = spec_align;
     if (storage != 0 && storage != KW_REGISTER && storage != KW_STATIC) ir_bail();
     if (accept(P1(';'))) return;
     for (;;) {
@@ -1254,7 +1255,7 @@ static void ir_decl(void) {
             char nm[512];
             int n = snprintf(nm, sizeof nm, "g_%s_%s_%d", ir_name, d.name->s, ++nstr);
             Id *label = intern(nm, n);
-            dlabel(label, imax(dt->al, 1));
+            dlabel(label, imax(imax(dt->al, dal), 1));
             label->lstatic = 1;
             ir_lv[ir_nlv].id = d.name; ir_lv[ir_nlv].ty = dt; ir_lv[ir_nlv].v = -1; ir_lv[ir_nlv].slot = -1; ir_lv[ir_nlv].lab = label;
             ir_nlv++;
