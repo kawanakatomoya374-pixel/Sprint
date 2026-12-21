@@ -1423,6 +1423,7 @@ static int ta_raw_store_tail(const SpTraceIR *ir, size_t i) {
 }
 static const uint8_t TA_XMM_POOL[14] = {18U, 19U, 20U, 21U, 22U, 23U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U};   /* xmm2 .. xmm15 */
 static _Thread_local int ta_afail;
+static uint32_t *ta_cmask;   /* set by the latest successful ta_alloc_regs: bit r of ta_cmask[i] = register r is live across instruction i */
 static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t **regs_out) {
     size_t n = (size_t)ir->nvalues + 1U;
     uint8_t *regs = (uint8_t *)malloc(n);
@@ -1589,6 +1590,28 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
         }
         regs[in->dst] = (uint8_t)chosen;
     }
+    {   /* per instruction: the registers holding values that are live across it (the C-call sequence saves just those) */
+        uint32_t *def = (uint32_t *)calloc(n, sizeof *def);
+        uint32_t *cm = (uint32_t *)calloc(ir->count ? ir->count : 1U, sizeof *cm);
+        if (def && cm) {
+            for (size_t i = 0U; i < ir->count; i++)
+                if (ir->inst[i].dst > 0U && ir->inst[i].dst <= ir->nvalues && !def[ir->inst[i].dst]) def[ir->inst[i].dst] = (uint32_t)i + 1U;
+            for (size_t i = 0U; i < ir->count; i++) {
+                if (ir->inst[i].op != SP_TIR_FCALL1) continue;
+                for (uint32_t v = 1U; v <= ir->nvalues; v++) {
+                    uint8_t r = regs[v];
+                    if (r >= 32U) continue;
+                    if (pinned[v] || (def[v] && def[v] - 1U < (uint32_t)i && last[v] > (uint32_t)i) || (!def[v] && last[v] > (uint32_t)i))
+                        cm[i] |= 1U << r;
+                }
+            }
+            free(ta_cmask);
+            ta_cmask = cm;
+            cm = NULL;
+        }
+        free(def);
+        free(cm);
+    }
     *regs_out = regs;
     regs = NULL;
     ok = 1;
@@ -1614,6 +1637,54 @@ static int ta_emit_module_stores(const SpTraceIR *ir, const int32_t *phi_local, 
 }
 
 static _Thread_local size_t fail_at;
+/* call *r10 (a C function of one double) saving only the caller-saved registers that hold live values: the stack stays 16-byte aligned at the call */
+static int ta_fcall_live(TraceAsm *a, uint32_t live) {
+    static const uint8_t gpr[7] = {0U, 1U, 2U, 6U, 7U, 8U, 9U};
+    uint8_t g[8], x[14], b[16];
+    unsigned ng = 0U, nx = 0U;
+    uint32_t sz, pad;
+    for (unsigned k = 0U; k < 7U; k++) if (live & (1U << gpr[k])) g[ng++] = gpr[k];
+    g[ng++] = 11U;   /* the budget counter */
+    for (unsigned k = 18U; k < 32U; k++) if (live & (1U << k)) x[nx++] = (uint8_t)(k - TA_XBASE);
+    pad = (ng & 1U) ? 0U : 8U;
+    sz = 16U * nx + pad;
+    for (unsigned k = 0U; k < ng; k++) {
+        size_t n = 0U;
+        if (g[k] >= 8U) b[n++] = 0x41U;
+        b[n++] = (uint8_t)(0x50U | (g[k] & 7U));
+        if (!ta_raw_bytes(a, b, n)) return 0;
+    }
+    if (sz) {
+        uint8_t o[7] = {0x48U, 0x81U, 0xecU, (uint8_t)sz, (uint8_t)(sz >> 8), 0U, 0U};
+        if (!ta_raw_bytes(a, o, 7U)) return 0;
+    }
+    for (unsigned k = 0U; k < nx; k++) {
+        uint8_t o[9]; size_t n = 0U; uint32_t d = 16U * k;
+        if (x[k] >= 8U) o[n++] = 0x44U;
+        o[n++] = 0x0fU; o[n++] = 0x11U; o[n++] = (uint8_t)(0x84U | ((x[k] & 7U) << 3)); o[n++] = 0x24U;
+        o[n++] = (uint8_t)d; o[n++] = (uint8_t)(d >> 8); o[n++] = 0U; o[n++] = 0U;
+        if (!ta_raw_bytes(a, o, n)) return 0;
+    }
+    { static const uint8_t call[3] = {0x41U, 0xffU, 0xd2U}; if (!ta_raw_bytes(a, call, 3U)) return 0; }
+    for (unsigned k = 0U; k < nx; k++) {
+        uint8_t o[9]; size_t n = 0U; uint32_t d = 16U * k;
+        if (x[k] >= 8U) o[n++] = 0x44U;
+        o[n++] = 0x0fU; o[n++] = 0x10U; o[n++] = (uint8_t)(0x84U | ((x[k] & 7U) << 3)); o[n++] = 0x24U;
+        o[n++] = (uint8_t)d; o[n++] = (uint8_t)(d >> 8); o[n++] = 0U; o[n++] = 0U;
+        if (!ta_raw_bytes(a, o, n)) return 0;
+    }
+    if (sz) {
+        uint8_t o[7] = {0x48U, 0x81U, 0xc4U, (uint8_t)sz, (uint8_t)(sz >> 8), 0U, 0U};
+        if (!ta_raw_bytes(a, o, 7U)) return 0;
+    }
+    for (unsigned k = ng; k-- > 0U;) {
+        size_t n = 0U;
+        if (g[k] >= 8U) b[n++] = 0x41U;
+        b[n++] = (uint8_t)(0x58U | (g[k] & 7U));
+        if (!ta_raw_bytes(a, b, n)) return 0;
+    }
+    return 1;
+}
 static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsigned nmod,
                             const SpJitSnapshotSet *snapshot_set, uint8_t slot,
                             TraceRuntimeCells *runtime, TraceAsm *a, size_t *frame_size_out) {
@@ -1862,7 +1933,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (in->aux == 1U && (!ta_isx(ra) || !ta_sse_rr(a, 0x66U, 0xefU, 1U, 1U, 0) ||
                                   !ta_sse_rr(a, 0x66U, 0x2eU, (uint8_t)(ra - TA_XBASE), 1U, 0) || !ta_jcc(a, 0x86U, TA_DEOPT))) goto done;   /* log: x > 0 */
             if (!ta_isx(dst) || !ta_isx(ra) || !ta_movapd(a, 0U, (uint8_t)(ra - TA_XBASE)) || !ta_reg_imm(a, 10U, in->imm) ||
-                !ta_plain(a, ST_tr_fcall1) || !ta_movapd(a, (uint8_t)(dst - TA_XBASE), 0U)) goto done;
+                !ta_fcall_live(a, ta_cmask ? ta_cmask[i] : 0xffffffffU) || !ta_movapd(a, (uint8_t)(dst - TA_XBASE), 0U)) goto done;
             break;
         case SP_TIR_B2I:   /* the comparison's register already holds 0 or 1 */
             if (dst >= 16U || ra >= 16U || !ta_reg_mov(a, dst, ra)) goto done;
