@@ -4774,9 +4774,10 @@ int lpcc_vec;
 int lpcc_noir, lpcc_novec;            /* -fno-ir: every function takes the one-pass path; -fno-vec: no SSE vectoriser */
 int lpcc_opt = 1;                       /* 0: no register variables (-O0), 1: everything (-O1, the default) */
 /* call frame information for the object file (.eh_frame): where each function starts, whether it has an rbp frame, where it saves callee-saved registers */
-typedef struct { int start, frame, nsv; u8 reg[16]; int off[16]; } CfiFn;
+typedef struct { int start, frame, cfa, nsv; u8 reg[16]; int off[16]; } CfiFn;
 static VEC(CfiFn) cfi_fns;
 static void cfi_begin(int pos, int frame) { CfiFn f; memset(&f, 0, sizeof f); f.start = pos; f.frame = frame; VPUSH(cfi_fns, f); }
+static void cfi_nofp(int cfa) { if (cfi_fns.n) cfi_fns.a[cfi_fns.n - 1].cfa = cfa; }
 static void cfi_save(int reg, int off) { if (cfi_fns.n && cfi_fns.a[cfi_fns.n - 1].nsv < 16) { CfiFn *f = &cfi_fns.a[cfi_fns.n - 1]; f->reg[f->nsv] = (u8)reg; f->off[f->nsv++] = off; } }
 static int fn_serial, fn_noregs, reg_used;
 static int reg_slot[16];
@@ -5369,8 +5370,11 @@ static u8 *link_obj(size_t *outn) {
             le(&eh, 0, 4); le(&eh, (u64)(end - f->start), 4);
             VPUSH(eh, 0);                               /* augmentation data length */
             if (f->frame) {
+                if (f->cfa) { VPUSH(eh, 0x47); VPUSH(eh, 0x0e); { int c = f->cfa; do { u8 b = c & 127; c >>= 7; VPUSH(eh, c ? b | 128 : b); } while (c); } }
+                else {
                 VPUSH(eh, 0x41); VPUSH(eh, 0x0e); VPUSH(eh, 16); VPUSH(eh, 0x86); VPUSH(eh, 2);
                 VPUSH(eh, 0x43); VPUSH(eh, 0x0d); VPUSH(eh, 6);
+                }
                 for (int k = 0; k < f->nsv; k++) { VPUSH(eh, (u8)(0x80 | dwreg[f->reg[k]])); VPUSH(eh, (u8)((16 - f->off[k]) / 8)); }
             }
             while ((eh.n - fs) % 8) VPUSH(eh, 0);
