@@ -65,6 +65,7 @@ void *realloc(void *p, size_t n);
 void *aligned_alloc(size_t al, size_t n);
 int posix_memalign(void **out, size_t al, size_t n);
 static int __put_num(unsigned long v, int base, int width, int zero, int neg, int upper);
+static double __va_ld(va_list ap);
 typedef struct { int fd; int flags; int ug; int rpos; int rlen; int wlen; char *buf; } FILE;
 typedef long fpos_t;
 #define BUFSIZ 4096

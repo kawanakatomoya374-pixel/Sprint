@@ -280,7 +280,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
                     buf[len] = 0;
                     t.k = T_FLT; t.u.d = strtod(buf, NULL);
                     if (s[i] == 'f' || s[i] == 'F') { t.f = 1; i++; }
-                    else if (s[i] == 'l' || s[i] == 'L') i++;
+                    else if (s[i] == 'l' || s[i] == 'L') { t.lg = 1; i++; }
                     if ((s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) { t.im = 1; i++; }
                     isfloat = 1;
                 }
@@ -309,7 +309,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
                 t.u.d = strtod(buf, NULL);
                 if ((s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) { t.im = 1; i++; }       /* 1.5i, 1.5if */
                 if (s[i] == 'f' || s[i] == 'F') { t.f = 1; i++; }
-                else if (s[i] == 'l' || s[i] == 'L') i++;
+                else if (s[i] == 'l' || s[i] == 'L') { t.lg = 1; i++; }
                 if ((s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) { t.im = 1; i++; }       /* 1.5fi */
             }
             if (!isfloat && (s[i] == 'i' || s[i] == 'j') && !is_idst(s[i + 1]) && !is_dig(s[i + 1])) {      /* 2i: an imaginary integer constant */
@@ -690,11 +690,13 @@ struct Type {
     int deftp;              /* token index of the { that defined this struct (a re-read of the same text, or a definition in a block, starts a new type) */
     int dynoff;             /* a variable-length array type: the frame slot that holds its size in bytes */
     Type *ptrto;
+    int isld;               /* long double: 16 bytes of x87 data; values are computed as double (see tLDV) */
     int cx;                 /* _Complex: 1 float, 2 double (a struct of the real and imaginary parts: they are passed and returned like one) */
 };
 static Type tVOID = {K_VOID, 0, 1, 1, 0}, tCHAR = {K_CHAR, 1, 1, 1, 0}, tUCHAR = {K_CHAR, 1, 1, 1, 1}, tSHORT = {K_SHORT, 1, 2, 2, 0}, tUSHORT = {K_SHORT, 1, 2, 2, 1},
     tINT = {K_INT, 1, 4, 4, 0}, tUINT = {K_INT, 1, 4, 4, 1}, tLONG = {K_LONG, 1, 8, 8, 0}, tULONG = {K_LONG, 1, 8, 8, 1},
     tFLOAT = {K_FLOAT, 2, 4, 4, 0}, tDOUBLE = {K_DOUBLE, 2, 8, 8, 0};
+static Type tLDV = {K_DOUBLE, 2, 8, 8, 0};      /* the value of a long double: a double that remembers where it came from */
 static Type tI128 = {K_LONG, 1, 16, 16, 0}, tU128 = {K_LONG, 1, 16, 16, 1};   /* __int128: a 16-byte integer; only the IR builder computes with it (see lpcc_ir.inc) */
 #define IS128(t) ((t)->c == 1 && (t)->sz == 16)
 #define IS_AGG(t) ((t)->k == K_STRUCT || IS128(t))      /* passed and returned like a 16-byte struct of two integers */
@@ -1632,6 +1634,7 @@ static Type *enum_spec(void);
 static int spec_align;      /* _Alignas of the declaration just parsed */
 static int spec_inline;     /* `inline` seen in it */
 static Type *cx_type(int dbl);
+static Type *ld_type(void);
 static Type *declspec(int *storage) {
     spec_align = 0; spec_inline = 0;
     int cplx = 0;
@@ -1693,7 +1696,7 @@ static Type *declspec(int *storage) {
     Type *ty = base;
     if (base == &tI128) return sign == 2 ? &tU128 : &tI128;
     if (size == 1) ty = sign == 2 ? &tUSHORT : &tSHORT;
-    else if (size >= 2 && base == &tDOUBLE) ty = &tDOUBLE;
+    else if (size >= 2 && base == &tDOUBLE) ty = ld_type();
     else if (size >= 2) ty = sign == 2 ? &tULONG : &tLONG;
     else if (!base || base == &tINT || base == &tCHAR) {
         if (base == &tCHAR) ty = sign == 2 ? &tUCHAR : &tCHAR;
@@ -1722,6 +1725,16 @@ static void add_member(Type *st, Id *name, Type *ty, int off, int bf) {
 }
 
 static int cx_seen;
+/* long double: sizeof 16, alignment 16, the x87 80-bit format in memory (the layout and the calling convention of GCC);
+   every load converts it to a double and every store converts back, so the arithmetic has the precision of a double */
+static Type *ld_type(void) {
+    static Type *t;
+    if (t) return t;
+    t = xalloc(sizeof(Type));
+    t->k = K_STRUCT; t->c = 0; t->sz = 16; t->al = 16; t->done = 1; t->isld = 1;
+    cx_seen = 1;
+    return t;
+}
 static Type *cx_type(int dbl) {
     static Type *cache[2];
     if (cache[dbl]) return cache[dbl];
@@ -1736,7 +1749,7 @@ static Type *cx_type(int dbl) {
 /* does the type mention a complex number (the IR backend does not compute with them)? */
 static int cx_in_type(Type *t, int depth) {
     while (t && depth < 4) {
-        if (t->cx) return 1;
+        if (t->cx || t->isld) return 1;
         if (t->k == K_PTR || t->k == K_ARR) { t = t->b; continue; }
         if (t->k == K_FUNC) {
             if (cx_in_type(t->ret, depth + 1)) return 1;
@@ -2121,8 +2134,23 @@ static void bf_store(Type *t) {
     i_shift_imm(t->un ? S_SHR : S_SAR, RAX, 64 - t->bw);
 }
 
+/* long double: the x87 stack is used only inside these sequences (the red zone below rsp is the staging area) */
+static void ld_load_rax(void) {         /* the 80-bit value at [rax] becomes the double bits in rax */
+    B(0xDB); B(0x28);                   /* fld tbyte [rax] */
+    B(0xDD); B(0x5C); B(0x24); B(0xF8); /* fstp qword [rsp-8] */
+    i_ld(RAX, RSP, -8, LD_Q);
+}
+static void ld_push_x87(void) {         /* the double bits in rax go to st0 */
+    i_st(RSP, -8, RAX, 8);
+    B(0xDD); B(0x44); B(0x24); B(0xF8); /* fld qword [rsp-8] */
+}
+static void ld_store_rdx(void) {        /* the double bits in rax are stored as 80 bits at [rdx] */
+    ld_push_x87();
+    B(0xDB); B(0x3A);                   /* fstp tbyte [rdx] */
+}
 static V ld(V v) {
     Type *t = v.ty;
+    if (t->isld && v.lv) { ld_load_rax(); return mkv(&tLDV, 0); }
     if (IS128(t)) err("__int128 is only supported in functions the IR backend takes (not -O0, -fno-ir, or a construct it gives up on)");
     if (t->k == K_ARR) return mkv(ptr_to(t->b), 0);
     if (t->k == K_FUNC) return mkv(ptr_to(t), 0);
@@ -2166,7 +2194,7 @@ static V ld(V v) {
 static int xdepth;
 #define XB 8
 static void xmem(Type *t, int op, int x, int base, i64 disp) { B(t->k == K_DOUBLE ? 0xF2 : 0xF3); rm_mem(0, op, x, base, disp); }     /* op 0x0F10 load, 0x0F11 store */
-static int fx_ok(Type *t) { return t->c == 2 || (t->c == 1 && t->k != K_PTR && !(t->sz == 8 && t->un)); }
+static int fx_ok(Type *t) { return (t->c == 2 && t != &tLDV) || (t->c == 1 && t->k != K_PTR && !(t->sz == 8 && t->un)); }
 /* loads a floating or integer value into xmm x as type want (float or double) */
 static void fx_leaf(V v, int x, Type *want) {
     Type *t = v.ty;
@@ -2302,6 +2330,30 @@ static V assign(void) {
         int op = t->u.p;
         if (l.ty->k == K_ARR || l.ty->k == K_FUNC) err("cannot assign to an array or function");
         if (l.ty->cx) return cx_assign(l, op);
+        if (l.ty->isld) {
+            i_push(RAX);
+            V r0 = assign();
+            if (op == P1('=') && r0.ty->isld && r0.lv) {       /* a copy keeps all 80 bits */
+                B(0xDB); B(0x28);
+                i_pop(RDX);
+                B(0xDB); B(0x3A);
+                i_mov_rr(RAX, RDX);
+                return mkv(l.ty, 1);
+            }
+            V r = ld(r0);
+            conv(r.ty, &tDOUBLE);
+            if (op != P1('=')) {
+                i_mov_rr(RCX, RAX);
+                i_ld(RAX, RSP, 0, LD_Q);
+                ld_load_rax();
+                V res = binop_regs(base_op(op), mkv(&tLDV, 0), mkv(&tDOUBLE, 0));
+                conv(res.ty, &tDOUBLE);
+            }
+            i_pop(RDX);
+            ld_store_rdx();
+            i_mov_rr(RAX, RDX);
+            return mkv(l.ty, 1);
+        }
         if (l.lv == 6) {
             int R = l.reg, dbl = l.ty->k == K_DOUBLE;
             int stmt_lhs = tp - 2 == stmt_tok;
@@ -2637,7 +2689,7 @@ static V ternary(void) {
         lab(le);
         V b = ld(ternary());
         Type *rt;
-        if (a.ty->c == 2 || b.ty->c == 2) rt = (a.ty->k == K_DOUBLE || b.ty->k == K_DOUBLE) ? &tDOUBLE : &tFLOAT;
+        if (a.ty->c == 2 || b.ty->c == 2) rt = (a.ty == &tLDV || b.ty == &tLDV) ? &tLDV : (a.ty->k == K_DOUBLE || b.ty->k == K_DOUBLE) ? &tDOUBLE : &tFLOAT;
         else if (a.ty->c == 1 && b.ty->c == 1) rt = arith(a.ty, b.ty);
         else rt = a.ty->k == K_PTR ? a.ty : b.ty;
         conv(b.ty, rt);
@@ -3052,7 +3104,7 @@ static V binop_regs(int op, V a, V b) {
             int o = op == P1('+') ? 0x58 : op == P1('-') ? 0x5C : op == P1('*') ? 0x59 : 0x5E;
             sse(dbl ? 0xF2 : 0xF3, o, 0, 1, 0);
             from_x(RAX, 0, dbl);
-            return mkv(fct, 0);
+            return mkv((a.ty == &tLDV || b.ty == &tLDV) ? &tLDV : fct, 0);
         }
         if (op == P2('=', '=') || op == P2('!', '=')) {
             sse(pre, 0x2E, 0, 1, 0); i_setcc(op == P2('=', '=') ? CC_E : CC_NE);
@@ -3167,6 +3219,11 @@ static V cast_expr(void) {
         V v = ld(cast_expr());
         if (ty->k == K_VOID) return mkv(&tVOID, 0);
         if ((ty->cx || v.ty->cx) && (ty->cx || ty->c == 1 || ty->c == 2)) return cx_convert(v, ty);
+        if (ty->isld) {
+            if (v.ty->c != 1 && v.ty->c != 2) err("cannot cast to long double");
+            conv(v.ty, &tDOUBLE);
+            return mkv(&tLDV, 0);
+        }
         if (ty->c == 1 || ty->c == 2) {
             if (v.ty->k == K_STRUCT) err("cannot cast a struct");
             conv(v.ty, ty);
@@ -3178,6 +3235,19 @@ static V cast_expr(void) {
 
 static V incdec(V a, int plus, int post) {
     if (!a.lv) err("++ and -- need an lvalue");
+    if (a.ty->isld) {
+        i_push(RAX);
+        ld_load_rax();
+        i_push(RAX);
+        i_mov_ri(RCX, f64_bits(1.0));
+        V res = binop_regs(plus ? P1('+') : P1('-'), mkv(&tLDV, 0), mkv(&tDOUBLE, 0));
+        conv(res.ty, &tDOUBLE);
+        i_ld(RDX, RSP, 8, LD_Q);
+        ld_store_rdx();
+        if (post) i_pop(RAX); else i_pop(RCX);
+        i_pop(RCX);
+        return mkv(&tLDV, 0);
+    }
     int step = a.ty->k == K_PTR ? a.ty->b->sz : 1;
     if (a.lv == 6) {
         int R = a.reg, dbl = a.ty->k == K_DOUBLE;
@@ -3462,7 +3532,7 @@ static void leaf_cls(Type *ty, int base, int *cls, int ncls) {
 }
 /* the class of every eightbyte (1 integer, 2 sse); returns their number, -1 when the struct goes to memory */
 static int struct_classes(Type *ty, int *cls) {
-    if (ty->sz > 16) return -1;
+    if (ty->sz > 16 || ty->isld) return -1;
     int n = (ty->sz + 7) / 8;
     cls[0] = cls[1] = 0;
     leaf_cls(ty, 0, cls, n);
@@ -3499,7 +3569,7 @@ static Plan abi_plan(Type **types, int n, int ni0) {
             else it->mem = 1;
         } else if (ni < 6) { it->rkind[0] = 0; it->rno[0] = ni++; it->nregs = 1; }
         else it->mem = 1;
-        if (it->mem) { it->soff = ns; ns += it->m; }
+        if (it->mem) { if (t->isld && (ns & 1)) ns++; it->soff = ns; ns += it->m; }
     }
     p.ni = ni; p.nx = nx; p.ns = ns;
     return p;
@@ -3553,6 +3623,15 @@ static V call(V fv) {
             if (n >= 256) err("too many arguments");
             V a = ld(assign());
             if (n < ft->np && (ft->params[n]->cx || a.ty->cx) && ft->params[n] != a.ty && (ft->params[n]->cx || ft->params[n]->c == 1 || ft->params[n]->c == 2)) a = cx_convert(a, ft->params[n]);
+            if ((n < ft->np ? ft->params[n]->isld : a.ty == &tLDV) && !a.ty->isld) {       /* a long double goes in memory as 80 bits */
+                if (a.ty->c != 1 && a.ty->c != 2) err("invalid argument for a long double parameter");
+                conv(a.ty, &tDOUBLE);
+                int tmp = alloc(16, 16);
+                i_lea(RDX, RBP, tmp);
+                ld_store_rdx();
+                i_mov_rr(RAX, RDX);
+                a = mkv(ld_type(), 1);
+            }
             Type *at = a.ty;
             if (at->k == K_STRUCT) {
                 int m = (at->sz + 7) / 8;
@@ -3646,6 +3725,11 @@ static V call(V fv) {
     sdepth = d_entry;
     if (rt->c == 1) { if (rt->sz == 4) norm(rt); else conv(&tLONG, rt); }
     else if (rt->c == 2) from_x(RAX, 0, rt->k == K_DOUBLE);
+    else if (rt->isld) {
+        B(0xDD); B(0x5C); B(0x24); B(0xF8);             /* fstp qword [rsp-8] */
+        i_ld(RAX, RSP, -8, LD_Q);
+        return mkv(&tLDV, 0);
+    }
     else if (rt->k == K_STRUCT) {
         if (rt->sz <= 16) {
             int ri = 0, rx = 0, cls[2];
@@ -3750,7 +3834,7 @@ static V primary(void) {
         tp++;
         if (t->f) { i_mov_ri(RAX, f32_bits(t->u.d)); return mkv(&tFLOAT, 0); }
         i_mov_ri(RAX, f64_bits(t->u.d));
-        return mkv(&tDOUBLE, 0);
+        return mkv(t->lg ? &tLDV : &tDOUBLE, 0);
     }
     if (t->k == T_STR) {
         int total = 0;
@@ -3847,6 +3931,7 @@ static V primary(void) {
             i_jmp(ldone);
             lab(lov);
             i_ld(RAX, RDX, 8, LD_Q);
+            if (ty->isld) { i_alu_ri(A_ADD, RAX, 15); i_alu_ri(A_AND, RAX, -16); }
             i_lea(RCX, RAX, 8 * vm);
             i_st(RDX, 8, RCX, 8);
             lab(ldone);
@@ -4000,6 +4085,20 @@ static void init_local(Type *ty, int off) {
             if (!accept(P1(','))) break;
         }
         expect(P1('}'));
+        return;
+    }
+    if (ty->isld) {                                 /* a long double starts like a scalar */
+        int br = accept(P1('{'));
+        V r0 = assign();
+        if (r0.ty->isld && r0.lv) { B(0xDB); B(0x28); i_lea(RDX, RBP, off); B(0xDB); B(0x3A); }
+        else {
+            V v = ld(r0);
+            if (v.ty->c != 1 && v.ty->c != 2) err("invalid initializer for a long double");
+            conv(v.ty, &tDOUBLE);
+            i_lea(RDX, RBP, off);
+            ld_store_rdx();
+        }
+        if (br) { while (accept(P1(',')) && !is_p(P1('}'))) assign(); expect(P1('}')); }
         return;
     }
     if (ty->cx) {                                   /* a complex starts like a scalar: its value (a real or a complex), with or without braces */
@@ -4209,6 +4308,22 @@ static void init_data(Type *ty, int pos) {
         expect(P1('}'));
         if (ty->n < 0) { ty->n = mx; ty->sz = mx * ty->b->sz; }
         dext(pos + ty->sz);
+        return;
+    }
+    if (ty->isld) {
+        int br = accept(P1('{'));
+        double dv = fc_add();
+        u64 b = f64_bits(dv), m = b & 0xFFFFFFFFFFFFFULL;
+        int ex = (int)((b >> 52) & 0x7FF), sg = (int)(b >> 63);
+        u64 mant = 0; int e80 = 0;
+        if (ex == 0x7FF) { e80 = 0x7FFF; mant = (1ULL << 63) | (m << 11); }
+        else if (ex == 0) {
+            if (m) { int sh = 0; while (!(m & (1ULL << 52))) { m <<= 1; sh++; } e80 = 1 - 1023 + 16383 - sh; mant = m << 11; }
+        } else { e80 = ex - 1023 + 16383; mant = (1ULL << 63) | (m << 11); }
+        dput(pos, (i64)mant, 8);
+        dput(pos + 8, e80 | (sg << 15), 2);
+        dext(pos + 16);
+        if (br) { while (accept(P1(',')) && !is_p(P1('}'))) fc_add(); expect(P1('}')); }
         return;
     }
     if (ty->cx) {
@@ -5295,6 +5410,14 @@ static void statement(void) {
                 V r = ld(expr());
                 Type *rs = cur_fn->ret;
                 if ((rs->cx || r.ty->cx) && rs != r.ty && (rs->cx || rs->c == 1 || rs->c == 2)) r = cx_convert(r, rs);
+                if (rs->isld) {
+                    if (r.ty->c != 1 && r.ty->c != 2) err("invalid return value for a long double function");
+                    conv(r.ty, &tDOUBLE);
+                    ld_push_x87();
+                    expect(P1(';'));
+                    i_jmp(cur_fn->lret);
+                    return;
+                }
                 if (rs->k == K_STRUCT) {
                     if (rs->sz > 16) {
                         i_mov_rr(RSI, RAX);

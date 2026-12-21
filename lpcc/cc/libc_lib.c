@@ -305,13 +305,15 @@ static int __put_dbl(double v, int prec, int width, int zero, int conv) {
     for (i = 0; i < n; i++) { __oc(out[i]); count++; }
     return count;
 }
-//@ __vfmt : __put_num __put_dbl __oc strlen
+//@ __va_ld : 
+static double __va_ld(va_list ap) { return (double)va_arg(ap, long double); }
+//@ __vfmt : __put_num __put_dbl __oc strlen __va_ld
 static int __vfmt(const char *fmt, va_list ap) {
     int count = 0;
     while (*fmt) {
         if (*fmt != '%') { __oc(*fmt++); count++; continue; }
         fmt++;
-        int zero = 0, width = 0, lng = 0, left = 0, plus = 0;
+        int zero = 0, width = 0, lng = 0, ldb = 0, left = 0, plus = 0;
         for (;;) {
             if (*fmt == '0') zero = 1;
             else if (*fmt == '-') left = 1;
@@ -328,7 +330,7 @@ static int __vfmt(const char *fmt, va_list ap) {
             if (*fmt == '*') { prec = va_arg(ap, int); fmt++; }
             while (*fmt >= '0' && *fmt <= '9') { prec = prec * 10 + (*fmt - '0'); fmt++; }
         }
-        while (*fmt == 'l' || *fmt == 'z' || *fmt == 'L' || *fmt == 'h' || *fmt == 'j' || *fmt == 't') { if (*fmt != 'h') lng = 1; fmt++; }
+        while (*fmt == 'l' || *fmt == 'z' || *fmt == 'L' || *fmt == 'h' || *fmt == 'j' || *fmt == 't') { if (*fmt != 'h') lng = 1; if (*fmt == 'L') ldb = 1; fmt++; }
         char c = *fmt++;
         if (c == 0) break;
         if (c == '%') { __oc('%'); count++; continue; }
@@ -338,7 +340,7 @@ static int __vfmt(const char *fmt, va_list ap) {
         if (left) { __so = tmp; __sn = 0; __sc = sizeof tmp; width = 0; zero = 0; }
         int n = 0;
         if (c == 'f' || c == 'g' || c == 'F' || c == 'e' || c == 'E' || c == 'G') {
-            double d = va_arg(ap, double);
+            double d = ldb ? __va_ld(ap) : va_arg(ap, double);
             if (plus && d >= 0) { __oc('+'); n++; if (width > 0) width--; }
             n += __put_dbl(d, prec, width, zero, c);
         } else if (c == 'd' || c == 'i') {
@@ -664,7 +666,7 @@ double atof(const char *s) { return strtod(s, 0); }
 //@ strtof : strtod
 float strtof(const char *s, char **end) { return (float)strtod(s, end); }
 //@ strtold : strtod
-double strtold(const char *s, char **end) { return strtod(s, end); }
+long double strtold(const char *s, char **end) { return strtod(s, end); }
 //@ bsearch : 
 void *bsearch(const void *key, const void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *)) {
     size_t lo = 0, hi = n;

@@ -42,10 +42,12 @@ static int ir_subset_ok(int t) {
         const Tok *k = &toks[t];
         if (k->k == T_P && k->u.p == P1('{')) depth++;
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
+        else if (k->k == T_FLT && k->lg) return 0;      /* a long double constant: the one-pass path */
         else if (k->k == T_ID) {
             if (!k->u.id->kw && (k->u.id->xcls & 2)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (setjmp-like %s) line %d\n", k->u.id->s, k->line); return 0; }      /* locals must stay in memory */
             if (cx_seen && ((k->u.id->sym && cx_in_type(k->u.id->sym->ty, 0)) || (k->u.id->tag && cx_in_type(k->u.id->tag, 0)))) return 0;     /* complex numbers: the one-pass path */
             switch (k->u.id->kw) {
+            case KW_DOUBLE: if (t > 0 && toks[t - 1].k == T_ID && toks[t - 1].u.id->kw == KW_LONG) return 0; break;      /* long double: the one-pass path */
             case KW_COMPLEX: case KW_REAL: case KW_IMAG:
             case KW_ASM:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (keyword) line %d\n", k->line); return 0;
