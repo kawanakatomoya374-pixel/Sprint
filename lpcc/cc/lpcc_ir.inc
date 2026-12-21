@@ -1529,6 +1529,7 @@ static int *ir_svl, ir_nsvl;
 static u8 *ir_svs;                /* the slot already holds the register's value (straight-line code since the last store) */
 static int *ir_ra;                /* a spilled single-def address of a frame slot: slot+1, rebuilt with lea at each use */
 static long *ir_wt;
+static int *ir_nu;                /* how many operands read each vreg (the whole function) */
 enum { CC_P = 10 };
 static int ir_csused, ir_np, ir_nsl, *ir_sl;
 static const int IR_CS[6] = {RBX, 12, 13, 14, 15, RBP};
@@ -2925,6 +2926,9 @@ static void ir_alloc(void) {
     ir_s = malloc(sz); ir_e = malloc(sz); ir_loc = malloc(sz); ir_nd = calloc(nv ? nv : 1, sizeof(int));
     ir_cv = calloc(nv ? nv : 1, sizeof(i64)); ir_imm = calloc(nv ? nv : 1, 1); ir_need = calloc(nv ? nv : 1, 1); ir_ra = calloc(nv ? nv : 1, sizeof(int)); ir_sv = calloc(nv ? nv : 1, 1); ir_svs = calloc(nv ? nv : 1, 1); ir_nsvl = 0;
     ir_wt = calloc(nv ? nv : 1, sizeof(long));
+    ir_nu = calloc(nv ? nv : 1, sizeof(int));
+    if (!ir_nu) ir_bail();
+    for (int i = 0; i < n; i++) { ir_count_uses(&ir_a[i], ir_nu); if (ir_a[i].op == IR_CALL && ir_a[i].c >= 0) ir_nu[ir_a[i].c] += 2; }
     int *lpos = ir_lpos_new();
     int *icr = calloc((size_t)n + 2, sizeof(int));          /* indirect calls: prefix count */
     int *cross = calloc((size_t)n + 2, sizeof(int));        /* calls: prefix count */
@@ -3119,7 +3123,7 @@ static void ir_alloc(void) {
 }
 static void ir_free(void) {
     free(ir_sl); ir_sl = NULL;
-    free(ir_s); free(ir_e); free(ir_loc); free(ir_nd); free(ir_cv); free(ir_imm); free(ir_need); free(ir_ra); free(ir_sv); free(ir_svs); free(ir_svl); ir_svl = NULL; free(ir_wt);
+    free(ir_s); free(ir_e); free(ir_loc); free(ir_nd); free(ir_cv); free(ir_imm); free(ir_need); free(ir_ra); free(ir_sv); free(ir_svs); free(ir_svl); ir_svl = NULL; free(ir_wt); free(ir_nu); ir_nu = NULL;
     ir_s = ir_e = ir_loc = ir_nd = NULL; ir_cv = NULL; ir_imm = ir_need = NULL; ir_ra = NULL; ir_sv = NULL; ir_svs = NULL; ir_wt = NULL;
 }
 
@@ -3127,11 +3131,16 @@ static void ir_free(void) {
 
 static int ir_slot(int v) { return ir_sl[v]; }
 /* a spilled result that was just stored from rax and is read by the very next code: take it from rax, not back through the store (a store-to-load forward costs ~5 cycles on a dependency chain) */
-static int ir_fw_v = -1, ir_fw_pos = -1;
+static int ir_fw_v = -1, ir_fw_pos = -1, ir_fw_st = -1;
+static int getenv_nodse(void);
 static int ir_skipn;
 static int ir_cf_pos = -1, ir_cf_d, ir_cf_a, ir_cf_b, ir_cf_w;
 static void ir_ldv(int r, int v) {
-    if (v == ir_fw_v && clen == ir_fw_pos && !ir_ra[v]) { if (r != RAX) i_mov_rr(r, RAX); return; }
+    if (v == ir_fw_v && clen == ir_fw_pos && !ir_ra[v]) {
+        if (ir_nu[v] == 1 && ir_fw_st >= 0 && !getenv_nodse()) { clen = ir_fw_st; ir_fw_v = -1; ir_fw_st = -1; }      /* its only reader takes it from rax: the store is dead */
+        if (r != RAX) i_mov_rr(r, RAX);
+        return;
+    }
     if (ir_ra[v]) i_lea(r, IR_SB, ir_so(ir_slots[ir_ra[v] - 1].off)); else i_ld(r, IR_SB, ir_so(ir_slot(v)), LD_Q); }
 static void ir_stv(int v, int r) { i_st(IR_SB, ir_so(ir_slot(v)), r, 8); }
 static int ir_src(int v, int scratch) {         /* a register that holds v */
@@ -3145,9 +3154,10 @@ static void ir_to(int r, int v) {               /* r = v */
     if (ir_imm[v] && !ir_need[v]) { i_mov_ri(r, ir_cv[v]); return; }
     ir_ldv(r, v);
 }
+static int getenv_nodse(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NODSE") != NULL; return v; }
 static int getenv_nofw(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOFW") != NULL; return v; }
 static int getenv_nomem(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOMEM") != NULL; return v; }
-static int ir_inmem(int v) { return ir_loc[v] < 0 && !IR_IMM_OK(v) && !ir_ra[v] && !getenv_nomem(); }
+static int ir_inmem(int v) { return ir_loc[v] < 0 && !IR_IMM_OK(v) && !ir_ra[v] && !getenv_nomem() && !(v == ir_fw_v && clen == ir_fw_pos && ir_nu[v] == 1 && !getenv_nodse()); }
 static void ir_alu(int w, int op, int d, int sr) { rr(w == 64, ALU_OPS[op], sr, d); }
 static void ir_alu_ri(int w, int op, int r, i64 imm) {
     rexop(w == 64, 0, r, 0);
@@ -3180,7 +3190,7 @@ static int ir_base(IrIns *i, int scratch, i64 *disp) {
     return ir_src(i->a, scratch);
 }
 static int ir_dst(int v) { return ir_loc[v] >= 0 ? ir_loc[v] : RAX; }
-static void ir_fin(int v, int r) { if (ir_loc[v] < 0 && !ir_ra[v]) { ir_stv(v, r); if (r == RAX && !getenv_nofw()) { ir_fw_v = v; ir_fw_pos = clen; } } }
+static void ir_fin(int v, int r) { if (ir_loc[v] < 0 && !ir_ra[v]) { int st = clen; ir_stv(v, r); if (r == RAX && !getenv_nofw()) { ir_fw_v = v; ir_fw_pos = clen; ir_fw_st = st; } } }
 static void ir_ext_rr(int bits, int un, int d, int s) {
     if (bits == 8) { B(0x40 | (un ? 0 : 8) | (d >= 8 ? 4 : 0) | (s >= 8 ? 1 : 0)); B(0x0F); B(un ? 0xB6 : 0xBE); B(0xC0 | ((d & 7) << 3) | (s & 7)); }
     else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, d, s);
