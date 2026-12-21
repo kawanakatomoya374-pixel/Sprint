@@ -1379,12 +1379,14 @@ static long *ir_wt;
 enum { CC_P = 10 };
 static int ir_csused, ir_np, ir_nsl, *ir_sl;
 static const int IR_CS[6] = {RBX, 12, 13, 14, 15, RBP};
+static int getenv_r11(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOR11") != NULL; return v; }
 static int ir_nofp;
 static int ir_F;
 #define IR_SB (ir_nofp ? RSP : RBP)
 #define IR_ISCS(r) ((r) == RBX || (r) >= 12 || (r) == RBP)
 static i64 ir_so(i64 o) { return ir_nofp ? o + ir_F : o; }
-static const int IR_CL[5] = {RSI, RDI, 8, 9, 10};
+static const int IR_CL[6] = {RSI, RDI, 8, 9, 10, 11};      /* r11 is the target register of an indirect call: not for values that live around one */
+#define IR_NCL (getenv_r11() ? 5 : 6)
 #define IR_IMM_OK(v) (ir_imm[v] && !ir_need[v])
 
 static int ir_fits(i64 v) { return v >= -2147483647LL && v <= 2147483647LL; }
@@ -2623,6 +2625,7 @@ static void ir_alloc(void) {
     ir_cv = calloc(nv ? nv : 1, sizeof(i64)); ir_imm = calloc(nv ? nv : 1, 1); ir_need = calloc(nv ? nv : 1, 1); ir_ra = calloc(nv ? nv : 1, sizeof(int)); ir_sv = calloc(nv ? nv : 1, 1); ir_svs = calloc(nv ? nv : 1, 1); ir_nsvl = 0;
     ir_wt = calloc(nv ? nv : 1, sizeof(long));
     int *lpos = ir_lpos_new();
+    int *icr = calloc((size_t)n + 2, sizeof(int));          /* indirect calls: prefix count */
     int *cross = calloc((size_t)n + 2, sizeof(int));        /* calls: prefix count */
     int *depth = calloc((size_t)n + 2, sizeof(int));
     long *ccw = calloc((size_t)n + 2, sizeof(long));         /* prefix sum of call weights (a call in a loop costs more) */
@@ -2643,6 +2646,7 @@ static void ir_alloc(void) {
         if (x->op == IR_CALL && x->c >= 0) { ir_use(x->c, p); ir_nd[x->c]++; if (fdp[x->c] > p) fdp[x->c] = p; }
         if (x->op == IR_CONST && x->d >= 0) { ir_cv[x->d] = x->imm; }
         cross[p] = cross[p - 1] + (x->op == IR_CALL);
+        icr[p] = icr[p - 1] + (x->op == IR_CALL && !x->sym);
     }
     /* parameters are live from the entry */
     for (int v = 0; v < nv; v++) if (v < ir_np) ir_s[v] = 0, ir_e[v] = ir_e[v] < 0 ? 0 : ir_e[v], ir_nd[v]++;
@@ -2733,6 +2737,7 @@ static void ir_alloc(void) {
         unsigned busy = 0;
         int fl = ir_fl[v];
         for (int k = 0; k < na; k++) if (ir_fl[act[k]] == fl) busy |= 1u << ir_loc[act[k]];
+        if (!fl && icr[ir_e[v] > n + 1 ? n + 1 : ir_e[v]] - icr[ir_s[v] > 0 ? ir_s[v] - 1 : 0] > 0) busy |= 1u << 11;
         int pick = -1;
         if (fl) {
             if (!crosses) for (int x = 8; x < 16 && pick < 0; x++) if (!(busy >> x & 1)) pick = x;
@@ -2744,12 +2749,12 @@ static void ir_alloc(void) {
             if (pick >= 0) { ir_loc[v] = pick; act[na++] = v; }
             continue;
         }
-        if (!crosses && hr[v] >= 0 && !(busy >> hr[v] & 1)) for (int k = 0; k < 5; k++) if (IR_CL[k] == hr[v]) pick = hr[v];
-        if (pick < 0 && hc[v] >= 0 && ir_loc[hc[v]] >= 0 && !ir_fl[hc[v]] && !(busy >> ir_loc[hc[v]] & 1)) {
+        if (!crosses && hr[v] >= 0 && !(busy >> hr[v] & 1)) for (int k = 0; k < IR_NCL; k++) if (IR_CL[k] == hr[v]) pick = hr[v];
+        if (pick < 0 && hc[v] >= 0 && ir_loc[hc[v]] >= 0 && !ir_fl[hc[v]] && !(busy >> ir_loc[hc[v]] & 1) && ir_loc[hc[v]] != 11) {
             int r = ir_loc[hc[v]];
             if (crosses ? IR_ISCS(r) : 1) pick = r;
         }
-        if (!crosses) for (int k = 0; k < 5 && pick < 0; k++) if (!(busy >> IR_CL[k] & 1)) pick = IR_CL[k];
+        if (!crosses) for (int k = 0; k < IR_NCL && pick < 0; k++) if (!(busy >> IR_CL[k] & 1)) pick = IR_CL[k];
         for (int k = 0; k < (ir_nofp ? 6 : 5) && pick < 0; k++) if (!(busy >> IR_CS[k] & 1)) pick = IR_CS[k];
         if (pick < 0) {
             int victim = -1;
@@ -2758,6 +2763,7 @@ static void ir_alloc(void) {
                 int r = ir_loc[act[k]];
                 int cs = IR_ISCS(r);
                 if (crosses && !cs) continue;
+                if (r == 11 && (busy >> 11 & 1)) continue;
                 if (victim < 0 || ir_wt[act[k]] < ir_wt[act[victim]]) victim = k;
             }
             if (victim >= 0 && ir_wt[act[victim]] < ir_wt[v]) {
@@ -2771,11 +2777,11 @@ static void ir_alloc(void) {
             { static int K = -1; if (K < 0) { const char *e = getenv("LPCC_SVK"); K = e ? atoi(e) : 1; } cost *= K; }
             static int LIM = -1; if (LIM < 0) { const char *e = getenv("LPCC_SVN"); LIM = e ? atoi(e) : 1; }
             int nsa = 0; for (int k = 0; k < na; k++) nsa += ir_sv[act[k]];
-            if (ir_wt[v] > cost && nsa < LIM) for (int k = 0; k < 5 && pick < 0; k++) if (!(busy >> IR_CL[k] & 1)) { pick = IR_CL[k]; ir_sv[v] = 1; }
+            if (ir_wt[v] > cost && nsa < LIM) for (int k = 0; k < IR_NCL && pick < 0; k++) if (!(busy >> IR_CL[k] & 1)) { pick = IR_CL[k]; ir_sv[v] = 1; }
         }
         if (pick >= 0) { ir_loc[v] = pick; act[na++] = v; if (IR_ISCS(pick)) ir_csused |= 1 << pick; }
     }
-    free(order); free(ccw); free(lpos); free(cross); free(depth); free(hr); free(hc);
+    free(order); free(icr); free(ccw); free(lpos); free(cross); free(depth); free(hr); free(hc);
     ir_sl = malloc(sz);
     if (!ir_sl) ir_bail();
     ir_nsl = 1;
