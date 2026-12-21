@@ -276,7 +276,6 @@ static const char PRELUDE_HEAD[] =
 "#define __builtin_expect(x, y) (x)\n"
 "#define __builtin_unreachable() ((void)0)\n"
 "#define __builtin_prefetch(...) ((void)0)\n"
-"#define __builtin_constant_p(x) 0\n"
 "#define __builtin_trap() (*(volatile int *)0 = 0)\n"
 "static int __builtin_ctz(unsigned x) { int n = 0; if (!(x & 0xffff)) { n += 16; x >>= 16; } if (!(x & 0xff)) { n += 8; x >>= 8; } if (!(x & 15)) { n += 4; x >>= 4; } if (!(x & 3)) { n += 2; x >>= 2; } return n + !(x & 1); }\n"
 "static int __builtin_ctzll(unsigned long x) { return (unsigned)x ? __builtin_ctz((unsigned)x) : 32 + __builtin_ctz((unsigned)(x >> 32)); }\n"

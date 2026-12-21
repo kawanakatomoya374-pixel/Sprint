@@ -160,10 +160,10 @@ static int is_type_kw(int k) {
     }
     return 0;
 }
-static Id *ID_main, *ID_va_start, *ID_va_arg, *ID_va_end, *ID_va_args, *ID_line, *ID_file, *ID_volatile2, *ID_inline2, *ID_asm2, *ID_asm3, *ID_default;
+static Id *ID_main, *ID_va_start, *ID_va_arg, *ID_va_end, *ID_va_args, *ID_line, *ID_file, *ID_volatile2, *ID_inline2, *ID_asm2, *ID_asm3, *ID_default, *ID_bcp, *ID_btc;
 static void init_ids(void) {
     for (int i = 1; i < (int)(sizeof KWNAMES / sizeof *KWNAMES); i++) intern_s(KWNAMES[i])->kw = i;
-    ID_main = intern_s("main"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
+    ID_main = intern_s("main"); ID_bcp = intern_s("__builtin_constant_p"); ID_btc = intern_s("__builtin_types_compatible_p"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
     ID_va_args = intern_s("__VA_ARGS__"); ID_line = intern_s("__LINE__"); ID_file = intern_s("__FILE__");
     intern_s("__asm__")->kw = KW_ASM; intern_s("__asm")->kw = KW_ASM;
     intern_s("__thread")->kw = intern_s("_Thread_local")->kw; intern_s("__inline__")->kw = KW_INLINE; intern_s("__inline")->kw = KW_INLINE;
@@ -754,6 +754,7 @@ static Sym *declare(Id *id, int kind, Type *ty) {
 static Tok *toks;
 static int ntoks, tp;
 static int cur_line(void) { return toks[tp < ntoks ? tp : ntoks - 1].line; }
+int lpcc_pie;                           /* -pie: a position independent executable (ET_DYN; the pointers in the data are relocated by a stub at the entry) */
 int lpcc_san;                           /* -fsanitize=undefined: checks for overflow, division by zero, bad shifts, null pointers and array bounds */
 enum { CC_O = 0, CC_NO = 1 };
 enum { UB_OVERFLOW = 1, UB_DIV0, UB_SHIFT, UB_NULL, UB_INDEX };
@@ -1076,8 +1077,38 @@ static Id *goto_tid(Id *name);
 static int goto_label(Id *name);
 static Member *find_member_opt(Type *st, Id *name, int *off);
 
+static int ty_same(Type *a, Type *b);
+static int is_assign_op(int p);
+/* __builtin_constant_p(e) and __builtin_types_compatible_p(t1, t2): tp is at the '(' ; the result is an int constant (e is not evaluated) */
+static int builtin_pred(int which) {
+    expect(P1('('));
+    if (which == 2) {
+        Type *a = type_name();
+        expect(P1(','));
+        Type *b = type_name();
+        expect(P1(')'));
+        return ty_same(a, b) && (a->k != K_STRUCT || a == b) && a->sz == b->sz;
+    }
+    int d = 0, ok = 1;
+    for (;; tp++) {
+        Tok *x = &toks[tp];
+        if (x->k == T_EOF) err("unterminated __builtin_constant_p");
+        if (x->k == T_P) {
+            int p = x->u.p;
+            if (p == P1('(')) { if (tp > 0 && toks[tp - 1].k == T_ID && !toks[tp - 1].u.id->kw) ok = 0; d++; continue; }
+            if (p == P1(')')) { if (d == 0) break; d--; continue; }
+            if (is_assign_op(p) || p == P2('+', '+') || p == P2('-', '-') || p == P1('{')) ok = 0;
+        } else if (x->k == T_ID) {
+            Id *id = x->u.id;
+            if (!id->kw && !(id->sym && (id->sym->kind == SK_CONST || id->sym->kind == SK_TYPEDEF))) ok = 0;
+        }
+    }
+    tp++;
+    return ok;
+}
 static CV cx_primary(void) {
     Tok *t = &toks[tp++];
+    if (t->k == T_ID && (t->u.id == ID_bcp || t->u.id == ID_btc)) return cvu(builtin_pred(t->u.id == ID_bcp ? 1 : 2), 0);
     if (t->k == T_NUM) return cvu(t->u.v, (t->un && t->lg) || t->u.v < 0);
     if (t->k == T_STR && cx_mode) {
         /* adjacent literals are joined */
@@ -3815,6 +3846,12 @@ static V stmt_expr(void);
 static V primary(void) {
     Tok *t = &toks[tp];
     if (t->k == T_ID && t->u.id->kw == KW_GENERIC) return generic_select();
+    if (t->k == T_ID && (t->u.id == ID_bcp || t->u.id == ID_btc)) {
+        tp++;
+        int r = builtin_pred(t->u.id == ID_bcp ? 1 : 2);
+        i_mov_ri(RAX, r);
+        return mkv(&tINT, 0);
+    }
     if (t->k == T_NUM) {
         tp++;
         Type *nty = t->lg ? (t->un ? &tULONG : &tLONG) : (t->un ? &tUINT : &tINT);
@@ -6048,12 +6085,13 @@ static int find_gaps(Gap *g, int max) {
 }
 
 static u8 *link_exe(size_t *outn) {
-    const i64 base = 0x400000;
+    const i64 base = lpcc_pie ? 0 : 0x400000;
     Gap gaps[32];
     int ng = find_gaps(gaps, 32);
     int hdr = 64 + 56 * (1 + ng);
     i64 code_base = base + hdr;
-    int data_off = align_up(clen, 16);
+    int stub_at = align_up(clen, 16);
+    int data_off = stub_at + (lpcc_pie ? align_up(64 + 8 * (dfix.n + 1), 16) : 0);
     i64 data_base = code_base + data_off;
     int str_len = align_up(slen, 16);                 /* code, strings, data, .bss: the zeros that end the data need no bytes in the file */
     i64 str_base = data_base;
@@ -6087,7 +6125,7 @@ static u8 *link_exe(size_t *outn) {
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(h, ident[i]);
     Id *st = intern_s("_start");
-    le(&h, 2, 2); le(&h, 0x3e, 2); le(&h, 1, 4); le(&h, (u64)(code_base + st->loff), 8); le(&h, 64, 8); le(&h, 0, 8); le(&h, 0, 4);
+    le(&h, lpcc_pie ? 3 : 2, 2); le(&h, 0x3e, 2); le(&h, 1, 4); le(&h, (u64)(lpcc_pie ? code_base + stub_at : code_base + st->loff), 8); le(&h, 64, 8); le(&h, 0, 8); le(&h, 0, 4);
     le(&h, 64, 2); le(&h, 56, 2); le(&h, (u64)(1 + ng), 2); le(&h, 64, 2); le(&h, 0, 2); le(&h, 0, 2);
     i64 total = bss_base_ - base + bsslen;
     for (int j = 0; j <= ng; j++) {
@@ -6101,6 +6139,18 @@ static u8 *link_exe(size_t *outn) {
     memcpy(elf, h.a, (size_t)h.n);
     memcpy(elf + hdr, code, (size_t)clen);
     if (slen) memcpy(elf + hdr + data_off, sbytes, (size_t)slen);
+    if (lpcc_pie) {                                    /* the entry stub: base = where we are - where we were linked; every pointer slot in the table gets the base added */
+        u8 *p = elf + hdr + stub_at;
+        static const u8 code0[44] = {0x4C, 0x8D, 0x1D, 0, 0, 0, 0,  0x49, 0x81, 0xEB, 0, 0, 0, 0,  0x48, 0x8D, 0x35, 43, 0, 0, 0,
+            0x48, 0x8B, 0x06,  0x48, 0x85, 0xC0,  0x74, 0x0A,  0x4D, 0x01, 0x1C, 0x03,  0x48, 0x83, 0xC6, 0x08,  0xEB, 0xEE,  0xE9, 0, 0, 0, 0};
+        memcpy(p, code0, sizeof code0);
+        put32(p, 10, code_base + stub_at + 7);
+        put32(p, 40, code_base + st->loff - (code_base + stub_at + 44));
+        for (int i = 0; i < dfix.n; i++) {
+            u64 va = (u64)(data_base + dfix.a[i].pos);
+            for (int k = 0; k < 8; k++) p[64 + 8 * i + k] = (u8)(va >> (8 * k));
+        }
+    }
     for (int j = 0; j <= ng; j++) if (pend[j] > pstart[j]) memcpy(elf + pfo[j], dbytes + pstart[j], (size_t)(pend[j] - pstart[j]));
     free(h.a);
     *outn = (size_t)filesz;

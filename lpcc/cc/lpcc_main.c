@@ -7,7 +7,7 @@
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 
 extern int lpcc_line_bias;
-extern int lpcc_opt, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec;
+extern int lpcc_opt, lpcc_pie, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec;
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
     int obj = 0;
@@ -45,6 +45,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-c")) obj = 1;
         else if (!strncmp(argv[i], "-fsanitize=", 11)) lpcc_san = 1;
         else if (!strcmp(argv[i], "-mavx2") || !strcmp(argv[i], "-march=native")) lpcc_vec = 1;
+        else if (!strcmp(argv[i], "-pie") || !strcmp(argv[i], "-static-pie")) lpcc_pie = 1;
         else if (!strcmp(argv[i], "-fno-ir")) lpcc_noir = 1;
         else if (!strcmp(argv[i], "-fno-vec")) lpcc_novec = 1;
         else if (!strcmp(argv[i], "-O0")) lpcc_opt = 0;
