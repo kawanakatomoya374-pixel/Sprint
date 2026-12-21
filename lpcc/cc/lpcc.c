@@ -91,6 +91,7 @@ struct Id {
     int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string, 4 .bss */
     i64 loff;
     int lstatic;
+    int xcls;               /* name class, set when interned: 1 __attribute, 2 setjmp-like (IR), 4 typeof, 8 setjmp/longjmp/vfork, 16 __int128_t */
     int lal, lmark;         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
@@ -104,6 +105,13 @@ static unsigned hash_str(const char *s, int n) {
     for (int i = 0; i < n; i++) h = (h ^ (u8)s[i]) * 16777619u;
     return h;
 }
+static int name_cls(const char *s) {
+    static const struct { const char *n; int c; } tb[] = {{"__attribute__", 1}, {"__attribute", 1}, {"setjmp", 2 | 8}, {"_setjmp", 2 | 8}, {"sigsetjmp", 2}, {"__sigsetjmp", 2}, {"vfork", 2 | 8}, {"longjmp", 8},
+        {"typeof", 4}, {"__typeof__", 4}, {"__typeof", 4}, {"__int128_t", 16}, {"__uint128_t", 16}};
+    if (s[0] != '_' && s[0] != 's' && s[0] != 'v' && s[0] != 'l' && s[0] != 't') return 0;
+    for (size_t i = 0; i < sizeof tb / sizeof *tb; i++) if (!strcmp(s, tb[i].n)) return tb[i].c;
+    return 0;
+}
 static Id *intern(const char *s, int n) {
     if (!idtab) { idcap = 4096; idtab = calloc(idcap, sizeof(Id *)); }
     unsigned h = hash_str(s, n);
@@ -112,7 +120,7 @@ static Id *intern(const char *s, int n) {
     Id *e = xalloc(sizeof(Id));
     char *c = xalloc((size_t)n + 1);
     memcpy(c, s, (size_t)n);
-    e->s = c; e->len = n; e->h = h;
+    e->s = c; e->len = n; e->h = h; e->xcls = name_cls(c);
     if (++idcnt > idcap) {
         unsigned nc = idcap * 2;
         Id **nt = calloc(nc, sizeof(Id *));
@@ -178,8 +186,10 @@ typedef struct {
 #define STRW(t) ((t)->lg ? ((t)->un ? 4 : 2) : 1)
 typedef VEC(Tok) TokVec;
 
-static int is_idst(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80; }
-static int is_dig(int c) { return c >= '0' && c <= '9'; }
+static unsigned char cty[256];          /* 1 identifier start, 2 digit: filled on first use */
+static void cty_init(void) { for (int c = 0; c < 256; c++) cty[c] = (unsigned char)(((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80 ? 1 : 0) | (c >= '0' && c <= '9' ? 2 : 0)); cty[0] |= 4; }
+#define is_idst(c) (cty[(unsigned char)(c)] & 1)
+#define is_dig(c) (cty[(unsigned char)(c)] & 2)
 static int is_hexd(int c) { return is_dig(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 static int hexv(int c) { return is_dig(c) ? c - '0' : (c | 32) - 'a' + 10; }
 
@@ -223,6 +233,7 @@ static int esc_seq(const u8 *s, size_t n, size_t *i) {
 int lpcc_line_bias;                    /* lines of -D prelude in front of the user's file: they do not count */
 static int lex_bias;
 static void lex(const char *src, size_t n, TokVec *out) {
+    if (!(cty[0] & 4)) cty_init();
     u8 *s = malloc(n + 4);
     memcpy(s, src, n);
     s[n] = s[n + 1] = s[n + 2] = s[n + 3] = 0;
@@ -312,7 +323,14 @@ static void lex(const char *src, size_t n, TokVec *out) {
             line++; i += 2; continue;
         } else if (c == '/' && s[i + 1] == '*') {
             i += 2;
-            while (i < n && !(s[i] == '*' && s[i + 1] == '/')) { if (s[i] == '\n') line++; i++; }
+            for (;;) {                                 /* jump from '*' to '*', counting the newlines in between */
+                const u8 *q = memchr(s + i, '*', n - i);
+                size_t e = q ? (size_t)(q - s) : n;
+                for (const u8 *p = memchr(s + i, '\n', e - i); p; p = memchr(p + 1, '\n', (size_t)(s + e - p - 1))) line++;
+                i = e;
+                if (i >= n || s[i + 1] == '/') break;
+                i++;
+            }
             i += 2; sp = 1; continue;
         } else if (c == '/' && s[i + 1] == '/') {
             while (i < n && s[i] != '\n') i++;
@@ -1483,7 +1501,7 @@ static void preprocess(TokVec *raw, const char *dir) {
     int w = 0;
     for (int r = 0; r < pp_out.n; r++) {
         const Tok *t = &pp_out.a[r];
-        if (t->k == T_ID && (!strcmp(t->u.id->s, "__attribute__") || !strcmp(t->u.id->s, "__attribute")) && r + 1 < pp_out.n && is_pp(&pp_out.a[r + 1], P1('('))) {
+        if (t->k == T_ID && (t->u.id->xcls & 1) && r + 1 < pp_out.n && is_pp(&pp_out.a[r + 1], P1('('))) {
             int d = 0, q = r + 1;
             for (; q < pp_out.n; q++) {
                 if (is_pp(&pp_out.a[q], P1('('))) d++;
@@ -1514,7 +1532,7 @@ static Id *new_str(const u8 *s, int n) {
     return l;
 }
 
-static int is_typeof_id(Id *id) { return id->len >= 6 && (!strcmp(id->s, "typeof") || !strcmp(id->s, "__typeof__") || !strcmp(id->s, "__typeof")); }
+static int is_typeof_id(Id *id) { return (id->xcls & 4) != 0; }
 static int type_start_at(int i) {
     Tok *t = &toks[i];
     if (t->k != T_ID) return 0;
@@ -4898,7 +4916,7 @@ static void prescan_function(void) {      /* tp is at the '{' of the body */
                 while (j > 0 && toks[j].k == T_P && toks[j].u.p == P1('(')) j--;
                 if (toks[j].k == T_P && toks[j].u.p == P1('&') && j > 0 && toks[j - 1].k == T_P && toks[j - 1].u.p != P1(']')) id->noreg = 1;
             }
-            if (id->kw == KW_ASM || !strcmp(id->s, "setjmp") || !strcmp(id->s, "_setjmp") || !strcmp(id->s, "longjmp") || !strcmp(id->s, "vfork")) fn_noregs = 1;
+            if (id->kw == KW_ASM || (id->xcls & 8)) fn_noregs = 1;
             if ((id->kw == KW_FOR || id->kw == KW_WHILE || id->kw == KW_DO) && nloop < 8) {
                 int e = k + 1;
                 if (id->kw != KW_DO) {                      /* header: up to the matching ) */
@@ -5191,7 +5209,7 @@ static void compile_lib(Tok *user, int n) {
     for (int c = 0; c < chunks.n; c++) chunks.a[c].id->chunk = c + 1;
     char *used = calloc((size_t)chunks.n + 1, 1);
     for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].line && user[i].u.id->chunk) used[user[i].u.id->chunk - 1] = 1;
-    for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].line && (user[i].u.id->kw == KW_INT128 || !strcmp(user[i].u.id->s, "__int128_t") || !strcmp(user[i].u.id->s, "__uint128_t"))) {
+    for (int i = 0; i < n; i++) if (user[i].k == T_ID && user[i].line && (user[i].u.id->kw == KW_INT128 || (user[i].u.id->xcls & 16))) {
         static const char *const hf[] = {"__udivti3", "__umodti3", "__divti3", "__modti3", "__ashlti3", "__lshrti3", "__ashrti3"};      /* 16-byte division and variable shifts are runtime calls */
         for (int q = 0; q < 7; q++) { Id *h = intern_s(hf[q]); if (h->chunk) used[h->chunk - 1] = 1; }
         break;

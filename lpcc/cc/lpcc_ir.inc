@@ -17,6 +17,12 @@ typedef struct { int kind, v; Type *ty; int h; } IrE;      /* h: the high half o
 
 static int ir_stat_ok, ir_stat_all;
 static IrIns *ir_a;
+static int ir_envb(int id) {          /* debug switches are looked up once: getenv is a linear scan of the environment */
+    static const char *const nm[] = {"LPCC_NOCP","LPCC_NOROT","LPCC_NORDX","LPCC_NOSV","LPCC_NORES","LPCC_NOCF","LPCC_NOADC","LPCC_IR_STAT2"};
+    static signed char v[8];
+    if (!v[id]) v[id] = getenv(nm[id]) ? 2 : 1;
+    return v[id] == 2;
+}
 static int ir_n, ir_cap, ir_nv, ir_lret, ir_nlv;
 static IrVar ir_lv[512];
 static int ir_brk[64], ir_cnt[64], ir_ld;
@@ -37,7 +43,7 @@ static int ir_subset_ok(int t) {
         if (k->k == T_P && k->u.p == P1('{')) depth++;
         else if (k->k == T_P && k->u.p == P1('}')) { if (--depth == 0) return 1; }
         else if (k->k == T_ID) {
-            if (!k->u.id->kw && (!strcmp(k->u.id->s, "setjmp") || !strcmp(k->u.id->s, "_setjmp") || !strcmp(k->u.id->s, "sigsetjmp") || !strcmp(k->u.id->s, "__sigsetjmp") || !strcmp(k->u.id->s, "vfork"))) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (setjmp-like %s) line %d\n", k->u.id->s, k->line); return 0; }      /* locals must stay in memory */
+            if (!k->u.id->kw && (k->u.id->xcls & 2)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (setjmp-like %s) line %d\n", k->u.id->s, k->line); return 0; }      /* locals must stay in memory */
             switch (k->u.id->kw) {
             case KW_ASM:
             case KW_ATOMIC: case KW_GENERIC: case KW_ALIGNAS: case KW_THREAD_LOCAL: if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip (keyword) line %d\n", k->line); return 0;
@@ -2292,7 +2298,7 @@ static int ir_ufields(IrIns *i, int **p) {
     return n;
 }
 static void ir_copyprop(void) {
-    if (getenv("LPCC_NOCP")) return;
+    if (ir_envb(0)) return;
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
     if (!uses || !defs) ir_bail();
@@ -2324,7 +2330,7 @@ static void ir_copyprop(void) {
     ir_n = j;
 }
 static void ir_opt(void) {
-    if (!getenv("LPCC_NOROT")) ir_rotate();
+    if (!ir_envb(1)) ir_rotate();
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -3036,7 +3042,7 @@ static void ir_alloc(void) {
     /* short-lived temporaries: with 0..4 registers kept for them alone, the one that leaves the least spilled weight wins (a long-lived value cannot be split, so a round of unrolled code would otherwise spill every temporary) */
     int icsv = ir_csused, bestres = 0, nres_try = 1, *lsv = NULL, *lloc = NULL, icsbest = 0; long bestcost = -1;
     /* rdx is a scratch register of the emitter (division, mul, memcpy, calls, a spilled index); it is given out to values whose life holds none of those (rb counts them) and is checked against the spilled-index loads after the scan */
-    int *rb = calloc((size_t)n + 2, sizeof(int)), allow_rdx = !getenv("LPCC_NORDX");
+    int *rb = calloc((size_t)n + 2, sizeof(int)), allow_rdx = !ir_envb(2);
     if (!rb) ir_bail();
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
@@ -3102,7 +3108,7 @@ static void ir_alloc(void) {
                 act[victim] = act[--na];
             }
         }
-        if (pick < 0 && crosses && !getenv("LPCC_NOSV")) {          /* no callee-saved register: a caller-saved one, saved around the calls, when that beats living in memory */
+        if (pick < 0 && crosses && !ir_envb(3)) {          /* no callee-saved register: a caller-saved one, saved around the calls, when that beats living in memory */
             long cost = 2 * (ccw[ir_e[v] - 1] - ccw[ir_s[v]]);
             { static int K = -1; if (K < 0) { const char *e = getenv("LPCC_SVK"); K = e ? atoi(e) : 1; } cost *= K; }
             static int LIM = -1; if (LIM < 0) { const char *e = getenv("LPCC_SVN"); LIM = e ? atoi(e) : 1; }
@@ -3119,7 +3125,7 @@ static void ir_alloc(void) {
             if (!lloc || !lsv) ir_bail();
             memcpy(lloc, ir_loc, sz); for (int v = 0; v < nv; v++) lsv[v] = ir_sv[v]; icsbest = ir_csused; bestcost = cost; bestres = res;
         }
-        if (res == 0 && shsp && !getenv("LPCC_NORES")) nres_try = 5;
+        if (res == 0 && shsp && !ir_envb(4)) nres_try = 5;
     }
     }
     (void)bestres;
@@ -3380,7 +3386,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         }
         if (rd != real) i_mov_rr(real, rd);
         ir_fin(i->d, real);
-        if (k == B_ADD && !getenv("LPCC_NOCF")) { ir_cf_pos = clen; ir_cf_d = i->d; ir_cf_a = i->a; ir_cf_b = i->b; ir_cf_w = w; }     /* the carry flag of this add is still live */
+        if (k == B_ADD && !ir_envb(5)) { ir_cf_pos = clen; ir_cf_d = i->d; ir_cf_a = i->a; ir_cf_b = i->b; ir_cf_w = w; }     /* the carry flag of this add is still live */
         break;
     }
     case IR_EXT: {
@@ -3414,7 +3420,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
             {   /* the carry is added to something right away: adc $0 */
                 int idx = (int)(i - ir_a);
                 IrIns *nx = i + 1;
-                if (idx + 1 < ir_n && nx->op == IR_BIN && nx->k == B_ADD && nx->w == i->w && ir_s[i->d] == idx + 1 && ir_e[i->d] == idx + 2 && ir_nd[i->d] == 1 && ((nx->a == i->d) != (nx->b == i->d)) && !getenv("LPCC_NOADC")) {
+                if (idx + 1 < ir_n && nx->op == IR_BIN && nx->k == B_ADD && nx->w == i->w && ir_s[i->d] == idx + 1 && ir_e[i->d] == idx + 2 && ir_nd[i->d] == 1 && ((nx->a == i->d) != (nx->b == i->d)) && !ir_envb(6)) {
                     int x = nx->a == i->d ? nx->b : nx->a;
                     int rdd = ir_dst(nx->d);
                     ir_to(rdd, x);
@@ -3692,7 +3698,7 @@ static void ir_tick(int slot) {
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0') && !lpcc_noir; }
-    if (getenv("LPCC_IR_STAT2")) fprintf(stderr, "ir try %s on=%d san=%d opt=%d brace=%d va=%d np=%d\n", name->s, on, lpcc_san, lpcc_opt, is_p(P1('{')), ft->va, ft->np);
+    if (ir_envb(7)) fprintf(stderr, "ir try %s on=%d san=%d opt=%d brace=%d va=%d np=%d\n", name->s, on, lpcc_san, lpcc_opt, is_p(P1('{')), ft->va, ft->np);
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
     if (ft->ret->k != K_VOID && !IS_AGG(ft->ret) && !ir_scalar(ft->ret)) return 0;
     if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
@@ -3701,7 +3707,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab;
     ir_name = name->s;
-    if (ir_b01) memset(ir_b01, 0, (size_t)ir_b01cap); if (ir_kk) memset(ir_kk, 0, (size_t)ir_kcap); ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
+    { int hw = ir_nv + 1; if (ir_b01) memset(ir_b01, 0, (size_t)(hw < ir_b01cap ? hw : ir_b01cap)); if (ir_kk) memset(ir_kk, 0, (size_t)(hw < ir_kcap ? hw : ir_kcap)); } ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
