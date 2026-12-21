@@ -5332,15 +5332,41 @@ static i64 sym_addr(Id *l, i64 code_base, i64 data_base, i64 str_base) {
     return str_base + l->loff;
 }
 
+typedef struct { i64 g0, g1; } Gap;
+static int cmp_int(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return x < y ? -1 : x > y; }
+/* page-aligned runs of zeros inside the data (not its end) that are big enough to be left out of the file: the kernel zero-fills them */
+static int find_gaps(Gap *g, int max) {
+    int *dp = malloc(sizeof(int) * (size_t)(dfix.n + 1));
+    for (int k = 0; k < dfix.n; k++) dp[k] = dfix.a[k].pos;
+    qsort(dp, (size_t)dfix.n, sizeof(int), cmp_int);
+    i64 lim = dreal < dlen ? dreal : dlen, i = 0;
+    int ng = 0, k = 0;
+    while (i < lim && ng < max) {
+        while (k < dfix.n && dp[k] + 8 <= i) k++;
+        if (k < dfix.n && dp[k] <= i) { i = dp[k] + 8; continue; }
+        if (dbytes[i]) { i++; continue; }
+        i64 st = i, lim2 = k < dfix.n && dp[k] < lim ? dp[k] : lim;
+        while (i < lim2 && !dbytes[i]) i++;
+        if (i >= lim) break;                                  /* the zeros that end the data cost nothing anyway */
+        i64 g0 = (st + 4095) / 4096 * 4096, g1 = i / 4096 * 4096;
+        if (g1 - g0 >= 16384) { g[ng].g0 = g0; g[ng].g1 = g1; ng++; }
+    }
+    free(dp);
+    return ng;
+}
+
 static u8 *link_exe(size_t *outn) {
     const i64 base = 0x400000;
-    int hdr = 120;
+    Gap gaps[32];
+    int ng = find_gaps(gaps, 32);
+    int hdr = 64 + 56 * (1 + ng);
     i64 code_base = base + hdr;
     int data_off = align_up(clen, 16);
     i64 data_base = code_base + data_off;
     int str_len = align_up(slen, 16);                 /* code, strings, data, .bss: the zeros that end the data need no bytes in the file */
     i64 str_base = data_base;
     data_base += str_len;
+    if (ng) data_base = (data_base + 4095) / 4096 * 4096;     /* data pieces start on pages, so the zero gaps between them can be left out */
     bss_base_ = (data_base + dlen + 15) / 16 * 16;
     for (int i = 0; i < fixs.n; i++) {
         Fix *f = &fixs.a[i];
@@ -5356,19 +5382,33 @@ static u8 *link_exe(size_t *outn) {
     }
     int dfile = dreal < dlen ? dreal : dlen;
     while (dfile > 0 && !dbytes[dfile - 1]) dfile--;
-    i64 filesz = hdr + data_off + str_len + dfile;
+    i64 dfoff = data_base - base;                      /* the file offset of the data's first piece */
+    i64 pfo[33], pstart[33], pend[33];                 /* piece j: data [pstart, pend) at file offset pfo */
+    for (int j = 0; j <= ng; j++) {
+        pstart[j] = j ? gaps[j - 1].g1 : 0;
+        pend[j] = j < ng ? gaps[j].g0 : dfile;
+        if (j == 0) pfo[j] = dfoff; else pfo[j] = (pfo[j - 1] + (pend[j - 1] - pstart[j - 1]) + 4095) / 4096 * 4096;
+    }
+    i64 filesz = ng ? pfo[ng] + (pend[ng] - pstart[ng]) : hdr + data_off + str_len + dfile;
     Bytes h = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(h, ident[i]);
     Id *st = intern_s("_start");
     le(&h, 2, 2); le(&h, 0x3e, 2); le(&h, 1, 4); le(&h, (u64)(code_base + st->loff), 8); le(&h, 64, 8); le(&h, 0, 8); le(&h, 0, 4);
-    le(&h, 64, 2); le(&h, 56, 2); le(&h, 1, 2); le(&h, 64, 2); le(&h, 0, 2); le(&h, 0, 2);
-    le(&h, 1, 4); le(&h, 7, 4); le(&h, 0, 8); le(&h, (u64)base, 8); le(&h, (u64)base, 8); le(&h, (u64)filesz, 8); le(&h, (u64)(bss_base_ - base + bsslen), 8); le(&h, 0x1000, 8);
+    le(&h, 64, 2); le(&h, 56, 2); le(&h, (u64)(1 + ng), 2); le(&h, 64, 2); le(&h, 0, 2); le(&h, 0, 2);
+    i64 total = bss_base_ - base + bsslen;
+    for (int j = 0; j <= ng; j++) {
+        i64 off = j ? pfo[j] : 0, va = j ? data_base + pstart[j] : base;
+        i64 fsz = j ? pend[j] - pstart[j] : (ng ? pfo[0] + pend[0] : filesz);
+        i64 msz = j < ng ? data_base + pstart[j + 1] - va : base + total - va;
+        if (!ng) { fsz = filesz; msz = total; }
+        le(&h, 1, 4); le(&h, 7, 4); le(&h, (u64)off, 8); le(&h, (u64)va, 8); le(&h, (u64)va, 8); le(&h, (u64)fsz, 8); le(&h, (u64)msz, 8); le(&h, 0x1000, 8);
+    }
     u8 *elf = calloc(1, (size_t)filesz);
     memcpy(elf, h.a, (size_t)h.n);
     memcpy(elf + hdr, code, (size_t)clen);
     if (slen) memcpy(elf + hdr + data_off, sbytes, (size_t)slen);
-    if (dfile) memcpy(elf + hdr + data_off + str_len, dbytes, (size_t)dfile);
+    for (int j = 0; j <= ng; j++) if (pend[j] > pstart[j]) memcpy(elf + pfo[j], dbytes + pstart[j], (size_t)(pend[j] - pstart[j]));
     free(h.a);
     *outn = (size_t)filesz;
     return elf;
