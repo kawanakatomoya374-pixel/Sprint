@@ -5,7 +5,7 @@
  * compiler takes over. Switch: LPCC_IR=1 (on by default; LPCC_IR=0 turns it off). */
 
 enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F, IR_FSPLAT, IR_VIOP, IR_VSPLATI, IR_VHSUM };
-enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD, B_MULH };      /* B_MULH: the high 64 bits of an unsigned 64 x 64 product */
+enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD, B_MULH, B_ROL };      /* B_MULH: the high 64 bits of an unsigned 64 x 64 product */
 typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, ntab, *args; i64 imm; Id *sym; } IrIns;   /* args: call operands then their ABI info (nargs + nargs ints), or a jump table (ntab ints) */
 typedef struct { Id *id; Type *ty; int v; int slot; Id *lab; } IrVar;
 typedef struct { int size, al, off, fixed; } IrSlot;
@@ -469,6 +469,16 @@ static IrE ir_ident(void) {
     Type *t;
     if (slab) { glab = slab; t = sty; }
     else {
+        if (!s && (!strcmp(id->s, "__func__") || !strcmp(id->s, "__FUNCTION__") || !strcmp(id->s, "__PRETTY_FUNCTION__"))) {
+            tp++;
+            int n = (int)strlen(ir_name);
+            Id *l = new_str((u8 *)ir_name, n);
+            int d = ir_vr();
+            IrIns *i = ir_new(IR_ADDRSYM);
+            i->d = d; i->sym = l;
+            if (ir_nodecay) { IrE ae = {2, d, arr_of(&tCHAR, n + 1), 0}; return ae; }
+            return ir_val(d, ptr_to(&tCHAR));
+        }
         if (!s) ir_bail();
         if (s->kind == SK_CONST) { tp++; return ir_val(ir_const(s->val), &tINT); }
         if (s->kind == SK_FUNC) { tp++; int d = ir_vr(); IrIns *i = ir_new(IR_ADDRSYM); i->d = d; i->sym = s->label; return ir_val(d, ptr_to(s->ty)); }
@@ -1194,11 +1204,11 @@ static void ir_init_slot(int addr, Type *dt) {
             i++;
             if (!accept(P1(','))) break;
         }
-    } else if (dt->k == K_STRUCT && !dt->isunion) {
+    } else if (dt->k == K_STRUCT) {                       /* a union takes its first member */
         int i = 0;
         while (!is_p(P1('}'))) {
             if (is_p(P1('.')) || is_p(P1('[')) || is_p(P1('{'))) ir_bail();
-            if (i >= dt->nmem) ir_bail();
+            if (i >= (dt->isunion ? 1 : dt->nmem)) ir_bail();
             Member *m = &dt->mem[i];
             if (m->bf || !m->name || !ir_scalar(m->ty)) ir_bail();
             IrE e = ir_assign();
@@ -1562,7 +1572,7 @@ static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = 
     if (which != 1) return 0;
     if (i->op == IR_SETCC || i->op == IR_CJMP) return i->w > 1;
     if (i->op == IR_BIN) {
-        if (i->k <= B_SAR) return 1;
+        if (i->k <= B_SAR || i->k == B_ROL) return 1;
         if (i->k == B_DIV || i->k == B_UDIV || i->k == B_UMOD) return ir_imm[i->b] && ir_cv[i->b] >= 2 && (ir_cv[i->b] & (ir_cv[i->b] - 1)) == 0;
     }
     return 0;
@@ -1808,6 +1818,46 @@ static int ir_iv_try(void) {
     return done;
 }
 /* `sext(x + j)` where j is a 32-bit counter and x is loop-invariant becomes `sext(x) + sext(j)`: the signed add cannot overflow, and the 64-bit sum then has a counter the induction machinery can follow */
+/* (x << c) | (x >> (w - c)), also with ^ or +, is a rotate; the mask in ((x) & 0xffffffff) >> n is looked through */
+static int ir_rotate(void) {
+    int nv = ir_nv, n0 = ir_n, done = 0;
+    {
+        int any = 0;
+        for (int q = 0; q < n0 && !any; q++) { IrIns *y = &ir_a[q]; if (y->op == IR_BIN && (y->k == B_SHL) && (y->w == 32 || y->w == 64)) any = 1; }
+        if (!any) return 0;
+    }
+    int *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), *uc = calloc((size_t)(nv ? nv : 1), sizeof(int)), *di = malloc(sizeof(int) * (size_t)(nv ? nv : 1));
+    if (!defs || !uc || !di) ir_bail();
+    for (int v = 0; v < nv; v++) di[v] = -1;
+    for (int i = 0; i < n0; i++) { ir_count_uses(&ir_a[i], uc); if (ir_a[i].d >= 0) { defs[ir_a[i].d]++; di[ir_a[i].d] = i; } }
+    for (int v = 0; v < ir_np; v++) defs[v]++;
+    for (int q = 0; q < n0; q++) {
+        IrIns *y = &ir_a[q];
+        if (y->op != IR_BIN || (y->k != B_OR && y->k != B_XOR && y->k != B_ADD) || (y->w != 32 && y->w != 64) || y->a < 0 || y->b < 0 || ir_fl[y->a] || ir_fl[y->b]) continue;
+        int a = y->a, b = y->b;
+        if (defs[a] != 1 || defs[b] != 1 || uc[a] != 1 || uc[b] != 1 || di[a] < 0 || di[b] < 0 || di[a] >= q || di[b] >= q) continue;
+        IrIns *ta = &ir_a[di[a]], *tb = &ir_a[di[b]];
+        if (ta->op != IR_BIN || tb->op != IR_BIN || ta->w != y->w || tb->w != y->w) continue;
+        if (ta->k == B_SHR && tb->k == B_SHL) { IrIns *t = ta; ta = tb; tb = t; }       /* ta: the left shift */
+        if (ta->k != B_SHL || tb->k != B_SHR) continue;
+        i64 c1, c2;
+        if (!ir_cval(ta->b, &c1) || !ir_cval(tb->b, &c2) || c1 <= 0 || c2 <= 0 || c1 + c2 != y->w) continue;
+        int x = ta->a, x2 = tb->a;
+        if (x2 != x && y->w == 32 && x2 >= 0 && defs[x2] == 1 && uc[x2] == 1 && di[x2] >= 0) {      /* ((x) & 0xffffffff) >> n */
+            IrIns *m = &ir_a[di[x2]];
+            i64 mk;
+            if (m->op == IR_BIN && m->k == B_AND && m->w == 32 && m->a == x && ir_cval(m->b, &mk) && (u32)mk == 0xffffffffu) x2 = x;
+        }
+        if (x < 0 || x2 != x || ir_fl[x]) continue;
+        int lo = di[a] < di[b] ? di[a] : di[b], ok = 1;
+        for (int p = lo + 1; p < q && ok; p++) { IrIns *z = &ir_a[p]; if (z->d == x || z->op == IR_LABEL || z->op == IR_JMP || z->op == IR_CJMP || z->op == IR_JTAB) ok = 0; }
+        if (!ok) continue;
+        y->k = B_ROL; y->a = x; y->b = ta->b;
+        done++;
+    }
+    free(defs); free(uc); free(di);
+    return done;
+}
 static int ir_split32(void) {
     int nv = ir_nv, n0 = ir_n, done = 0;
     {                                           /* the builder emits the add right before its sign extension: nothing to do without such a pair */
@@ -2214,6 +2264,7 @@ static void ir_taildup(void) {
     free(lpos);
 }
 static void ir_opt(void) {
+    if (!getenv("LPCC_NOROT")) ir_rotate();
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -2991,7 +3042,11 @@ static void ir_free(void) {
 /* ---- emission ---- */
 
 static int ir_slot(int v) { return ir_sl[v]; }
-static void ir_ldv(int r, int v) { if (ir_ra[v]) i_lea(r, IR_SB, ir_so(ir_slots[ir_ra[v] - 1].off)); else i_ld(r, IR_SB, ir_so(ir_slot(v)), LD_Q); }
+/* a spilled result that was just stored from rax and is read by the very next code: take it from rax, not back through the store (a store-to-load forward costs ~5 cycles on a dependency chain) */
+static int ir_fw_v = -1, ir_fw_pos = -1;
+static void ir_ldv(int r, int v) {
+    if (v == ir_fw_v && clen == ir_fw_pos && !ir_ra[v]) { if (r != RAX) i_mov_rr(r, RAX); return; }
+    if (ir_ra[v]) i_lea(r, IR_SB, ir_so(ir_slots[ir_ra[v] - 1].off)); else i_ld(r, IR_SB, ir_so(ir_slot(v)), LD_Q); }
 static void ir_stv(int v, int r) { i_st(IR_SB, ir_so(ir_slot(v)), r, 8); }
 static int ir_src(int v, int scratch) {         /* a register that holds v */
     if (ir_loc[v] >= 0) return ir_loc[v];
@@ -3004,6 +3059,7 @@ static void ir_to(int r, int v) {               /* r = v */
     if (ir_imm[v] && !ir_need[v]) { i_mov_ri(r, ir_cv[v]); return; }
     ir_ldv(r, v);
 }
+static int getenv_nofw(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOFW") != NULL; return v; }
 static int getenv_nomem(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOMEM") != NULL; return v; }
 static int ir_inmem(int v) { return ir_loc[v] < 0 && !IR_IMM_OK(v) && !ir_ra[v] && !getenv_nomem(); }
 static void ir_alu(int w, int op, int d, int sr) { rr(w == 64, ALU_OPS[op], sr, d); }
@@ -3038,7 +3094,7 @@ static int ir_base(IrIns *i, int scratch, i64 *disp) {
     return ir_src(i->a, scratch);
 }
 static int ir_dst(int v) { return ir_loc[v] >= 0 ? ir_loc[v] : RAX; }
-static void ir_fin(int v, int r) { if (ir_loc[v] < 0 && !ir_ra[v]) ir_stv(v, r); }
+static void ir_fin(int v, int r) { if (ir_loc[v] < 0 && !ir_ra[v]) { ir_stv(v, r); if (r == RAX && !getenv_nofw()) { ir_fw_v = v; ir_fw_pos = clen; } } }
 static void ir_ext_rr(int bits, int un, int d, int s) {
     if (bits == 8) { B(0x40 | (un ? 0 : 8) | (d >= 8 ? 4 : 0) | (s >= 8 ? 1 : 0)); B(0x0F); B(un ? 0xB6 : 0xBE); B(0xC0 | ((d & 7) << 3) | (s & 7)); }
     else if (bits == 16) rr(!un, un ? 0x0FB7 : 0x0FBF, d, s);
@@ -3118,6 +3174,12 @@ static void ir_emit(IrIns *i, int lret, int last) {
             break;
         }
         int real = ir_dst(i->d), rd = real;
+        if (k == B_ROL) {                               /* rotate left by a constant (or by cl) */
+            if (immb || ir_imm[b]) { ir_to(real, a); ir_sh_ri(w, 0, real, (int)(ir_cv[b] & (w - 1))); }
+            else { ir_to(RAX, a); ir_to(RCX, b); ir_sh_cl(w, 0); i_mov_rr(real, RAX); }
+            ir_fin(i->d, real);
+            break;
+        }
         if (k == B_MULH) { ir_to(RAX, a); ir_to(RCX, b); ir_un(64, 4, RCX); i_mov_rr(real, RDX); ir_fin(i->d, real); break; }      /* mul rcx: rdx:rax = rax * rcx */
         if (k == B_DIV || k == B_UDIV || k == B_MOD || k == B_UMOD) {
             int sh = -1;
@@ -3383,7 +3445,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         break;
     }
     case IR_JMP: i_jmp(i->lab); break;
-    case IR_LABEL: lab(i->lab); break;
+    case IR_LABEL: lab(i->lab); ir_fw_v = -1; break;
     case IR_LOAD: {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), rd = ir_dst(i->d);

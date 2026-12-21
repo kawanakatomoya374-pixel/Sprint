@@ -297,7 +297,10 @@ static void lex(const char *src, size_t n, TokVec *out) {
             if (!isfloat) {
                 int un = 0, lg = 0;
                 while (s[i] == 'u' || s[i] == 'U' || s[i] == 'l' || s[i] == 'L') { if (s[i] == 'u' || s[i] == 'U') un = 1; else lg = 1; i++; }
-                t.k = T_NUM; t.u.v = (i64)v; t.un = (u8)un; t.lg = (u8)(lg || v > 2147483647u);
+                int lgf = lg || v > 2147483647u;
+                if (c == '0' && !lg && v > 2147483647u && v <= 0xffffffffu) { un = 1; lgf = 0; }     /* 0xffffffff is an unsigned int (C11 6.4.4.1) */
+                if (v > 0x7fffffffffffffffULL) { un = 1; lgf = 1; }
+                t.k = T_NUM; t.u.v = (i64)v; t.un = (u8)un; t.lg = (u8)lgf;
                 if (is_idst(s[i])) {          /* a pp-number that is no number (764a296c): kept as one name, it only makes sense as an operand of ## */
                     while (is_idst(s[i]) || is_dig(s[i])) i++;
                     t.k = T_ID; t.u.id = intern((const char *)s + ns, (int)(i - ns));
