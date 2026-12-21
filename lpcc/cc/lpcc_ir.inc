@@ -74,6 +74,7 @@ static void ir_kset(int v, i64 x) {
 }
 static int ir_iskc(int v) { return v >= 0 && v < ir_kcap && ir_kk[v]; }
 static int ir_const(i64 v) { int d = ir_vr(); IrIns *i = ir_new(IR_CONST); i->d = d; i->imm = v; ir_kset(d, v); return d; }
+static int ir_ext(int a, int bits, int un);
 static int ir_bin(int k, int a, int b, int w) {
     if (ir_iskc(a) && ir_iskc(b) && k != B_DIV && k != B_UDIV && k != B_MOD && k != B_UMOD && (w == 32 || w == 64)) {
         u64 x = (u64)ir_kvv[a], y = (u64)ir_kvv[b], r = 0;
@@ -90,6 +91,7 @@ static int ir_bin(int k, int a, int b, int w) {
     }
     if (ir_iskc(b) && (w == 32 || w == 64)) {       /* x & -1, x | 0, x ^ 0, x + 0, x - 0, x << 0, x >> 0 are x */
         i64 y = ir_kvv[b];
+        if (k == B_AND && w == 64 && y == 0xffffffffLL) return ir_ext(a, 32, 1);   /* a zero-extending move instead of a mask in a register */
         if ((k == B_AND && y == -1) || (y == 0 && (k == B_OR || k == B_XOR || k == B_ADD || k == B_SUB || k == B_SHL || k == B_SHR || k == B_SAR))) return a;
     }
     int d = ir_vr(); IrIns *i = ir_new(IR_BIN); i->k = (u8)k; i->d = d; i->a = a; i->b = b; i->w = (u8)w; return d;
@@ -3079,6 +3081,7 @@ static void ir_free(void) {
 static int ir_slot(int v) { return ir_sl[v]; }
 /* a spilled result that was just stored from rax and is read by the very next code: take it from rax, not back through the store (a store-to-load forward costs ~5 cycles on a dependency chain) */
 static int ir_fw_v = -1, ir_fw_pos = -1;
+static int ir_cf_pos = -1, ir_cf_d, ir_cf_a, ir_cf_b, ir_cf_w;
 static void ir_ldv(int r, int v) {
     if (v == ir_fw_v && clen == ir_fw_pos && !ir_ra[v]) { if (r != RAX) i_mov_rr(r, RAX); return; }
     if (ir_ra[v]) i_lea(r, IR_SB, ir_so(ir_slots[ir_ra[v] - 1].off)); else i_ld(r, IR_SB, ir_so(ir_slot(v)), LD_Q); }
@@ -3287,6 +3290,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         }
         if (rd != real) i_mov_rr(real, rd);
         ir_fin(i->d, real);
+        if (k == B_ADD && !getenv("LPCC_NOCF")) { ir_cf_pos = clen; ir_cf_d = i->d; ir_cf_a = i->a; ir_cf_b = i->b; ir_cf_w = w; }     /* the carry flag of this add is still live */
         break;
     }
     case IR_EXT: {
@@ -3313,6 +3317,14 @@ static void ir_emit(IrIns *i, int lret, int last) {
             int rd0 = ir_dst(i->d);
             if (rd0 != RAX) i_mov_rr(rd0, RAX);
             ir_fin(i->d, rd0);
+            break;
+        }
+        if (i->cc == CC_B && i->w == ir_cf_w && clen == ir_cf_pos && i->a == ir_cf_d && ((i->b == ir_cf_a && ir_cf_a != ir_cf_d) || (i->b == ir_cf_b && ir_cf_b != ir_cf_d))) {   /* (a + b) < a is the carry of the add */
+            if (i->op == IR_CJMP) { i_jcc(CC_B, i->lab); break; }
+            int rd = ir_dst(i->d);
+            if (rd != RAX) { B(0x40 | (rd >= 8 ? 1 : 0)); B(0x0F); B(0x90 + CC_B); B(0xC0 | (rd & 7)); ir_ext_rr(8, 1, rd, rd); }
+            else { i_setcc(CC_B); i_movzx_al(); }
+            ir_fin(i->d, rd);
             break;
         }
         if (ir_inmem(i->a) && ir_imm[i->b] && ir_fits(ir_cv[i->b])) {         /* cmp [slot], imm */
@@ -3480,7 +3492,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         break;
     }
     case IR_JMP: i_jmp(i->lab); break;
-    case IR_LABEL: lab(i->lab); ir_fw_v = -1; break;
+    case IR_LABEL: lab(i->lab); ir_fw_v = -1; ir_cf_pos = -1; break;
     case IR_LOAD: {
         i64 dp = i->imm;
         int ra = ir_base(i, RAX, &dp), rd = ir_dst(i->d);
