@@ -1624,6 +1624,7 @@ int ffi_jit_info(const NativeDesc *d, FfiJit *out) {
         switch (p->sig.args[i]) {
         case C_F64: out->cls[i] = 'd'; nd++; break;
         case C_I64: case C_U64: out->cls[i] = 'i'; ni++; break;
+        case C_I32: case C_U32: out->cls[i] = 'i'; ni++; break;   /* the callee reads the low 32 bits only (SysV): the 64-bit register passes as is */
         default: return 0;
         }
     }

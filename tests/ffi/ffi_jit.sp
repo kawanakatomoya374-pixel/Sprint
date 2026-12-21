@@ -83,3 +83,11 @@ func run_void(n):
         last = c.fn("srand")(i)
     return last
 print(run_void(300))
+
+# 32-bit int arguments: the callee sees the low 32 bits, as in the interpreter
+func run_i32(n):
+    let s = 0
+    for i in range(n):
+        s += abs(i * 4294967296 + i - 1500)
+    return s
+print(run_i32(3000))
