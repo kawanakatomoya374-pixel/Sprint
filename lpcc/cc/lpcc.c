@@ -4035,6 +4035,7 @@ static int a_ident_len(const char *p);
 /* labels inside one asm statement:  name:  and the numeric 1: with 1f / 1b; jumps to them are always rel32 and patched when the statement ends */
 typedef struct { char name[32]; int pos; } ALab;
 typedef struct { int pos, nd, rel8; char name[32]; } AFix;
+static char ashort[64];             /* jump number i is emitted in its short form (decided by relaxation) */
 static ALab alabs[64]; static AFix afixs[64]; static int nalabs, nafixs;
 static const char *asm_text;
 static int a_is_label(const char *p, int n) {          /* is  name  defined as a label by the statement being assembled? */
@@ -4058,7 +4059,8 @@ static void a_jump_local(const char *name, int rel8) {  /* the rel32 (or rel8) f
     { size_t l = strlen(name); if (l > 31) l = 31; memcpy(f->name, name, l); f->name[l] = 0; }
     if (rel8) B(0); else B4(0);
 }
-static void a_patch_labels(void) {
+static int a_patch_labels(int final) {                  /* final = 0: only look for long jumps that would fit a rel8; returns how many */
+    int again = 0;
     for (int i = 0; i < nafixs; i++) {
         AFix *f = &afixs[i];
         int len = (int)strlen(f->name), dir = f->name[len - 1];
@@ -4071,13 +4073,19 @@ static void a_patch_labels(void) {
         else if (isnum) { for (int k = f->nd; k < nalabs; k++) if (!strcmp(alabs[k].name, key)) { t = k; break; } }
         else for (int k = 0; k < nalabs; k++) if (!strcmp(alabs[k].name, key)) { t = k; break; }
         if (t < 0) aerr("undefined label", f->name);
+        if (!final) {
+            int d = alabs[t].pos - (f->pos + 4);
+            if (!f->rel8 && i < 64 && !ashort[i] && d >= -120 && d <= 120) { ashort[i] = 1; again++; }
+            continue;
+        }
         if (f->rel8) {
             int d = alabs[t].pos - (f->pos + 1);
             if (d < -128 || d > 127) aerr("jump out of range (rel8)", f->name);
             code[f->pos] = (u8)d;
         } else put32(code, f->pos, alabs[t].pos - (f->pos + 4));
     }
-    nalabs = nafixs = 0;
+    if (final) nalabs = nafixs = 0;
+    return again;
 }
 /* a symbol named in inline asm: a function or a global the C code knows, else a function of that name */
 static Id *a_symbol(const char *s, int n) {
@@ -4313,6 +4321,7 @@ static void asm_insn_x(const char *line) {
       } }
     if (m[0] == 'j' && n == 1 && o[0].kind == 4 && (!strcmp(m, "jmp") || cc_of(m + 1) >= 0)) {
         int cc = strcmp(m, "jmp") ? cc_of(m + 1) : -1;
+        if (o[0].ln[0] && nafixs < 64 && ashort[nafixs]) { B(cc < 0 ? 0xEB : 0x70 + cc); a_jump_local(o[0].ln, 1); return; }
         if (cc < 0) B(0xE9); else { B(0x0F); B(0x80 + cc); }
         if (o[0].ln[0]) a_jump_local(o[0].ln, 0);
         else { Fix f = {cpos(), o[0].sym, 0, 0}; VPUSH(fixs, f); B4(0); }
@@ -4417,17 +4426,24 @@ static void asm_insn(const char *line) {
 }
 static void asm_assemble(const char *text, int line) {
     asm_line = line;
-    asm_text = text; nalabs = nafixs = 0;
-    char buf[512];
-    const char *p = text;
-    while (*p) {
-        int n = 0;
-        while (*p && *p != '\n' && *p != ';') { if (n < (int)sizeof buf - 1) buf[n++] = *p; p++; }
-        buf[n] = 0;
-        if (*p) p++;
-        asm_insn(buf);
+    asm_text = text;
+    memset(ashort, 0, sizeof ashort);
+    int c0 = clen, f0 = fixs.n;
+    for (int pass = 0;; pass++) {
+        nalabs = nafixs = 0;
+        char buf[512];
+        const char *p = text;
+        while (*p) {
+            int n = 0;
+            while (*p && *p != '\n' && *p != ';') { if (n < (int)sizeof buf - 1) buf[n++] = *p; p++; }
+            buf[n] = 0;
+            if (*p) p++;
+            asm_insn(buf);
+        }
+        if (nafixs && pass < 4 && a_patch_labels(0)) { clen = c0; fixs.n = f0; continue; }       /* jumps that fit a rel8: assemble again with them short */
+        break;
     }
-    a_patch_labels();
+    a_patch_labels(1);
     asm_text = NULL;
 }
 
