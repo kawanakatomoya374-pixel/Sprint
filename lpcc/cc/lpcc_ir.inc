@@ -2912,6 +2912,15 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_BIN: {
         int k = i->k, a = i->a, b = i->b, w = i->w;
         int immb = IR_IMM_OK(b) || (ir_imm[b] && k <= B_SAR && k != B_DIV);
+        if (a == i->d && ir_loc[a] < 0 && !ir_ra[a] && (k == B_ADD || k == B_SUB || k == B_AND || k == B_OR || k == B_XOR) && !getenv_nomem() && (IR_IMM_OK(b) || ir_loc[b] >= 0)) {
+            int op = k == B_ADD ? A_ADD : k == B_SUB ? A_SUB : k == B_AND ? A_AND : k == B_OR ? A_OR : A_XOR;      /* x op= y on a spilled x: one read-modify-write instruction */
+            if (IR_IMM_OK(b)) {
+                i64 iv = ir_cv[b];
+                if (iv >= -128 && iv <= 127) { rm_mem(w == 64, 0x83, ALU_EXT[op], IR_SB, ir_so(ir_slot(a))); B((int)(iv & 255)); }
+                else { rm_mem(w == 64, 0x81, ALU_EXT[op], IR_SB, ir_so(ir_slot(a))); B4(iv); }
+            } else rm_mem(w == 64, ALU_OPS[op], ir_loc[b], IR_SB, ir_so(ir_slot(a)));
+            break;
+        }
         int real = ir_dst(i->d), rd = real;
         if (k == B_DIV || k == B_UDIV || k == B_MOD || k == B_UMOD) {
             int sh = -1;
