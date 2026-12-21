@@ -3617,7 +3617,32 @@ static V primary(void) {
                 int nc = struct_classes(ty, cls);
                 if (nc >= 0) {
                     vlim = 56 - 8 * vm;
-                    for (int c = 0; c < nc; c++) if (cls[c] == 2) err("va_arg of a struct with floating point members is not supported");
+                    int ngp = 0, nfp = 0;
+                    for (int c = 0; c < nc; c++) { if (cls[c] == 2) nfp++; else ngp++; }
+                    if (nfp) {                    /* the eightbytes come from the integer and the sse save areas: gather them into a temporary */
+                        int tmp = alloc(16, 8), lov2 = nl(), ldn2 = nl();
+                        i_mov_rr(RDX, RAX);
+                        if (ngp) { i_ld(RCX, RDX, 0, LD_D); rexop(0, 0, RCX, 0); B(0x81); B(0xF9); B4(48 - 8 * ngp); i_jcc(CC_A, lov2); }
+                        if (nfp) { i_ld(RCX, RDX, 4, LD_D); rexop(0, 0, RCX, 0); B(0x81); B(0xF9); B4(176 - 16 * nfp); i_jcc(CC_A, lov2); }
+                        for (int c = 0; c < nc; c++) {
+                            int off = cls[c] == 2 ? 4 : 0;
+                            i_ld(RCX, RDX, off, LD_D);
+                            i_ld(RAX, RDX, 16, LD_Q);
+                            i_alu(A_ADD, RAX, RCX);
+                            i_ld(RAX, RAX, 0, LD_Q);
+                            i_st(RBP, tmp + 8 * c, RAX, 8);
+                            i_alu_ri(A_ADD, RCX, cls[c] == 2 ? 16 : 8);
+                            i_st(RDX, off, RCX, 4);
+                        }
+                        i_lea(RAX, RBP, tmp);
+                        i_jmp(ldn2);
+                        lab(lov2);
+                        i_ld(RAX, RDX, 8, LD_Q);
+                        i_lea(RCX, RAX, 8 * vm);
+                        i_st(RDX, 8, RCX, 8);
+                        lab(ldn2);
+                        return mkv(ty, 1);
+                    }
                 }
             }
             int lov = nl(), ldone = nl();
