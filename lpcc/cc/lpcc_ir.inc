@@ -2346,6 +2346,7 @@ static void ir_copyprop(void) {
             int *f[40], nf = ir_ufields(x, f);
             for (int q = 0; q < nf; q++) if (*f[q] == d) found++;
             end = k;
+            if (found == uses[d]) break;   /* every read of d is seen: the rest of a long block need not be scanned */
             if (x->op == IR_CJMP) break;
             if (x->d == a) break;
         }
