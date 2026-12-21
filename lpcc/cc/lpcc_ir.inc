@@ -88,11 +88,22 @@ static int ir_bin(int k, int a, int b, int w) {
         }
         if (ok) return ir_const(w == 32 ? (i64)(int)(u32)r : (i64)r);
     }
+    if (ir_iskc(b) && (w == 32 || w == 64)) {       /* x & -1, x | 0, x ^ 0, x + 0, x - 0, x << 0, x >> 0 are x */
+        i64 y = ir_kvv[b];
+        if ((k == B_AND && y == -1) || (y == 0 && (k == B_OR || k == B_XOR || k == B_ADD || k == B_SUB || k == B_SHL || k == B_SHR || k == B_SAR))) return a;
+    }
     int d = ir_vr(); IrIns *i = ir_new(IR_BIN); i->k = (u8)k; i->d = d; i->a = a; i->b = b; i->w = (u8)w; return d;
 }
 static int ir_tw(Type *t) { return t->k == K_PTR || t->sz == 8 ? 64 : 32; }
 static void ir_mov(int d, int a) { if (d == a) return; IrIns *i = ir_new(ir_fl[d] ? IR_FMOV : IR_MOV); i->d = d; i->a = a; }
+static u8 *ir_b01; static int ir_b01cap;
+static int ir_isb01(int v) { return v >= 0 && v < ir_b01cap && ir_b01[v]; }
+static void ir_setb01(int v) {
+    if (v >= ir_b01cap) { int nc = ir_b01cap ? ir_b01cap * 2 : 256; while (nc <= v) nc *= 2; ir_b01 = realloc(ir_b01, (size_t)nc); if (!ir_b01) ir_bail(); memset(ir_b01 + ir_b01cap, 0, (size_t)(nc - ir_b01cap)); ir_b01cap = nc; }
+    ir_b01[v] = 1;
+}
 static int ir_ext(int a, int bits, int un) {
+    if (bits == 32 && ir_isb01(a)) return a;          /* a comparison result is 0 or 1: extending it changes nothing */
     if (ir_iskc(a) && (bits == 8 || bits == 16 || bits == 32)) {
         i64 v = ir_kvv[a];
         v = bits == 8 ? (un ? (i64)(u8)v : (i64)(signed char)v) : bits == 16 ? (un ? (i64)(unsigned short)v : (i64)(short)v) : (un ? (i64)(u32)v : (i64)(int)v);
@@ -102,7 +113,7 @@ static int ir_ext(int a, int bits, int un) {
 static void ir_label(int l) { IrIns *i = ir_new(IR_LABEL); i->lab = l; }
 static void ir_jmp(int l) { IrIns *i = ir_new(IR_JMP); i->lab = l; }
 static void ir_cjmp(int cc, int a, int b, int l, int w) { IrIns *i = ir_new(IR_CJMP); i->cc = (u8)cc; i->a = a; i->b = b; i->lab = l; i->w = (u8)w; }
-static int ir_setcc(int cc, int a, int b, int w) { int d = ir_vr(); IrIns *i = ir_new(IR_SETCC); i->d = d; i->a = a; i->b = b; i->cc = (u8)cc; i->w = (u8)w; return d; }
+static int ir_setcc(int cc, int a, int b, int w) { int d = ir_vr(); ir_setb01(d); IrIns *i = ir_new(IR_SETCC); i->d = d; i->a = a; i->b = b; i->cc = (u8)cc; i->w = (u8)w; return d; }
 
 static int ir_scalar(Type *t) { return (t->k == K_PTR && !IS128(t)) || t->k == K_DOUBLE || t->k == K_FLOAT || (t->c == 1 && !t->isb && t->k != K_VOID && t->sz <= 8); }
 static Type *ir_ty_ok_at(Type *t, int src) { if (!ir_scalar(t)) { ir_bail_at(src); } return t; }
@@ -3317,9 +3328,9 @@ static void ir_emit(IrIns *i, int lret, int last) {
         else ir_alu(i->w, A_CMP, ra, ir_src(i->b, RCX));
         }
         if (i->op == IR_CJMP) { i_jcc(i->cc, i->lab); break; }
-        i_setcc(i->cc); i_movzx_al();
         int rd = ir_dst(i->d);
-        if (rd != RAX) i_mov_rr(rd, RAX);
+        if (rd != RAX) { B(0x40 | (rd >= 8 ? 1 : 0)); B(0x0F); B(0x90 + i->cc); B(0xC0 | (rd & 7)); ir_ext_rr(8, 1, rd, rd); }
+        else { i_setcc(i->cc); i_movzx_al(); }
         ir_fin(i->d, rd);
         break;
     }
@@ -3575,7 +3586,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab;
     ir_name = name->s;
-    if (ir_kk) memset(ir_kk, 0, (size_t)ir_kcap); ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
+    if (ir_b01) memset(ir_b01, 0, (size_t)ir_b01cap); if (ir_kk) memset(ir_kk, 0, (size_t)ir_kcap); ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
