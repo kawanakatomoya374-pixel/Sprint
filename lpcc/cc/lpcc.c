@@ -92,7 +92,7 @@ struct Id {
     i64 loff;
     int lstatic;
     int xcls;               /* name class, set when interned: 1 __attribute, 2 setjmp-like (IR), 4 typeof, 8 setjmp/longjmp/vfork, 16 __int128_t */
-    int lal, lmark;         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
+    int lal, lmark, fmark, fidx;         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     Id *next;
@@ -5087,7 +5087,7 @@ static void insert_code(int at, const u8 *b, int n) {
 }
 
 #include "lpcc_ir.inc"
-static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
+static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
     if (ir_function(name, ft, pnames, storage)) return;
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
@@ -5180,6 +5180,15 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
 
 static void skip_pragma_op(void) {      /* _Pragma("...") is accepted and ignored */
     while (toks[tp].k == T_ID && !strcmp(toks[tp].u.id->s, "_Pragma")) { tp++; expect(P1('(')); while (toks[tp].k == T_STR) tp++; expect(P1(')')); }
+}
+/* the code of every static function, in emission order: the ones nothing refers to are cut out before the link (prune_code) */
+typedef struct { Id *id; int s, e; } FRng;
+static VEC(FRng) frng;
+static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
+    int s0 = clen;
+    function_body_x(name, ft, pnames, storage);
+    Id *l = lab_f(name);
+    if (l->lstatic && l->ltype == 1 && l->loff >= s0 && l->loff < clen) { FRng r = {l, s0, clen}; VPUSH(frng, r); }
 }
 static void external_decl(void) {
     skip_pragma_op();
@@ -5585,6 +5594,84 @@ static void prune_sect(IdVec *ob, u8 *bytes, i64 *plen, int isdata, int tail_las
     *plen = cur;
     free(delta);
 }
+/* static functions that nothing reaches (from a non-static function, from data, or from a static function that is itself reached) lose their code */
+static int frng_owner(int pos) {
+    int lo = 0, hi = frng.n - 1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (pos < frng.a[m].s) hi = m - 1; else if (pos >= frng.a[m].e) lo = m + 1; else return m; }
+    return -1;
+}
+static int cmp_fix_pos(const void *a, const void *b) { int x = fixs.a[*(const int *)a].pos, y = fixs.a[*(const int *)b].pos; return x < y ? -1 : x > y; }
+static int cut_shift(const int *cs, const int *ce, int nc, int p) {      /* bytes removed in front of position p */
+    int r = 0;
+    int lo = 0, hi = nc - 1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (ce[m] <= p) lo = m + 1; else hi = m - 1; }
+    for (int i = 0; i < lo; i++) r += ce[i] - cs[i];
+    return r;
+}
+static void prune_code(void) {
+    if (!frng.n || getenv("LPCC_NOPRUNE")) return;
+    for (int i = 1; i < frng.n; i++) if (frng.a[i].s < frng.a[i - 1].e) return;          /* ranges must be in order */
+    for (int i = 0; i < frng.n; i++) { frng.a[i].id->fmark = 0; frng.a[i].id->fidx = i + 1; }
+    int nf = fixs.n;
+    int *ix = malloc(sizeof(int) * (size_t)(nf + 1));
+    for (int i = 0; i < nf; i++) ix[i] = i;
+    qsort(ix, (size_t)nf, sizeof(int), cmp_fix_pos);
+    int *lo = malloc(sizeof(int) * (size_t)frng.n * 2), *hi = lo + frng.n;
+    for (int i = 0; i < frng.n; i++) lo[i] = hi[i] = -1;
+    for (int k = 0; k < nf; k++) {
+        Fix *f = &fixs.a[ix[k]];
+        int o = frng_owner(f->pos);
+        if (o < 0) f->lab->fmark = 1;
+        else { if (lo[o] < 0) lo[o] = k; hi[o] = k + 1; }
+    }
+    for (int i = 0; i < dfix.n; i++) dfix.a[i].lab->fmark = 1;
+    VEC(int) work = {0};
+    for (int i = 0; i < frng.n; i++) if (frng.a[i].id->fmark) VPUSH(work, i);
+    while (work.n) {
+        int o = work.a[--work.n];
+        if (lo[o] < 0) continue;
+        for (int k = lo[o]; k < hi[o]; k++) {
+            Id *t = fixs.a[ix[k]].lab;
+            if (!t->fmark) { t->fmark = 1; if (t->fidx) VPUSH(work, t->fidx - 1); }
+        }
+    }
+    free(work.a); free(lo); free(ix);
+    int nc = 0;
+    int *cs = malloc(sizeof(int) * (size_t)frng.n * 2), *ce = cs + frng.n;
+    for (int i = 0; i < frng.n; i++) if (!frng.a[i].id->fmark) { cs[nc] = frng.a[i].s; ce[nc] = frng.a[i].e; nc++; }
+    if (nc) {
+        int w = 0, r = 0;
+        for (int i = 0; i < nc; i++) { memmove(code + w, code + r, (size_t)(cs[i] - r)); w += cs[i] - r; r = ce[i]; }
+        memmove(code + w, code + r, (size_t)(clen - r));
+        w += clen - r;
+        int fw = 0;
+        for (int i = 0; i < fixs.n; i++) {
+            Fix f = fixs.a[i];
+            if (frng_owner(f.pos) >= 0 && !frng.a[frng_owner(f.pos)].id->fmark) continue;
+            f.pos -= cut_shift(cs, ce, nc, f.pos);
+            fixs.a[fw++] = f;
+        }
+        fixs.n = fw;
+        for (int i = 0; i < deflabels.n; i++) {
+            Id *l = deflabels.a[i];
+            if (l->ltype != 1) continue;
+            if (l->fidx && !l->fmark) { l->ltype = 0; continue; }
+            l->loff -= cut_shift(cs, ce, nc, (int)l->loff);
+        }
+        int cw = 0;
+        for (int i = 0; i < cfi_fns.n; i++) {
+            CfiFn f = cfi_fns.a[i];
+            int o = frng_owner(f.start);
+            if (o >= 0 && !frng.a[o].id->fmark) continue;
+            f.start -= cut_shift(cs, ce, nc, f.start);
+            cfi_fns.a[cw++] = f;
+        }
+        cfi_fns.n = cw;
+        clen = w;
+    }
+    free(cs);
+}
+
 static void prune_data(int tail_last) {
     if (getenv("LPCC_NOPRUNE")) return;
     for (int i = 0; i < fixs.n; i++) fixs.a[i].lab->lmark = 1;
@@ -5844,6 +5931,8 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         def_label(lab_f(intern_s("__fini")), 1, cpos());
         i_mov_ri(RAX, 231); i_syscall();
     }
+    prune_code();
+    res->code_size = clen;
     prune_data(!obj);
     res->data = obj ? link_obj(&res->n) : link_exe(&res->n);
     free(final);
