@@ -2920,6 +2920,7 @@ static void ir_vec(void) {
     if (!on) return;
     for (int jx = 0; jx < ir_n; jx++) if (ir_a[jx].op == IR_CJMP && ir_a[jx].lab >= 0) { int c = ir_vec_loop(jx); if (!c) c = ir_vec_nest(jx); jx += c; }
 }
+static int ir_rdxgate(void) { static int mx = -2, cn; if (mx == -2) { const char *e = getenv("LPCC_RDXMAX"); mx = e ? atoi(e) : -1; } return mx < 0 || cn++ < mx; }
 static void ir_alloc(void) {
     int nv = ir_nv, n = ir_n;
     size_t sz = (size_t)(nv ? nv : 1) * sizeof(int);
@@ -3034,6 +3035,16 @@ static void ir_alloc(void) {
     }
     /* short-lived temporaries: with 0..4 registers kept for them alone, the one that leaves the least spilled weight wins (a long-lived value cannot be split, so a round of unrolled code would otherwise spill every temporary) */
     int icsv = ir_csused, bestres = 0, nres_try = 1, *lsv = NULL, *lloc = NULL, icsbest = 0; long bestcost = -1;
+    /* rdx is a scratch register of the emitter (division, mul, memcpy, calls, a spilled index); it is given out to values whose life holds none of those (rb counts them) and is checked against the spilled-index loads after the scan */
+    int *rb = calloc((size_t)n + 2, sizeof(int)), allow_rdx = !getenv("LPCC_NORDX");
+    if (!rb) ir_bail();
+    for (int i = 0; i < n; i++) {
+        IrIns *x = &ir_a[i];
+        int bad = x->op == IR_CALL || x->op == IR_COPY || x->op == IR_JTAB || (x->op == IR_RET && x->c >= 0) || (x->op == IR_BIN && (x->k == B_DIV || x->k == B_UDIV || x->k == B_MOD || x->k == B_UMOD || x->k == B_MULH));
+        rb[i + 1] = rb[i] + bad;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+    nres_try = 1; bestcost = -1;
     for (int res = 0; res < nres_try; res++) {
     unsigned resmask = 0;
     { int got = 0; for (int k = IR_NCL - 1; k >= 0 && got < res; k--) if (IR_CL[k] != 11) { resmask |= 1u << IR_CL[k]; got++; } }
@@ -3049,6 +3060,7 @@ static void ir_alloc(void) {
         unsigned busy = 0;
         int fl = ir_fl[v];
         int shortv = !fl && !crosses && ir_e[v] - ir_s[v] <= 16;
+        int rdxok = allow_rdx && pass == 0 && ir_rdxgate() && !fl && !crosses && ir_s[v] >= 0 && rb[ir_e[v] > n ? n : ir_e[v]] - rb[ir_s[v] > 0 ? ir_s[v] - 1 : 0] == 0;
         if (!shortv) busy |= resmask;
         for (int k = 0; k < na; k++) if (ir_fl[act[k]] == fl) busy |= 1u << ir_loc[act[k]];
         if (!fl && icr[ir_e[v] > n + 1 ? n + 1 : ir_e[v]] - icr[ir_s[v] > 0 ? ir_s[v] - 1 : 0] > 0) busy |= 1u << 11;
@@ -3064,11 +3076,13 @@ static void ir_alloc(void) {
             continue;
         }
         if (!crosses && hr[v] >= 0 && !(busy >> hr[v] & 1)) for (int k = 0; k < IR_NCL; k++) if (IR_CL[k] == hr[v]) pick = hr[v];
+        if (pick < 0 && rdxok && hr[v] == RDX && !(busy >> RDX & 1)) pick = RDX;
         if (pick < 0 && hc[v] >= 0 && ir_loc[hc[v]] >= 0 && !ir_fl[hc[v]] && !(busy >> ir_loc[hc[v]] & 1) && ir_loc[hc[v]] != 11) {
             int r = ir_loc[hc[v]];
             if (crosses ? IR_ISCS(r) : 1) pick = r;
         }
         if (!crosses) for (int k = 0; k < IR_NCL && pick < 0; k++) if (!(busy >> IR_CL[k] & 1)) pick = IR_CL[k];
+        if (pick < 0 && rdxok && !(busy >> RDX & 1)) pick = RDX;
         for (int k = 0; k < (ir_nofp ? 6 : 5) && pick < 0; k++) if (!(busy >> IR_CS[k] & 1)) pick = IR_CS[k];
         if (pick < 0) {
             int victim = -1;
@@ -3079,6 +3093,7 @@ static void ir_alloc(void) {
                 if (crosses && !cs) continue;
                 if (r == 11 && (busy >> 11 & 1)) continue;
                 if (!shortv && (resmask >> r & 1)) continue;
+                if (r == RDX && !rdxok) continue;
                 if (victim < 0 || ir_wt[act[k]] < ir_wt[act[victim]]) victim = k;
             }
             if (victim >= 0 && ir_wt[act[victim]] < ir_wt[v]) {
@@ -3109,6 +3124,23 @@ static void ir_alloc(void) {
     }
     (void)bestres;
     memcpy(ir_loc, lloc, sz); for (int v = 0; v < nv; v++) ir_sv[v] = (unsigned char)lsv[v]; ir_csused = icsbest;
+    {   /* a value in rdx must not be live where a spilled index is loaded into rdx */
+        int conflict = 0;
+        if (pass == 0 && allow_rdx) {
+            int *sp = calloc((size_t)n + 2, sizeof(int));
+            if (!sp) ir_bail();
+            for (int i = 0; i < n; i++) {
+                IrIns *x = &ir_a[i];
+                int ix = (x->op == IR_LOAD || x->op == IR_STORE || x->op == IR_FLOAD || x->op == IR_FSTORE) && x->c >= 0 && ir_loc[x->c] < 0;
+                sp[i + 1] = sp[i] + ix;
+            }
+            for (int v = 0; v < nv && !conflict; v++) if (ir_loc[v] == RDX && sp[ir_e[v] > n ? n : ir_e[v]] - sp[ir_s[v] > 0 ? ir_s[v] - 1 : 0] > 0) conflict = 1;
+            free(sp);
+        }
+        if (!conflict) break;
+    }
+    }
+    free(rb);
     free(lloc); free(lsv);
     free(order); free(icr); free(ccw); free(lpos); free(cross); free(depth); free(hr); free(hc);
     ir_sl = malloc(sz);
