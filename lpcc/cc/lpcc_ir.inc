@@ -2276,6 +2276,52 @@ static void ir_taildup(void) {
     }
     free(lpos);
 }
+/* copy propagation inside a basic block: after `d = a` (d has no other definition) the reads of d up to the next label or jump read a instead, as long as a is not rewritten meanwhile; the copy goes away */
+static int ir_ufields(IrIns *i, int **p) {
+    int n = 0;
+    switch (i->op) {
+    case IR_MOV: case IR_EXT: case IR_JTAB: p[n++] = &i->a; break;
+    case IR_LOAD: if (i->a >= 0) p[n++] = &i->a; if (i->c >= 0) p[n++] = &i->c; break;
+    case IR_STORE: if (i->a >= 0) p[n++] = &i->a; p[n++] = &i->b; if (i->c >= 0) p[n++] = &i->c; break;
+    case IR_BIN: case IR_SETCC: case IR_CJMP: p[n++] = &i->a; p[n++] = &i->b; break;
+    case IR_RET: if (i->a >= 0) p[n++] = &i->a; if (i->c >= 0) p[n++] = &i->c; break;
+    default: break;
+    }
+    if (i->op == IR_CALL) for (int k = 0; k < i->nargs; k++) p[n++] = &i->args[k];
+    return n;
+}
+static void ir_copyprop(void) {
+    if (getenv("LPCC_NOCP")) return;
+    int nv = ir_nv;
+    int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int));
+    if (!uses || !defs) ir_bail();
+    for (int i = 0; i < ir_n; i++) { ir_count_uses(&ir_a[i], uses); if (ir_a[i].d >= 0) defs[ir_a[i].d]++; if (ir_a[i].op == IR_CALL && ir_a[i].c >= 0) { uses[ir_a[i].c] += 1000; defs[ir_a[i].c] += 1000; } }
+    for (int v = 0; v < ir_np && v < nv; v++) defs[v]++;
+    for (int i = 0; i < ir_n; i++) {
+        IrIns *m = &ir_a[i];
+        if (m->op != IR_MOV || m->d < 0 || m->a < 0 || m->d == m->a || ir_fl[m->d] || ir_fl[m->a]) continue;
+        int d = m->d, a = m->a;
+        if (d < ir_np || defs[d] != 1 || defs[a] >= 1000 || uses[d] >= 1000 || uses[d] == 0) continue;
+        int found = 0, end = i;
+        for (int k = i + 1; k < ir_n; k++) {
+            IrIns *x = &ir_a[k];
+            if (x->op == IR_LABEL || x->op == IR_JMP) break;
+            int *f[40], nf = ir_ufields(x, f);
+            for (int q = 0; q < nf; q++) if (*f[q] == d) found++;
+            end = k;
+            if (x->op == IR_CJMP) break;
+            if (x->d == a) break;
+        }
+        if (found != uses[d]) continue;
+        for (int k = i + 1; k <= end; k++) { int *f[40], nf = ir_ufields(&ir_a[k], f); for (int q = 0; q < nf; q++) if (*f[q] == d) *f[q] = a; }
+        uses[a] += found; uses[d] = 0;
+        m->op = IR_JMP; m->lab = -1; m->d = -1; m->a = -1;
+    }
+    free(uses); free(defs);
+    int j = 0;
+    for (int i = 0; i < ir_n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; ir_a[j++] = ir_a[i]; }
+    ir_n = j;
+}
 static void ir_opt(void) {
     if (!getenv("LPCC_NOROT")) ir_rotate();
     int nv = ir_nv;
@@ -2427,6 +2473,7 @@ static void ir_opt(void) {
     }
     if (hl) ir_licm();
     free(uses); free(defs);
+    ir_copyprop();
     ir_taildup();
     int j = 0;                                      /* a jump to the label that follows is no jump */
     for (int i = 0; i < ir_n; i++) {
@@ -3081,6 +3128,7 @@ static void ir_free(void) {
 static int ir_slot(int v) { return ir_sl[v]; }
 /* a spilled result that was just stored from rax and is read by the very next code: take it from rax, not back through the store (a store-to-load forward costs ~5 cycles on a dependency chain) */
 static int ir_fw_v = -1, ir_fw_pos = -1;
+static int ir_skipn;
 static int ir_cf_pos = -1, ir_cf_d, ir_cf_a, ir_cf_b, ir_cf_w;
 static void ir_ldv(int r, int v) {
     if (v == ir_fw_v && clen == ir_fw_pos && !ir_ra[v]) { if (r != RAX) i_mov_rr(r, RAX); return; }
@@ -3321,6 +3369,19 @@ static void ir_emit(IrIns *i, int lret, int last) {
         }
         if (i->cc == CC_B && i->w == ir_cf_w && clen == ir_cf_pos && i->a == ir_cf_d && ((i->b == ir_cf_a && ir_cf_a != ir_cf_d) || (i->b == ir_cf_b && ir_cf_b != ir_cf_d))) {   /* (a + b) < a is the carry of the add */
             if (i->op == IR_CJMP) { i_jcc(CC_B, i->lab); break; }
+            {   /* the carry is added to something right away: adc $0 */
+                int idx = (int)(i - ir_a);
+                IrIns *nx = i + 1;
+                if (idx + 1 < ir_n && nx->op == IR_BIN && nx->k == B_ADD && nx->w == i->w && ir_s[i->d] == idx + 1 && ir_e[i->d] == idx + 2 && ir_nd[i->d] == 1 && ((nx->a == i->d) != (nx->b == i->d)) && !getenv("LPCC_NOADC")) {
+                    int x = nx->a == i->d ? nx->b : nx->a;
+                    int rdd = ir_dst(nx->d);
+                    ir_to(rdd, x);
+                    rexop(i->w == 64, 0, rdd, 0); B(0x83); B(0xC0 | (2 << 3) | (rdd & 7)); B(0);
+                    ir_fin(nx->d, rdd);
+                    ir_skipn = 1;
+                    break;
+                }
+            }
             int rd = ir_dst(i->d);
             if (rd != RAX) { B(0x40 | (rd >= 8 ? 1 : 0)); B(0x0F); B(0x90 + CC_B); B(0xC0 | (rd & 7)); ir_ext_rr(8, 1, rd, rd); }
             else { i_setcc(CC_B); i_movzx_al(); }
@@ -3754,7 +3815,8 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         for (int i = 0; i < ir_npv; i++) if (ir_pvcls[i]) { int v = ir_pvv[i], x = ir_pvidx[i]; if (ir_loc[v] >= 0) { if (ir_loc[v] != x) ir_fx(0, 0x28, ir_loc[v], x); } else { B(0xF2); rm_mem(0, 0x0F11, x, IR_SB, ir_so(ir_slot(v))); } }
     }
     ir_frameless = frameless;
-    for (int i = 0; i < ir_n; i++) ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET);
+    ir_skipn = 0;
+    for (int i = 0; i < ir_n; i++) { if (ir_skipn) { ir_skipn--; continue; } ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET); }
     ir_tick(4);
     lab(lret);
     if (frameless) i_ret();
