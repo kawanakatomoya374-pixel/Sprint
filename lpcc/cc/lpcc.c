@@ -1061,6 +1061,8 @@ static i64 cx_num(CV v) {
 static CV cvn(i64 v) { CV c = {v, NULL, 0}; return c; }
 static CV cvu(i64 v, int un) { CV c = {v, NULL, un}; return c; }
 static CV cx_cond(void);
+static Id *goto_tid(Id *name);
+static int goto_label(Id *name);
 static Member *find_member_opt(Type *st, Id *name, int *off);
 
 static CV cx_primary(void) {
@@ -1106,6 +1108,11 @@ static CV cx_primary(void) {
         case P1('-'): { CV v = cx_primary(); return cvu((i64)(0 - (u64)cx_num(v)), v.un); }
         case P1('+'): return cx_primary();
         case P1('~'): { CV v = cx_primary(); return cvu(~cx_num(v), v.un); }
+        case P2('&', '&'): {                                  /* &&label: the address of a label (GNU computed goto) */
+            if (!cx_mode || toks[tp].k != T_ID) err("not a constant address");
+            CV c = {0, goto_tid(toks[tp++].u.id), 0, 1};
+            return c;
+        }
         case P1('&'):
             if (cx_mode && is_p(P1('(')) && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(')) {
                 /* &((T *)0)->m.n[2]: the offsetof idiom is a constant */
@@ -3136,6 +3143,12 @@ static V unary(void) {
             if (a.ty->k != K_PTR) err("cannot dereference a non-pointer");
             return mkv(a.ty->b, 1);
         }
+        if (v == P2('&', '&')) {                              /* &&label */
+            tp++;
+            Id *name = ident();
+            rexop(1, RAX, 0, 0); B(0x8D); B(0x05); VPUSH(fixl, cpos()); VPUSH(fixl, goto_label(name)); B4(0);    /* lea rax, [rip + label] */
+            return mkv(ptr_to(&tVOID), 0);
+        }
         if (v == P1('&')) {
             tp++;
             V a = cast_expr();
@@ -4613,13 +4626,33 @@ typedef struct { i64 val; int lab; i64 hi; int range; } Case;
 typedef struct { VEC(Case) cases; int dflt; } Switch;
 static VEC(int) brk_l, cnt_l;
 static VEC(Switch *) case_l;
-typedef struct { Id *id; int lab; } GotoL;
+typedef struct { Id *id; int lab; Id *tid; int defpos; } GotoL;      /* tid: a code label for &&name in a constant; defpos: where the label was defined (-1 not yet) */
 static VEC(GotoL) gotos;
-static int goto_label(Id *name) {
-    for (int i = 0; i < gotos.n; i++) if (gotos.a[i].id == name) return gotos.a[i].lab;
-    GotoL g = {name, nl()};
+static int goto_serial;
+static GotoL *goto_find(Id *name) {
+    for (int i = 0; i < gotos.n; i++) if (gotos.a[i].id == name) return &gotos.a[i];
+    GotoL g = {name, nl(), NULL, -1};
     VPUSH(gotos, g);
-    return g.lab;
+    return &gotos.a[gotos.n - 1];
+}
+static int goto_label(Id *name) { return goto_find(name)->lab; }
+static Id *goto_tid(Id *name) {
+    GotoL *g = goto_find(name);
+    if (!g->tid) {
+        char buf[200];
+        memcpy(buf, "Lg", 2);
+        int n = snprintf(buf + 2, sizeof buf - 2, "%d_", goto_serial++);
+        size_t l = (size_t)name->len < 150 ? (size_t)name->len : 150;
+        memcpy(buf + 2 + n, name->s, l); buf[2 + n + l] = 0;
+        g->tid = intern_s(buf);
+        if (g->defpos >= 0) def_label(g->tid, 1, g->defpos);
+    }
+    return g->tid;
+}
+static void goto_defined(Id *name) {
+    GotoL *g = goto_find(name);
+    g->defpos = cpos();
+    if (g->tid) def_label(g->tid, 1, g->defpos);
 }
 
 static void statement(void);
@@ -5072,6 +5105,13 @@ static void statement(void) {
             return;
         case KW_GOTO: {
             tp++;
+            if (is_p(P1('*'))) {                              /* goto *expr; */
+                tp++;
+                ld(cast_expr());
+                expect(P1(';'));
+                B(0xFF); B(0xE0);                             /* jmp rax */
+                return;
+            }
             Id *name = ident();
             expect(P1(';'));
             i_jmp(goto_label(name));
@@ -5168,6 +5208,7 @@ static void statement(void) {
         if (pk->k == T_P && pk->u.p == P1(':') && !is_type_kw(kw)) {
             tp += 2;
             lab(goto_label(t->u.id));
+            goto_defined(t->u.id);
             statement();
             return;
         }
@@ -5293,6 +5334,7 @@ static void insert_code(int at, const u8 *b, int n) {
     for (int i = 0; i < fixl.n; i += 2) if ((fixl.a[i] & 0x1fffffff) >= at) fixl.a[i] += n;
     for (int i = fn_fixs0; i < fixs.n; i++) if (fixs.a[i].pos >= at) fixs.a[i].pos += n;
     for (int i = fn_lab0; i < labpos.n; i++) if (labpos.a[i] >= at) labpos.a[i] += n;
+    for (int i = 0; i < gotos.n; i++) if (gotos.a[i].defpos >= at) { gotos.a[i].defpos += n; if (gotos.a[i].tid) gotos.a[i].tid->loff += n; }
 }
 
 #include "lpcc_ir.inc"
