@@ -800,6 +800,7 @@ static IrE ir_postfix(IrE e) {
 
 static IrE ir_primary(void) {
     Tok *t = &toks[tp];
+    if (t->k == T_ID && t->u.id == ID_alloca) ir_bail();
     if (t->k == T_NUM) {
         tp++;
         Type *nty = t->lg ? (t->un ? &tULONG : &tLONG) : (t->un ? &tUINT : &tINT);

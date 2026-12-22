@@ -89,6 +89,12 @@ int main(int argc, char **argv) {
     memcpy(src, pre, prelen);
     size_t got = fread(src + prelen, 1, (size_t)n, f);
     fclose(f);
+    if (memchr(src + prelen, '\r', got)) {   /* CRLF line ends */
+        char *b = src + prelen;
+        size_t w = 0;
+        for (size_t r = 0; r < got; r++) if (b[r] != '\r' || r + 1 >= got || b[r + 1] != '\n') b[w++] = b[r];
+        got = w;
+    }
     {   /* a source that names a GCC builtin gets <__builtin.h> without -D__GNUC__ */
         static const char *const nm[] = {"__builtin_", "__atomic_", "__sync_"};
         int need = 0;

@@ -6,6 +6,7 @@
 #define __STDC_NO_COMPLEX__ 1
 #define __LPCC__ 1
 #define _Pragma(x)
+#define alloca(n) __builtin_alloca(n)
 #define __x86_64__ 1
 #define __linux__ 1
 #define __CHAR_BIT__ 8
@@ -316,7 +317,6 @@ double sqrt(double);
 #define __builtin_labs labs
 #define __builtin_fabs fabs
 #define __builtin_sqrt sqrt
-#define __builtin_alloca(n) alloca(n)
 #define __builtin_inf() (1.0 / 0.0)
 #define __builtin_huge_val() (1.0 / 0.0)
 #define __builtin_nan(s) (0.0 / 0.0)

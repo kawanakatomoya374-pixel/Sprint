@@ -162,10 +162,10 @@ static int is_type_kw(int k) {
     }
     return 0;
 }
-static Id *ID_main, *ID_va_start, *ID_va_arg, *ID_va_end, *ID_va_args, *ID_line, *ID_file, *ID_volatile2, *ID_inline2, *ID_asm2, *ID_asm3, *ID_default, *ID_bcp, *ID_btc;
+static Id *ID_main, *ID_va_start, *ID_va_arg, *ID_va_end, *ID_va_args, *ID_line, *ID_file, *ID_volatile2, *ID_inline2, *ID_asm2, *ID_asm3, *ID_default, *ID_bcp, *ID_btc, *ID_alloca;
 static void init_ids(void) {
     for (int i = 1; i < (int)(sizeof KWNAMES / sizeof *KWNAMES); i++) intern_s(KWNAMES[i])->kw = i;
-    ID_main = intern_s("main"); ID_bcp = intern_s("__builtin_constant_p"); ID_btc = intern_s("__builtin_types_compatible_p"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
+    ID_main = intern_s("main"); ID_alloca = intern_s("__builtin_alloca"); ID_bcp = intern_s("__builtin_constant_p"); ID_btc = intern_s("__builtin_types_compatible_p"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
     ID_va_args = intern_s("__VA_ARGS__"); ID_line = intern_s("__LINE__"); ID_file = intern_s("__FILE__");
     intern_s("__alignof__")->kw = intern_s("_Alignof")->kw; intern_s("__alignof")->kw = intern_s("_Alignof")->kw;
     intern_s("__asm__")->kw = KW_ASM; intern_s("__asm")->kw = KW_ASM;
@@ -673,6 +673,24 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                     free(body.a);
                     for (int q = 0; q < 64; q++) free(args[q].a);
                     i = j + 1;
+                    /* the expansion ends in a function-like macro name and `(` follows: PICK(..)(..) */
+                    while (out->n > at && i < n && is_pp(&in[i], P1('(')) && out->a[out->n - 1].k == T_ID && out->a[out->n - 1].u.id->macro && out->a[out->n - 1].u.id->macro->fn) {
+                        Id *last = out->a[out->n - 1].u.id;
+                        int hid = 0;
+                        for (int q = 0; q <= nh; q++) if (h2[q] == last) hid = 1;
+                        if (hid) break;
+                        TokVec again = {0};
+                        VPUSH(again, out->a[--out->n]);
+                        int q = i, dp = 0;
+                        for (; q < n; q++) {
+                            VPUSH(again, in[q]);
+                            if (is_pp(&in[q], P1('('))) dp++;
+                            else if (is_pp(&in[q], P1(')')) && --dp == 0) break;
+                        }
+                        expand(again.a, again.n, out, h2, nh + 1);
+                        free(again.a);
+                        i = q + 1;
+                    }
                     continue;
                 }
             }
@@ -1389,7 +1407,7 @@ static i64 pp_eval(Tok *rest, int n, int line) {
 }
 
 int (*lpcc_read_hook)(const char *path);     /* the Sprint module checks its sandbox here */
-static char *read_file(const char *path, size_t *len) {
+static char *read_raw(const char *path, size_t *len) {      /* the bytes as they are (#embed) */
     if (lpcc_read_hook && !lpcc_read_hook(path)) return NULL;
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -1399,6 +1417,19 @@ static char *read_file(const char *path, size_t *len) {
     char *buf = malloc((size_t)n + 1);
     size_t got = fread(buf, 1, (size_t)n, f);
     fclose(f);
+    buf[got] = 0;
+    *len = got;
+    return buf;
+}
+static char *read_file(const char *path, size_t *len) {      /* a source text */
+    char *buf = read_raw(path, len);
+    if (!buf) return NULL;
+    size_t got = *len;
+    if (memchr(buf, '\r', got)) {          /* CRLF line ends: a backslash before them still joins the lines */
+        size_t w = 0;
+        for (size_t r = 0; r < got; r++) if (buf[r] != '\r' || r + 1 >= got || buf[r + 1] != '\n') buf[w++] = buf[r];
+        got = w;
+    }
     buf[got] = 0;
     *len = got;
     return buf;
@@ -1531,6 +1562,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                             else snprintf(full, sizeof full, "%s/%s", dd, path);
                             text = read_file(full, &tl);
                         }
+                        if (!text && lpcc_hosted) { const char *h = hosted_header(path); if (h) { tl = strlen(h); text = xstrdup(h); } }
                         if (!text) fail(line, "cannot open #include \"%s\"", path);
                         TokVec it = {0};
                         lex(text, tl, &it);
@@ -1553,7 +1585,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         const char *dd = q < 0 ? dir : inc_dirs.a[q];
                         if (path[0] == '/' || !dd || !*dd) snprintf(full, sizeof full, "%s", path);
                         else snprintf(full, sizeof full, "%s/%s", dd, path);
-                        text = read_file(full, &tl);
+                        text = read_raw(full, &tl);
                     }
                     if (!text) fail(line, "cannot open #embed \"%s\"", path);
                     for (size_t k = 0; k < tl; k++) {
@@ -2013,6 +2045,36 @@ static Type *decl_suffix(Type *ty) {
         VEC(Type *) ps = {0};
         VEC(Id *) ns = {0};
         if (is_kw(KW_VOID) && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1(')')) { tp++; ft->proto = 1; }
+        else if (toks[tp].k == T_ID && !toks[tp].u.id->kw && !is_type_start() && toks[tp + 1].k == T_P && (toks[tp + 1].u.p == P1(',') || toks[tp + 1].u.p == P1(')'))) {
+            /* an old-style definition: f(a, b) int a; char *b; { ... } (a name without a declaration is an int) */
+            ft->proto = 1;
+            do {
+                if (toks[tp].k != T_ID) err("a parameter name is expected");
+                Type *it = &tINT;
+                VPUSH(ps, it); VPUSH(ns, toks[tp].u.id); tp++;
+            } while (accept(P1(',')));
+            expect(P1(')'));
+            while (is_type_start()) {
+                int storage;
+                Type *b = declspec(&storage);
+                do {
+                    in_params++;
+                    Decl d = declarator(b);
+                    in_params--;
+                    Type *pt = d.ty;
+                    if (pt->k == K_ARR) pt = ptr_to(pt->b);
+                    else if (pt->k == K_FUNC) pt = ptr_to(pt);
+                    else if (pt->k == K_FLOAT && !pt->cx) pt = &tDOUBLE;     /* the caller promotes */
+                    int q = 0;
+                    while (q < ns.n && ns.a[q] != d.name) q++;
+                    if (q == ns.n) err("a declaration for a name that is not a parameter");
+                    ps.a[q] = pt;
+                } while (accept(P1(',')));
+                expect(P1(';'));
+            }
+            ft->params = ps.a; ft->pnames = ns.a; ft->np = ps.n;
+            return ft;
+        }
         else if (!is_p(P1(')'))) {
             ft->proto = 1;
             for (;;) {
@@ -3922,6 +3984,20 @@ static V primary(void) {
     }
     if (t->k == T_ID) {
         Id *id = t->u.id;
+        if (id == ID_alloca && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('(')) {
+            tp += 2;
+            V n = ld(assign());
+            conv(n.ty, &tLONG);
+            expect(P1(')'));
+            i_alu_ri(A_ADD, RAX, 15);
+            i_alu_ri(A_AND, RAX, -16);
+            i_mov_rr(RCX, RSP);
+            i_alu(A_SUB, RSP, RAX);
+            /* temporaries an enclosing expression has pushed move down to the new top; the block lies above them */
+            for (int k = 0; k < sdepth; k++) { i_ld(RDX, RCX, 8 * k, LD_Q); i_st(RSP, 8 * k, RDX, 8); }
+            i_lea(RAX, RSP, 8 * sdepth);
+            return mkv(ptr_to(&tVOID), 0);
+        }
         if (id == ID_va_start) {
             tp++;
             expect(P1('('));
@@ -5985,6 +6061,7 @@ static const char *hosted_header(const char *n) {
     static const char *const tab[][2] = {
         {"stddef.h", "#ifndef __LPCC_STDDEF\n#define __LPCC_STDDEF\ntypedef unsigned long size_t;\ntypedef long ptrdiff_t;\ntypedef int wchar_t;\ntypedef struct { _Alignas(16) char __c; } max_align_t;\n#define offsetof(t, m) ((size_t)&((t *)0)->m)\n#endif\n#ifndef NULL\n#define NULL ((void *)0)\n#endif\n"},
         {"stdarg.h", "#ifndef __LPCC_STDARG\n#define __LPCC_STDARG\ntypedef __builtin_va_list __gnuc_va_list;\n#define __GNUC_VA_LIST 1\n#ifndef __need___va_list\ntypedef __builtin_va_list va_list;\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#endif\n#if !defined __need___va_list && !defined __LPCC_VALIST\n#define __LPCC_VALIST\ntypedef __builtin_va_list va_list;\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#undef __need___va_list\n"},
+        {"float.h", "#define FLT_RADIX 2\n#define FLT_ROUNDS 1\n#define FLT_EVAL_METHOD 0\n#define DECIMAL_DIG 21\n#define FLT_MANT_DIG 24\n#define DBL_MANT_DIG 53\n#define LDBL_MANT_DIG 64\n#define FLT_DIG 6\n#define DBL_DIG 15\n#define LDBL_DIG 18\n#define FLT_DECIMAL_DIG 9\n#define DBL_DECIMAL_DIG 17\n#define LDBL_DECIMAL_DIG 21\n#define FLT_MIN_EXP (-125)\n#define DBL_MIN_EXP (-1021)\n#define LDBL_MIN_EXP (-16381)\n#define FLT_MAX_EXP 128\n#define DBL_MAX_EXP 1024\n#define LDBL_MAX_EXP 16384\n#define FLT_MIN_10_EXP (-37)\n#define DBL_MIN_10_EXP (-307)\n#define LDBL_MIN_10_EXP (-4931)\n#define FLT_MAX_10_EXP 38\n#define DBL_MAX_10_EXP 308\n#define LDBL_MAX_10_EXP 4932\n#define FLT_MAX 3.40282346638528859812e+38F\n#define DBL_MAX 1.79769313486231570815e+308\n#define LDBL_MAX 1.18973149535723176502e+4932L\n#define FLT_MIN 1.17549435082228750797e-38F\n#define DBL_MIN 2.22507385850720138309e-308\n#define LDBL_MIN 3.36210314311209350626e-4932L\n#define FLT_EPSILON 1.19209289550781250000e-7F\n#define DBL_EPSILON 2.22044604925031308085e-16\n#define LDBL_EPSILON 1.08420217248550443401e-19L\n"},
         {"stdbool.h", "#define bool _Bool\n#define true 1\n#define false 0\n#define __bool_true_false_are_defined 1\n"},
         {"stdalign.h", "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n"},
         {"stdnoreturn.h", "#define noreturn _Noreturn\n"},
