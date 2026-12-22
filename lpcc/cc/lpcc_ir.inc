@@ -1263,6 +1263,7 @@ static void ir_init_braces(int addr, i64 off, Type *dt) {
 /* `= { a, b, c }` for arrays and structs of scalars, and `= "text"` for char arrays; the rest is zero */
 static void ir_init_slot(int addr, Type *dt) {
     if (dt->sz > 4096) ir_bail();
+    if (dt->k == K_ARR && braced_string(dt)) { tp++; ir_init_slot(addr, dt); accept(P1(',')); expect(P1('}')); return; }
     if (toks[tp].k == T_STR) {
         if (dt->k != K_ARR || dt->b->k != K_CHAR || toks[tp].lg) ir_bail();
         int total = 0;
@@ -1302,7 +1303,7 @@ static void ir_decl(void) {
         if (storage == KW_STATIC) {
             Type *dt = d.ty;
             if (dt->k == K_FUNC || dt->vtp || dt->sz <= 0 && !(dt->k == K_ARR && is_p(P1('=')))) ir_bail();
-            if (is_p(P1('=')) && dt->k == K_ARR && dt->n < 0) { tp++; dt = arr_of(dt->b, init_count()); tp--; }
+            if (is_p(P1('=')) && dt->k == K_ARR && dt->n < 0) { tp++; dt = arr_of(dt->b, init_count(dt)); tp--; }
             if (ir_nlv >= 500) ir_bail();
             char nm[512];
             int n = snprintf(nm, sizeof nm, "g_%s_%s_%d", ir_name, d.name->s, ++nstr);
@@ -1321,7 +1322,7 @@ static void ir_decl(void) {
         int slot = -1, v = -1;
         Type *dt = d.ty;
         if (dt->k == K_ARR || dt->k == K_STRUCT || IS128(dt)) {
-            if (dt->k == K_ARR && dt->n < 0 && is_p(P1('='))) { tp++; dt = arr_of(dt->b, init_count()); tp--; }      /* int a[] = {...}: the initializer gives the length */
+            if (dt->k == K_ARR && dt->n < 0 && is_p(P1('='))) { tp++; dt = arr_of(dt->b, init_count(dt)); tp--; }      /* int a[] = {...}: the initializer gives the length */
             if (dt->sz <= 0 || dt->vtp || dt->n < -1 || (dt->k == K_ARR && dt->n <= 0) || dt->sz > 4096) ir_bail();
             for (Type *z = dt; z->k == K_ARR; z = z->b) if (z->n <= 0 || z->b->vtp) ir_bail();
             if (ir_nslots >= 120) ir_bail();
@@ -1519,6 +1520,7 @@ static void ir_stmt(void) {
             expect(P1(':'));
             IrSw *sw = &ir_sw[ir_nsw - 1];
             if (sw->n >= 256) ir_bail();
+            for (int i = 0; i < sw->n; i++) if (val <= sw->hi[i] && hi >= sw->val[i]) ir_bail();      /* duplicate: the other path reports it */
             int l = nl();
             sw->val[sw->n] = val; sw->hi[sw->n] = hi; if (hi != val) sw->nrange++; sw->lab[sw->n] = l; sw->n++;
             ir_label(l);

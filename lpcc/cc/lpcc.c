@@ -1283,7 +1283,7 @@ static CV cx_primary(void) {
                 expect(P1('('));
                 Type *ty = type_name();
                 expect(P1(')'));
-                return cvn(ty->al);
+                return cvu(ty->al, 1);
             }
             Sym *s = id->sym;
             if (!s) err("'%s' is not a constant", id->s);
@@ -1482,6 +1482,27 @@ typedef struct { int taken, active, parent; } Cond;
 static const char *hosted_header(const char *n);
 static const char *builtin_header(const char *name, size_t *len);
 static const char *hosted_header(const char *n);
+/* #pragma pack: the value in force is recorded per token (pp_pk), a struct reads it at its '{' */
+typedef struct { int at, val; } PackChg;
+static VEC(PackChg) pk_chg;
+static VEC(int) pk_stack;
+static int pk_cur;
+static u8 *pp_pk;
+static void pragma_pack(const Tok *t, int n) {
+    if (n < 3 || t[0].k != T_ID || strcmp(t[0].u.id->s, "pack") || !is_pp(&t[1], P1('('))) return;      /* other pragmas are ignored */
+    int push = 0, pop = 0, val = -1;
+    for (int i = 2; i < n && !is_pp(&t[i], P1(')')); i++) {
+        if (t[i].k == T_ID && !strcmp(t[i].u.id->s, "push")) push = 1;
+        else if (t[i].k == T_ID && !strcmp(t[i].u.id->s, "pop")) pop = 1;
+        else if (t[i].k == T_NUM) val = (int)t[i].u.v;
+    }
+    if (push) VPUSH(pk_stack, pk_cur);
+    if (pop) pk_cur = pk_stack.n ? pk_stack.a[--pk_stack.n] : 0;
+    if (val >= 0) pk_cur = val <= 16 ? val : 0;
+    else if (!push && !pop) pk_cur = 0;                  /* #pragma pack() */
+    PackChg c = {pp_out.n, pk_cur};
+    VPUSH(pk_chg, c);
+}
 static void pp_file(Tok *in, int nin, const char *dir) {
     VEC(Cond) stack = {0};
     int active = 1;
@@ -1558,7 +1579,10 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                             lex(text, tl, &it);
                             free(text);
                             inc_depth++;
-                            pp_file(it.a, it.n, inc_dirs.a[0]);
+                            char *hdir = xstrdup(full);              /* "file" in this header is looked for beside it */
+                            char *hsl = strrchr(hdir, '/');
+                            if (hsl) *hsl = 0; else *hdir = 0;
+                            pp_file(it.a, it.n, lpcc_hosted && hosted_header(hn) ? "" : hdir);
                             inc_depth--;
                         } else {
                             size_t bl;
@@ -1619,7 +1643,8 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                     }
                     free(text);
                 } else if (!strcmp(name, "error")) fail(line, "#error");
-                else if (!strcmp(name, "pragma") || !strcmp(name, "line") || !strcmp(name, "warning") || !*name) { }
+                else if (!strcmp(name, "line") || !strcmp(name, "warning") || !*name) { }
+                else if (!strcmp(name, "pragma")) pragma_pack(rest, rn);
                 else fail(line, "unknown directive #%s", name);
             }
             i = j;
@@ -1685,12 +1710,16 @@ static int attr_packed(int from, int to) {    /* packed attached to the tokens [
 }
 static void preprocess(TokVec *raw, const char *dir) {
     pp_out.n = 0;
+    pk_chg.n = 0; pk_stack.n = 0; pk_cur = 0;
     pp_file(raw->a, raw->n, dir);
     free(pp_al); pp_al = NULL;
+    free(pp_pk); pp_pk = pk_chg.n ? calloc((size_t)pp_out.n + 2, 1) : NULL;
+    int pkn = 0, pkv = 0;
     /* GNU attributes carry no meaning for the code LPCC makes: drop `__attribute__((...))` */
     int w = 0;
     for (int r = 0; r < pp_out.n; r++) {
         const Tok *t = &pp_out.a[r];
+        while (pkn < pk_chg.n && pk_chg.a[pkn].at <= r) pkv = pk_chg.a[pkn++].val;
         if (t->k == T_ID && (t->u.id->xcls & 1) && r + 1 < pp_out.n && is_pp(&pp_out.a[r + 1], P1('('))) {
             int d = 0, q = r + 1;
             for (; q < pp_out.n; q++) {
@@ -1702,6 +1731,7 @@ static void preprocess(TokVec *raw, const char *dir) {
             r = q;
             continue;
         }
+        if (pp_pk) pp_pk[w] = (u8)pkv;
         pp_out.a[w++] = *t;
     }
     pp_out.n = w;
@@ -1897,6 +1927,7 @@ static Type *struct_spec(int is_union) {
         if (st->done) err("redefinition of struct %s", tag ? tag->s : "");
         st->deftp = tp - 1;
         int off = 0, bo = 0, al = 1;
+        int pack = pp_pk ? pp_pk[tp - 1] : 0;             /* #pragma pack(n): no member is aligned to more than n */
         if (pp_al && !packed)                  /* struct { ... } __attribute__((packed)): the members are laid out knowing it */
             for (int k = tp, d = 0; toks[k].k != T_EOF; k++) {
                 if (toks[k].k != T_P) continue;
@@ -1910,7 +1941,7 @@ static Type *struct_spec(int is_union) {
             int msa = spec_align;
             if (is_p(P1(';'))) {
                 if (base->k != K_STRUCT) err("a member needs a name");
-                int a2 = packed ? 1 : base->al;
+                int a2 = packed ? 1 : pack && pack < base->al ? pack : base->al;
                 if (is_union) { add_member(st, NULL, base, 0, 0); off = imax(off, base->sz); }
                 else {
                     bo = align_up((bo + 7) / 8, a2) * 8;
@@ -1925,6 +1956,7 @@ static Type *struct_spec(int is_union) {
                 if (accept(P1(':'))) w = (int)const_int();
                 if (!d.name && w < 0) err("a member needs a name");
                 int a = imax(packed || attr_packed(mstart, tp) ? 1 : d.ty->al, imax(msa, attr_raw(mstart, tp)));
+                if (pack && a > pack) a = pack;
                 Type *ut = d.ty;
                 if (w >= 0) {
                     int u = ut->sz * 8;
@@ -2065,7 +2097,7 @@ static Type *decl_suffix(Type *ty) {
                 dims[nd] = -4;
                 vtps[nd] = tp;
                 while (!is_p(P1(']'))) tp++;
-            } else dims[nd] = const_int();
+            } else if ((dims[nd] = const_int()) < 0) err("an array size is negative");
             nd++;
             expect(P1(']'));
         }
@@ -2414,7 +2446,7 @@ static V unary(void);
 static V postfix(V *v0);
 static V primary(void);
 static V call(V fv);
-static int init_count(void);
+static int init_count(const Type *ty);
 static void init_local(Type *ty, int off);
 
 static Type *expr_type_unary(void) {
@@ -3138,6 +3170,7 @@ static V binary(int minp) {
                     i64 fv; Type *ft;
                     if (fold(op, l_val, a.ty, sop_val, sb.ty, &fv, &ft)) {
                         clen = l_start;
+                        sop_end = -1;          /* the record of the discarded operand must not match a later position */
                         emit_lit(fv, ft);
                         l = mkv(ft, 0);
                         continue;
@@ -3147,6 +3180,7 @@ static V binary(int minp) {
                     while (((i64)1 << k) < sop_val && k < 40) k++;
                     if (sop_val > 1 && ((i64)1 << k) == sop_val && k < 31) {
                         clen = sop_start;
+                        sop_end = -1;
                         Type *sct = arith(a.ty, sb.ty);
                         fix_operands(a.ty, sb.ty, sct);
                         if (op == P1('*')) { i_shift_imm(S_SHL, RAX, k); norm(sct); }
@@ -3361,7 +3395,7 @@ static V cast_expr(void) {
         expect(P1(')'));
         if (is_p(P1('{'))) {
             /* compound literal: an unnamed object in the frame */
-            if (ty->k == K_ARR && ty->n < 0) ty = arr_of(ty->b, init_count());
+            if (ty->k == K_ARR && ty->n < 0) ty = arr_of(ty->b, init_count(ty));
             int off = alloc(imax(ty->sz, 1), ty->al);
             i_lea(RDI, RBP, off);
             i_zero_eax();
@@ -3519,6 +3553,7 @@ static V unary(void) {
                 i64 fv;
                 if (wrap_to(v == P1('-') ? -lit_val : ~lit_val, rt0, &fv)) {
                     clen = lit_start;
+                    sop_end = -1;
                     emit_lit(fv, rt0);
                     return mkv(rt0, 0);
                 }
@@ -3829,6 +3864,7 @@ static V call(V fv) {
             if (!accept(P1(','))) break;
         }
     }
+    if (ft->proto && (n < ft->np || (n > ft->np && !ft->va))) err("wrong number of arguments (%d, the function takes %d)", n, ft->np);
     expect(P1(')'));
     Type *rt = ft->ret;
     int hid = 0, rtmp = 0;
@@ -4153,8 +4189,18 @@ static V primary(void) {
 
 /* ---------------------------------------------------------------- initializers */
 /* the number of elements of an initializer list of an array whose size is not written (tp is at the '{' or the string); tp is left unchanged */
-static int init_count(void) {
+/* char a[] = {"text"}: the string of a character (or wide character) array may stand in braces (C11 6.7.9p14) */
+static int braced_string(const Type *ty) {
+    if (!is_p(P1('{')) || toks[tp + 1].k != T_STR || !ty->b) return 0;
+    if (STRW(&toks[tp + 1]) > 1 ? ty->b->sz != STRW(&toks[tp + 1]) : ty->b->k != K_CHAR) return 0;
+    int k = tp + 1;
+    while (toks[k].k == T_STR) k++;
+    if (toks[k].k == T_P && toks[k].u.p == P1(',')) k++;
+    return toks[k].k == T_P && toks[k].u.p == P1('}');
+}
+static int init_count(const Type *ty) {
     int save = tp, n = 0;
+    if (ty && braced_string(ty)) tp++;
     if (toks[tp].k == T_STR) {
         int w = STRW(&toks[tp]);
         while (toks[tp].k == T_STR) { n += TLEN(&toks[tp]); tp++; }
@@ -4213,6 +4259,7 @@ static int init_elide_ok(void) {   /* an initializer that is not a brace list an
 static void init_desig_local(Type *ty, int off);
 static void init_local(Type *ty, int off) {
     if (ty->k == K_ARR) {
+        if (braced_string(ty)) { tp++; init_local(ty, off); accept(P1(',')); expect(P1('}')); return; }
         if (toks[tp].k == T_STR && STRW(&toks[tp]) > 1 && ty->b->sz == STRW(&toks[tp])) {         /* wchar_t w[] = L"..." */
             int w = STRW(&toks[tp]);
             VEC(u8) bytes = {0};
@@ -4441,6 +4488,7 @@ static void data_object(Id *label, Type *ty, int has_init, int extra_al) {
 }
 static void init_data(Type *ty, int pos) {
     if (ty->k == K_ARR) {
+        if (braced_string(ty)) { tp++; init_data(ty, pos); accept(P1(',')); expect(P1('}')); return; }
         if (toks[tp].k == T_STR && STRW(&toks[tp]) > 1 && ty->b->sz == STRW(&toks[tp])) {
             int w = STRW(&toks[tp]);
             VEC(u8) bytes = {0};
@@ -4879,6 +4927,7 @@ static void asm_insn_x(const char *line) {
     char m[32];
     if (!a_word(&p, m, sizeof m)) return;
     if (!strcmp(m, "lock")) { B(0xF0); asm_insn_x(p); return; }
+    if (!strcmp(m, "rep") || !strcmp(m, "repe") || !strcmp(m, "repz") || !strcmp(m, "repne") || !strcmp(m, "repnz")) { B(!strncmp(m, "repn", 4) ? 0xF2 : 0xF3); asm_insn_x(p); return; }
     AOp o[3];
     int hint[3] = {0}, n = 0;
     p = askip(p);
@@ -4908,7 +4957,7 @@ static void asm_insn_x(const char *line) {
     }
     if (strcmp(m, "call") && strcmp(m, "jmp")) for (int i = 0; i < n; i++) if (o[i].kind == 4) { o[i].kind = 3; o[i].rip = 1; }     /* mov eax, counter  reads the variable */
     /* no-operand instructions */
-    struct { const char *nm; int op, len; } fixed[] = {{"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
+    struct { const char *nm; int op, len; } fixed[] = {{"movsb", 0xA4, 1}, {"movsq", 0x48A5, 2}, {"stosb", 0xAA, 1}, {"stosd", 0xAB, 1}, {"stosq", 0x48AB, 2}, {"movsd", 0xA5, 1}, {"cmpsb", 0xA6, 1}, {"scasb", 0xAE, 1}, {"pushfq", 0x9C, 1}, {"popfq", 0x9D, 1}, {"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
         {"lfence", 0x0FAEE8, 3}, {"sfence", 0x0FAEF8, 3}, {"cqo", 0x4899, 2}, {"cdq", 0x99, 1}, {"cdqe", 0x4898, 2}, {"int3", 0xCC, 1}, {"hlt", 0xF4, 1}, {"leave", 0xC9, 1}, {"ud2", 0x0F0B, 2}, {"cld", 0xFC, 1}, {"std", 0xFD, 1}, {"vzeroupper", 0xC5F877, 3}, {"vzeroall", 0xC5FC77, 3}};
     if (n == 0) {
         for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) if (!strcmp(m, fixed[i].nm)) { for (int k = fixed[i].len - 1; k >= 0; k--) B((fixed[i].op >> (8 * k)) & 255); return; }
@@ -4954,6 +5003,22 @@ static void asm_insn_x(const char *line) {
         if (o[1].kind == 2) { a_modrm(size, size == 1 ? 0xF6 : 0xF7, 0, &o[0], 0); if (size == 1) B((int)(o[1].disp & 255)); else B4(o[1].disp); }
         else a_modrm(size, size == 1 ? 0x84 : 0x85, o[1].reg, &o[0], 1);
         return;
+    }
+    {
+        static const struct { const char *nm; int op, f3; } scan[] = {{"bsf", 0x0FBC, 0}, {"bsr", 0x0FBD, 0}, {"tzcnt", 0x0FBC, 1}, {"lzcnt", 0x0FBD, 1}, {"popcnt", 0x0FB8, 1}};
+        for (size_t k = 0; k < sizeof scan / sizeof *scan; k++) if (!strcmp(m, scan[k].nm)) {
+            if (n != 2 || o[0].kind != 1) aerr("bad operands", m);
+            if (scan[k].f3) B(0xF3);
+            a_modrm(size, scan[k].op, o[0].reg, &o[1], 0);
+            return;
+        }
+        static const char *const bits[] = {"bt", "bts", "btr", "btc"};
+        for (int k = 0; k < 4; k++) if (!strcmp(m, bits[k])) {
+            if (n != 2) aerr("two operands expected", m);
+            if (o[1].kind == 2) { a_modrm(size, 0x0FBA, 4 + k, &o[0], 0); B((int)(o[1].disp & 255)); }
+            else a_modrm(size, 0x0FA3 + 8 * k, o[1].reg, &o[0], 0);
+            return;
+        }
     }
     if (!strcmp(m, "xadd") || !strcmp(m, "cmpxchg")) {
         if (n != 2 || o[1].kind != 1) aerr("bad operands", m);
@@ -5031,6 +5096,115 @@ static void asm_assemble(const char *text, int line) {
     asm_text = NULL;
 }
 
+/* AT&T syntax (what gcc reads): rewritten line by line into the Intel syntax of the assembler above */
+static int att_known(const char *m) {
+    static const char *const k[] = {"mov", "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp", "test", "inc", "dec", "neg", "not", "mul", "imul", "div", "idiv", "shl", "sal", "shr", "sar", "rol", "ror",
+                                    "lea", "xchg", "xadd", "cmpxchg", "push", "pop", "bsf", "bsr", "bt", "bts", "btr", "btc", "bswap", "popcnt", "lzcnt", "tzcnt", "call", "jmp", "ret", "nop"};
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) if (!strcmp(m, k[i])) return 1;
+    return 0;
+}
+static const char *const ATT_SZ[] = {"", "byte ", "word ", "", "dword ", "", "", "", "qword "};
+/* one operand: %rax -> rax, $5 -> 5, 8(%rax,%rcx,4) -> [rax+rcx*4+8], name(%rip) -> [rip+name], name -> [name] (not a jump target) */
+static void att_operand(const char *s, int n, int sz, int jump, Str *out) {
+    while (n && (*s == ' ' || *s == '\t')) s++, n--;
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+    if (n && *s == '*') { s++; n--; jump = 0; }
+    if (n && *s == '$') { sadd(out, s + 1, n - 1); return; }
+    if (n && *s == '%') { sadd(out, s + 1, n - 1); return; }
+    int par = -1;
+    for (int i = 0; i < n; i++) if (s[i] == '(') { par = i; break; }
+    if (par < 0 && jump) { sadd(out, s, n); return; }
+    if (sz >= 0 && sz <= 8) sadd(out, ATT_SZ[sz], (int)strlen(ATT_SZ[sz]));
+    sadd(out, "[", 1);
+    int have = 0;
+    if (par >= 0) {
+        const char *q = s + par + 1, *end = s + n - 1;
+        for (int part = 0; q <= end && part < 3; part++) {
+            const char *c = q;
+            while (c < end && *c != ',') c++;
+            const char *a = q, *b = c;
+            while (a < b && (*a == ' ' || *a == '%')) a++;
+            while (b > a && b[-1] == ' ') b--;
+            if (b > a) {
+                if (part == 2) { sadd(out, "*", 1); sadd(out, a, (int)(b - a)); }
+                else { if (have) sadd(out, "+", 1); sadd(out, a, (int)(b - a)); have = 1; }
+            }
+            q = c + 1;
+        }
+    } else par = n;
+    if (par > 0) {
+        if (have && *s != '-') sadd(out, "+", 1);
+        sadd(out, s, par);
+    }
+    sadd(out, "]", 1);
+}
+static void att_line(const char *l, int n, Str *out) {
+    while (n && (*l == ' ' || *l == '\t' || *l == '\r')) l++, n--;
+    for (int i = 0; i < n; i++) if (l[i] == '#') { n = i; break; }
+    int k = 0;
+    while (k < n && l[k] != ' ' && l[k] != '\t') k++;
+    if (k && l[k - 1] == ':') {                       /* a label, maybe with an instruction behind it */
+        sadd(out, l, k); sadd(out, "\n", 1);
+        att_line(l + k, n - k, out);
+        return;
+    }
+    if (!k) return;
+    char m[32];
+    snprintf(m, sizeof m, "%.*s", k < 31 ? k : 31, l);
+    if (!strcmp(m, "lock") || !strncmp(m, "rep", 3)) {
+        const char *r = l + k;
+        int rn = n - k;
+        while (rn && (*r == ' ' || *r == '\t')) r++, rn--;
+        if (!strcmp(m, "rep") && rn >= 3 && !strncmp(r, "nop", 3)) { sadd(out, "pause\n", 6); return; }
+        sadd(out, m, (int)strlen(m));
+        if (rn) { sadd(out, " ", 1); att_line(r, rn, out); } else sadd(out, "\n", 1);
+        return;
+    }
+    /* operands, split at the commas outside parentheses */
+    const char *op[4];
+    int len[4], no = 0, d = 0, st = k;
+    for (int i = k; i <= n && no < 4; i++) {
+        if (i < n && l[i] == '(') d++;
+        else if (i < n && l[i] == ')') d--;
+        else if (i == n || (l[i] == ',' && !d)) {
+            int blank = 1;
+            for (int j = st; j < i; j++) if (l[j] != ' ' && l[j] != '\t') blank = 0;
+            if (!blank) { op[no] = l + st; len[no] = i - st; no++; }
+            st = i + 1;
+        }
+    }
+    int sz = -1, srcsz = -1, ln = (int)strlen(m);
+    char last = m[ln - 1];
+    int lsz = last == 'b' ? 1 : last == 'w' ? 2 : last == 'l' ? 4 : last == 'q' ? 8 : -1;
+    if ((!strncmp(m, "movz", 4) || !strncmp(m, "movs", 4)) && ln == 6 && lsz > 0 && no == 2 && (m[4] == 'b' || m[4] == 'w' || m[4] == 'l')) {
+        srcsz = m[4] == 'b' ? 1 : m[4] == 'w' ? 2 : 4;
+        sz = lsz;
+        strcpy(m, srcsz == 4 ? "movsxd" : m[3] == 'z' ? "movzx" : "movsx");
+    } else if (!strcmp(m, "stosl")) strcpy(m, "stosd");
+    else if (!strcmp(m, "movsl")) strcpy(m, "movsd");
+    else if (lsz > 0 && !att_known(m)) {
+        char base[32];
+        snprintf(base, sizeof base, "%.*s", ln - 1, m);
+        if (att_known(base) || (!strncmp(base, "cmov", 4) && cc_of(base + 4) >= 0 && cc_of(m + 4) < 0)) { strcpy(m, base); sz = lsz; }
+    }
+    int jump = m[0] == 'j' || !strcmp(m, "call") || !strncmp(m, "loop", 4);
+    sadd(out, m, (int)strlen(m));
+    for (int i = no - 1; i >= 0; i--) {
+        sadd(out, i == no - 1 ? " " : ", ", i == no - 1 ? 1 : 2);
+        att_operand(op[i], len[i], srcsz >= 0 ? (i == 0 ? srcsz : sz) : sz, jump, out);
+    }
+    sadd(out, "\n", 1);
+}
+static void att_to_intel(const char *t, Str *out) {
+    while (*t) {
+        int n = 0;
+        while (t[n] && t[n] != '\n' && t[n] != ';') n++;
+        att_line(t, n, out);
+        t += n;
+        if (*t) t++;
+    }
+}
+
 /* asm [volatile] ("template" : outputs : inputs : clobbers);  Intel syntax; %0 %1 or %[name] name the operands */
 typedef struct { Id *name; char con[16]; int out, reg, off, mem, hasimm; i64 imm; Type *ty; } AsmOp;
 static void asm_string(Str *b) {
@@ -5047,7 +5221,7 @@ static void inline_asm(void) {
     AsmOp ops[32];
     int nops = 0, nout = 0;
     Str clob[16];
-    int nclob = 0;
+    int nclob = 0, basic = !is_p(P1(':'));       /* no operand sections: a '%' is a plain character */
     for (int sect = 1; accept(P1(':')); sect++) {
         while (!is_p(P1(':')) && !is_p(P1(')'))) {
             if (sect == 3) { memset(&clob[nclob], 0, sizeof(Str)); asm_string(&clob[nclob++]); }
@@ -5124,11 +5298,14 @@ static void inline_asm(void) {
         } else i_ld(o->reg, RSP, o->off + sh, LD_Q);
     }
     Str text = {0};
-    for (int k = 0; k < tmpl.n;) {
+    int att = lpcc_hosted && !(tmpl.s && !strncmp(tmpl.s, ".intel_syntax", 13));
+    int first = tmpl.s && !strncmp(tmpl.s, ".intel_syntax", 13) ? 14 : 0;
+    for (int k = first; k < tmpl.n;) {
         char ch = tmpl.s[k];
-        if (ch == '%') {
+        if (ch == '%' && !basic) {
             if (tmpl.s[k + 1] == '%') { sadd(&text, "%", 1); k += 2; continue; }
-            int idx = -1;
+            int idx = -1, mod = 0;
+            if (tmpl.s[k + 1] && strchr("bwkqhcPz", tmpl.s[k + 1]) && (tmpl.s[k + 2] == '[' || (tmpl.s[k + 2] >= '0' && tmpl.s[k + 2] <= '9'))) { mod = tmpl.s[k + 1]; k++; }
             if (tmpl.s[k + 1] == '[') {
                 char *e = strchr(tmpl.s + k, ']');
                 Id *nm = intern(tmpl.s + k + 2, (int)(e - (tmpl.s + k + 2)));
@@ -5138,12 +5315,23 @@ static void inline_asm(void) {
             if (idx < 0 || idx >= nops) err("asm: bad operand reference");
             AsmOp *o = &ops[idx];
             char tmp[64];
-            if (o->hasimm) sadd(&text, tmp, snprintf(tmp, sizeof tmp, "%lld", (long long)o->imm));
-            else if (o->mem) sadd(&text, tmp, snprintf(tmp, sizeof tmp, "[%s]", R64N[o->reg]));
-            else sadd(&text, regname_sz(o->reg, o->ty->k == K_PTR ? 8 : o->ty->sz), (int)strlen(regname_sz(o->reg, o->ty->k == K_PTR ? 8 : o->ty->sz)));
+            int osz = mod == 'b' ? 1 : mod == 'w' ? 2 : mod == 'k' ? 4 : mod == 'q' ? 8 : o->ty->k == K_PTR ? 8 : o->ty->sz;
+            if (o->hasimm) sadd(&text, tmp, snprintf(tmp, sizeof tmp, "%s%lld", att && mod != 'c' && mod != 'P' ? "$" : "", (long long)o->imm));
+            else if (o->mem) sadd(&text, tmp, snprintf(tmp, sizeof tmp, att ? "(%%%s)" : "[%s]", R64N[o->reg]));
+            else {
+                const char *rn = regname_sz(o->reg, osz);
+                if (mod == 'h') { static const char *const hi[] = {"ah", "ch", "dh", "bh"}; if (o->reg > 3) err("asm: no high byte for that register"); rn = hi[o->reg]; }
+                if (att) sadd(&text, "%", 1);
+                sadd(&text, rn, (int)strlen(rn));
+            }
         } else { sadd(&text, &ch, 1); k++; }
     }
-    asm_assemble(text.s ? text.s : "", cur_line());
+    if (att) {
+        Str in = {0};
+        att_to_intel(text.s ? text.s : "", &in);
+        asm_assemble(in.s ? in.s : "", cur_line());
+        free(in.s);
+    } else asm_assemble(text.s ? text.s : "", cur_line());
     for (int i = 0; i < nops; i++) {
         AsmOp *o = &ops[i];
         if (o->out && !o->mem) { i_ld(R11, RSP, o->off + sh, LD_Q); i_st(R11, 0, o->reg, o->ty->k == K_PTR ? 8 : o->ty->sz); }
@@ -5300,7 +5488,7 @@ static void local_decl(void) {
             Type *ty = d.ty;
             if (is_p(P1('=')) && ty->k == K_ARR && ty->n < 0) {
                 tp++;
-                ty = arr_of(ty->b, init_count());
+                ty = arr_of(ty->b, init_count(ty));
                 tp--;
             }
             int xg = ty->c == 2 ? try_xreg(d.name, ty, 4) : -1;
@@ -5731,6 +5919,8 @@ static void statement(void) {
             if (!case_l.n) err("case outside a switch");
             int l = nl();
             Case c = {val, l, hi, range};
+            Switch *sw = case_l.a[case_l.n - 1];
+            for (int i = 0; i < sw->cases.n; i++) if (val <= sw->cases.a[i].hi && hi >= sw->cases.a[i].val) err("duplicate case value");
             VPUSH(case_l.a[case_l.n - 1]->cases, c);
             lab(l);
             statement();
@@ -5984,6 +6174,22 @@ static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     Id *l = lab_f(name);
     if ((l->lstatic || l->linl) && l->ltype == 1 && l->loff >= s0 && l->loff < clen) { FRng r = {l, s0, clen}; VPUSH(frng, r); }
 }
+/* the clear cases of incompatible declarations (C11 6.7p4); anything doubtful counts as the same */
+static int same_type(const Type *a, const Type *b, int depth) {
+    if (a == b || depth > 6) return 1;
+    if (a->k != b->k) return 0;
+    switch (a->k) {
+    case K_CHAR: case K_SHORT: case K_INT: case K_LONG: return a->sz == b->sz && (a->k == K_CHAR || a->un == b->un);
+    case K_PTR: case K_ARR: return same_type(a->b, b->b, depth + 1);
+    case K_FUNC:
+        if (!same_type(a->ret, b->ret, depth + 1)) return 0;
+        if (!a->proto || !b->proto) return 1;
+        if (a->np != b->np || a->va != b->va) return 0;
+        for (int i = 0; i < a->np; i++) if (!same_type(a->params[i], b->params[i], depth + 1)) return 0;
+        return 1;
+    default: return 1;
+    }
+}
 static void external_decl(void) {
     skip_pragma_op();
     if (toks[tp].k == T_EOF) return;
@@ -6011,6 +6217,7 @@ static void external_decl(void) {
         if (!d.name) err("a declaration needs a name");
         if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
         else if (d.ty->k == K_FUNC) {
+            if (lpcc_hosted && d.name->sym && d.name->sym->kind == SK_FUNC && !same_type(d.name->sym->ty, d.ty, 0)) err("conflicting types for '%s'", d.name->s);
             Sym *s = declare(d.name, SK_FUNC, d.ty);
             s->label = lab_f(d.name);
             if (storage != KW_STATIC && storage != KW_TYPEDEF) { if (!file_inl || storage == KW_EXTERN) s->label->lextern = 1; else s->label->linl = 1; }
@@ -6793,6 +7000,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     preprocess(&raw, dir);
     free(raw.a);
     u8 *user_al = pp_al; pp_al = NULL;
+    u8 *user_pk = pp_pk; pp_pk = NULL;
     pp_out.a = realloc(pp_out.a, (size_t)(pp_out.n ? pp_out.n : 1) * sizeof(Tok));
     Tok *user = pp_out.a;
     int nuser = pp_out.n;
@@ -6805,7 +7013,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = NULL;
     if (!obj) compile_lib(user, nuser);
     for (int i = 0; i < nd; i++) defined_ids.a[head_macros + i]->macro = final[i];
-    toks = user; ntoks = nuser; tp = 0; pp_al = user_al;
+    toks = user; ntoks = nuser; tp = 0; pp_al = user_al; pp_pk = user_pk;
     {
         int rel_mark = 0;
         size_t tbytes = (size_t)ntoks * sizeof(Tok);
