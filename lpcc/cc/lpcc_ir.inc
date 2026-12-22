@@ -3852,7 +3852,11 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
     ir_inl_save(lab_f(name), ft);
     ir_tick(0);
-    ir_opt();
+    {   /* a short straight-line body (no labels, jumps or calls) has nothing for the loop and CFG passes to find: the light path skips ir_opt */
+        int light = lpcc_opt < 2 && ir_n <= 24;
+        for (int i = 0; light && i < ir_n; i++) { int o = ir_a[i].op; if (o == IR_LABEL || o == IR_JMP || o == IR_CJMP || o == IR_CALL) light = 0; }
+        if (!light) ir_opt();
+    }
     ir_tick(1);
     { static int dmp = -1; if (dmp < 0) dmp = getenv("LPCC_IR_DUMP") != NULL; if (dmp) ir_dump("opt"); }
     ir_vec();
