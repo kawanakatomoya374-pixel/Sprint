@@ -1203,6 +1203,7 @@ static int ir_golab(Id *id, int def) {
     return ir_gl[i].l;
 }
 static void ir_zero(int addr, int size) {
+    if (size > 128) { IrIns *c = ir_new(IR_COPY); c->a = c->b = addr; c->imm = size; c->k = 1; return; }      /* a long fill: rep stos (an IR_COPY whose source is its own address) */
     int z = ir_const(0);
     for (int o = 0; o < size; ) {
         int w = size - o >= 8 ? 8 : size - o >= 4 ? 4 : size - o >= 2 ? 2 : 1;
@@ -1237,7 +1238,19 @@ static void ir_init_braces(int addr, i64 off, Type *dt) {
             if (is_p(P1('.')) || is_p(P1('['))) ir_bail();
             if (i >= (dt->isunion ? 1 : dt->nmem)) ir_bail();
             Member *m = &dt->mem[i];
-            if (m->bf || !m->name) ir_bail();
+            if (!m->name) ir_bail();
+            if (m->bf) {      /* a named bit-field: a read-modify-write of its storage unit */
+                if (m->ty->bw <= 0 || is_p(P1('{'))) ir_bail();
+                IrE e = ir_assign();
+                if (e.kind == 3 || !ir_scalar(e.ty) || ir_isfl(e.ty) || ir_isptr(e.ty)) ir_bail();
+                int v = ir_conv(ir_rv(e), e.ty, m->ty);
+                int fa = addr;
+                if (off + m->off) { int c = ir_const(off + m->off); fa = ir_bin(B_ADD, addr, c, 64); }
+                (void)ir_bf_store(fa, m->ty, v);
+                i++;
+                if (!accept(P1(','))) break;
+                continue;
+            }
             if (m->ty->k == K_STRUCT || m->ty->k == K_ARR) { if (!is_p(P1('{'))) ir_bail(); ir_init_braces(addr, off + m->off, m->ty); }
             else { if (!ir_scalar(m->ty) || is_p(P1('{'))) ir_bail(); IrE e = ir_assign(); ir_store_at(addr, off + m->off, m->ty, e); }
             i++;
@@ -1248,7 +1261,7 @@ static void ir_init_braces(int addr, i64 off, Type *dt) {
 }
 /* `= { a, b, c }` for arrays and structs of scalars, and `= "text"` for char arrays; the rest is zero */
 static void ir_init_slot(int addr, Type *dt) {
-    if (dt->sz > 512) ir_bail();
+    if (dt->sz > 4096) ir_bail();
     if (toks[tp].k == T_STR) {
         if (dt->k != K_ARR || dt->b->k != K_CHAR || toks[tp].lg) ir_bail();
         int total = 0;
@@ -3683,6 +3696,17 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_COPY: {
         int rs = ir_src(i->b, RAX), rdst = ir_src(i->a, RCX);
         i64 sz = i->imm, o = 0;
+        if (i->k == 1) {                     /* zero fill: rep stosq with rax = 0 */
+            i_push(RDI); i_push(RCX); i_push(RAX);
+            i_push(rdst); i_pop(RDI);
+            i_mov_ri(RAX, 0); i_mov_ri(RCX, sz >> 3);
+            B(0xF3); B(0x48); B(0xAB);                       /* rep stosq */
+            if (sz & 4) B(0xAB);                             /* stosd */
+            if (sz & 2) { B(0x66); B(0xAB); }                /* stosw */
+            if (sz & 1) B(0xAA);                             /* stosb */
+            i_pop(RAX); i_pop(RCX); i_pop(RDI);
+            break;
+        }
         if (sz > 256) {                      /* a long copy: rep movs through rsi / rdi / rcx, which are put back afterwards */
             i_push(RSI); i_push(RDI); i_push(RCX);
             i_push(rs); i_push(rdst); i_pop(RDI); i_pop(RSI);
