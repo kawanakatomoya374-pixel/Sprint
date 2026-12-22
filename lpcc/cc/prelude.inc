@@ -7,6 +7,7 @@ static const char PRELUDE_HEAD[] =
 "#define __STDC_UTF_32__ 1\n"
 "#define __STDC_NO_COMPLEX__ 1\n"
 "#define __LPCC__ 1\n"
+"#define _Pragma(x)\n"
 "#define __x86_64__ 1\n"
 "#define __linux__ 1\n"
 "#define __CHAR_BIT__ 8\n"

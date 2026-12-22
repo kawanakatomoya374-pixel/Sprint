@@ -97,6 +97,7 @@ struct Id {
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     const char *asmname;    /* GNU asm label: the symbol this declaration links to */
+    int lweak;              /* __attribute__((weak)): a weak symbol in an object */
     Id *next;
 };
 static Id **idtab;
@@ -166,6 +167,7 @@ static void init_ids(void) {
     for (int i = 1; i < (int)(sizeof KWNAMES / sizeof *KWNAMES); i++) intern_s(KWNAMES[i])->kw = i;
     ID_main = intern_s("main"); ID_bcp = intern_s("__builtin_constant_p"); ID_btc = intern_s("__builtin_types_compatible_p"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
     ID_va_args = intern_s("__VA_ARGS__"); ID_line = intern_s("__LINE__"); ID_file = intern_s("__FILE__");
+    intern_s("__alignof__")->kw = intern_s("_Alignof")->kw; intern_s("__alignof")->kw = intern_s("_Alignof")->kw;
     intern_s("__asm__")->kw = KW_ASM; intern_s("__asm")->kw = KW_ASM;
     intern_s("__thread")->kw = intern_s("_Thread_local")->kw; intern_s("__inline__")->kw = KW_INLINE; intern_s("__inline")->kw = KW_INLINE;
     intern_s("__volatile__")->kw = KW_VOLATILE; intern_s("__restrict")->kw = KW_RESTRICT; intern_s("__restrict__")->kw = KW_RESTRICT;
@@ -586,7 +588,9 @@ static void subst(Macro *m, TokVec *args, int nargs, int line, Id **hide, int nh
                 if (raw.n == 0) { free(raw.a); k += 2; continue; }
                 for (int q = 0; q < raw.n; q++) VPUSH(*body, raw.a[q]);
             } else {
+                int at = body->n;
                 expand(raw.a, raw.n, body, hide, nh);
+                if (body->n > at) body->a[at].sp = b->sp;
             }
             free(raw.a);
         } else {
@@ -622,6 +626,7 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                         VPUSH(*out, x); i++; continue;
                     }
                     TokVec body = {0};
+                    int at = out->n;
                     subst(m, NULL, 0, line, hide, nh, &body);
                     /* the body ends in a function-like macro name and `(` follows: rescan them together */
                     if (body.n > 0 && body.a[body.n - 1].k == T_ID && body.a[body.n - 1].u.id->macro && body.a[body.n - 1].u.id->macro->fn &&
@@ -633,11 +638,13 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                             else if (is_pp(&in[q], P1(')')) && --dp == 0) break;
                         }
                         expand(body.a, body.n, out, h2, nh + 1);
+                        if (out->n > at) out->a[at].sp = t->sp;
                         free(body.a);
                         i = q + 1;
                         continue;
                     }
                     expand(body.a, body.n, out, h2, nh + 1);
+                    if (out->n > at) out->a[at].sp = t->sp;
                     free(body.a);
                     i++;
                     continue;
@@ -660,7 +667,9 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
                     if (nargs < m->np || (nargs > m->np && !m->va)) fail(line, "macro %s got the wrong number of arguments", id->s);
                     TokVec body = {0};
                     subst(m, args, nargs, line, hide, nh, &body);
+                    int at = out->n;
                     expand(body.a, body.n, out, h2, nh + 1);
+                    if (out->n > at) out->a[at].sp = t->sp;
                     free(body.a);
                     for (int q = 0; q < 64; q++) free(args[q].a);
                     i = j + 1;
@@ -1482,6 +1491,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         for (int k = 1; k < rn && !(rest[k].k == T_P && rest[k].u.p == P1('>')); k++) {
                             if (rest[k].k == T_ID && hl + rest[k].u.id->len < 120) { memcpy(hn + hl, rest[k].u.id->s, (size_t)rest[k].u.id->len); hl += rest[k].u.id->len; }
                             else if (rest[k].k == T_P && hl < 120 && (rest[k].u.p == P1('.') || rest[k].u.p == P1('/') || rest[k].u.p == P1('-') || rest[k].u.p == P1('+'))) hn[hl++] = (char)rest[k].u.p;
+                            else if ((rest[k].k == T_NUM || rest[k].k == T_FLT) && hl < 100) hl += snprintf(hn + hl, 16, rest[k].k == T_NUM ? "%.0f" : "%.0f.", rest[k].k == T_NUM ? (double)rest[k].u.v : rest[k].u.d);      /* gnu/stubs-64.h */
                         }
                         hn[hl] = 0;
                         char *text = NULL;
@@ -1576,17 +1586,20 @@ static void pp_file(Tok *in, int nin, const char *dir) {
 }
 
 /* __attribute__((aligned(N))) is dropped from the token stream, but its N is kept: pp_al[i] = log2(N)+1 for the token that came right before it */
-static u8 *pp_al;
+static u8 *pp_al;       /* low six bits: the alignment; PP_WEAK: __attribute__((weak)) */
+#define PP_WEAK 0x40
+#define PP_ALN(x) ((x) & 0x3f)
 static void attr_aligned(const Tok *a, int from, int to, int at) {   /* tokens from..to are the ( ... ) of an attribute */
     for (int i = from; i < to; i++) {
         if (a[i].k != T_ID) continue;
         const char *n = a[i].u.id->s;
+        if (!strcmp(n, "weak") || !strcmp(n, "__weak__")) { pp_al[at] |= PP_WEAK; continue; }
         if (strcmp(n, "aligned") && strcmp(n, "__aligned__")) continue;
         i64 v = 16;
         if (i + 2 < to && is_pp(&a[i + 1], P1('(')) && a[i + 2].k == T_NUM) v = a[i + 2].u.v;
         int l = 0;
         while (l < 13 && ((i64)1 << l) < v) l++;
-        if (v > 0 && v <= 4096 && pp_al[at] < l + 1) pp_al[at] = (u8)(l + 1);
+        if (v > 0 && v <= 4096 && PP_ALN(pp_al[at]) < l + 1) pp_al[at] = (u8)((pp_al[at] & PP_WEAK) | (l + 1));
     }
 }
 /* the alignment asked for by attributes in the tokens [from, to) and the one just in front of them */
@@ -1594,14 +1607,19 @@ static int attr_align_of(int from, int to) {
     int r = 0;
     if (!pp_al) return 0;
     if (from > 0) from--;
-    for (int i = from; i < to && i < ntoks; i++) if (pp_al[i] && (1 << (pp_al[i] - 1)) > r) r = 1 << (pp_al[i] - 1);
+    for (int i = from; i < to && i < ntoks; i++) if (PP_ALN(pp_al[i]) && (1 << (PP_ALN(pp_al[i]) - 1)) > r) r = 1 << (PP_ALN(pp_al[i]) - 1);
     return r;
 }
 static int attr_raw(int from, int to) {    /* the alignment attached to the tokens [from, to) */
     int r = 0;
     if (!pp_al) return 0;
-    for (int i = from < 0 ? 0 : from; i < to && i < ntoks; i++) if (pp_al[i] && (1 << (pp_al[i] - 1)) > r) r = 1 << (pp_al[i] - 1);
+    for (int i = from < 0 ? 0 : from; i < to && i < ntoks; i++) if (PP_ALN(pp_al[i]) && (1 << (PP_ALN(pp_al[i]) - 1)) > r) r = 1 << (PP_ALN(pp_al[i]) - 1);
     return r;
+}
+static int attr_weak(int from, int to) {
+    if (!pp_al) return 0;
+    for (int i = from > 0 ? from - 1 : 0; i < to && i < ntoks; i++) if (pp_al[i] & PP_WEAK) return 1;
+    return 0;
 }
 static void preprocess(TokVec *raw, const char *dir) {
     pp_out.n = 0;
@@ -4940,12 +4958,13 @@ static void inline_asm(void) {
     /* registers: fixed ones first, then a pool without the fixed and clobbered ones */
     int used[16] = {0};
     used[11] = used[4] = used[5] = 1;
-    for (int c = 0; c < nclob; c++) for (int r = 0; r < 16; r++) if (!strcmp(clob[c].s, R64N[r])) used[r] = 1;
+    int cr[16] = {0};                  /* the registers the clobber list names, at any width */
+    for (int c = 0; c < nclob; c++) for (int r = 0; r < 16; r++) if (!strcmp(clob[c].s, R64N[r]) || !strcmp(clob[c].s, R32N[r]) || !strcmp(clob[c].s, R16N[r]) || !strcmp(clob[c].s, R8N[r])) used[r] = cr[r] = 1;
     for (int i = 0; i < nops; i++) {
         AsmOp *o = &ops[i];
         o->mem = strchr(o->con, 'm') && !strchr(o->con, 'r') && !strchr(o->con, 'g');
         for (char *c = o->con; *c; c++) {
-            int r = *c == 'a' ? 0 : *c == 'c' ? 1 : *c == 'd' ? 2 : *c == 'S' ? 6 : *c == 'D' ? 7 : -1;
+            int r = *c == 'a' ? 0 : *c == 'c' ? 1 : *c == 'd' ? 2 : *c == 'S' ? 6 : *c == 'D' ? 7 : *c == 'b' ? 3 : -1;
             if (r >= 0) { o->reg = r; used[r] = 1; }
         }
     }
@@ -4960,9 +4979,10 @@ static void inline_asm(void) {
     }
     for (int i = 0; i < nops; i++) if (ops[i].con[0] >= '0' && ops[i].con[0] <= '9') ops[i].reg = ops[ops[i].con[0] - '0'].reg;
     int saved[5], nsaved = 0;
-    for (int c = 0; c < nclob; c++) {
+    for (int i = 0; i < nops; i++) if (ops[i].reg == 3) cr[3] = 1;
+    {
         static const int cs[] = {3, 12, 13, 14, 15};
-        for (int k = 0; k < 5; k++) if (!strcmp(clob[c].s, R64N[cs[k]])) saved[nsaved++] = cs[k];
+        for (int k = 0; k < 5; k++) if (cr[cs[k]]) saved[nsaved++] = cs[k];
     }
     for (int i = 0; i < nops; i++) ops[i].off = 8 * (nops - 1 - i);
     for (int i = 0; i < nsaved; i++) i_push(saved[i]);
@@ -5848,6 +5868,7 @@ static void external_decl(void) {
     for (;;) {
         Decl d = declarator(base);
         { int aa = attr_align_of(dstart, tp); if (aa > file_align) file_align = aa; }
+        if (d.name && attr_weak(dstart, tp + 1)) (d.ty->k == K_FUNC ? lab_f(d.name) : lab_g(d.name))->lweak = 1;
         if (toks[tp].k == T_ID && toks[tp].u.id->kw == KW_ASM && d.name) {      /* int f(void) __asm__("name"); */
             tp++;
             expect(P1('('));
@@ -5917,7 +5938,33 @@ static const char *builtin_header(const char *name, size_t *len) {
 static const char *const hosted_pre =
     "typedef long __builtin_va_list[3];\n"
     "#define __extension__\n"
+    "#define _Pragma(x)\n"
     "#define __USER_LABEL_PREFIX__\n"
+    "#define __unix__ 1\n"
+    "#define __unix 1\n"
+    "#define __gnu_linux__ 1\n"
+    "#define __linux 1\n"
+    "#define __ELF__ 1\n"
+    "#define __LP64__ 1\n"
+    "#define _LP64 1\n"
+    "#define __x86_64 1\n"
+    "#define __amd64__ 1\n"
+    "#define __SIZEOF_SHORT__ 2\n"
+    "#define __SIZEOF_INT__ 4\n"
+    "#define __SIZEOF_LONG__ 8\n"
+    "#define __SIZEOF_LONG_LONG__ 8\n"
+    "#define __SIZEOF_POINTER__ 8\n"
+    "#define __SIZEOF_SIZE_T__ 8\n"
+    "#define __SIZEOF_FLOAT__ 4\n"
+    "#define __SIZEOF_DOUBLE__ 8\n"
+    "#define __ORDER_LITTLE_ENDIAN__ 1234\n"
+    "#define __ORDER_BIG_ENDIAN__ 4321\n"
+    "#define __BYTE_ORDER__ 1234\n"
+    "#define __SIZE_TYPE__ unsigned long\n"
+    "#define __PTRDIFF_TYPE__ long\n"
+    "#define __INT_MAX__ 2147483647\n"
+    "#define __LONG_MAX__ 9223372036854775807L\n"
+    "#define __SIZE_MAX__ 18446744073709551615UL\n"
     "#define __const const\n"
     "#define __signed__ signed\n"
     "#define __builtin_va_start va_start\n"
@@ -6423,7 +6470,7 @@ static u8 *link_obj(size_t *outn) {
     for (int i = 0; i < order.n; i++) {
         Id *l = order.a[i];
         if (l->lstatic) continue;
-        SymRec r = {add_str(&strtab, label_name(l)), l->ltype == 1 ? 0x12 : 0x11, l->ltype == 1 ? 1 : l->ltype == 4 ? 11 : 2, l->loff};
+        SymRec r = {add_str(&strtab, label_name(l)), l->lweak ? (l->ltype == 1 ? 0x22 : 0x21) : l->ltype == 1 ? 0x12 : 0x11, l->ltype == 1 ? 1 : l->ltype == 4 ? 11 : 2, l->loff};
         VPUSH(recs, r);
     }
     /* undefined symbols get a record on first use: remember them by label */
@@ -6458,7 +6505,7 @@ static u8 *link_obj(size_t *outn) {
     }
     int first_undef = 4 + recs.n;
     for (int k = 0; k < undef.n; k++) {
-        SymRec r = {add_str(&strtab, label_name(undef.a[k])), 0x10, 0, 0};
+        SymRec r = {add_str(&strtab, label_name(undef.a[k])), (u8)(undef.a[k]->lweak ? 0x20 : 0x10), 0, 0};
         VPUSH(recs, r);
     }
     Bytes symtab = {0};

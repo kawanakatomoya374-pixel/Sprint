@@ -5,6 +5,7 @@
 #define __STDC_UTF_32__ 1
 #define __STDC_NO_COMPLEX__ 1
 #define __LPCC__ 1
+#define _Pragma(x)
 #define __x86_64__ 1
 #define __linux__ 1
 #define __CHAR_BIT__ 8
