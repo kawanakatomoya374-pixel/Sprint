@@ -1643,12 +1643,16 @@ static _Thread_local size_t fail_at;
 static int trace_ffi_pure(const void *fn) {
     static double (*const f1[])(double) = {sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, exp2, log, log2, log10, sqrt, cbrt, fabs, floor, ceil, round, trunc};
     static double (*const f2[])(double, double) = {pow, hypot, fmod, atan2, fmin, fmax, fdim, copysign};
+    static float (*const g1[])(float) = {sinf, cosf, tanf, asinf, acosf, atanf, sinhf, coshf, tanhf, expf, exp2f, logf, log2f, log10f, sqrtf, cbrtf, fabsf, floorf, ceilf, roundf, truncf};
+    static float (*const g2[])(float, float) = {powf, hypotf, fmodf, atan2f, fminf, fmaxf, fdimf, copysignf};
     int (*fa)(int) = abs;
     long (*fl)(long) = labs;
     long long (*fll)(long long) = llabs;
     const uintptr_t u = (uintptr_t)fn;
     for (size_t i = 0U; i < sizeof f1 / sizeof f1[0]; i++) if (u == (uintptr_t)f1[i]) return 1;
     for (size_t i = 0U; i < sizeof f2 / sizeof f2[0]; i++) if (u == (uintptr_t)f2[i]) return 1;
+    for (size_t i = 0U; i < sizeof g1 / sizeof g1[0]; i++) if (u == (uintptr_t)g1[i]) return 1;
+    for (size_t i = 0U; i < sizeof g2 / sizeof g2[0]; i++) if (u == (uintptr_t)g2[i]) return 1;
     return u == (uintptr_t)fa || u == (uintptr_t)fl || u == (uintptr_t)fll;
 }
 static int ta_fcall_live(TraceAsm *a, uint32_t live, const uint8_t *pre, size_t npre, const uint8_t *post, size_t npost) {
@@ -1962,6 +1966,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             for (unsigned k = 0U; k < argc; k++) {
                 if (in->aux & (4U << k)) {
                     if (!ta_isx(srcs[k]) || !ta_movapd(a, (uint8_t)nf, (uint8_t)(srcs[k] - TA_XBASE))) goto done;
+                    if (in->aux & (16U << k)) { pre[np++] = 0xf2U; pre[np++] = 0x0fU; pre[np++] = 0x5aU; pre[np++] = (uint8_t)(0xc0U | (nf << 3) | nf); }   /* cvtsd2ss xmmN, xmmN */
                     nf++;
                 } else {
                     if (srcs[k] >= 16U) goto done;
@@ -1973,6 +1978,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 pre[np++] = (uint8_t)(0x50U | (isrc[k] & 7U));
             }
             for (unsigned k = ni; k-- > 0U;) pre[np++] = (uint8_t)(0x58U | (k == 0U ? 7U : 6U));   /* pop rdi / rsi */
+            if (fret && (in->aux & 64U)) { post[0] = 0xf3U; post[1] = 0x0fU; post[2] = 0x5aU; post[3] = 0xc0U; nq = 4U; }   /* cvtss2sd xmm0, xmm0 */
             if (!fret) {
                 switch ((in->aux >> 8) & 15U) {
                 case 1U: { static const uint8_t e[3] = {0x4cU, 0x63U, 0xd0U}; memcpy(post, e, 3U); nq = 3U; break; }              /* movsxd r10, eax */
@@ -4592,15 +4598,16 @@ walked:
                 if (nf != NULL && nf->nat != NULL && (n == 1U || n == 2U) && ffi_jit_safe(nf->nat) && ir->value_types[fv] == SP_TIR_T_REF &&
                     trace_ir_runtime_type(ir, fv) == (uint8_t)T_FUNCTION) {   /* a prepared pure C function of up to two numbers: one instruction */
                     FfiJit fi;
-                    if (ffi_jit_info(nf->nat, &fi) && (unsigned)fi.nargs == n && trace_ffi_pure(fi.fn) && fi.ret != FFJ_VOID && fi.ret != FFJ_F32) {
+                    if (ffi_jit_info_f(nf->nat, &fi, 1) && (unsigned)fi.nargs == n && trace_ffi_pure(fi.fn) && fi.ret != FFJ_VOID) {
                         SpTIRValue av[2] = {args[0], n == 2U ? args[1] : 0U};
                         unsigned aux = n, ext = 0U;
                         int okargs = 1;
                         for (unsigned k = 0U; k < n && okargs; k++) {
-                            if (fi.cls[k] == 'd') {
+                            if (fi.cls[k] == 'd' || fi.cls[k] == 'f') {
                                 if (ir->value_types[av[k]] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, av[k], &av[k])) goto done;
                                 if (ir->value_types[av[k]] != SP_TIR_T_F64) okargs = 0;
                                 aux |= 4U << k;
+                                if (fi.cls[k] == 'f') aux |= 16U << k;
                             } else if (ir->value_types[av[k]] != SP_TIR_T_I64) okargs = 0;
                         }
                         if (!okargs) { why = "ffi call: argument type"; goto done; }
@@ -4610,8 +4617,9 @@ walked:
                         default: break;
                         }
                         aux |= ext << 8;
+                        if (fi.ret == FFJ_F32) aux |= 64U;
                         if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf) ||
-                            !sp_tir_emit_ffcall(ir, fi.ret == FFJ_F64 ? SP_TIR_T_F64 : SP_TIR_T_I64, (uint64_t)(uintptr_t)fi.fn, aux, av[0], av[1], &r)) { why = "ffi call operands"; goto done; }
+                            !sp_tir_emit_ffcall(ir, (fi.ret == FFJ_F64 || fi.ret == FFJ_F32) ? SP_TIR_T_F64 : SP_TIR_T_I64, (uint64_t)(uintptr_t)fi.fn, aux, av[0], av[1], &r)) { why = "ffi call operands"; goto done; }
                         stack[depth++] = r;
                         break;
                     }

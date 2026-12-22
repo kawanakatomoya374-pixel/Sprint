@@ -1616,13 +1616,16 @@ int ffi_jit_safe(const NativeDesc *d) {
     return d->fn == prep_invoke && ((const PrepFn *)(const void *)d)->jit_ok;
 }
 
-int ffi_jit_info(const NativeDesc *d, FfiJit *out) {
+int ffi_jit_info(const NativeDesc *d, FfiJit *out) { return ffi_jit_info_f(d, out, 0); }
+/* f32 != 0: float arguments are described too (class 'f'); a caller that cannot convert them leaves it 0 */
+int ffi_jit_info_f(const NativeDesc *d, FfiJit *out, int f32) {
     if (!ffi_jit_safe(d)) return 0;
     const PrepFn *p = (const PrepFn *)(const void *)d;
     int ni = 0, nd = 0;
     for (int i = 0; i < p->sig.nargs; i++) {
         switch (p->sig.args[i]) {
         case C_F64: out->cls[i] = 'd'; nd++; break;
+        case C_F32: if (!f32) return 0; out->cls[i] = 'f'; nd++; break;
         case C_I64: case C_U64: out->cls[i] = 'i'; ni++; break;
         case C_I32: case C_U32: out->cls[i] = 'i'; ni++; break;   /* the callee reads the low 32 bits only (SysV): the 64-bit register passes as is */
         default: return 0;

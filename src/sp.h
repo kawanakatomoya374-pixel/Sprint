@@ -969,6 +969,7 @@ typedef struct FfiJit {
     char cls[14];
 } FfiJit;
 int ffi_jit_info(const NativeDesc *d, FfiJit *out);
+int ffi_jit_info_f(const NativeDesc *d, FfiJit *out, int f32);   /* as ffi_jit_info, float arguments allowed (cls 'f') */
 int math_pure_native(const NativeDesc *d);
 int gfx_pure_native(const NativeDesc *d);
 int table_get_sstr(const STable *t, const SString *key, SpValue *out);
