@@ -6252,11 +6252,13 @@ static int frng_owner(int pos) {
     return -1;
 }
 static int cmp_fix_pos(const void *a, const void *b) { int x = fixs.a[*(const int *)a].pos, y = fixs.a[*(const int *)b].pos; return x < y ? -1 : x > y; }
+static int *cut_pre;          /* cut_pre[i]: bytes removed by the first i cuts */
 static int cut_shift(const int *cs, const int *ce, int nc, int p) {      /* bytes removed in front of position p */
     int r = 0;
     int lo = 0, hi = nc - 1;
     while (lo <= hi) { int m = (lo + hi) / 2; if (ce[m] <= p) lo = m + 1; else hi = m - 1; }
-    for (int i = 0; i < lo; i++) r += ce[i] - cs[i];
+    (void)cs; (void)ce;
+    r = cut_pre[lo];
     return r;
 }
 static void prune_code(void) {
@@ -6291,6 +6293,9 @@ static void prune_code(void) {
     int nc = 0;
     int *cs = malloc(sizeof(int) * (size_t)frng.n * 2), *ce = cs + frng.n;
     for (int i = 0; i < frng.n; i++) if (!frng.a[i].id->fmark) { cs[nc] = frng.a[i].s; ce[nc] = frng.a[i].e; nc++; }
+    free(cut_pre); cut_pre = malloc(sizeof(int) * ((size_t)nc + 1));
+    cut_pre[0] = 0;
+    for (int i = 0; i < nc; i++) cut_pre[i + 1] = cut_pre[i] + ce[i] - cs[i];
     if (nc) {
         int w = 0, r = 0;
         for (int i = 0; i < nc; i++) { memmove(code + w, code + r, (size_t)(cs[i] - r)); w += cs[i] - r; r = ce[i]; }
