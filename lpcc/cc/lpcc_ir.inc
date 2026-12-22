@@ -456,7 +456,7 @@ static IrE ir_store(IrE lhs, IrE rhs) {         /* lhs = rhs */
         return ir_val(ir_bf_store(lhs.v, lhs.ty, v), lhs.ty);
     }
     if (lhs.kind == 2 && lhs.ty->k == K_STRUCT) {
-        if (rhs.kind != 2 || rhs.ty != lhs.ty || lhs.ty->sz > 256) ir_bail();
+        if (rhs.kind != 2 || rhs.ty != lhs.ty || lhs.ty->sz > 65536) ir_bail();
         IrIns *c = ir_new(IR_COPY);
         c->a = lhs.v; c->b = rhs.v; c->imm = lhs.ty->sz;
         return lhs;
@@ -3676,6 +3676,17 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_COPY: {
         int rs = ir_src(i->b, RAX), rdst = ir_src(i->a, RCX);
         i64 sz = i->imm, o = 0;
+        if (sz > 256) {                      /* a long copy: rep movs through rsi / rdi / rcx, which are put back afterwards */
+            i_push(RSI); i_push(RDI); i_push(RCX);
+            i_push(rs); i_push(rdst); i_pop(RDI); i_pop(RSI);
+            i_mov_ri(RCX, sz >> 3);
+            B(0xF3); B(0x48); B(0xA5);                       /* rep movsq */
+            if (sz & 4) B(0xA5);                             /* movsd */
+            if (sz & 2) { B(0x66); B(0xA5); }                /* movsw */
+            if (sz & 1) B(0xA4);                             /* movsb */
+            i_pop(RCX); i_pop(RDI); i_pop(RSI);
+            break;
+        }
         while (sz - o >= 8) { i_ld(RDX, rs, o, LD_Q); i_st(rdst, o, RDX, 8); o += 8; }
         if (sz - o >= 4) { i_ld(RDX, rs, o, LD_D); i_st(rdst, o, RDX, 4); o += 4; }
         if (sz - o >= 2) { i_ld(RDX, rs, o, LD_WZ); i_st(rdst, o, RDX, 2); o += 2; }
