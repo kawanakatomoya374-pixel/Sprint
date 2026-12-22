@@ -159,6 +159,11 @@ $(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
 $(BUILD)/dbg/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
 $(BUILD)/rel/lpcc/cc/lpcc.o: CFLAGS_REL += -w
 $(BUILD)/dbg/lpcc/cc/lpcc.o: CFLAGS_DBG += -w
+# the same for the Sprint OS kernel and user builds (os/os.mk)
+OSLPCC = $(BUILD)/os/k/lpcc/cc/lpcc.o $(BUILD)/os/u/lpcc/cc/lpcc.o
+$(OSLPCC): lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
+$(OSLPCC): OSKFLAGS += -w
+$(OSLPCC): OSUFLAGS += -w
 
 $(BUILD)/rel/%.o: %.c src/sp.h src/sprint.h Makefile
 	@mkdir -p $(dir $@)
@@ -227,6 +232,11 @@ $(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/pr
 $(BUILD)/lpcc-pie: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -static-pie -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
+
+# LPCC as a program for Sprint OS (the Shell runs it through the Linux layer): static-PIE, and what it writes is PIE by default
+$(BUILD)/os/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+	@mkdir -p $(BUILD)/os
+	musl-gcc -static-pie -O2 -w -DLPCC_DEFAULT_PIE -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
 
 # compile the C programs of lpcc/tests (with build/lpcc and through the Sprint module) and compare them with gcc
 .PHONY: lpcc-test

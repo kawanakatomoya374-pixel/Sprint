@@ -741,7 +741,7 @@ char *strtok_r(char *s, const char *delim, char **save) {
 char *strtok(char *s, const char *delim) { static char *sv; return strtok_r(s, delim, &sv); }
 //@ strcoll : strcmp
 int strcoll(const char *a, const char *b) { return strcmp(a, b); }
-//@ strxfrm : strlen strcpy
+//@ strxfrm : strlen strcpy memcpy
 size_t strxfrm(char *d, const char *s, size_t n) { size_t l = strlen(s); if (n) { if (l < n) strcpy(d, s); else { memcpy(d, s, n - 1); d[n - 1] = 0; } } return l; }
 //@ strerror : 
 char *strerror(int e) {
@@ -788,7 +788,7 @@ int wctomb(char *s, int w) {
 }
 //@ mbstowcs : mbtowc
 size_t mbstowcs(int *d, const char *s, size_t n) { size_t k = 0; while (1) { int w; int l = mbtowc(&w, s, 4); if (l < 0) return (size_t)-1; if (l == 0) { if (d && k < n) d[k] = 0; return k; } if (d) { if (k >= n) return k; d[k] = w; } k++; s += l; } }
-//@ wcstombs : wctomb
+//@ wcstombs : wctomb memcpy
 size_t wcstombs(char *d, const int *s, size_t n) { size_t k = 0; char b[4]; while (1) { int l = wctomb(b, *s); if (*s == 0) { if (d && k < n) d[k] = 0; return k; } if (d) { if (k + l > n) return k; memcpy(d, b, l); d += l; } k += l; s++; } }
 //@ __pnan : 
 double __pnan(void) { union { double d; unsigned long u; } v; v.u = 0x7ff8000000000000UL; return v.d; }
@@ -936,7 +936,7 @@ double log(double); double log1p(double x) {
     if (x > -0.25 && x < 0.25) { double s = x / (2.0 + x), s2 = s * s, t = s, sum = s; for (int i = 3; i < 41; i += 2) { t *= s2; sum += t / i; } return 2.0 * sum; }
     return log(1.0 + x);
 }
-//@ pow : exp log copysign trunc fmod fabs __pnan
+//@ pow : exp log copysign trunc fmod fabs __pnan __signbit
 double __pnan(void);
 double copysign(double, double); int __signbit(double);
 double exp(double); double log(double); double fabs(double); double trunc(double); double fmod(double, double);
@@ -1530,7 +1530,7 @@ int vfprintf(FILE *f, const char *fmt, va_list ap) {
     char *big = malloc(n + 1); if (!big) return -1;
     vsnprintf(big, n + 1, fmt, ap2); __fwr(f, big, n); free(big); return n;
 }
-//@ fopen : __fio malloc strlen memset atexit
+//@ fopen : __fio malloc strlen memset atexit __errno_location
 FILE *fopen(const char *path, const char *mode) {
     int fl = 0, rd = 0, wr = 0, plus = 0, app = 0;
     for (const char *m = mode; *m; m++) { if (*m == '+') plus = 1; }
@@ -1609,11 +1609,11 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size) { if (mode == 2) f->flags
 //@ setbuf : setvbuf
 int setvbuf(FILE *, char *, int, size_t);
 void setbuf(FILE *f, char *buf) { setvbuf(f, buf, buf ? 0 : 2, 4096); }
-//@ remove : 
+//@ remove : __errno_location
 int remove(const char *p) { long r = __syscall(87, (long)p, 0, 0); if (r < 0) r = __syscall(84, (long)p, 0, 0); if (r < 0) { *__errno_location() = (int)-r; return -1; } return 0; }
-//@ rename : 
+//@ rename : __errno_location
 int rename(const char *a, const char *b) { long r = __syscall(82, (long)a, (long)b, 0); if (r < 0) { *__errno_location() = (int)-r; return -1; } return 0; }
-//@ perror : fprintf __stderr strerror
+//@ perror : fprintf __stderr strerror __errno_location
 char *strerror(int);
 void perror(const char *s) { if (s && *s) fprintf(&__stderr, "%s: %s\n", s, strerror(*__errno_location())); else fprintf(&__stderr, "%s\n", strerror(*__errno_location())); }
 //@ tmpnam : 
@@ -1638,7 +1638,7 @@ ssize_t getdelim(char **line, size_t *cap, int delim, FILE *f) {
 //@ getline : getdelim
 ssize_t getdelim(char **, size_t *, int, FILE *);
 ssize_t getline(char **line, size_t *cap, FILE *f) { return getdelim(line, cap, '\n', f); }
-//@ open : 
+//@ open : __errno_location
 int open(const char *path, int flags, ...) {
     va_list ap; va_start(ap, flags); int mode = va_arg(ap, int);
     long r = __syscall(2, (long)path, flags, mode);
@@ -2035,7 +2035,7 @@ wint_t btowc(int c) { return c >= 0 && c < 128 ? (wint_t)c : 0xffffffffu; }
 int wctob(wint_t c) { return c < 128 ? (int)c : -1; }
 //@ mbsinit : 
 int mbsinit(const mbstate_t *ps) { return !ps || ps->__n == 0; }
-//@ mbrtowc : 
+//@ mbrtowc : __errno_location
 size_t mbrtowc(wchar_t *pw, const char *s, size_t n, mbstate_t *ps) {
     if (!s) return 0;
     if (n == 0) return (size_t)-2;
@@ -2050,7 +2050,7 @@ size_t mbrtowc(wchar_t *pw, const char *s, size_t n, mbstate_t *ps) {
 //@ mbrlen : mbrtowc
 size_t mbrtowc(wchar_t *, const char *, size_t, mbstate_t *);
 size_t mbrlen(const char *s, size_t n, mbstate_t *ps) { return mbrtowc(0, s, n, ps); }
-//@ wcrtomb : 
+//@ wcrtomb : __errno_location
 size_t wcrtomb(char *s, wchar_t w, mbstate_t *ps) {
     if (!s) return 1;
     unsigned v = (unsigned)w;
@@ -2163,6 +2163,8 @@ size_t c16rtomb(char *s, char16_t c, mbstate_t *ps) {
 }
 //@ mmap : 
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off) { return (void *)__syscall6(9, (long)addr, len, prot, flags, fd, off); }
+//@ mremap : 
+void *mremap(void *old, size_t oldlen, size_t newlen, int flags, ...) { return (void *)__syscall6(25, (long)old, oldlen, newlen, flags, 0, 0); }
 //@ munmap : 
 int munmap(void *addr, size_t len) { return (int)__syscall(11, (long)addr, len, 0); }
 //@ mprotect : 

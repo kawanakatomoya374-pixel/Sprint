@@ -1959,7 +1959,7 @@ static int ir_split32(void) {
         if (y->op != IR_EXT || y->w != 32 || !y->sg || y->d < 0 || ir_fl[y->d] || y->a < 0 || defs[y->a] != 1 || uc[y->a] != 1) continue;
         int p = di[y->a];
         IrIns *t = &ir_a[p];
-        if (p >= q || t->op != IR_BIN || t->k != B_ADD || t->w != 32 || t->sg == 2 || t->a < 0 || t->b < 0 || ir_fl[t->a] || ir_fl[t->b]) continue;
+        if (p < 0 || p >= q || t->op != IR_BIN || t->k != B_ADD || t->w != 32 || t->sg == 2 || t->a < 0 || t->b < 0 || ir_fl[t->a] || ir_fl[t->b]) continue;
         int jv = -1, xv = -1;
         for (int s = 0; s < 2 && jv < 0; s++) {
             int c = s ? t->b : t->a, o = s ? t->a : t->b;

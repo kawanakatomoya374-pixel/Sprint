@@ -1060,6 +1060,8 @@ int open(const char *path, int flags, ...);
 #define MADV_DONTNEED 4
 #define MREMAP_MAYMOVE 1
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, long off);
+void *mremap(void *old, size_t oldlen, size_t newlen, int flags, ...);
+#define MREMAP_MAYMOVE 1
 int munmap(void *addr, size_t len);
 int mprotect(void *addr, size_t len, int prot);
 int madvise(void *addr, size_t len, int advice);

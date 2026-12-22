@@ -40,6 +40,9 @@ int main(int argc, char **argv) {
         if (op) fclose(o);
         return 0;
     }
+#ifdef LPCC_DEFAULT_PIE      /* a system whose loader takes only position independent programs (Sprint OS) */
+    lpcc_pie = 1;
+#endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "-c")) obj = 1;
