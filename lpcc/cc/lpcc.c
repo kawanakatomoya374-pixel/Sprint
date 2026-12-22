@@ -96,6 +96,7 @@ struct Id {
     int linl, lextern;      /* function: defined with plain `inline` (no external definition by itself), and whether a declaration gives it one (no `inline`, or extern) */         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot;   /* per function: how often the name is used, and whether its address is taken (register variables) */
+    const char *asmname;    /* GNU asm label: the symbol this declaration links to */
     Id *next;
 };
 static Id **idtab;
@@ -319,7 +320,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
             if (!isfloat) {
                 int un = 0, lg = 0;
                 while (s[i] == 'u' || s[i] == 'U' || s[i] == 'l' || s[i] == 'L') { if (s[i] == 'u' || s[i] == 'U') un = 1; else lg = 1; i++; }
-                int lgf = lg || v > 2147483647u;
+                int lgf = lg || v > (un ? 0xffffffffu : 2147483647u);      /* 4000000000u is an unsigned int */
                 if (c == '0' && !lg && v > 2147483647u && v <= 0xffffffffu) { un = 1; lgf = 0; }     /* 0xffffffff is an unsigned int (C11 6.4.4.1) */
                 if (v > 0x7fffffffffffffffULL) { un = 1; lgf = 1; }
                 t.k = T_NUM; t.u.v = (i64)v; t.un = (u8)un; t.lg = (u8)lgf;
@@ -754,6 +755,7 @@ static Sym *declare(Id *id, int kind, Type *ty) {
 static Tok *toks;
 static int ntoks, tp;
 static int cur_line(void) { return toks[tp < ntoks ? tp : ntoks - 1].line; }
+int lpcc_hosted;                        /* -hosted: system headers instead of the built-in library (objects only) */
 int lpcc_pie;                           /* -pie: a position independent executable (ET_DYN; the pointers in the data are relocated by a stub at the entry) */
 int lpcc_san;                           /* -fsanitize=undefined: checks for overflow, division by zero, bad shifts, null pointers and array bounds */
 enum { CC_O = 0, CC_NO = 1 };
@@ -1416,7 +1418,9 @@ static void pp_define(Tok *rest, int n, int line) {
 }
 
 typedef struct { int taken, active, parent; } Cond;
+static const char *hosted_header(const char *n);
 static const char *builtin_header(const char *name, size_t *len);
+static const char *hosted_header(const char *n);
 static void pp_file(Tok *in, int nin, const char *dir) {
     VEC(Cond) stack = {0};
     int active = 1;
@@ -1468,18 +1472,22 @@ static void pp_file(Tok *in, int nin, const char *dir) {
             } else if (active) {
                 if (!strcmp(name, "define")) pp_define(rest, rn, line);
                 else if (!strcmp(name, "undef")) { if (rn > 0 && rest[0].k == T_ID) { rest[0].u.id->macro = NULL; VPUSH(defined_ids, rest[0].u.id); } }
+                else if (!strcmp(name, "include_next") && lpcc_hosted) {
+                    /* the headers that chain to the compiler's own are replaced by hosted_header() */
+                }
                 else if (!strcmp(name, "include")) {
                     if (rn > 0 && rest[0].k == T_P && rest[0].u.p == P1('<')) {          /* <name>: a file in an -I directory, else a built-in header */
                         char hn[128];
                         int hl = 0;
                         for (int k = 1; k < rn && !(rest[k].k == T_P && rest[k].u.p == P1('>')); k++) {
                             if (rest[k].k == T_ID && hl + rest[k].u.id->len < 120) { memcpy(hn + hl, rest[k].u.id->s, (size_t)rest[k].u.id->len); hl += rest[k].u.id->len; }
-                            else if (rest[k].k == T_P && hl < 120 && (rest[k].u.p == P1('.') || rest[k].u.p == P1('/'))) hn[hl++] = (char)rest[k].u.p;
+                            else if (rest[k].k == T_P && hl < 120 && (rest[k].u.p == P1('.') || rest[k].u.p == P1('/') || rest[k].u.p == P1('-') || rest[k].u.p == P1('+'))) hn[hl++] = (char)rest[k].u.p;
                         }
                         hn[hl] = 0;
                         char *text = NULL;
                         size_t tl = 0;
                         char full[2048];
+                        { const char *h = lpcc_hosted ? hosted_header(hn) : NULL; if (h) { tl = strlen(h); text = xstrdup(h); } }
                         for (int q = 0; q < inc_dirs.n && !text; q++) { snprintf(full, sizeof full, "%s/%s", inc_dirs.a[q], hn); text = read_file(full, &tl); }
                         if (text) {
                             TokVec it = {0};
@@ -1498,7 +1506,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                                 inc_depth++;
                                 pp_file(it.a, it.n, "");
                                 inc_depth--;
-                            }
+                            } else if (lpcc_hosted && strcmp(hn, "__builtin.h")) { char m[160]; snprintf(m, sizeof m, "header <%s> not found", hn); fail(line, m); }
                         }
                     } else if (rn > 0 && rest[0].k == T_STR) {
                         if (inc_depth > 40) fail(line, "#include nested too deeply");
@@ -5840,6 +5848,16 @@ static void external_decl(void) {
     for (;;) {
         Decl d = declarator(base);
         { int aa = attr_align_of(dstart, tp); if (aa > file_align) file_align = aa; }
+        if (toks[tp].k == T_ID && toks[tp].u.id->kw == KW_ASM && d.name) {      /* int f(void) __asm__("name"); */
+            tp++;
+            expect(P1('('));
+            char nm[256];
+            int nl_ = 0;
+            while (toks[tp].k == T_STR) { int l = TLEN(&toks[tp]); if (nl_ + l >= (int)sizeof nm) fail(toks[tp].line, "asm label too long"); memcpy(nm + nl_, toks[tp].u.s, (size_t)l); nl_ += l; tp++; }
+            expect(P1(')'));
+            nm[nl_] = 0;
+            (d.ty->k == K_FUNC ? lab_f(d.name) : lab_g(d.name))->asmname = xstrdup(nm);
+        }
         if (!d.name) err("a declaration needs a name");
         if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
         else if (d.ty->k == K_FUNC) {
@@ -5892,6 +5910,40 @@ static const char *builtin_header(const char *name, size_t *len) {
         idx++;
         p = e;
     }
+    return NULL;
+}
+/* ---- hosted mode (-hosted, with -c): the C library's own headers are read from /usr/include; only what a compiler itself
+ * must supply is built in */
+static const char *const hosted_pre =
+    "typedef long __builtin_va_list[3];\n"
+    "#define __extension__\n"
+    "#define __USER_LABEL_PREFIX__\n"
+    "#define __const const\n"
+    "#define __signed__ signed\n"
+    "#define __builtin_va_start va_start\n"
+    "#define __builtin_va_end va_end\n"
+    "#define __builtin_va_arg va_arg\n"
+    "#define __builtin_va_copy(d, s) ((d)[0] = (s)[0], (d)[1] = (s)[1], (d)[2] = (s)[2])\n"
+    "#define __builtin_offsetof(t, m) ((unsigned long)&((t *)0)->m)\n"
+    "#define __builtin_inf() (1.0 / 0.0)\n"
+    "#define __builtin_inff() (1.0f / 0.0f)\n"
+    "#define __builtin_huge_val() (1.0 / 0.0)\n"
+    "#define __builtin_huge_valf() (1.0f / 0.0f)\n"
+    "#define __builtin_nan(x) (0.0 / 0.0)\n"
+    "#define __builtin_nanf(x) (0.0f / 0.0f)\n"
+    "static unsigned short __builtin_bswap16(unsigned short x) { return (unsigned short)((x >> 8) | (x << 8)); }\n"
+    "static unsigned __builtin_bswap32(unsigned x) { return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24); }\n"
+    "static unsigned long __builtin_bswap64(unsigned long x) { return ((unsigned long)__builtin_bswap32((unsigned)x) << 32) | __builtin_bswap32((unsigned)(x >> 32)); }\n";
+static const char *hosted_header(const char *n) {
+    static const char *const tab[][2] = {
+        {"stddef.h", "#ifndef __LPCC_STDDEF\n#define __LPCC_STDDEF\ntypedef unsigned long size_t;\ntypedef long ptrdiff_t;\ntypedef int wchar_t;\ntypedef struct { _Alignas(16) char __c; } max_align_t;\n#define offsetof(t, m) ((size_t)&((t *)0)->m)\n#endif\n#ifndef NULL\n#define NULL ((void *)0)\n#endif\n"},
+        {"stdarg.h", "#ifndef __LPCC_STDARG\n#define __LPCC_STDARG\ntypedef __builtin_va_list __gnuc_va_list;\n#define __GNUC_VA_LIST 1\n#ifndef __need___va_list\ntypedef __builtin_va_list va_list;\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#endif\n#if !defined __need___va_list && !defined __LPCC_VALIST\n#define __LPCC_VALIST\ntypedef __builtin_va_list va_list;\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#undef __need___va_list\n"},
+        {"stdbool.h", "#define bool _Bool\n#define true 1\n#define false 0\n#define __bool_true_false_are_defined 1\n"},
+        {"stdalign.h", "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n"},
+        {"stdnoreturn.h", "#define noreturn _Noreturn\n"},
+        {"limits.h", "#ifndef __LPCC_LIMITS\n#define __LPCC_LIMITS\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define MB_LEN_MAX 16\n#define SHRT_MIN (-32768)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n#define INT_MIN (-2147483647 - 1)\n#define INT_MAX 2147483647\n#define UINT_MAX 4294967295u\n#define LONG_MIN (-9223372036854775807L - 1)\n#define LONG_MAX 9223372036854775807L\n#define ULONG_MAX 18446744073709551615UL\n#define LLONG_MIN (-9223372036854775807LL - 1)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n#define SSIZE_MAX LONG_MAX\n#include <linux/limits.h>\n#include <bits/posix1_lim.h>\n#include <bits/posix2_lim.h>\n#endif\n"},
+    };
+    for (size_t i = 0; i < sizeof tab / sizeof *tab; i++) if (!strcmp(n, tab[i][0])) return tab[i][1];
     return NULL;
 }
 static void compile_text(const char *src, size_t n) {
@@ -6051,7 +6103,7 @@ static void entry_code(void) {
 
 typedef VEC(u8) Bytes;
 static void le(Bytes *b, u64 v, int n) { for (int i = 0; i < n; i++) VPUSH(*b, (u8)(v >> (8 * i))); }
-static const char *label_name(Id *l) { return l->s + 2; }
+static const char *label_name(Id *l) { return l->asmname ? l->asmname : l->s + 2; }
 
 static i64 bss_base_;
 static i64 sym_addr(Id *l, i64 code_base, i64 data_base, i64 str_base) {
@@ -6544,7 +6596,11 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         compile_text(dl, (size_t)dn);
     }
     memset(hdr_done, 0, sizeof hdr_done);
-    { const char *sec = strstr(PRELUDE_HEAD, "\n//# "); compile_text(PRELUDE_HEAD, sec ? (size_t)(sec - PRELUDE_HEAD) + 1 : strlen(PRELUDE_HEAD)); }
+    if (lpcc_hosted) {
+        const char *sec = strstr(PRELUDE_HEAD, "typedef unsigned long size_t;");       /* the predefined macros and __int128 helpers */
+        compile_text(PRELUDE_HEAD, sec ? (size_t)(sec - PRELUDE_HEAD) : 0);
+        compile_text(hosted_pre, strlen(hosted_pre));
+    } else { const char *sec = strstr(PRELUDE_HEAD, "\n//# "); compile_text(PRELUDE_HEAD, sec ? (size_t)(sec - PRELUDE_HEAD) + 1 : strlen(PRELUDE_HEAD)); }
     int head_macros = defined_ids.n;
     /* the user's file */
     TokVec raw = {0};

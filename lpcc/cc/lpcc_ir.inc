@@ -1521,6 +1521,7 @@ static void ir_stmt(void) {
             int l = nl();
             sw->val[sw->n] = val; sw->hi[sw->n] = hi; if (hi != val) sw->nrange++; sw->lab[sw->n] = l; sw->n++;
             ir_label(l);
+            if (!is_p(P1('}'))) ir_stmt();      /* the labelled statement belongs to the label: `if (c) case 1: { }` */
             return;
         }
         case KW_DEFAULT: {
@@ -1531,6 +1532,7 @@ static void ir_stmt(void) {
             if (sw->dflt >= 0) ir_bail();
             sw->dflt = nl();
             ir_label(sw->dflt);
+            if (!is_p(P1('}'))) ir_stmt();      /* the labelled statement belongs to the label: `if (c) case 1: { }` */
             return;
         }
         case KW_GOTO: {

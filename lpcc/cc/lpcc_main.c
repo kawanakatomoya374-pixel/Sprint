@@ -7,7 +7,7 @@
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 
 extern int lpcc_line_bias;
-extern int lpcc_opt, lpcc_pie, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec;
+extern int lpcc_opt, lpcc_pie, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec, lpcc_hosted;
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
     int obj = 0;
@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-mavx2") || !strcmp(argv[i], "-march=native")) lpcc_vec = 1;
         else if (!strcmp(argv[i], "-pie") || !strcmp(argv[i], "-static-pie")) lpcc_pie = 1;
         else if (!strcmp(argv[i], "-fno-ir")) lpcc_noir = 1;
+        else if (!strcmp(argv[i], "-hosted")) lpcc_hosted = 1;
         else if (!strcmp(argv[i], "-fno-vec")) lpcc_novec = 1;
         else if (!strcmp(argv[i], "-O0")) lpcc_opt = 0;
         else if (!strcmp(argv[i], "-O") || !strcmp(argv[i], "-O1") || !strcmp(argv[i], "-Os")) lpcc_opt = 1;
@@ -70,6 +71,13 @@ int main(int argc, char **argv) {
             /* accepted and ignored */
         } else if (argv[i][0] == '-') { fprintf(stderr, "lpcc: unknown option %s\n", argv[i]); return 2; }
         else in = argv[i];
+    }
+    if (lpcc_hosted) {      /* after the user's -I directories: the system's own */
+        const char *sys = "/usr/include/x86_64-linux-gnu:/usr/include";
+        if (!obj) { fprintf(stderr, "lpcc: -hosted needs -c (link with the system toolchain)\n"); return 2; }
+        if (strlen(dirs) + strlen(sys) + 2 < sizeof dirs) { if (*dirs) strcat(dirs, ":"); strcat(dirs, sys); }
+        pre = realloc(pre, prelen + 160);
+        prelen += (size_t)sprintf(pre + prelen, "#ifndef __GNUC__\n#define __GNUC__ 4\n#define __GNUC_MINOR__ 2\n#include <__builtin.h>\n#endif\n");
     }
     if (!in) { fprintf(stderr, "usage: lpcc prog.c [-o out] [-c] [-Idir] [-O0|-O1] [-fno-ir] [-fno-vec]\n"); return 2; }
     FILE *f = fopen(in, "rb");
