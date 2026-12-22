@@ -906,6 +906,7 @@ static IrE ir_unary(void) {
             int sv_nd = ir_nodecay; ir_nodecay = 1;
             IrE e = ir_unary();
             ir_nodecay = sv_nd;
+            if (e.kind == 0 && e.ty->k == K_PTR && e.ty->b && e.ty->b->k == K_FUNC) return e;      /* &f designates the same function as f */
             if (e.kind != 2) ir_bail();
             return ir_val(e.v, ptr_to(e.ty));
         }
@@ -1209,6 +1210,35 @@ static void ir_store_at(int addr, i64 off, Type *ft, IrE e) {
     IrIns *st = ir_new(ir_isfl(ft) ? IR_FSTORE : IR_STORE);
     st->a = addr; st->b = v; st->w = (u8)(ft->k == K_PTR ? 8 : ft->sz); st->imm = off;
 }
+/* `{ ... }` for an array or struct at addr + off: scalar elements, and braced sub-aggregates (an array of structs) recursively */
+static void ir_init_braces(int addr, i64 off, Type *dt) {
+    expect(P1('{'));
+    if (dt->k == K_ARR) {
+        Type *et = dt->b;
+        i64 i = 0;
+        while (!is_p(P1('}'))) {
+            if (is_p(P1('.')) || is_p(P1('['))) ir_bail();
+            if (i >= dt->n) ir_bail();
+            if (et->k == K_STRUCT || et->k == K_ARR) { if (!is_p(P1('{'))) ir_bail(); ir_init_braces(addr, off + i * et->sz, et); }
+            else { if (!ir_scalar(et) || is_p(P1('{'))) ir_bail(); IrE e = ir_assign(); ir_store_at(addr, off + i * et->sz, et, e); }
+            i++;
+            if (!accept(P1(','))) break;
+        }
+    } else if (dt->k == K_STRUCT) {                       /* a union takes its first member */
+        int i = 0;
+        while (!is_p(P1('}'))) {
+            if (is_p(P1('.')) || is_p(P1('['))) ir_bail();
+            if (i >= (dt->isunion ? 1 : dt->nmem)) ir_bail();
+            Member *m = &dt->mem[i];
+            if (m->bf || !m->name) ir_bail();
+            if (m->ty->k == K_STRUCT || m->ty->k == K_ARR) { if (!is_p(P1('{'))) ir_bail(); ir_init_braces(addr, off + m->off, m->ty); }
+            else { if (!ir_scalar(m->ty) || is_p(P1('{'))) ir_bail(); IrE e = ir_assign(); ir_store_at(addr, off + m->off, m->ty, e); }
+            i++;
+            if (!accept(P1(','))) break;
+        }
+    } else ir_bail();
+    expect(P1('}'));
+}
 /* `= { a, b, c }` for arrays and structs of scalars, and `= "text"` for char arrays; the rest is zero */
 static void ir_init_slot(int addr, Type *dt) {
     if (dt->sz > 512) ir_bail();
@@ -1234,34 +1264,8 @@ static void ir_init_slot(int addr, Type *dt) {
         free(buf);
         return;
     }
-    expect(P1('{'));
     ir_zero(addr, dt->sz);
-    if (dt->k == K_ARR) {
-        Type *et = dt->b;
-        if (!ir_scalar(et)) ir_bail();
-        i64 i = 0;
-        while (!is_p(P1('}'))) {
-            if (is_p(P1('.')) || is_p(P1('[')) || is_p(P1('{'))) ir_bail();
-            if (i >= dt->n) ir_bail();
-            IrE e = ir_assign();
-            ir_store_at(addr, i * et->sz, et, e);
-            i++;
-            if (!accept(P1(','))) break;
-        }
-    } else if (dt->k == K_STRUCT) {                       /* a union takes its first member */
-        int i = 0;
-        while (!is_p(P1('}'))) {
-            if (is_p(P1('.')) || is_p(P1('[')) || is_p(P1('{'))) ir_bail();
-            if (i >= (dt->isunion ? 1 : dt->nmem)) ir_bail();
-            Member *m = &dt->mem[i];
-            if (m->bf || !m->name || !ir_scalar(m->ty)) ir_bail();
-            IrE e = ir_assign();
-            ir_store_at(addr, m->off, m->ty, e);
-            i++;
-            if (!accept(P1(','))) break;
-        }
-    } else ir_bail();
-    expect(P1('}'));
+    ir_init_braces(addr, 0, dt);
 }
 static void ir_decl(void) {
     int storage;
@@ -1296,6 +1300,7 @@ static void ir_decl(void) {
         int slot = -1, v = -1;
         Type *dt = d.ty;
         if (dt->k == K_ARR || dt->k == K_STRUCT || IS128(dt)) {
+            if (dt->k == K_ARR && dt->n < 0 && is_p(P1('='))) { tp++; dt = arr_of(dt->b, init_count()); tp--; }      /* int a[] = {...}: the initializer gives the length */
             if (dt->sz <= 0 || dt->vtp || dt->n < -1 || (dt->k == K_ARR && dt->n <= 0) || dt->sz > 4096) ir_bail();
             for (Type *z = dt; z->k == K_ARR; z = z->b) if (z->n <= 0 || z->b->vtp) ir_bail();
             if (ir_nslots >= 120) ir_bail();
