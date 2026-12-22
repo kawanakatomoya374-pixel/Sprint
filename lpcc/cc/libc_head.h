@@ -270,8 +270,36 @@ typedef struct { int __c; int __n; } mbstate_t;
 #define __ATOMIC_RELEASE 3
 #define __ATOMIC_ACQ_REL 4
 #define __ATOMIC_SEQ_CST 5
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_SEQ_CST 5
 #define __atomic_load_n(p, m) (*(volatile __typeof__(*(p)) *)(p))
-#define __atomic_store_n(p, v, m) (*(volatile __typeof__(*(p)) *)(p) = (v))
+#define __atomic_exchange_n(p, v, m) ({ __typeof__(*(p)) __x = (v); __asm__ volatile("xchg [%1], %0" : "+r"(__x) : "r"(p) : "memory"); __x; })
+#define __atomic_store_n(p, v, m) ((void)__atomic_exchange_n(p, v, m))
+#define __atomic_fetch_add(p, v, m) ({ __typeof__(*(p)) __a = (v); __asm__ volatile("lock; xadd [%1], %0" : "+r"(__a) : "r"(p) : "memory", "cc"); __a; })
+#define __atomic_fetch_sub(p, v, m) __atomic_fetch_add(p, -(__typeof__(*(p)))(v), m)
+#define __atomic_add_fetch(p, v, m) ({ __typeof__(*(p)) __d = (v); (__typeof__(*(p)))(__atomic_fetch_add(p, __d, m) + __d); })
+#define __atomic_sub_fetch(p, v, m) ({ __typeof__(*(p)) __d = (v); (__typeof__(*(p)))(__atomic_fetch_sub(p, __d, m) - __d); })
+#define __sync_val_compare_and_swap(p, o, n) ({ __typeof__(*(p)) __o = (o), __n = (n); __asm__ volatile("lock; cmpxchg [%2], %1" : "+a"(__o) : "r"(__n), "r"(p) : "memory", "cc"); __o; })
+#define __sync_bool_compare_and_swap(p, o, n) ({ __typeof__(*(p)) __w = (o); __sync_val_compare_and_swap(p, __w, n) == __w; })
+#define __atomic_compare_exchange_n(p, e, d, w, s, f) ({ __typeof__(*(p)) *__e = (e); __typeof__(*(p)) __w = *__e, __g = __sync_val_compare_and_swap(p, __w, d); int __ok = __g == __w; if (!__ok) *__e = __g; __ok; })
+#define __lp_fetch_op(p, v, op) ({ __typeof__(*(p)) __m = (v), __c = *(volatile __typeof__(*(p)) *)(p); for (;;) { __typeof__(*(p)) __s = __sync_val_compare_and_swap(p, __c, (__typeof__(*(p)))(__c op __m)); if (__s == __c) break; __c = __s; } __c; })
+#define __atomic_fetch_or(p, v, m) __lp_fetch_op(p, v, |)
+#define __atomic_fetch_and(p, v, m) __lp_fetch_op(p, v, &)
+#define __atomic_fetch_xor(p, v, m) __lp_fetch_op(p, v, ^)
+#define __atomic_or_fetch(p, v, m) ({ __typeof__(*(p)) __k = (v); (__typeof__(*(p)))(__lp_fetch_op(p, __k, |) | __k); })
+#define __atomic_and_fetch(p, v, m) ({ __typeof__(*(p)) __k = (v); (__typeof__(*(p)))(__lp_fetch_op(p, __k, &) & __k); })
+#define __sync_fetch_and_add(p, v) __atomic_fetch_add(p, v, 5)
+#define __sync_fetch_and_sub(p, v) __atomic_fetch_sub(p, v, 5)
+#define __sync_add_and_fetch(p, v) __atomic_add_fetch(p, v, 5)
+#define __sync_sub_and_fetch(p, v) __atomic_sub_fetch(p, v, 5)
+#define __sync_fetch_and_or(p, v) __lp_fetch_op(p, v, |)
+#define __sync_fetch_and_and(p, v) __lp_fetch_op(p, v, &)
+#define __sync_lock_test_and_set(p, v) __atomic_exchange_n(p, v, 2)
+#define __sync_lock_release(p) ((void)(*(volatile __typeof__(*(p)) *)(p) = 0))
 static void __sync_synchronize(void) { __asm__ volatile ("mfence"); }
 #define __builtin_expect(x, y) (x)
 #define __builtin_unreachable() ((void)0)

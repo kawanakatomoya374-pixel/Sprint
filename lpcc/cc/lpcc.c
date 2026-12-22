@@ -181,7 +181,7 @@ enum { T_EOF, T_ID, T_NUM, T_FLT, T_STR, T_P };
 #define P3(a, b, c) ((int)(a) | ((int)(b) << 8) | ((int)(c) << 16))
 typedef struct {
     u8 k : 3, bol : 1, sp : 1, un : 1, lg : 1, f : 1;     /* the length of a string is kept in front of its characters (TLEN) */
-    u8 im;                                                 /* a floating constant with the GNU imaginary suffix (1.5i, 2.0fj) */
+    u8 im;                                                 /* a floating constant with the GNU imaginary suffix (1.5i, 2.0fj); a name: not to be macro-expanded */
     int line;
     union { Id *id; i64 v; double d; u8 *s; int p; } u;
 } Tok;
@@ -606,9 +606,13 @@ static void expand(const Tok *in, int n, TokVec *out, Id **hide, int nh) {
     for (int i = 0; i < n;) {
         const Tok *t = &in[i];
         Id *id;
-        if (t->k == T_ID && (id = t->u.id)->macro) {
+        if (t->k == T_ID && (id = t->u.id)->macro && !t->im) {
             int hidden = 0;
             for (int q = 0; q < nh; q++) if (hide[q] == id) hidden = 1;
+            if (hidden) {      /* a macro's own name in its expansion is never expanded again, wherever it goes (C11 6.10.3.4) */
+                Tok x = *t; x.im = 1;
+                VPUSH(*out, x); i++; continue;
+            }
             if (!hidden) {
                 Macro *m = id->macro;
                 int line = t->line;
@@ -1135,6 +1139,43 @@ static int builtin_pred(int which) {
     tp++;
     return ok;
 }
+static CV cx_cond(void);
+/* the operand of & in a static initializer: a global name, possibly in parentheses, then [i] and .member */
+static CV cx_lvalue(Type **pcur) {
+    CV c;
+    Type *cur;
+    if (is_p(P1('('))) {
+        tp++;
+        c = cx_lvalue(&cur);
+        if (!is_p(P1(')'))) err("not a constant address");
+        tp++;
+    } else {
+        Tok *n = &toks[tp++];
+        Sym *s = n->k == T_ID ? n->u.id->sym : NULL;
+        if (!s || s->kind == SK_LOCAL) err("not a constant address");
+        c = (CV){0, s->label, 0, 0};
+        cur = s->ty;
+    }
+    while (is_p(P1('[')) || is_p(P1('.'))) {          /* &arr[3], &obj.member, &arr[2].member */
+        if (is_p(P1('['))) {
+            if (cur->k != K_ARR) err("not a constant address");
+            tp++;
+            CV ix = cx_cond();
+            c.v += cx_num(ix) * cur->b->sz;
+            cur = cur->b;
+            if (!is_p(P1(']'))) err("expected ']'");
+            tp++;
+        } else {
+            tp++;
+            int mo;
+            Member *mm = cur->k == K_STRUCT && toks[tp].k == T_ID ? find_member_opt(cur, toks[tp].u.id, &mo) : NULL;
+            if (!mm) err("not a constant address");
+            c.v += mo; cur = mm->ty; tp++;
+        }
+    }
+    *pcur = cur;
+    return c;
+}
 static CV cx_primary(void) {
     Tok *t = &toks[tp++];
     if (t->k == T_ID && (t->u.id == ID_bcp || t->u.id == ID_btc)) return cvu(builtin_pred(t->u.id == ID_bcp ? 1 : 2), 0);
@@ -1221,28 +1262,8 @@ static CV cx_primary(void) {
                 tp = sv;
             }
             if (cx_mode) {
-                Tok *n = &toks[tp++];
-                Sym *s = n->k == T_ID ? n->u.id->sym : NULL;
-                if (!s || s->kind == SK_LOCAL) err("not a constant address");
-                CV c = {0, s->label, 0, 0};
-                Type *cur = s->ty;
-                while (is_p(P1('[')) || is_p(P1('.'))) {          /* &arr[3], &obj.member, &arr[2].member */
-                    if (is_p(P1('['))) {
-                        if (cur->k != K_ARR) err("not a constant address");
-                        tp++;
-                        CV ix = cx_cond();
-                        c.v += cx_num(ix) * cur->b->sz;
-                        cur = cur->b;
-                        if (!is_p(P1(']'))) err("expected ']'");
-                        tp++;
-                    } else {
-                        tp++;
-                        int mo;
-                        Member *mm = cur->k == K_STRUCT && toks[tp].k == T_ID ? find_member_opt(cur, toks[tp].u.id, &mo) : NULL;
-                        if (!mm) err("not a constant address");
-                        c.v += mo; cur = mm->ty; tp++;
-                    }
-                }
+                Type *cur;
+                CV c = cx_lvalue(&cur);
                 c.ps = cur->sz > 0 ? cur->sz : 1;
                 return c;
             }
@@ -1516,6 +1537,8 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                     /* the headers that chain to the compiler's own are replaced by hosted_header() */
                 }
                 else if (!strcmp(name, "include")) {
+                    TokVec inc = {0};               /* #include MACRO: expand, then read the result */
+                    if (rn > 0 && rest[0].k == T_ID) { expand(rest, rn, &inc, NULL, 0); rest = inc.a; rn = inc.n; }
                     if (rn > 0 && rest[0].k == T_P && rest[0].u.p == P1('<')) {          /* <name>: a file in an -I directory, else a built-in header */
                         char hn[128];
                         int hl = 0;
@@ -1618,20 +1641,22 @@ static void pp_file(Tok *in, int nin, const char *dir) {
 }
 
 /* __attribute__((aligned(N))) is dropped from the token stream, but its N is kept: pp_al[i] = log2(N)+1 for the token that came right before it */
-static u8 *pp_al;       /* low six bits: the alignment; PP_WEAK: __attribute__((weak)) */
+static u8 *pp_al;       /* low six bits: the alignment; PP_WEAK, PP_PACKED: the attributes */
 #define PP_WEAK 0x40
+#define PP_PACKED 0x80
 #define PP_ALN(x) ((x) & 0x3f)
 static void attr_aligned(const Tok *a, int from, int to, int at) {   /* tokens from..to are the ( ... ) of an attribute */
     for (int i = from; i < to; i++) {
         if (a[i].k != T_ID) continue;
         const char *n = a[i].u.id->s;
         if (!strcmp(n, "weak") || !strcmp(n, "__weak__")) { pp_al[at] |= PP_WEAK; continue; }
+        if (!strcmp(n, "packed") || !strcmp(n, "__packed__")) { pp_al[at] |= PP_PACKED; continue; }
         if (strcmp(n, "aligned") && strcmp(n, "__aligned__")) continue;
         i64 v = 16;
         if (i + 2 < to && is_pp(&a[i + 1], P1('(')) && a[i + 2].k == T_NUM) v = a[i + 2].u.v;
         int l = 0;
         while (l < 13 && ((i64)1 << l) < v) l++;
-        if (v > 0 && v <= 4096 && PP_ALN(pp_al[at]) < l + 1) pp_al[at] = (u8)((pp_al[at] & PP_WEAK) | (l + 1));
+        if (v > 0 && v <= 4096 && PP_ALN(pp_al[at]) < l + 1) pp_al[at] = (u8)((pp_al[at] & (PP_WEAK | PP_PACKED)) | (l + 1));
     }
 }
 /* the alignment asked for by attributes in the tokens [from, to) and the one just in front of them */
@@ -1651,6 +1676,11 @@ static int attr_raw(int from, int to) {    /* the alignment attached to the toke
 static int attr_weak(int from, int to) {
     if (!pp_al) return 0;
     for (int i = from > 0 ? from - 1 : 0; i < to && i < ntoks; i++) if (pp_al[i] & PP_WEAK) return 1;
+    return 0;
+}
+static int attr_packed(int from, int to) {    /* packed attached to the tokens [from, to) */
+    if (!pp_al) return 0;
+    for (int i = from < 0 ? 0 : from; i < to && i < ntoks; i++) if (pp_al[i] & PP_PACKED) return 1;
     return 0;
 }
 static void preprocess(TokVec *raw, const char *dir) {
@@ -1854,6 +1884,7 @@ static int cx_in_type(Type *t, int depth) {
 static Type *struct_spec(int is_union) {
     Id *tag = NULL;
     int sattr = attr_raw(tp - 1, tp);       /* struct __attribute__((aligned(N))) tag { } */
+    int packed = attr_packed(tp - 1, tp);
     if (toks[tp].k == T_ID) tag = toks[tp++].u.id;
     Type *st = NULL;
     if (tag && tag->tag && !(tag->tag->done && is_p(P1('{')) && (tag->tag->deftp == tp || scope_mark.n > 1))) st = tag->tag;
@@ -1866,6 +1897,12 @@ static Type *struct_spec(int is_union) {
         if (st->done) err("redefinition of struct %s", tag ? tag->s : "");
         st->deftp = tp - 1;
         int off = 0, bo = 0, al = 1;
+        if (pp_al && !packed)                  /* struct { ... } __attribute__((packed)): the members are laid out knowing it */
+            for (int k = tp, d = 0; toks[k].k != T_EOF; k++) {
+                if (toks[k].k != T_P) continue;
+                if (toks[k].u.p == P1('{')) d++;
+                else if (toks[k].u.p == P1('}') && d-- == 0) { packed = attr_packed(k, k + 1); break; }
+            }
         while (!is_p(P1('}'))) {
             int storage;
             int mstart = tp;
@@ -1873,7 +1910,7 @@ static Type *struct_spec(int is_union) {
             int msa = spec_align;
             if (is_p(P1(';'))) {
                 if (base->k != K_STRUCT) err("a member needs a name");
-                int a2 = base->al;
+                int a2 = packed ? 1 : base->al;
                 if (is_union) { add_member(st, NULL, base, 0, 0); off = imax(off, base->sz); }
                 else {
                     bo = align_up((bo + 7) / 8, a2) * 8;
@@ -1887,7 +1924,7 @@ static Type *struct_spec(int is_union) {
                 int w = -1;
                 if (accept(P1(':'))) w = (int)const_int();
                 if (!d.name && w < 0) err("a member needs a name");
-                int a = imax(d.ty->al, imax(msa, attr_raw(mstart, tp)));
+                int a = imax(packed || attr_packed(mstart, tp) ? 1 : d.ty->al, imax(msa, attr_raw(mstart, tp)));
                 Type *ut = d.ty;
                 if (w >= 0) {
                     int u = ut->sz * 8;
@@ -4507,7 +4544,17 @@ static void init_data(Type *ty, int pos) {
         else dput(pos, f32_bits(fv), 4);
         return;
     }
-    CV v = const_expr();
+    int flt = 0;                        /* static int n = 0.25*100;  the constant is computed in floating point */
+    if (ty->c == 1)
+        for (int k = tp, d = 0; toks[k].k != T_EOF; k++) {
+            if (toks[k].k == T_FLT) { flt = 1; break; }
+            if (toks[k].k != T_P) continue;
+            int u = toks[k].u.p;
+            if (u == P1('(') || u == P1('[') || u == P1('{')) d++;
+            else if (u == P1(')') || u == P1(']') || u == P1('}')) { if (--d < 0) break; }
+            else if (!d && (u == P1(',') || u == P1(';'))) break;
+        }
+    CV v = flt ? cvu((i64)fc_add(), 0) : const_expr();
     if (v.lbl) {
         Fix f = {pos, v.lbl, 0, v.v};
         VPUSH(dfix, f);
@@ -4831,6 +4878,7 @@ static void asm_insn_x(const char *line) {
     { int ln = a_ident_len(p); if (ln) { const char *q = askip(p + ln); if (*q == ':') { a_label_def(p, ln); p = askip(q + 1); } } }
     char m[32];
     if (!a_word(&p, m, sizeof m)) return;
+    if (!strcmp(m, "lock")) { B(0xF0); asm_insn_x(p); return; }
     AOp o[3];
     int hint[3] = {0}, n = 0;
     p = askip(p);
@@ -4905,6 +4953,11 @@ static void asm_insn_x(const char *line) {
         if (n != 2) aerr("two operands expected", m);
         if (o[1].kind == 2) { a_modrm(size, size == 1 ? 0xF6 : 0xF7, 0, &o[0], 0); if (size == 1) B((int)(o[1].disp & 255)); else B4(o[1].disp); }
         else a_modrm(size, size == 1 ? 0x84 : 0x85, o[1].reg, &o[0], 1);
+        return;
+    }
+    if (!strcmp(m, "xadd") || !strcmp(m, "cmpxchg")) {
+        if (n != 2 || o[1].kind != 1) aerr("bad operands", m);
+        a_modrm(size, (m[0] == 'x' ? 0x0FC0 : 0x0FB0) + (size != 1), o[1].reg, &o[0], 1);
         return;
     }
     if (!strcmp(m, "xchg")) { a_modrm(size, size == 1 ? 0x86 : 0x87, o[1].kind == 1 ? o[1].reg : o[0].reg, o[1].kind == 1 ? &o[0] : &o[1], 1); return; }
@@ -6016,6 +6069,7 @@ static const char *const hosted_pre =
     "#define __extension__\n"
     "#define _Pragma(x)\n"
     "#define __USER_LABEL_PREFIX__\n"
+    "#define __GNUC_PATCHLEVEL__ 0\n"
     "#define __unix__ 1\n"
     "#define __unix 1\n"
     "#define __gnu_linux__ 1\n"
@@ -6062,10 +6116,11 @@ static const char *hosted_header(const char *n) {
         {"stddef.h", "#ifndef __LPCC_STDDEF\n#define __LPCC_STDDEF\ntypedef unsigned long size_t;\ntypedef long ptrdiff_t;\ntypedef int wchar_t;\ntypedef struct { _Alignas(16) char __c; } max_align_t;\n#define offsetof(t, m) ((size_t)&((t *)0)->m)\n#endif\n#ifndef NULL\n#define NULL ((void *)0)\n#endif\n"},
         {"stdarg.h", "#ifndef __LPCC_STDARG\n#define __LPCC_STDARG\ntypedef __builtin_va_list __gnuc_va_list;\n#define __GNUC_VA_LIST 1\n#ifndef __need___va_list\ntypedef __builtin_va_list va_list;\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#endif\n#if !defined __need___va_list && !defined __LPCC_VALIST\n#define __LPCC_VALIST\ntypedef __builtin_va_list va_list;\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n#endif\n#undef __need___va_list\n"},
         {"float.h", "#define FLT_RADIX 2\n#define FLT_ROUNDS 1\n#define FLT_EVAL_METHOD 0\n#define DECIMAL_DIG 21\n#define FLT_MANT_DIG 24\n#define DBL_MANT_DIG 53\n#define LDBL_MANT_DIG 64\n#define FLT_DIG 6\n#define DBL_DIG 15\n#define LDBL_DIG 18\n#define FLT_DECIMAL_DIG 9\n#define DBL_DECIMAL_DIG 17\n#define LDBL_DECIMAL_DIG 21\n#define FLT_MIN_EXP (-125)\n#define DBL_MIN_EXP (-1021)\n#define LDBL_MIN_EXP (-16381)\n#define FLT_MAX_EXP 128\n#define DBL_MAX_EXP 1024\n#define LDBL_MAX_EXP 16384\n#define FLT_MIN_10_EXP (-37)\n#define DBL_MIN_10_EXP (-307)\n#define LDBL_MIN_10_EXP (-4931)\n#define FLT_MAX_10_EXP 38\n#define DBL_MAX_10_EXP 308\n#define LDBL_MAX_10_EXP 4932\n#define FLT_MAX 3.40282346638528859812e+38F\n#define DBL_MAX 1.79769313486231570815e+308\n#define LDBL_MAX 1.18973149535723176502e+4932L\n#define FLT_MIN 1.17549435082228750797e-38F\n#define DBL_MIN 2.22507385850720138309e-308\n#define LDBL_MIN 3.36210314311209350626e-4932L\n#define FLT_EPSILON 1.19209289550781250000e-7F\n#define DBL_EPSILON 2.22044604925031308085e-16\n#define LDBL_EPSILON 1.08420217248550443401e-19L\n"},
+        {"stdatomic.h", "#ifndef __LPCC_STDATOMIC\n#define __LPCC_STDATOMIC\n#include <stddef.h>\n#include <stdint.h>\ntypedef enum { memory_order_relaxed, memory_order_consume, memory_order_acquire, memory_order_release, memory_order_acq_rel, memory_order_seq_cst } memory_order;\ntypedef _Bool atomic_bool; typedef char atomic_char; typedef signed char atomic_schar; typedef unsigned char atomic_uchar;\ntypedef short atomic_short; typedef unsigned short atomic_ushort; typedef int atomic_int; typedef unsigned int atomic_uint;\ntypedef long atomic_long; typedef unsigned long atomic_ulong; typedef long long atomic_llong; typedef unsigned long long atomic_ullong;\ntypedef unsigned long atomic_size_t; typedef long atomic_ssize_t; typedef long atomic_intptr_t; typedef unsigned long atomic_uintptr_t; typedef long atomic_ptrdiff_t;\ntypedef struct { unsigned char __f; } atomic_flag;\n#define ATOMIC_VAR_INIT(v) (v)\n#define ATOMIC_FLAG_INIT {0}\n#define atomic_init(p, v) ((void)(*(p) = (v)))\n#define atomic_load_explicit(p, m) __atomic_load_n(p, m)\n#define atomic_load(p) __atomic_load_n(p, 5)\n#define atomic_store_explicit(p, v, m) __atomic_store_n(p, v, m)\n#define atomic_store(p, v) __atomic_store_n(p, v, 5)\n#define atomic_exchange(p, v) __atomic_exchange_n(p, v, 5)\n#define atomic_exchange_explicit(p, v, m) __atomic_exchange_n(p, v, m)\n#define atomic_compare_exchange_strong(p, e, d) __atomic_compare_exchange_n(p, e, d, 0, 5, 5)\n#define atomic_compare_exchange_weak(p, e, d) __atomic_compare_exchange_n(p, e, d, 1, 5, 5)\n#define atomic_compare_exchange_strong_explicit(p, e, d, s, f) __atomic_compare_exchange_n(p, e, d, 0, s, f)\n#define atomic_compare_exchange_weak_explicit(p, e, d, s, f) __atomic_compare_exchange_n(p, e, d, 1, s, f)\n#define atomic_fetch_add(p, v) __atomic_fetch_add(p, v, 5)\n#define atomic_fetch_add_explicit(p, v, m) __atomic_fetch_add(p, v, m)\n#define atomic_fetch_sub(p, v) __atomic_fetch_sub(p, v, 5)\n#define atomic_fetch_sub_explicit(p, v, m) __atomic_fetch_sub(p, v, m)\n#define atomic_fetch_or(p, v) __atomic_fetch_or(p, v, 5)\n#define atomic_fetch_or_explicit(p, v, m) __atomic_fetch_or(p, v, m)\n#define atomic_fetch_and(p, v) __atomic_fetch_and(p, v, 5)\n#define atomic_fetch_and_explicit(p, v, m) __atomic_fetch_and(p, v, m)\n#define atomic_fetch_xor(p, v) __atomic_fetch_xor(p, v, 5)\n#define atomic_fetch_xor_explicit(p, v, m) __atomic_fetch_xor(p, v, m)\n#define atomic_flag_test_and_set(p) ((_Bool)__atomic_exchange_n(&(p)->__f, 1, 5))\n#define atomic_flag_test_and_set_explicit(p, m) atomic_flag_test_and_set(p)\n#define atomic_flag_clear(p) __atomic_store_n(&(p)->__f, 0, 5)\n#define atomic_flag_clear_explicit(p, m) atomic_flag_clear(p)\n#define atomic_thread_fence(m) __sync_synchronize()\n#define atomic_signal_fence(m) ((void)0)\n#endif\n"},
         {"stdbool.h", "#define bool _Bool\n#define true 1\n#define false 0\n#define __bool_true_false_are_defined 1\n"},
         {"stdalign.h", "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n"},
         {"stdnoreturn.h", "#define noreturn _Noreturn\n"},
-        {"limits.h", "#ifndef __LPCC_LIMITS\n#define __LPCC_LIMITS\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define MB_LEN_MAX 16\n#define SHRT_MIN (-32768)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n#define INT_MIN (-2147483647 - 1)\n#define INT_MAX 2147483647\n#define UINT_MAX 4294967295u\n#define LONG_MIN (-9223372036854775807L - 1)\n#define LONG_MAX 9223372036854775807L\n#define ULONG_MAX 18446744073709551615UL\n#define LLONG_MIN (-9223372036854775807LL - 1)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n#define SSIZE_MAX LONG_MAX\n#include <linux/limits.h>\n#include <bits/posix1_lim.h>\n#include <bits/posix2_lim.h>\n#endif\n"},
+        {"limits.h", "#ifndef __LPCC_LIMITS\n#define __LPCC_LIMITS\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define MB_LEN_MAX 16\n#define SHRT_MIN (-32768)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n#define INT_MIN (-2147483647 - 1)\n#define INT_MAX 2147483647\n#define UINT_MAX 4294967295u\n#define LONG_MIN (-9223372036854775807L - 1)\n#define LONG_MAX 9223372036854775807L\n#define ULONG_MAX 18446744073709551615UL\n#define LLONG_MIN (-9223372036854775807LL - 1)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n#define SSIZE_MAX LONG_MAX\n#include <linux/limits.h>\n#include <bits/posix1_lim.h>\n#include <bits/posix2_lim.h>\n#define IOV_MAX 1024\n#endif\n"},
     };
     for (size_t i = 0; i < sizeof tab / sizeof *tab; i++) if (!strcmp(n, tab[i][0])) return tab[i][1];
     return NULL;
