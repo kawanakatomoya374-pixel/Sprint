@@ -524,6 +524,7 @@ static IrE ir_ident(void) {
         if (t->b->k == K_STRUCT && t->b->sz <= 0) ir_bail();
         return ir_val(d, ptr_to(t->b));
     }
+    if (t->k == K_STRUCT && t->sz <= 0 && ir_nodecay) { IrE ie = {2, d, t, 0}; return ie; }      /* &x of an incomplete struct: only its address is used */
     if ((t->k != K_STRUCT || t->sz <= 0) && !IS128(t)) ir_ty_ok(t);
     IrE e = {2, d, t, 0};
     return e;
@@ -894,11 +895,17 @@ static IrE ir_unary(void) {
         case P1('*'): {
             tp++;
             IrE e = ir_unary();
+            if (e.ty->k == K_ARR && e.kind == 2 && e.ty->b->sz > 0 && e.ty->b->k != K_FUNC) {      /* *array: the first element, from the array's own address */
+                Type *el = e.ty->b;
+                if (el->k == K_ARR && !ir_nodecay) return ir_val(e.v, ptr_to(el->b));
+                IrE m = {2, e.v, el, 0};
+                return m;
+            }
             if (!ir_isptr(e.ty)) ir_bail();
             if (e.ty->b && e.ty->b->k == K_FUNC) return ir_val(ir_rv(e), e.ty);        /* *fp designates the same function */
             Type *el = ir_elem(e.ty);
             IrE m = {2, ir_rv(e), el};
-            if (el->k == K_ARR) return ir_val(m.v, ptr_to(el->b));
+            if (el->k == K_ARR && !ir_nodecay) return ir_val(m.v, ptr_to(el->b));
             return m;
         }
         case P1('&'): {
