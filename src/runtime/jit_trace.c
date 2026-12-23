@@ -3901,7 +3901,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 wp = saved_p[lvl]; wc = wp->ocode ? wp->ocode : wp->code; pc = saved_pc[lvl];
                 continue;
             case OP_NOP: case OP_POP: case OP_DUP: case OP_DUP2:
-            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: case OP_NEG:
+            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: case OP_NEG: case OP_POW:
             case OP_BAND: case OP_BOR: case OP_BXOR: case OP_BNOT: case OP_SHL: case OP_SHR: case OP_NOT:
             case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
             case OP_GET_INDEX: case OP_SET_INDEX: case OP_TRUE: case OP_FALSE: case OP_NIL:
@@ -4185,6 +4185,18 @@ walked:
                     po->op == OP_SUB ? (isf ? SP_TIR_FSUB : SP_TIR_ISUB) :
                     po->op == OP_MUL ? (isf ? SP_TIR_FMUL : SP_TIR_IMUL) :
                     po->op == OP_DIV ? SP_TIR_FDIV : po->op == OP_FLOOR_DIV ? SP_TIR_IDIV : SP_TIR_IMOD, a, b, &r)) goto done;
+            stack[depth++] = r;
+            break;
+        }
+        case OP_POW: {   /* only x ** 2 with a literal 2: the square is x * x (exact for a float; the int form deoptimises on overflow) */
+            const SpTIRInst *def = NULL;
+            if (depth < 2U) goto done;
+            b = stack[--depth]; a = stack[--depth];
+            for (size_t k = ir->count; k > 0U; k--)
+                if (ir->inst[k - 1U].dst == b) { def = &ir->inst[k - 1U]; break; }
+            if (!def || def->op != SP_TIR_CONST_I64 || def->imm != 2U) { why = "power other than ** 2"; goto done; }
+            if (ir->value_types[a] != SP_TIR_T_I64 && ir->value_types[a] != SP_TIR_T_F64) { why = "non-numeric operands"; goto done; }
+            if (!sp_tir_emit_binary(ir, ir->value_types[a] == SP_TIR_T_F64 ? SP_TIR_FMUL : SP_TIR_IMUL, a, a, &r)) goto done;
             stack[depth++] = r;
             break;
         }
