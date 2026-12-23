@@ -1640,6 +1640,10 @@ static _Thread_local size_t fail_at;
 /* call *r10 (a C function of one double) saving only the caller-saved registers that hold live values: the stack stays 16-byte aligned at the call */
 /* C functions known to have no effect besides their result (errno aside): a trace may re-run an iteration after a deoptimisation, so only
  * these are called from compiled traces */
+/* math.max / math.min of two ints (the interpreter keeps the first argument unless the second compares greater / smaller) */
+static int64_t trace_imax(int64_t a, int64_t b) { return b > a ? b : a; }
+static int64_t trace_imin(int64_t a, int64_t b) { return b < a ? b : a; }
+
 static int trace_ffi_pure(const void *fn) {
     static double (*const f1[])(double) = {sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, exp2, log, log2, log10, sqrt, cbrt, fabs, floor, ceil, round, trunc};
     static double (*const f2[])(double, double) = {pow, hypot, fmod, atan2, fmin, fmax, fdim, copysign};
@@ -3866,7 +3870,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                     if (ep != NULL && ep != wp && ep->ndefaults > 0 && ep->default_pcs != NULL && !ep->has_rest && steps[k].pc == ep->default_pcs[ep->ndefaults]) entry_pc = steps[k].pc;
                 }
                 if (k >= count || (steps[k].pc != 0U && steps[k].pc != entry_pc)) {
-                    if ((po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
+                    if ((po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && (po->arg == 0U || po->arg == 2U))) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
                         po->native = 1U;   /* math.sin(x) and the like: the builder turns it into an IR call */
                         cur = k;
                         pc += clen;
@@ -4730,6 +4734,25 @@ walked:
             double (*lf)(double) = NULL;
             SpTIROp op_ir = SP_TIR_FCALL1;
             unsigned log_guard = 0U;
+            if (po->arg == 2U) {   /* math.max(a, b) / math.min(a, b) */
+                SpTIRValue a2, b2;
+                if (depth < 3U) goto done;
+                b2 = stack[--depth];
+                a2 = stack[--depth];
+                recv = stack[--depth];
+                md = recv < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? mhint[recv] : NULL;
+                if (md == NULL || ir->value_types[recv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, recv) != (uint8_t)T_MODULE ||
+                    !table_get_sstr(md->exports, AS_STR(po->proto->consts[po->target]), &fvn) || fvn.type != T_FUNCTION || AS_FUNC(fvn)->nat == NULL) {
+                    why = "native call: not a module function"; goto done;
+                }
+                nm = AS_FUNC(fvn)->nat->name;
+                if (strcmp(nm, "max") != 0 && strcmp(nm, "min") != 0) { why = "native call: function not supported"; goto done; }
+                if (ir->value_types[a2] != SP_TIR_T_I64 || ir->value_types[b2] != SP_TIR_T_I64) { why = "native call: argument type"; goto done; }
+                if (!trace_guard_once(ir, &gs, 1, recv, (uint64_t)(uintptr_t)md) ||
+                    !sp_tir_emit_ffcall(ir, SP_TIR_T_I64, (uint64_t)(uintptr_t)(nm[1] == 'a' ? trace_imax : trace_imin), 2U, a2, b2, &r)) goto done;
+                stack[depth++] = r;
+                break;
+            }
             if (depth < 2U) goto done;
             arg = stack[--depth];
             recv = stack[--depth];
@@ -4757,10 +4780,18 @@ walked:
             else if (strcmp(nm, "sqrt") == 0) op_ir = SP_TIR_FSQRT;
             else if (strcmp(nm, "abs") == 0 && ir->value_types[arg] == SP_TIR_T_F64) op_ir = SP_TIR_FABS;
             else if (strcmp(nm, "floor") == 0) op_ir = SP_TIR_FFLOOR;
-            else { why = "native call: function not supported"; goto done; }
+            else if (strcmp(nm, "abs") != 0) { why = "native call: function not supported"; goto done; }
             if (op_ir == SP_TIR_FFLOOR && ir->value_types[arg] == SP_TIR_T_I64) {   /* floor of an int is the int */
                 if (!trace_guard_once(ir, &gs, 1, recv, (uint64_t)(uintptr_t)md)) goto done;
                 stack[depth++] = arg;
+                break;
+            }
+            if (strcmp(nm, "abs") == 0 && ir->value_types[arg] == SP_TIR_T_I64) {   /* max(x, 0 - x): the subtraction leaves on overflow */
+                SpTIRValue zero, neg;
+                if (!trace_guard_once(ir, &gs, 1, recv, (uint64_t)(uintptr_t)md) || !sp_tir_emit_const_i64(ir, 0, &zero) ||
+                    !sp_tir_emit_binary(ir, SP_TIR_ISUB, zero, arg, &neg) ||
+                    !sp_tir_emit_ffcall(ir, SP_TIR_T_I64, (uint64_t)(uintptr_t)trace_imax, 2U, arg, neg, &r)) goto done;
+                stack[depth++] = r;
                 break;
             }
             if (ir->value_types[arg] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, arg, &arg)) goto done;

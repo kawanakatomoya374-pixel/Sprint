@@ -327,6 +327,7 @@ static int enumerate_next(VM *vm, SIterator *it, SpValue out[2]) {
     return 0;
 }
 static const IterClass enumerate_class = {"enumerate", 2, enumerate_next};
+const IterClass *enumerate_iter_class(void) { return &enumerate_class; }
 
 static int n_enumerate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t start = 0;

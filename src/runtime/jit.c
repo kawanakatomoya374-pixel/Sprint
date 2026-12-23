@@ -74,6 +74,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) { (void)p; (void)m
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);   /* lib.c */
 int sp_parse_int_text(const char *s, size_t n, int64_t *out);                       /* lib.c */
 const IterClass *str_codepoints_class(void);                                         /* lib_str.c */
+const IterClass *enumerate_iter_class(void);                                              /* lib.c */
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
 #endif
@@ -3187,6 +3188,20 @@ static int cold_tail(const JC *c, uint32_t pc) {
     return 0;
 }
 
+/* does straight-line code from pc run into a THROW? A call there builds the error value: the throwing path leaves for the interpreter, so a
+ * function (not only a loop) with `throw error(..)` on a rare path can still be compiled */
+static int throw_tail(const JC *c, uint32_t pc) {
+    while (pc < c->p->code_len) {
+        int op = c->code[pc], len = op_len(op);
+        if (len <= 0) return 0;
+        if (op == OP_THROW) return 1;
+        if (op == OP_RETURN || op == OP_RETURN_NIL || op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP ||
+            op == OP_JUMP_IF_TRUE_OR_POP || op == OP_RANGE_NEXT || op == OP_FOR_NEXT) return 0;
+        pc += (uint32_t)len;
+    }
+    return 0;
+}
+
 static int do_return(JC *c, int op) {
     if (!c->unit) return do_exit_here(c);    /* a return inside a loop region: the interpreter executes it */
     if (c->has_try) FAIL("return in a function with try");
@@ -3359,6 +3374,20 @@ static int jh_cpnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     return 1;
 }
 
+/* for i, v in enumerate(array): stepped in place; any other source of an enumerate goes back to the interpreter */
+static int jh_enumnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
+    (void)vm;
+    if (st[0].type != T_ITERATOR || n != 2) return 0;
+    SIterator *it = AS_ITER(st[0]);
+    if (it->cls != enumerate_iter_class() || it->held.type != T_ARRAY) return 0;
+    if (it->done) return 2;
+    const SArray *a = AS_ARRAY(it->held);
+    if ((uint64_t)it->a >= (uint64_t)a->len) { it->done = 1; return 2; }
+    dst[0] = v_int(it->b++);
+    dst[1] = array_get(a, it->a++);
+    return 1;
+}
+
 static int do_for_next_tab(JC *c, uint32_t pc, uint32_t *skip, int s, int n, int32_t off, LoopHelper helper) {
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int dl = -1;
@@ -3398,6 +3427,8 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
         return do_for_next_tab(c, pc, skip, s, n, off, jh_anext);
     if ((c->vt[s] & 0x7f) == TY_UNK && c->base[s].type == T_ITERATOR && n == 1 && AS_ITER(c->base[s])->cls == str_codepoints_class())
         return do_for_next_tab(c, pc, skip, s, n, off, jh_cpnext);
+    if ((c->vt[s] & 0x7f) == TY_UNK && c->base[s].type == T_ITERATOR && n == 2 && AS_ITER(c->base[s])->cls == enumerate_iter_class())
+        return do_for_next_tab(c, pc, skip, s, n, off, jh_enumnext);
     if ((c->vt[s] & 0x7f) != TY_ARR || (c->vt[s + 1] & 0x7f) != TY_INT) FAIL("for-in over a non-array");
     if (!flush_from(c, c->d0, c->dep)) return 0;
     const SpValue *hint = NULL;
@@ -5263,7 +5294,7 @@ static int walk(JC *c) {
         case OP_FOR_NEXT: ok = do_for_next(c, pc, &skip); break;
         case OP_LOAD_LINK: ok = do_load_link(c, pc); break;
         case OP_CALL:
-            if (!c->unit && c->cur_ic == 0 && cold_tail(c, pc)) { ok = do_exit_here(c); reach = 0; break; }
+            if (c->cur_ic == 0 && ((!c->unit && cold_tail(c, pc)) || throw_tail(c, pc))) { ok = do_exit_here(c); reach = 0; break; }
             ok = do_call(c, pc, len, &skip);
             break;
         case OP_CALL_SPREAD: ok = do_call_spread(c, pc, len); break;
