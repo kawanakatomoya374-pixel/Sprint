@@ -3866,7 +3866,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                     if (ep != NULL && ep != wp && ep->ndefaults > 0 && ep->default_pcs != NULL && !ep->has_rest && steps[k].pc == ep->default_pcs[ep->ndefaults]) entry_pc = steps[k].pc;
                 }
                 if (k >= count || (steps[k].pc != 0U && steps[k].pc != entry_pc)) {
-                    if (lvl == 0U && (po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
+                    if ((po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && po->arg == 0U)) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
                         po->native = 1U;   /* math.sin(x) and the like: the builder turns it into an IR call */
                         cur = k;
                         pc += clen;
