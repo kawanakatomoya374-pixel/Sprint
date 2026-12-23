@@ -321,6 +321,8 @@ total 12
 - **string メソッド**: `slice find contains starts_with ends_with count split split_lines trim upper lower replace repeat char_count char_at is_boundary codepoints`
 - **array メソッド**: `append extend insert pop remove_at clear slice copy index_of contains reverse join sort each map filter reduce any all find`
 
+`math.dot(a, b)` は 2 つの配列の内積を float で返します。要素がすべて float の配列は、x86-64 で AVX2 があれば AVX2 で計算します。足す順番が普通のループと違うため、結果の末尾の桁が変わることがあります（AVX2 の有無では変わりません）。実測では、1000 要素の繰り返しで Sprint のループの約 5 倍、100 万要素では約 1.3 倍の速さでした（大きい配列はメモリの読み出しが限界になります）。
+
 ## ソース構成
 
 ソースは段階（カテゴリ）ごとのディレクトリに分けてあります。大きな翻訳単位は役割で分割し、
