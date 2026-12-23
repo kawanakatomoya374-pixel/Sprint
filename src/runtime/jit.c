@@ -1993,6 +1993,7 @@ static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn 
 static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2771,6 +2772,15 @@ static void wait_for_callee(JC *c, const Proto *kp) {
     if (jp) jp->wait_callee = 1;
 }
 
+/* A function whose whole body is `return f(...xs)` of its own rest parameter: nothing can look at xs after the call, so a callee that takes
+ * only a rest parameter may receive the array itself instead of a copy. */
+static int forwards_rest(const JC *c, uint32_t pc) {
+    const Proto *p = c->p;
+    if (!p->has_rest || p->nparams != 0 || pc != 6U || c->code[pc + 1] != 0) return 0;
+    return (c->code[0] == OP_LOAD_MODULE || c->code[0] == OP_LOAD_UPVAL) && op_len(c->code[0]) == 3 &&
+           c->code[3] == OP_LOAD_LOCAL && rd16(c->code + 4) == 0U && c->code[pc + 2] == OP_RETURN;
+}
+
 /* CALL_SPREAD: f(x, ..., ...arr) of a function known when compiled; the array length must equal the number of remaining parameters (checked at run
  * time by jh_spread, which leaves for the interpreter otherwise) */
 static int do_call_spread(JC *c, uint32_t pc, int len) {
@@ -2789,7 +2799,7 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
     if (x < 0) FAIL("out of memory");
     c->xe = x;
     c->hq2 = (uint64_t)(uintptr_t)kp;
-    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), kp->nparams, (uint64_t)(uintptr_t)(kp->has_rest ? jh_spread_rest : jh_spread));
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), kp->nparams, (uint64_t)(uintptr_t)(!kp->has_rest ? jh_spread : kp->nparams == 0 && forwards_rest(c, pc) ? jh_spread_move : jh_spread_rest));
     c->dep -= 1;                                            /* the array is gone; its elements are the remaining arguments */
     for (int i = nb; i < argc; i++) {
         Ent *e = push(c, EK_MEM, TY_UNK, 0);
@@ -3463,6 +3473,14 @@ static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Na
     for (int64_t i = 0; i < take; i++) argv[nb + (unsigned)i] = array_get(a, i);
     argv[want] = v_obj(T_ARRAY, ra);
     return 1;
+}
+/* the forwarding case of jh_spread_rest (forwards_rest): the array stays where it is and becomes the callee's rest array */
+static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst; (void)want;
+    const Proto *kp = (const Proto *)(uintptr_t)fn;
+    if (argc != 1 || argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != kp || argv[0].type != T_ARRAY) return 0;
+    if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    return (const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 <= (const char *)vm->stack_end;
 }
 /* f(a, b, x, y, z) of a function with a rest parameter (nparams = 2): build the rest array [x, y, z] in the slot of the first extra argument, after
  * the same pre-checks as jh_spread (the slot is overwritten, so the call that follows must not leave). argv[-1] = callee, fn = its Proto, want = nparams. */
