@@ -1244,9 +1244,26 @@ static int saw_int_arith(const JC *c, int op, uint32_t pc) {
     return pc >= 3U && q[pc - 3U] == (op == OP_ADD ? OP_Q_ADD_L : op == OP_SUB ? OP_Q_SUB_L : OP_Q_MUL_L);
 }
 
+static const SClass *inst_class(const Ent *e);
+static int do_invoke_inst(JC *c, uint32_t pc, int len, const SClass *k, const SString *name, int argc);
 static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+    /* `a + b` with an instance of a known class that defines the operator hook: the addition always fails for an instance, so it is just the
+     * call a.__add(b), and is compiled as that call */
+    const SClass *hk = c->cur_ic == 0 ? inst_class(&c->st[pa]) : NULL;
+    if (hk) {
+        const char *hn = op == OP_ADD ? "__add" : op == OP_SUB ? "__sub" : op == OP_MUL ? "__mul" : op == OP_DIV ? "__div" :
+                         op == OP_FLOOR_DIV ? "__floordiv" : op == OP_MOD ? "__mod" : NULL;
+        const size_t hl = hn ? strlen(hn) : 0;
+        for (int64_t i = 0; hn && i < hk->methods->nent; i++) {
+            const SpValue key = hk->methods->ents[i].key, m = hk->methods->ents[i].val;
+            if (key.type != T_STRING || AS_STR(key)->len != hl || memcmp(AS_STR(key)->dp, hn, hl) != 0) continue;
+            if (m.type != T_FUNCTION || !AS_FUNC(m)->proto || AS_FUNC(m)->proto->nparams != 2 || AS_FUNC(m)->proto->has_rest ||
+                AS_FUNC(m)->proto->ndefaults != 0) break;
+            return do_invoke_inst(c, pc, len, hk, AS_STR(key), 1);
+        }
+    }
     /* two values of unknown type (results of calls, table fields): take the interpreter's word for it, under a guard */
     if (c->st[pa].ty == TY_UNK && c->st[pb].ty == TY_UNK && hint_ty(c->st[pa].hint) == TY_UNK && hint_ty(c->st[pb].hint) == TY_UNK &&
         saw_int_arith(c, op, pc) && (!need(c, pa, TY_INT) || !need(c, pb, TY_INT))) FAIL("non-numeric operands");
@@ -2045,6 +2062,17 @@ static int do_invoke_inst(JC *c, uint32_t pc, int len, const SClass *k, const SS
     if (x < 0) FAIL("out of memory");
     c->xe = x;
     const Proto *kp = AS_FUNC(fv)->proto;
+    if (kp->ndefaults > 0 && kp != c->p && kp->junit && kp->defk_state == 1 && !kp->has_rest && argc + 1 >= kp->nrequired && argc + 1 < kp->nparams) {
+        /* literal defaults of a method, stored in the argument slots as do_call does (after the exit above, which re-runs the INVOKE) */
+        for (int i = argc + 1; i < kp->nparams; i++) {
+            int ki = kadd(c, kp->defk[i - kp->nrequired]);
+            if (ki < 0) FAIL("too many constants");
+            Ent *e = push(c, EK_K, ty_of(&kp->defk[i - kp->nrequired], 0), ki);
+            if (!e || !materialize(c, c->dep - 1)) return 0;
+        }
+        c->xe = x;
+        argc = kp->nparams - 1;
+    }
     if (inl_enabled && c->cur_ic == 0 && kp != c->p && argc < 12 && kp->nparams == argc + 1 && kp->nrequired == argc + 1 &&
         !kp->has_rest && kp->ndefaults == 0) {
         const uint8_t *kcode = kp->ocode ? kp->ocode : kp->code;

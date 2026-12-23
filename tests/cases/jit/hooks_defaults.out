@@ -1,0 +1,11 @@
+99861 105234226
+NameError 'string' has no member 'x'
+51:4 in <module>
+32:19 in run
+6:29 in __add
+79998
+TypeError 'nil' object has no members
+51:4 in <module>
+44:19 in run
+8:28 in __sub
+-100002

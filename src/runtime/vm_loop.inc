@@ -326,7 +326,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) + (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
-            vm->sp = sp;
+            SYNC();
             if (arith(vm, OP_ADD, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -344,7 +344,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) - (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
-            vm->sp = sp;
+            SYNC();
             if (arith(vm, OP_SUB, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -362,7 +362,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) * (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
-            vm->sp = sp;
+            SYNC();
             if (arith(vm, OP_MUL, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -389,7 +389,7 @@ extern void opstat_note(unsigned op);
                 sp[-1] = r;
                 NEXT();
             }
-            vm->sp = sp;
+            SYNC();
             if (arith(vm, op, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
