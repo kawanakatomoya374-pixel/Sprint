@@ -3831,6 +3831,12 @@ static int jh_concat(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
 }
 
 /* the container is known (from the value seen at compile time) to be a table or a string, not a typed array */
+/* r[k] where nothing says what r is and k is not an integer (r itself came out of a container: stats[who][kind]): assuming an array would
+ * leave the compiled code every time, so the generic helper takes it */
+static int keyed_index(const Ent *r, const Ent *k) {
+    if (r->ty != TY_UNK || (r->hint && r->hint->type == T_ARRAY)) return 0;
+    return k->ty != TY_INT && k->hint && k->hint->type == T_STRING;
+}
 static int hint_is_container(const Ent *a) {
     return a->ty != TY_ARR && a->hint && (a->hint->type == T_TABLE || a->hint->type == T_STRING || (a->hint->type == T_NATIVE && typed_is(*a->hint)));
 }
@@ -4192,6 +4198,7 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (a->kind != EK_K && a->kind != EK_MOD && a->ty != TY_ARR && a->hint && a->hint->type == T_STRING) { (void)len; (void)skip; return do_get_index_s(c, pc); }
     if (a->kind != EK_K && a->kind != EK_MOD && hint_is_container(a)) { (void)len; (void)skip; return do_get_index_h(c, pc); }
     if (a->kind == EK_K || a->kind == EK_MOD) FAIL("index of a constant");
+    if (keyed_index(a, b)) return do_get_index_h(c, pc);
     if (!need(c, pa, TY_ARR) || !need(c, pb, TY_INT)) FAIL("index types");
     int32_t so = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     const SpValue *hint = NULL;
@@ -4302,6 +4309,7 @@ static int do_set_index(JC *c, uint32_t pc) {
     }
     if (a->kind != EK_K && a->kind != EK_MOD && hint_is_container(a) && a->hint->type != T_STRING) return do_set_index_h(c);
     if (a->kind == EK_K || a->kind == EK_MOD) FAIL("index of a constant");
+    if (keyed_index(a, i)) return do_set_index_h(c);
     if (!need(c, pa, TY_ARR) || !need(c, pi, TY_INT)) FAIL("index types");
     int32_t so = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     int64_t kk = i->kind == EK_K ? c->kt[i->idx].as.i : 0;
