@@ -1776,6 +1776,48 @@ static int emit_wb(JC *c, int objreg, const Ent *ve, int pv) {
 
 static int jh_getmember(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst);
 static int jh_setmember(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v);
+/* an operator done by a helper that never touches VM state: the top nargs slots -> one value; a 0 from the helper leaves to the
+ * interpreter, which redoes the instruction (and reports the error) */
+static int do_helper_op(JC *c, uint32_t pc, int (*fn)(VM *, const SpValue *, const SpValue *, SpValue *), int nargs, int ty) {
+    const int pa = c->dep - nargs;
+    if (pa < c->d0) FAIL("stack underflow");
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q < c->dep; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    const int pb = c->dep - 1;
+    EM(ST_hget, soff(c, pa), roff(c, &c->st[pa], pa), roff(c, &c->st[pb], pb), 0, 0, (uint64_t)(uintptr_t)fn);
+    c->dep -= nargs;
+    Ent *r = push(c, EK_MEM, ty, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+static int jh_not(VM *vm, const SpValue *o, const SpValue *unused, SpValue *dst) {
+    (void)vm; (void)unused;
+    *dst = v_bool(o->type == T_NIL || (o->type == T_BOOL && !o->as.i));
+    return 1;
+}
+/* ** of numbers (overflow, a negative exponent of zero and other types are the interpreter's) */
+static int jh_pow(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) {
+    (void)vm;
+    if (a->type == T_INT && b->type == T_INT) {
+        int64_t x = a->as.i, y = b->as.i, r = 1;
+        if (y < 0) return 0;
+        while (y) {
+            if ((y & 1) && __builtin_mul_overflow(r, x, &r)) return 0;
+            y >>= 1;
+            if (y && __builtin_mul_overflow(x, x, &x)) return 0;
+        }
+        *dst = v_int(r);
+        return 1;
+    }
+    if (!IS_NUM(*a) || !IS_NUM(*b)) return 0;
+    *dst = v_float(pow(a->type == T_INT ? (double)a->as.i : a->as.f, b->type == T_INT ? (double)b->as.i : b->as.f));
+    return 1;
+}
+
 static int do_member_dyn(JC *c, uint32_t pc, int set) {
     const SpValue key = c->p->consts[rd16(c->code + pc + 1)];
     const int pa = c->dep - 1 - set, pv = c->dep - 1;
@@ -3041,12 +3083,14 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     }
     if (kp && kp->ndefaults > 0 && kp != c->p && kp->junit && kp->defk_state == 1 && !kp->has_rest && argc >= kp->nrequired && argc < kp->nparams) {
         /* literal defaults: the call stores them in the callee's argument slots (after the exit above, which still re-runs the CALL as written) */
+        const int xe = c->xe;
         for (int i = argc; i < kp->nparams; i++) {
             int ki = kadd(c, kp->defk[i - kp->nrequired]);
             if (ki < 0) FAIL("too many constants");
             Ent *e = push(c, EK_K, ty_of(&kp->defk[i - kp->nrequired], 0), ki);
             if (!e || !materialize(c, c->dep - 1)) return 0;
         }
+        c->xe = xe;
         argc = kp->nparams;
     }
     if (kp && kp->nparams == argc && (kp->nrequired == argc || kp->defk_state == 1) && !kp->has_rest && (kp->ndefaults == 0 || kp->junit)) {
@@ -5148,6 +5192,7 @@ static int walk(JC *c) {
             break;
         case OP_NEG: ok = do_neg(c, pc, len, &skip); break;
         case OP_BNOT: ok = do_bnot(c, pc, len, &skip); break;
+        case OP_POW: ok = do_helper_op(c, pc, jh_pow, 2, TY_UNK); break;
         case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
             uint32_t npc = pc + 1;
             int inv = 0, jop;
@@ -5172,8 +5217,10 @@ static int walk(JC *c) {
             uint32_t npc = pc + 1;
             int jop;
             uint32_t tpc;
-            if (npc >= c->end || c->lmap[npc - c->hdr] >= 0 || !branch_info(c->code, c->p->code_len, npc, &jop, &tpc))
-                FAIL("not used as a value");
+            if (npc >= c->end || c->lmap[npc - c->hdr] >= 0 || !branch_info(c->code, c->p->code_len, npc, &jop, &tpc)) {
+                ok = do_helper_op(c, pc, jh_not, 1, TY_BOOL);
+                break;
+            }
             jop = jop == OP_JUMP_IF_FALSE ? OP_JUMP_IF_TRUE : OP_JUMP_IF_FALSE;
             ok = jump_if(c, jop, tpc, npc);
             skip = 5;
@@ -5182,7 +5229,7 @@ static int walk(JC *c) {
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
         case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
         case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE: ok = do_cell(c, pc, op); break;
-        case OP_RAISE_ERR: case OP_MATCH_FAIL: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
+        case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
             uint32_t tpc;
@@ -5245,7 +5292,7 @@ static int op_allowed(int op, int unit) {
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
-    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL:
+    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
     case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL:
