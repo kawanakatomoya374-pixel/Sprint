@@ -1992,6 +1992,7 @@ static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2763,6 +2764,13 @@ out:
     return ok ? 1 : -1;
 }
 
+/* a unit that needs its callee's compiled code and does not find it: if the callee has not had its attempt yet, the caller may try again */
+static void wait_for_callee(JC *c, const Proto *kp) {
+    if (kp->junit || kp->jcall == 0x3fffffff) return;
+    struct JitProto *jp = jit_proto(c->p);
+    if (jp) jp->wait_callee = 1;
+}
+
 /* CALL_SPREAD: f(x, ..., ...arr) of a function known when compiled; the array length must equal the number of remaining parameters (checked at run
  * time by jh_spread, which leaves for the interpreter otherwise) */
 static int do_call_spread(JC *c, uint32_t pc, int len) {
@@ -2770,15 +2778,18 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
     if (pf < c->d0 || c->cur_ic != 0) FAIL("call_spread");
     Ent *f = &c->st[pf];
     const Proto *kp = (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
-    if (!kp || kp == c->p || !kp->junit || kp->has_rest || kp->ndefaults != 0 || kp->nparams <= nb || kp->nparams > 12 || kp->nlocals - kp->nparams > 8)
+    if (kp && kp != c->p) wait_for_callee(c, kp);
+    if (!kp || kp == c->p || !kp->junit || kp->ndefaults != 0 || kp->nparams > 12 ||
+        (kp->has_rest ? kp->nparams < nb || kp->nlocals <= kp->nparams : kp->nparams <= nb) ||
+        kp->nlocals - kp->nparams - (kp->has_rest ? 1 : 0) > 8)
         FAIL("call_spread callee");
-    int argc = kp->nparams;
+    int argc = kp->nparams + (kp->has_rest ? 1 : 0);   /* the slots the callee receives: a rest parameter takes one, holding a new array */
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
     if (x < 0) FAIL("out of memory");
     c->xe = x;
     c->hq2 = (uint64_t)(uintptr_t)kp;
-    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), argc, (uint64_t)(uintptr_t)jh_spread);
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), kp->nparams, (uint64_t)(uintptr_t)(kp->has_rest ? jh_spread_rest : jh_spread));
     c->dep -= 1;                                            /* the array is gone; its elements are the remaining arguments */
     for (int i = nb; i < argc; i++) {
         Ent *e = push(c, EK_MEM, TY_UNK, 0);
@@ -2800,6 +2811,7 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
 /* a call of a function with a rest parameter: the extra arguments are gathered by jh_mkrest, then the call is an ordinary one with nparams + 1 arguments */
 static int do_call_rest(JC *c, uint32_t pc, int len, int argc, int pf, const Proto *kp) {
     int na = kp->nparams + 1;
+    if (kp != c->p) wait_for_callee(c, kp);
     if (kp == c->p || !kp->junit || kp->ndefaults != 0 || argc < kp->nparams || argc > 12 || kp->nlocals - na > 8 || kp->nlocals < na) FAIL("call of a rest function");
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
@@ -3429,6 +3441,27 @@ static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
     if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
     if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
     for (int64_t i = 0; i < a->len; i++) argv[nb + (unsigned)i] = array_get(a, i);
+    return 1;
+}
+/* f(x, ...arr) of a function with a rest parameter: the first arguments come from x and arr, what is left of arr becomes the rest array. argv = the
+ * fixed arguments then arr, argv[-1] = callee, want = nparams. Longer arrays than the buffer are left to the interpreter. */
+static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst;
+    enum { REST_MAX = 32 };
+    const Proto *kp = (const Proto *)(uintptr_t)fn;
+    const unsigned nb = argc - 1;
+    if (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != kp || argv[nb].type != T_ARRAY || want < nb) return 0;
+    const SArray *a = AS_ARRAY(argv[nb]);
+    const int64_t take = (int64_t)(want - nb), extra = a->len - take;
+    if (extra < 0 || extra > REST_MAX) return 0;
+    if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    SpValue tmp[REST_MAX];
+    for (int64_t i = 0; i < extra; i++) tmp[i] = array_get(a, take + i);
+    SArray *ra = array_from(vm, tmp, extra);   /* arr is still on the stack here; nothing allocates after this */
+    for (int64_t i = 0; i < take; i++) argv[nb + (unsigned)i] = array_get(a, i);
+    argv[want] = v_obj(T_ARRAY, ra);
     return 1;
 }
 /* f(a, b, x, y, z) of a function with a rest parameter (nparams = 2): build the rest array [x, y, z] in the slot of the first extra argument, after
@@ -5625,7 +5658,9 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     if (r->state == JS_NEW) {
         if (++r->cnt < vm->jit_thresh) return 0;
         g_jit_defer = 0;
+        jp->wait_callee = 0;
         r->state = compile_region(vm, p, r, vm->frames[vm->nframes - 1].fn, base, (int)(sp - stk)) ? JS_OK : JS_FAIL;
+        if (r->state == JS_FAIL && jp->wait_callee && jp->nwait < 3U) { jp->nwait++; r->state = JS_NEW; r->cnt = 0; return 0; }
         if (r->state == JS_FAIL && g_jit_defer) { r->state = JS_NEW; r->cnt = 0; return 0; }
         if (r->state == JS_OK) jp->nok++;
     }
@@ -5689,8 +5724,13 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
     if (!r) return NULL;
     r->unit = 1;
     r->hdr = p->ndefaults ? p->default_pcs[p->ndefaults] : 0;
+    jp->wait_callee = 0;
     if (!compile_region(vm, p, r, fn, base, 0)) {
         free(r);
+        if (jp->wait_callee && jp->nwait < 3U) {
+            jp->nwait++;
+            p->jcall = vm->jit_thresh + 1;
+        }
         return NULL;
     }
     jp->unit = r;

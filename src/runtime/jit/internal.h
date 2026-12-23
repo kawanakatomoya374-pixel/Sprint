@@ -9,6 +9,7 @@ typedef struct JRegion JRegion;
 typedef struct TraceRegion TraceRegion;
 
 struct JitProto {
+    uint8_t wait_callee, nwait;   /* the unit was refused only because a callee is not compiled yet: try again, a few times */
     JRegion **r;
     int n, cap, nok;
     JRegion *unit;
