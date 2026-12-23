@@ -1,6 +1,6 @@
 # LPCC
 
-LPCC (Low Power C Compiler) is a C89 / C99 / part of C11 compiler built the way TinyCC is: one pass, no syntax tree, x86-64 machine code is written while the parser reads, little CPU and memory.
+LPCC (Low Power C Compiler) is a C89 / C99 / C11 compiler (the known gaps are listed below) built the way TinyCC is: one pass, no syntax tree, x86-64 machine code is written while the parser reads, little CPU and memory.
 On top of that front end sits an optional function-level IR backend (`lpcc/cc/lpcc_ir.inc`, on by default at `-O1`): the functions it can handle are turned into virtual-register code, optimised, register-allocated and vectorised;
 every other function, and `-O0` / `-fno-ir`, takes the plain one-pass path. Single threaded on purpose: the point is less work, not more cores (see `IR_PLAN.md`).
 It is written in C (`lpcc/cc/lpcc.c`, one file, no dependencies). It was first written in Sprint to measure the language (400 ms for a 3000 line program); the C version needs 17 ms (TCC: 17 ms), so the Sprint compiler was removed.
@@ -14,18 +14,18 @@ It is written in C (`lpcc/cc/lpcc.c`, one file, no dependencies). It was first w
 
 ## What it supports
 
-char short int long (long long = long), signed / unsigned, float and double (long double = double), pointers, arrays (1-D variable length arrays too), struct / union (by value as argument and result, System V
+char short int long (long long = long), signed / unsigned, float, double and 80-bit long double, `_Complex`, pointers, arrays (1-D variable length arrays too), struct / union (by value as argument and result, System V
 classification, anonymous members, bit-fields), enum, typedef, function pointers, variadic functions (System V `va_list`, also `va_arg` of structs), all statements and operators, casts, `sizeof`, compound literals,
 designated initializers, the preprocessor (`#define` with parameters, `#` and `##`, `__LINE__`, `__FILE__`, `#if` family, `#include "file"`; `<...>` headers are the built-in ones), C11: `_Static_assert`,
 `_Generic`, `_Alignof`, `_Noreturn` (`_Alignas`, `_Thread_local`, `_Atomic` are accepted and ignored). Constant folding and strength reduction (`x*8` -> shift) happen in the one pass.
 
 Output: a static Linux x86-64 executable with a small built-in libc (stdio / string / stdlib subset, compiled lazily: only the functions the program names, raw syscalls), or a relocatable ELF object.
-Not supported: complex numbers, long double precision, multi-dimensional VLAs.
+GNU extensions: statement expressions `({ ... })`, computed goto (`&&label`, `goto *p`), `__attribute__((aligned))`, `#pragma pack`.
 
-With `-hosted`, inline asm is read in AT&T syntax as gcc does (a template that starts with `.intel_syntax` stays Intel); it covers the common integer instructions only. `#pragma pack` (with `push` / `pop`) is supported.
+With `-hosted`, inline asm is read in AT&T syntax as gcc does (a template that starts with `.intel_syntax` stays Intel); it covers the common integer instructions and the SSE/AVX/AES/SHA ones used by `<immintrin.h>`.
 
 Inline asm (without `-hosted`): `asm [volatile] ("template" : outputs : inputs : clobbers);` in Intel syntax (`;` separates instructions, `%0` / `%[name]` name the operands; constraints `r a c d S D m i`, digits, `=` `+`), assembled by a
-small built-in assembler: mov add sub and or xor cmp test lea imul mul div idiv neg not inc dec shl shr sar rol ror push pop xchg movzx movsx movsxd bswap setcc cmovcc cpuid rdtsc syscall nop ... (no labels inside a template).
+small built-in assembler: mov add sub and or xor cmp test lea imul mul div idiv neg not inc dec shl shr sar rol ror push pop xchg movzx movsx movsxd bswap setcc cmovcc cpuid rdtsc syscall nop ... Labels and jumps inside a template (including `loop` / `jrcxz`) and references to symbols by name work.
 AVX/AVX2/FMA (VEX encoding, `xmm0-15` / `ymm0-15`): vmovups/vmovaps/vmovdqu/vmovdqa, vadd/vsub/vmul/vdiv/vmax/vmin/vsqrt (ps/pd/ss/sd), vpadd/vpsub/vpmulld/vpand/vpor/vpxor/vpcmp*, vbroadcastss/vpbroadcast*, vfmadd{132,213,231}, vextract/vinsert f128/i128, vpermq/vpermd/vpshufd/vpshufb, vhaddps, vzeroupper ... (3-operand and `vaddps ymm0, [mem]` forms; AVX-512/EVEX is not supported).
 
 ## Numbers
@@ -44,13 +44,16 @@ Supported on top of C99: `_Static_assert`, `_Generic`, `_Alignof`/`_Alignas` (lo
 
 Built-in headers (compiled only when included, no files needed): `stdint.h inttypes.h limits.h float.h stdbool.h stdalign.h stdnoreturn.h iso646.h errno.h locale.h assert.h`, `stdlib.h string.h ctype.h stdio.h` (buffered files: `fopen fclose fread fwrite fseek ftell fgets getline ungetc tmpfile remove rename perror`, `printf`/`scanf` families with exact floating point output), `math.h tgmath.h` (double/float/long double names), `time.h` (UTC only), `setjmp.h`, `signal.h`, `stdatomic.h` (lock-prefixed CAS: `atomic_fetch_*`, `exchange`, `compare_exchange`, flags, fences), `threads.h` (clone + futex: threads, mutexes, condition variables, `call_once`, `tss_*`), `wchar.h wctype.h uchar.h` (UTF-8 locale), `unistd.h fcntl.h` subsets. Library functions are compiled lazily: only the ones a program uses end up in the executable.
 
-SIMD: `<immintrin.h>` (and `emmintrin.h` etc.) has the common SSE2..SSE4, AVX2, AES, PCLMUL and SHA intrinsics, generated by `tools/gen_immintrin.py`; no AVX-512. It is there so that such code **builds and runs correctly, not fast**: each intrinsic goes through memory and is far slower than with gcc (the portable C path of a program is often quicker). The vectors are structs, not register types, so do not pass them between LPCC- and gcc-compiled objects, and use intrinsics rather than operators on them.
+SIMD: `<immintrin.h>` (and `emmintrin.h` etc.) has the common SSE2..SSE4, AVX2, AES, PCLMUL and SHA intrinsics, generated by `tools/gen_immintrin.py`; no AVX-512.
+**128-bit vectors** (`__m128`, `__m128i`, `__m128d`): a local whose address is not taken and whose members are not used lives in an XMM register (up to 12 per function, the rest stay in memory; live ones are saved around calls; a function with inline asm keeps all of them in memory). The intrinsics are macros over the builtins `__lp_v_load`, `__lp_v_store` and `__lp_v_<mnemonic>`.
+Vectors passed to or returned from functions, or kept in arrays and structs, still go through memory, and **256-bit (AVX2) intrinsics always do**, so they are much slower than with gcc. The vectors are structs in the ABI: do not pass them between LPCC- and gcc-compiled objects, and use intrinsics rather than operators on them.
+Measured (MB/s, 2026-12): `sprintssl/c/accel.c` built with LPCC: SHA-256 598 (gcc -O2: 1335), AES-GCM 150 (gcc: 2843), ChaCha20-Poly1305 31 (gcc: 884; AVX2 code). A ChaCha20 block function with 16 live SSE vectors: about 490 (gcc -O2: about 880; the same in plain C with LPCC: about 440).
 
-Known gaps: `long double` is a plain `double` (`sizeof` 8), no `_Complex`/`complex.h` (`__STDC_NO_COMPLEX__` is 1), `_Thread_local` is an ordinary static (no per-thread copy), `_Alignas` above 16 on locals is ignored, `_Atomic`-qualified objects use plain loads/stores/operators (use the `atomic_*` functions between threads), `%#g`/`%a` in printf, `setlocale` only knows "C", `localtime` is UTC, wide `printf`/`scanf` families, `fenv.h`.
+Known gaps: `__STDC_NO_COMPLEX__` is still defined although `_Complex` works (code that tests the macro skips its complex parts), `_Thread_local` is an ordinary static (no per-thread copy), `_Atomic`-qualified objects use plain loads/stores/operators (use the `atomic_*` functions between threads), `__int128` needs the IR backend (`-O1` and up), `%#g`/`%a` in printf, `setlocale` only knows "C", `localtime` is UTC, wide `printf`/`scanf` families, `fenv.h`.
 
 ## Optimisation levels
 
-`-O1` (the default; `-O2`/`-O3`/`-Os` are accepted and mean the same): the IR backend where it applies, and in the one-pass path register variables, direct operands, argument registers, 32-bit division, jump layout. `-fno-ir`: only the one-pass path. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
+`-O1` (the default; `-Os` means the same; `-O2`/`-O3` is the heavy mode: more inlining and optimisation for more compile time): the IR backend where it applies, and in the one-pass path register variables, direct operands, argument registers, 32-bit division, jump layout. `-fno-ir`: only the one-pass path. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
 The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s, LPCC -O1 0.13-0.16 s, gcc -O1 0.12 s, gcc -O2 0.06 s. Floating point code is about 1.5-2x slower than TCC / gcc -O1.
 
 ## Memory and CPU (measured with a tiny fork/exec launcher, max RSS and user+sys time, best of 15)

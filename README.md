@@ -122,6 +122,57 @@ while let job = next_job():                      # nil になるまで繰り返�
 print(r"C:\new\table")                           # 生文字列（エスケープなし）
 ```
 
+2.3 より後の版や、上の例に無い構文です（`with` は 2.5。全構文の一覧は [`docs/Sprint-Complete-Syntax.md`](docs/Sprint-Complete-Syntax.md)）:
+
+```sprint
+class Resource:
+    func close(self):
+        print("close")
+
+with r = Resource():                             # ブロックを抜けるとき必ず r.close()
+    print("using")
+
+func risky(n):
+    if n < 0:
+        throw error("ValueError", "negative")
+    return n
+
+print(try risky(-1) else 0)                      # try 式（else を省くと nil）
+try:
+    risky(1)
+catch e:
+    print(e.kind)
+finally:                                         # どの抜け方でも最後に1回
+    print("done")
+
+if (size := len("abc")) > 2:                     # walrus: 式の中で代入
+    print(size)
+
+enum Color:                                      # {名前: 整数} の table
+    Red
+    Green = 10
+    Blue
+print(Color.Blue)
+
+class Vec:
+    let x = 0
+    func init(self, x):
+        self.x = x
+    func __add(self, o):                         # 演算子フック（通常の演算が失敗したときだけ呼ばれる）
+        return Vec(self.x + o.x)
+print((Vec(1) + Vec(2)).x)
+
+let a = [10, 20, 30, 40]
+print(a[^1], a[^3:^1])                           # ^n は末尾から数えた位置
+
+outer: for i in range(3):                        # ラベル付き break / continue
+    if i == 1:
+        continue outer
+    print(i)
+else:                                            # break せずに終わったときだけ
+    print("no break")
+```
+
 `examples/` に動く例があります（`basics/` の `tour.sp` `wordcount.sp` `generator.sp` `json_roundtrip.sp`、`gfx/gfx_demo.sp`、`gui/` の `gui_demo.sp` `gui_layout.sp` `gui_workbench.sp` `gui_studio.sp` など、埋め込みは `examples/embed/host.c`）。
 
 ## 言語の要点
@@ -213,6 +264,15 @@ print(r"C:\new\table")                           # 生文字列（エスケー�
 
 測り方は `tools/bench/`（`make bench`）。2つのバイナリの比較は `python3 tools/bench/cmp.py OLD NEW [RUNS]`（最小user CPU時間）。
 
+### LuaJIT との比較（現在）
+
+`python3 tools/bench/all.py -n 3`（同じアルゴリズムの Sprint 版と Lua 版 105 本、壁時間の最小値、4コアの x86-64 コンテナ、LuaJIT 2.1.1703358377、2026-12 測定）。比は Sprint ÷ LuaJIT で、**1 より小さいほど Sprint が速い**です。
+
+- **幾何平均 0.769**。比が 1.1 以下は 76 本、1.5 以下は 95 本、1.5 超は 10 本。出力の不一致は 0 本。
+- 遅いもの: `counters` 2.62、`ackermann` 2.12、`knuc` 2.07、`hanoi` 1.90、`oop` 1.89、`hashint` 1.75、`fft` 1.72、`strrev` 1.63、`blur` 1.53、`ray` 1.51。
+- 速いもの: `oop_alloc` 0.02、`strcat` 0.03、`rle` 0.23、`csv` / `strfind` 0.26、`str` 0.30。
+- 0.05 秒未満の短いベンチは起動時間の影響とばらつきが大きく、個々の比は目安です。このベンチ群は本リポジトリで用意したもので、一般のプログラム全体の性能を示すものではありません。
+
 ### Copy-and-Patch JIT (2.9.0、2.10.0で関数呼出し、2.11.0でオブジェクトに対応)
 
 x86-64 Linux では、熱くなった**ループ**を機械語にコンパイルします。方式は Copy-and-Patch です。あらかじめアセンブリで書いた小さな機械語片（ステンシル、`src/runtime/jit/stencils.S`）をバイトコードの順に`memcpy`し、スロットのオフセット・即値・分岐先の穴をパッチして繋ぐだけで、実行時にコード生成器を持ちません。
@@ -223,7 +283,7 @@ x86-64 Linux では、熱くなった**ループ**を機械語にコンパイル
 - **2.11.0: オブジェクト。** インスタンスのフィールド参照・代入（クラスをガードして固定スロットを直接読み書き）、メソッド呼出し（`obj.method(...)`は受け手のクラスをガードしてネイティブ呼出し）、`Class(...)`によるインスタンス生成（インタプリタの構築fast pathと同じ手順。割当てだけはCのヘルパを呼び、GCが走り得るのでスタックを整えてから呼びます）、`return`のコンストラクタフレーム対応が入りました。コンパイル済みコードが参照するクラスやメソッドはGCの根として保持されます。呼出し先が既知のときは、プロトタイプ検査だけで即値を使うネイティブ呼出し（自己再帰は直接`call`）に特化します。
 - 例外・テーブルや文字列の操作・`print`などの組込み呼出しを含むコードはコンパイルされず、そのままインタプリタで動きます（遅くなりません）。`--no-jit` または環境変数 `SPRINT_JIT=0` で無効、`SPRINT_JIT_THRESHOLD=N` でしきい値、`SPRINT_JIT_DEBUG=1`（`2` で出口も）で経過をstderrに出します。SprintOS・非x86-64・`-DSP_NO_JIT` ではJITなしでビルドされます。
 
-`tools/bench/cmp.sh` の最新の結果（Sprint 2.72.0、秒、各3回の最小の壁時間、同一マシン、4コアのコンテナ上。`JIT÷LuaJIT` と `JIT÷V8` は小さいほど Sprint が速い。C の欄は `tools/bench/c/` に C 版がある11本だけで、無いものは —）:
+以下は過去の版の結果です（`tools/bench/cmp.sh`、Sprint 2.72.0、秒、各3回の最小の壁時間、同一マシン、4コアのコンテナ上。`JIT÷LuaJIT` と `JIT÷V8` は小さいほど Sprint が速い。C の欄は `tools/bench/c/` に C 版がある11本だけで、無いものは —）:
 
 | bench | Sprint JIT | JITなし | Lua 5.4 | LuaJIT | V8 | C (-O3) | JIT÷LuaJIT | JIT÷V8 |
 |---|---|---|---|---|---|---|---|---|
@@ -281,6 +341,16 @@ x86-64 Linux では、熱くなった**ループ**を機械語にコンパイル
 2.8.0 で追加: `LOAD_LOCAL k; <算術>`（`top op local`）・`x % m == k` を条件にした分岐・ループ末尾の `JUMP` から比較分岐への直行を融合命令にし、ディスパッチの範囲チェックを消し、テーブル/モジュールのメンバ参照にキャッシュを入れました、`math.sqrt/sin/cos/exp/tan/atan` を float 引数で呼ぶときの近道（collatz 1.95→1.5秒、nbody 0.9→0.58秒）。
 
 主な変更: 長い文字列のハッシュを初回使用時まで遅延（`s = s .. "x"` の繰り返しが 31秒→2秒、二次的に遅かった致命的な点）、`s += x % k` / `s += x` / `a[i] = v` / `a[i][j]` / `x % k == c` / float演算・比較 / クロージャの `n += 1` などの融合命令、インタプリタ本体 (`vm.c`) のみ `-fno-strict-overflow` と関数単位のスタックcanaryを外す（他の全ファイルのハードニングは維持。理由は Makefile のコメント）。測定は共有VM上で±15%ほどぶれます。
+
+## LPCC（同梱の C コンパイラ）
+
+`lpcc/` は C11 コンパイラ LPCC（Low Power C Compiler）です。単一スレッド・単一パスで、任意の IR バックエンドを持ちます。`make build/lpcc` でビルドし、詳しくは [`lpcc/README.md`](lpcc/README.md) を参照してください。最近追加した主な言語機能:
+
+- `_Complex` / `<complex.h>`、80ビット `long double`、`__int128`（`-O1` 以上）
+- GNU 拡張: 文式 `({ ... })`、computed goto（`&&label` / `goto *p`）、`__attribute__((aligned))`、`#pragma pack`
+- インラインアセンブル: AT&T 記法（`-hosted`）、テンプレート内のラベルとジャンプ、シンボル名の参照
+- SIMD: `<immintrin.h>`（SSE2〜SSE4、AVX2、AES、PCLMUL、SHA）。128 ビットのベクトル変数は XMM レジスタに置かれます
+- `#embed` と `lpcc --embed`、未使用の static / inline 関数の除去、`-O2`（コンパイル時間より生成コードを優先）
 
 ## 状況
 
