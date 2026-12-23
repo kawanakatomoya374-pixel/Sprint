@@ -175,6 +175,121 @@ else:                                            # break せずに終わった�
 
 `examples/` に動く例があります（`basics/` の `tour.sp` `wordcount.sp` `generator.sp` `json_roundtrip.sp`、`gfx/gfx_demo.sp`、`gui/` の `gui_demo.sp` `gui_layout.sp` `gui_workbench.sp` `gui_studio.sp` など、埋め込みは `examples/embed/host.c`）。
 
+## 参考プログラム 3 例
+
+それぞれ違う書き方を使った、そのまま動く例です。
+
+```sprint
+# 例1: 在庫管理（class・例外・match）
+class Stock:
+    let items = {}
+
+    func add(self, name, n):
+        if n <= 0:
+            throw error("ValueError", f"bad count for {name}: {n}")
+        self.items[name] = (self.items[name] ?? 0) + n
+
+    func take(self, name, n):
+        let have = self.items[name] ?? 0
+        if have < n:
+            throw error("Shortage", f"{name}: have {have}, need {n}")
+        self.items[name] = have - n
+
+let shop = Stock()
+for line in ["add apple 5", "add pear 2", "take apple 3", "take pear 9", "add fig 0"]:
+    let [cmd, name, count] = line.split(" ")
+    try:
+        match cmd:
+            case "add":
+                shop.add(name, to_int(to_float(count)))
+            case "take":
+                shop.take(name, to_int(to_float(count)))
+    catch e:
+        print(e.kind, "->", e.message)
+print(shop.items)
+```
+
+出力:
+
+```text
+Shortage -> pear: have 2, need 9
+ValueError -> bad count for fig: 0
+{"apple": 2, "pear": 2}
+```
+
+```sprint
+# 例2: 成績の集計（パイプ・内包表記・ラムダ）
+let scores = [
+    {name: "Aoi", math: 91, eng: 78},
+    {name: "Ren", math: 64, eng: 88},
+    {name: "Yui", math: 45, eng: 52}
+]
+
+func total(s):
+    return s.math + s.eng
+
+func passed(list):
+    return [s for s in list if total(s) >= 120]
+
+func names(list):
+    return list.map(s => s.name).join(", ")
+
+print(scores |> passed |> names)
+let rank = {(s.name): total(s) for s in scores}
+for name, points in rank:
+    let grade = match points:
+        case p if p >= 160 => "A"
+        case p if p >= 120 => "B"
+        case _ => "C"
+    print(f"{name}: {points} ({grade})")
+```
+
+出力:
+
+```text
+Aoi, Ren
+Aoi: 169 (A)
+Ren: 152 (B)
+Yui: 97 (C)
+```
+
+```sprint
+# 例3: 信号機シミュレーション（coroutine・enum・defer）
+import coroutine
+
+enum Light:
+    Red
+    Yellow
+    Green
+
+func signal(cycles):
+    defer print("signal off")
+    for i in range(cycles):
+        yield [Light.Green, 3]
+        yield [Light.Yellow, 1]
+        yield [Light.Red, 2]
+
+let labels = {0: "STOP", 1: "CAUTION", 2: "GO"}
+let time = 0
+for [light, seconds] in coroutine.create(func(): signal(2)):
+    print(f"t={time}s {labels[light]} for {seconds}s")
+    time += seconds
+print("total", time)
+```
+
+出力:
+
+```text
+t=0s GO for 3s
+t=3s CAUTION for 1s
+t=4s STOP for 2s
+t=6s GO for 3s
+t=9s CAUTION for 1s
+t=10s STOP for 2s
+signal off
+total 12
+```
+
 ## 言語の要点
 
 | 項目 | 内容 |
