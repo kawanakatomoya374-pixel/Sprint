@@ -387,7 +387,7 @@ static void lex(const char *src, size_t n, TokVec *out) {
                 t.k = T_STR; t.u.s = buf; TLEN_SET(buf, cnt);
             }
         } else if (c == '\'') {
-            i++;
+            size_t q0 = i++;
             i64 v;
             esc_wide = pw > 1;
             if (s[i] == '\\') { size_t j = i + 1; v = esc_seq(s, n, &j); i = j; }
@@ -399,9 +399,8 @@ static void lex(const char *src, size_t n, TokVec *out) {
             }
             else v = s[i++];
             esc_wide = 0;
-            if (i >= n || s[i] != '\'') { free(s); fail(line, "unterminated character constant"); }
-            i++;
-            t.k = T_NUM; t.u.v = v;
+            if (i >= n || s[i] != '\'') { t.k = T_P; t.u.p = P1('\''); i = q0 + 1; }        /* a lone apostrophe: fine in a skipped group, a syntax error anywhere else */
+            else { i++; t.k = T_NUM; t.u.v = v; }
         } else {
             int plen = 1;
             int c1 = s[i + 1], c2 = s[i + 2];
@@ -759,7 +758,7 @@ static int imin(int a, int b) { return a < b ? a : b; }
 
 /* ---------------------------------------------------------------- symbols and parser state */
 enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG, SK_XREG, SK_ALN };
-struct Sym { int kind; Type *ty; int off, szoff, reg; i64 val; Id *label; Sym *prev; Id *id; };
+struct Sym { int kind; Type *ty; int off, szoff, reg; i64 val; Id *label; Sym *prev; Id *id; int pre; };
 static int xreg_slot[16], xreg_used;
 static int xreg_free;         /* xmm14 and xmm15 that can hold a float local right now */
 static int reg_free;          /* callee-saved registers (rbx r12-r15) that can hold a local variable right now */
@@ -3766,6 +3765,13 @@ static Plan abi_plan(Type **types, int n, int ni0) {
     return p;
 }
 
+/* can an expression naming something of this type yield a long double? Its code uses rdx, where an argument may already sit */
+static int has_ld(const Type *t, int depth) {
+    if (!t || depth > 3) return 0;
+    if (t->isld) return 1;
+    if (t->k == K_STRUCT) { for (int i = 0; i < t->nmem; i++) if (has_ld(t->mem[i].ty, depth + 1)) return 1; return 0; }
+    return has_ld(t->b, depth + 1) || (t->k == K_FUNC && has_ld(t->ret, depth + 1));
+}
 static V call(V fv) {
     Type *ft;
     Id *direct = NULL;
@@ -3796,7 +3802,7 @@ static V call(V fv) {
             Tok *x = &toks[k];
             if (x->k == T_EOF) { simple_args = 0; break; }
             if (x->k == T_NUM || x->k == T_STR) continue;
-            if (x->k == T_ID) { if (x->u.id->kw || (toks[k + 1].k == T_P && toks[k + 1].u.p == P1('('))) simple_args = 0; continue; }
+            if (x->k == T_ID) { if (x->u.id->kw || (toks[k + 1].k == T_P && toks[k + 1].u.p == P1('('))) simple_args = 0; else if (x->u.id->sym && has_ld(x->u.id->sym->ty, 0)) simple_args = 0; continue; }
             if (x->k != T_P) { simple_args = 0; break; }
             int q = x->u.p;
             if (q == P1('(')) { if (k > tp && ((toks[k - 1].k == T_ID && !toks[k - 1].u.id->kw) || (toks[k - 1].k == T_P && (toks[k - 1].u.p == P1(')') || toks[k - 1].u.p == P1(']'))))) simple_args = 0; pd++; continue; }
@@ -3816,11 +3822,15 @@ static V call(V fv) {
             if (n < ft->np && (ft->params[n]->cx || a.ty->cx) && ft->params[n] != a.ty && (ft->params[n]->cx || ft->params[n]->c == 1 || ft->params[n]->c == 2)) a = cx_convert(a, ft->params[n]);
             if ((n < ft->np ? ft->params[n]->isld : a.ty == &tLDV) && !a.ty->isld) {       /* a long double goes in memory as 80 bits */
                 if (a.ty->c != 1 && a.ty->c != 2) err("invalid argument for a long double parameter");
+                int held[6], nheld = 0;              /* earlier arguments may already sit in argument registers: rdx is used here */
+                for (int q = 0, so = 0; q < n && so < 6; q++) if (atys[q]->c != 2 && atys[q]->k != K_STRUCT) { if (done[q]) held[nheld++] = so; so++; }
+                for (int q = 0; q < nheld; q++) i_push(ARG_REGS[held[q]]);
                 conv(a.ty, &tDOUBLE);
                 int tmp = alloc(16, 16);
                 i_lea(RDX, RBP, tmp);
                 ld_store_rdx();
                 i_mov_rr(RAX, RDX);
+                for (int q = nheld - 1; q >= 0; q--) i_pop(ARG_REGS[held[q]]);
                 a = mkv(ld_type(), 1);
             }
             Type *at = a.ty;
@@ -6217,8 +6227,9 @@ static void external_decl(void) {
         if (!d.name) err("a declaration needs a name");
         if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
         else if (d.ty->k == K_FUNC) {
-            if (lpcc_hosted && d.name->sym && d.name->sym->kind == SK_FUNC && !same_type(d.name->sym->ty, d.ty, 0)) err("conflicting types for '%s'", d.name->s);
+            if (lpcc_hosted && d.name->sym && d.name->sym->kind == SK_FUNC && !d.name->sym->pre && !same_type(d.name->sym->ty, d.ty, 0)) err("conflicting types for '%s'", d.name->s);
             Sym *s = declare(d.name, SK_FUNC, d.ty);
+            s->pre = !toks[tp].line;     /* from a built-in header (line 0): a program may declare these as it likes, as with gcc's built-ins */
             s->label = lab_f(d.name);
             if (storage != KW_STATIC && storage != KW_TYPEDEF) { if (!file_inl || storage == KW_EXTERN) s->label->lextern = 1; else s->label->linl = 1; }
             if (storage == KW_STATIC) s->label->lstatic = 1;        /* a later declaration without 'static' keeps the internal linkage (C11 6.2.2) */

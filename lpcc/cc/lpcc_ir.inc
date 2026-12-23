@@ -1733,6 +1733,22 @@ static int ir_reads_in(int v, int lo, int hi) {         /* how many operands in 
     for (int i = lo; i <= hi; i++) c += ir_reads(&ir_a[i], v);
     return c;
 }
+/* [L, jx] is a loop only if it is entered through its head (by the entry jump of a rotated loop, at L-1, or by falling in): a jump into it from outside
+ * (a goto, a switch, a backward `goto err` that makes the code from the label look like a loop) means nothing may be placed before it or assumed once per iteration */
+static int ir_side_entry(int L, int at, int jx, const int *lpos) {
+    for (int m = 0; m < ir_n; m++) {
+        if (m >= at && m <= jx) continue;
+        if (ir_a[m].op == IR_JTAB) {                   /* the targets of a jump table are entries as well */
+            for (int q = 0; q < ir_a[m].ntab; q++) { int tl = ir_a[m].args[q]; if (tl >= ir_lb && tl < ir_lb + ir_lcnt) { int tq = IR_LP(lpos, tl); if (tq >= L && tq <= jx) return 1; } }
+            continue;
+        }
+        if (ir_a[m].op != IR_JMP && ir_a[m].op != IR_CJMP) continue;
+        if (ir_a[m].lab < ir_lb || ir_a[m].lab >= ir_lb + ir_lcnt) continue;
+        int t = IR_LP(lpos, ir_a[m].lab);
+        if (t >= L && t <= jx) return 1;       /* a jump to the head itself skips the code placed before it */
+    }
+    return 0;
+}
 static int ir_cval(int v, i64 *out);
 static int ir_iv_try(void) {
     int nv = ir_nv, n = ir_n;
@@ -1764,6 +1780,7 @@ static int ir_iv_try(void) {
         int at = L;
         if (L > 0 && ir_a[L - 1].op == IR_JMP)
             for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
+        if (ir_side_entry(L, at, jx, lpos)) continue;
         for (int a = L + 1; a <= jx && !brk; a++) {
             IrIns *r = &ir_a[a];
             if (r->op != IR_BIN || r->k != B_ADD || r->d != r->a || ir_fl[r->d] || r->sg == 2) continue;
@@ -1977,6 +1994,7 @@ static int ir_split32(void) {
             if (l >= 0 && l < p && (L < 0 || l > L)) { L = l; J = jx; }
         }
         if (L < 0 || J < q) continue;
+        if (ir_side_entry(L, L > 0 && ir_a[L - 1].op == IR_JMP ? L - 1 : L, J, lpos)) continue;
         int inc = 0, bad = 0;
         for (int m = L; m <= J && !bad; m++) {
             IrIns *z = &ir_a[m];
@@ -2078,6 +2096,7 @@ static int ir_split_idx(void) {
         if ((bj->op != IR_JMP && bj->op != IR_CJMP) || bj->lab < 0) continue;
         int L = IR_LP(lpos, bj->lab);
         if (L < 0 || L > jx) continue;
+        if (ir_side_entry(L, L > 0 && ir_a[L - 1].op == IR_JMP ? L - 1 : L, jx, lpos)) continue;
         for (int m = L + 1; m < jx && !done; m++) {
             int r[4], *bp;
             if (!ir_ixsh(m, L, jx, defs, di, r, &bp)) continue;
@@ -2115,6 +2134,7 @@ static void ir_lftr(void) {
         if (c->op != IR_CJMP || c->w != 32 || !(c->cc == CC_L || c->cc == CC_LE || c->cc == CC_G || c->cc == CC_GE || c->cc == CC_NE)) continue;
         int L = IR_LP(lpos, c->lab);
         if (L < 0 || L > jx) continue;
+        if (ir_side_entry(L, L > 0 && ir_a[L - 1].op == IR_JMP ? L - 1 : L, jx, lpos)) continue;
         int rv = c->a, bd = c->b;
         if (ir_fl[rv] || ir_fl[bd]) continue;
         int ai = -1, nd = 0;
@@ -2187,20 +2207,7 @@ static void ir_licm(void) {
         if (L > 0 && ir_a[L - 1].op == IR_JMP) {
             for (int i = L + 1; i <= jx; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_a[L - 1].lab) at = L - 1;
         }
-        /* a goto into the middle of the loop gives it a second entry: the preheader is not passed, nothing may be hoisted */
-        { int side = 0;
-          for (int m = 0; m < ir_n && !side; m++) {
-              if (m >= at && m <= jx) continue;
-              if (ir_a[m].op == IR_JTAB) {                   /* the targets of a jump table are entries as well */
-                  for (int q = 0; q < ir_a[m].ntab && !side; q++) { int tl = ir_a[m].args[q]; if (tl >= ir_lb && tl < ir_lb + ir_lcnt) { int tq = IR_LP(lpos, tl); if (tq >= L && tq <= jx) side = 1; } }
-                  continue;
-              }
-              if (ir_a[m].op != IR_JMP && ir_a[m].op != IR_CJMP) continue;
-              if (ir_a[m].lab < ir_lb || ir_a[m].lab >= ir_lb + ir_lcnt) continue;
-              int tp_ = IR_LP(lpos, ir_a[m].lab);
-              if (tp_ >= L && tp_ <= jx) side = 1;       /* a jump to the head itself skips the code placed before it */
-          }
-          if (side) continue; }
+        if (ir_side_entry(L, at, jx, lpos)) continue;
         for (int m = L; m <= jx; m++) if (ir_a[m].d >= 0) ind[ir_a[m].d]++;
         int nh = 0;
         for (int again = 1; again;) {
@@ -3163,7 +3170,7 @@ static void ir_alloc(void) {
         if (pick < 0 && rdxok && hr[v] == RDX && !(busy >> RDX & 1)) pick = RDX;
         if (pick < 0 && hc[v] >= 0 && ir_loc[hc[v]] >= 0 && !ir_fl[hc[v]] && !(busy >> ir_loc[hc[v]] & 1) && ir_loc[hc[v]] != 11) {
             int r = ir_loc[hc[v]];
-            if (crosses ? IR_ISCS(r) : 1) pick = r;
+            if ((crosses ? IR_ISCS(r) : 1) && (r != RDX || rdxok)) pick = r;      /* the hint must not get around rdx's test */
         }
         if (!crosses) for (int k = 0; k < IR_NCL && pick < 0; k++) if (!(busy >> IR_CL[k] & 1)) pick = IR_CL[k];
         if (pick < 0 && rdxok && !(busy >> RDX & 1)) pick = RDX;
