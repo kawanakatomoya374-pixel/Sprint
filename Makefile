@@ -67,7 +67,7 @@ WARN     := $(WERROR) $(OPT_WARN) -Wall -Wextra \
             -Wno-unknown-warning-option
 
 # ---- hardening ---------------------------------------------------------------
-HARDEN   := -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fno-common -fno-strict-overflow \
+HARDEN   := -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fno-common -fno-strict-overflow \
             -fno-delete-null-pointer-checks $(OPT_HARD) -fPIE
 # Fail closed on unresolved symbols or linker diagnostics, and keep executable
 # code in a separate segment in addition to PIE/RELRO/NX hardening.

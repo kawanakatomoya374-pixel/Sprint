@@ -36,7 +36,7 @@ window.run(d, win)
 print(term.lines.slice(1, len(term.lines)), term.input)
 # drag the Notes window by its title bar
 win.feed(gui.mouse_down(130, 140)).feed(gui.mouse_up(130, 140))
-win.feed(gui.mouse_down(120, 65)).feed(gui.mouse_move(150, 90)).feed(gui.mouse_up(150, 90))
+win.feed(gui.mouse_down(120, 65)).feed(gui.mouse_move(150, 80)).feed(gui.mouse_up(150, 80))     # stays above the taskbar (the bottom 30 px)
 window.run(d, win)
 print(fn.x, fn.y, win.cursor)
 # resize through the grip
@@ -54,11 +54,10 @@ win.feed(gui.mouse_down(fn.x + 20, fn.y + 5, 1, "", 2)).feed(gui.mouse_up(fn.x +
 window.run(d, win)
 print(fn.state, fn.x, fn.y, fn.w, fn.h)
 # minimise via the button, restore via the taskbar
-win.feed(gui.mouse_down(fn.x + fn.w - 27, fn.y + 6)).feed(gui.mouse_up(fn.x + fn.w - 27, fn.y + 6))
+win.feed(gui.mouse_down(fn.x + fn.w - 70, fn.y + 6)).feed(gui.mouse_up(fn.x + fn.w - 70, fn.y + 6))
 window.run(d, win)
 print(fn.visible, fn.state, d.top().title)
-let dk = d.dock.pill()
-let dx = d.dock.abs_x() + dk[0]  + 4 + 28 + 8                      # the second dock icon (Notes)
+let dx = d.dock.abs_x() + d.dock.item_x(1) + 8                     # the second dock icon (Notes)
 let dy = d.dock.abs_y() + 14
 win.feed(gui.mouse_down(dx, dy)).feed(gui.mouse_up(dx, dy))
 window.run(d, win)

@@ -53,7 +53,7 @@ static void drbg_update(const uint8_t *d, size_t dl) {
     uint8_t zero = 0, one = 1;
     uint8_t buf[32 + 1 + 512];
     if (dl > 512) dl = 512;
-    memcpy(buf, drbg_v, 32); buf[32] = zero; memcpy(buf + 33, d, dl);
+    memcpy(buf, drbg_v, 32); buf[32] = zero; if (dl) memcpy(buf + 33, d, dl);   /* d is NULL when there is no extra input */
     hmac_to(drbg_k, buf, 33 + dl);
     hmac_to(drbg_v, drbg_v, 32);
     if (dl == 0) return;

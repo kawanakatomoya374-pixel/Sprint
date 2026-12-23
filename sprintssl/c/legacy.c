@@ -84,11 +84,11 @@ static void md_final(mdctx *c, uint8_t *out) {
     uint8_t pad[72] = {0x80};
     size_t fill = (size_t)(c->len & 63);
     size_t padn = (fill < 56 ? 56 : 120) - fill;
-    for (int i = 0; i < 8; i++) pad[padn + (size_t)i] = c->md5 ? (uint8_t)(bits >> (8 * i)) : (uint8_t)(bits >> (56 - 8 * i));
+    for (int i = 0; i < 8; i++) pad[padn + (size_t)i] = (uint8_t)(bits >> (c->md5 ? 8 * i : 56 - 8 * i));
     md_update(c, pad, padn + 8);
     int words = c->md5 ? 4 : 5;
     for (int i = 0; i < words; i++)
-        for (int j = 0; j < 4; j++) out[4 * i + j] = c->md5 ? (uint8_t)(c->h[i] >> (8 * j)) : (uint8_t)(c->h[i] >> (24 - 8 * j));
+        for (int j = 0; j < 4; j++) out[4 * i + j] = (uint8_t)(c->h[i] >> (c->md5 ? 8 * j : 24 - 8 * j));
 }
 
 int ssl_legacy_hash_len(int alg) { return alg == 1 ? 20 : alg == 5 ? 16 : 0; }
