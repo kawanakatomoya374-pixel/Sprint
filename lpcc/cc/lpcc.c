@@ -5107,7 +5107,8 @@ static V vec_result(Type *t) { V v = mkv(t, 9); v.reg = 1; return v; }
 static V vec_builtin(const char *f) {
     expect(P1('('));
     if (!strcmp(f, "load")) {
-        ld(assign()); expect(P1(')'));
+        V pv = ld(assign()); expect(P1(')'));
+        if (pv.ty->k == K_PTR && is_vec(pv.ty->b)) vec_ty = pv.ty->b;         /* <immintrin.h> says which type it loads */
         if (!vec_ty) err("__lp_v_load: declare a vector variable first");
         vmem(0x6F, 1, RAX, 0);
         return vec_result(vec_ty);
@@ -5794,7 +5795,7 @@ static void local_decl(void) {
                 tp--;
             }
             if (is_vec(ty)) vec_ty = ty;
-            int vg = is_vec(ty) ? try_vreg(d.name) : -1;
+            int vg = is_vec(ty) && !(is_p(P1('=')) && toks[tp + 1].k == T_P && toks[tp + 1].u.p == P1('{')) ? try_vreg(d.name) : -1;
             if (vg >= 0) {
                 Sym *rs = declare(d.name, SK_VREG, ty);
                 rs->reg = vg;

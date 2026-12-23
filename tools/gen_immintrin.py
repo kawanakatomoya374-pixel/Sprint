@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Writes lpcc/cc/immintrin_head.h: <immintrin.h> for LPCC.  A vector is a 16/32-byte struct in memory; every intrinsic is a
-macro around one inline-asm statement (load, operate, store), so there is no call and immediates stay immediates.
+"""Writes lpcc/cc/immintrin_head.h: <immintrin.h> for LPCC.  A vector is a 16/32-byte struct.  The 128-bit operations are
+macros around the compiler's __lp_v_* builtins, so vector locals stay in XMM registers; the 256-bit ones are macros around one
+inline-asm statement each (load, operate, store).
 LPCC passes these structs the way it passes structs, not in XMM registers: do not share them with gcc-compiled code."""
 out = []
 w = out.append
@@ -9,7 +10,7 @@ w("#ifndef __LPCC_IMMINTRIN")
 w("#define __LPCC_IMMINTRIN")
 for n, t, c in (("128i", "long long", 2), ("128", "float", 4), ("128d", "double", 2), ("256i", "long long", 4), ("256", "float", 8), ("256d", "double", 4)):
     al = 16          # 32 would make every local an over-aligned one (reached through a pointer); all accesses are unaligned ones
-    w("typedef struct __m%s { _Alignas(%d) %s __v[%d]; } __m%s;" % (n, al, t, c, n))
+    w("typedef struct __m%s { _Alignas(%d) %s %s[%d]; } __m%s;" % (n, al, t, "__lpv" if n[:3] == "128" else "__v", c, n))
 w("typedef __m128i __m128i_u; typedef __m256i __m256i_u;")
 w("#define _MM_SHUFFLE(z, y, x, w) (((z) << 6) | ((y) << 4) | ((x) << 2) | (w))")
 ASM = '__asm__ volatile(".intel_syntax\\n" %s :: %s : "memory", "xmm0", "xmm1", "xmm2")'
@@ -17,17 +18,15 @@ def mac(name, args, decls, body, ins, ret="__r"):
     w("#define %s(%s) ({ %s %s; %s; })" % (name, args, decls, ASM % (body, ins), ret))
 R = '"r"(&__r), "r"(&__a), "r"(&__b)'
 # ---- 128-bit ----
-def bin128(name, op, t="__m128i", swap=False):
-    a, b = ("b", "a") if swap else ("a", "b")
-    mac(name, "a, b", "%s __r, __a = (%s), __b = (%s);" % (t, a, b), '"movdqu xmm0, [%1]\\n movdqu xmm1, [%2]\\n ' + op + ' xmm0, xmm1\\n movdqu [%0], xmm0"', R)
+def bin128(name, op, t="__m128i"):
+    w("#define %s(a, b) __lp_v_%s(a, b)" % (name, op))
 def un128(name, op, t="__m128i"):
-    mac(name, "a", "%s __r, __a = (a);" % t, '"movdqu xmm1, [%1]\\n ' + op + ' xmm0, xmm1\\n movdqu [%0], xmm0"', '"r"(&__r), "r"(&__a)')
+    w("#define %s(a) __lp_v_%s(a)" % (name, op))
 def shift128(name, op):
-    mac(name, "a, n", "__m128i __r, __a = (a);", '"movdqu xmm0, [%1]\\n ' + op + ' xmm0, %2\\n movdqu [%0], xmm0"', '"r"(&__r), "r"(&__a), "i"(n)')
-def imm1(name, op, t="__m128i"):
-    mac(name, "a, n", "%s __r, __a = (a);" % t, '"movdqu xmm1, [%1]\\n ' + op + ' xmm0, xmm1, %2\\n movdqu [%0], xmm0"', '"r"(&__r), "r"(&__a), "i"(n)')
+    w("#define %s(a, n) __lp_v_%s(a, n)" % (name, op))
+imm1 = shift128
 def imm2(name, op, t="__m128i"):
-    mac(name, "a, b, n", "%s __r, __a = (a), __b = (b);" % t, '"movdqu xmm0, [%1]\\n movdqu xmm1, [%2]\\n ' + op + ' xmm0, xmm1, %3\\n movdqu [%0], xmm0"', R + ', "i"(n)')
+    w("#define %s(a, b, n) __lp_v_%s(a, b, n)" % (name, op))
 INT = {"add_epi8": "paddb", "add_epi16": "paddw", "add_epi32": "paddd", "add_epi64": "paddq", "sub_epi8": "psubb", "sub_epi16": "psubw", "sub_epi32": "psubd", "sub_epi64": "psubq",
        "adds_epu8": "paddusb", "adds_epi16": "paddsw", "subs_epu8": "psubusb", "mullo_epi16": "pmullw", "mullo_epi32": "pmulld", "mulhi_epu16": "pmulhuw", "mul_epu32": "pmuludq", "madd_epi16": "pmaddwd",
        "maddubs_epi16": "pmaddubsw", "sad_epu8": "psadbw", "avg_epu8": "pavgb", "cmpeq_epi8": "pcmpeqb", "cmpeq_epi16": "pcmpeqw", "cmpeq_epi32": "pcmpeqd", "cmpgt_epi8": "pcmpgtb",
@@ -46,12 +45,14 @@ for n, op in (("slli_epi16", "psllw"), ("slli_epi32", "pslld"), ("slli_epi64", "
     shift128("_mm_" + n, op)
 for n, op in (("sha256msg1_epu32", "sha256msg1"), ("sha256msg2_epu32", "sha256msg2"), ("sha1msg1_epu32", "sha1msg1"), ("sha1msg2_epu32", "sha1msg2"), ("sha1nexte_epu32", "sha1nexte")):
     bin128("_mm_" + n, op)
-mac("_mm_sha256rnds2_epu32", "a, b, k", "__m128i __r, __a = (a), __b = (b), __k = (k);", '"movdqu xmm0, [%3]\\n movdqu xmm1, [%1]\\n movdqu xmm2, [%2]\\n sha256rnds2 xmm1, xmm2\\n movdqu [%0], xmm1"', R + ', "r"(&__k)')
+w("#define _mm_sha256rnds2_epu32(a, b, k) __lp_v_sha256rnds2(a, b, k)")
 # loads, stores, constants: plain C is enough
-w("#define _mm_loadu_si128(p) (*(const __m128i *)(const void *)(p))")
-w("#define _mm_load_si128(p) (*(const __m128i *)(const void *)(p))")
-w("#define _mm_storeu_si128(p, v) ((void)(*(__m128i *)(void *)(p) = (v)))")
-w("#define _mm_store_si128(p, v) ((void)(*(__m128i *)(void *)(p) = (v)))")
+def mem128(pre, suf, t):
+    for l in ("loadu", "load"):
+        w("#define %s_%s_%s(p) __lp_v_load((const %s *)(const void *)(p))" % (pre, l, suf, t))
+    for l in ("storeu", "store"):
+        w("#define %s_%s_%s(p, v) __lp_v_store((%s *)(void *)(p), (v))" % (pre, l, suf, t))
+mem128("_mm", "si128", "__m128i")
 def fill(name, t, n, ctype, params, exprs):
     w("static inline %s %s(%s) { %s __r; %s *__e = (%s *)(void *)&__r; %s return __r; }" % (t, name, params, t, ctype, ctype, " ".join("__e[%d] = %s;" % (i, x) for i, x in enumerate(exprs))))
 for bits, t in ((128, "__m128i"), (256, "__m256i")):
@@ -67,13 +68,13 @@ for bits, t in ((128, "__m128i"), (256, "__m256i")):
 w("static inline __m128i _mm_cvtsi32_si128(int x) { return _mm_set_epi32(0, 0, 0, x); }")
 w("static inline __m128i _mm_cvtsi64_si128(long long x) { return _mm_set_epi64x(0, x); }")
 w("static inline int _mm_cvtsi128_si32(__m128i a) { return *(int *)(void *)&a; }")
-w("static inline long long _mm_cvtsi128_si64(__m128i a) { return a.__v[0]; }")
+w("static inline long long _mm_cvtsi128_si64(__m128i a) { return a.__lpv[0]; }")
 w("#define _mm_extract_epi32(a, n) ({ __m128i __a = (a); ((int *)(void *)&__a)[(n) & 3]; })")
-w("#define _mm_extract_epi64(a, n) ({ __m128i __a = (a); __a.__v[(n) & 1]; })")
+w("#define _mm_extract_epi64(a, n) ({ __m128i __a = (a); __a.__lpv[(n) & 1]; })")
 w("#define _mm_insert_epi32(a, x, n) ({ __m128i __a = (a); ((int *)(void *)&__a)[(n) & 3] = (x); __a; })")
-w("#define _mm_insert_epi64(a, x, n) ({ __m128i __a = (a); __a.__v[(n) & 1] = (x); __a; })")
+w("#define _mm_insert_epi64(a, x, n) ({ __m128i __a = (a); __a.__lpv[(n) & 1] = (x); __a; })")
 mac("_mm_movemask_epi8", "a", "int __r; __m128i __a = (a);", '"movdqu xmm0, [%1]\\n pmovmskb eax, xmm0\\n mov [%0], eax"', '"r"(&__r), "r"(&__a)')
-w("#define _mm_testz_si128(a, b) ({ __m128i __t = _mm_and_si128(a, b); (__t.__v[0] | __t.__v[1]) == 0; })")
+w("#define _mm_testz_si128(a, b) ({ __m128i __t = _mm_and_si128(a, b); (__t.__lpv[0] | __t.__lpv[1]) == 0; })")
 # float / double
 for suf, t in (("ps", "__m128"), ("pd", "__m128d")):
     for n in ("add", "sub", "mul", "div", "min", "max", "and", "or", "xor", "andnot"):
@@ -82,10 +83,11 @@ for suf, t in (("ps", "__m128"), ("pd", "__m128d")):
     c = "float" if suf == "ps" else "double"
     n = 4 if suf == "ps" else 2
     for bits, tt, pre, k in ((128, t, "_mm", n), (256, t.replace("128", "256"), "_mm256", 2 * n)):
-        w("#define %s_loadu_%s(p) (*(const %s *)(const void *)(p))" % (pre, suf, tt))
-        w("#define %s_load_%s(p) (*(const %s *)(const void *)(p))" % (pre, suf, tt))
-        w("#define %s_storeu_%s(p, v) ((void)(*(%s *)(void *)(p) = (v)))" % (pre, suf, tt))
-        w("#define %s_store_%s(p, v) ((void)(*(%s *)(void *)(p) = (v)))" % (pre, suf, tt))
+        if bits == 128 and "loadu" == "loadu": mem128(pre, suf, tt)
+        if bits == 256: w("#define %s_loadu_%s(p) (*(const %s *)(const void *)(p))" % (pre, suf, tt))
+        if bits == 256: w("#define %s_load_%s(p) (*(const %s *)(const void *)(p))" % (pre, suf, tt))
+        if bits == 256: w("#define %s_storeu_%s(p, v) ((void)(*(%s *)(void *)(p) = (v)))" % (pre, suf, tt))
+        if bits == 256: w("#define %s_store_%s(p, v) ((void)(*(%s *)(void *)(p) = (v)))" % (pre, suf, tt))
         fill("%s_set1_%s" % (pre, suf), tt, k, c, "%s x" % c, ["x"] * k)
         fill("%s_set_%s" % (pre, suf), tt, k, c, ", ".join("%s e%d" % (c, i) for i in range(k - 1, -1, -1)), ["e%d" % i for i in range(k)])
         w("static inline %s %s_setzero_%s(void) { %s __r = {{0}}; return __r; }" % (tt, pre, suf, tt))
@@ -117,7 +119,7 @@ w("#define _mm256_storeu_si256(p, v) ((void)(*(__m256i *)(void *)(p) = (v)))")
 w("#define _mm256_store_si256(p, v) ((void)(*(__m256i *)(void *)(p) = (v)))")
 w("static inline __m128i _mm256_castsi256_si128(__m256i a) { __m128i __r = {{a.__v[0], a.__v[1]}}; return __r; }")
 w("#define _mm256_extracti128_si256(a, n) ({ __m256i __a = (a); __m128i __r = {{__a.__v[2 * ((n) & 1)], __a.__v[2 * ((n) & 1) + 1]}}; __r; })")
-w("#define _mm256_inserti128_si256(a, b, n) ({ __m256i __a = (a); __m128i __b = (b); __a.__v[2 * ((n) & 1)] = __b.__v[0]; __a.__v[2 * ((n) & 1) + 1] = __b.__v[1]; __a; })")
+w("#define _mm256_inserti128_si256(a, b, n) ({ __m256i __a = (a); __m128i __b = (b); __a.__v[2 * ((n) & 1)] = __b.__lpv[0]; __a.__v[2 * ((n) & 1) + 1] = __b.__lpv[1]; __a; })")
 w("#define _mm256_zeroupper() ((void)0)")
 w("#endif")
 # <cpuid.h> lives in gcc's own directory, so a hosted build needs one from here
