@@ -4495,11 +4495,17 @@ static void data_object(Id *label, Type *ty, int has_init, int extra_al) {
     if (has_init && al <= 4096) {                         /* `= {0}`, `= {}` and `= 0`: straight to .bss, no bytes made first */
         int q = tp, br = toks[q].k == T_P && toks[q].u.p == '{';
         if (br) q++;
-        if (toks[q].k == T_NUM && toks[q].u.v == 0 && !toks[q].lg) q++;
+        int nelem = 0;
+        if (toks[q].k == T_NUM && toks[q].u.v == 0 && !toks[q].lg) q++, nelem = 1;
         else if (!br) q = -1;
         if (q >= 0 && br && toks[q].k == T_P && toks[q].u.p == ',') q++;
         if (q >= 0 && br) { if (toks[q].k == T_P && toks[q].u.p == '}') q++; else q = -1; }
-        if (q >= 0 && toks[q].k == T_P && (toks[q].u.p == ';' || toks[q].u.p == ',')) { tp = q; bss_def(label, al, sz); return; }
+        if (q >= 0 && toks[q].k == T_P && (toks[q].u.p == ';' || toks[q].u.p == ',')) {
+            if (ty->k == K_ARR && ty->n < 0) {      /* `T a[] = {0};`: the initializer gives the length */
+                ty->n = nelem; ty->sz = nelem * ty->b->sz; sz = imax(ty->sz, 1);
+            }
+            tp = q; bss_def(label, al, sz); return;
+        }
     }
     dlabel(label, al);
     if (!has_init) { dzero(sz); return; }
