@@ -2632,7 +2632,7 @@ static int do_store_upval(JC *c, uint32_t pc);
 
 /* a callee worth inlining: no branches, calls, allocation or module access, a single RETURN at the very end */
 static int inl_candidate(const Proto *kp, const uint8_t *code, int calls) {
-    if (!code || kp->code_len > INL_MAXCODE || kp->nlocals > INL_MAXLOC || kp->max_stack > 12 || kp->nupvals > 8) return 0;
+    if (!code || kp->code_len > INL_MAXCODE || kp->nlocals > INL_MAXLOC || kp->max_stack > SP_STACK_HEADROOM + 8 || kp->nupvals > 8) return 0;
     uint32_t pc = 0, n = kp->code_len;
     int ret = 0;
     while (pc < n) {
@@ -2827,6 +2827,24 @@ static int inl_body(JC *c, const Proto *kp, const uint8_t *kcode, int argc, int 
             int cargc = kcode[pc + 1], pfc = c->dep - 1 - cargc;
             if (ctor || cargc > 10 || pfc != c->pos0) { c->why = "inline: call"; goto out; }
             const Ent *fe = &c->st[pfc];
+            if (fe->kind == EK_K && fe->hint && fe->hint->type == T_FUNCTION && AS_FUNC(*fe->hint)->proto && c->nest <= 2) {
+                /* super.method(..): the callee is known when compiling, so it is translated in place as well */
+                SFunc *tf = AS_FUNC(*fe->hint);
+                const Proto *tp = tf->proto;
+                const uint8_t *tcode = tp->ocode ? tp->ocode : tp->code;
+                if (tp->nparams != cargc || tp->nrequired != cargc || tp->has_rest || tp->ndefaults != 0 || !inl_candidate(tp, tcode, 1)) {
+                    c->why = "inline: call"; goto out;
+                }
+                if (!flush_regs(c) || !flush_from(c, c->pos0, c->dep)) goto out;
+                const int gx = gexit(c);
+                if (gx < 0) { c->why = "out of memory"; goto out; }
+                c->xe = gx;
+                if (!em_ginl(c, soff(c, pfc), ((int64_t)tp->nlocals + tp->max_stack + 8) * 16, tp)) goto out;
+                const int tic = ictx_add(c, (Proto *)(uintptr_t)tp, pc + (uint32_t)len, soff(c, pfc + 1) / 16);
+                if (tic < 0 || inl_body(c, tp, tcode, cargc, pfc, pc, tic, tf, NULL) != 1) goto out;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                break;
+            }
             if (fe->kind != EK_MEM || !fe->hint || fe->hint->type != T_CLASS) { c->why = "inline: call"; goto out; }
             r = do_construct(c, pc, len, cargc, AS_CLASS(*fe->hint));
             break;

@@ -495,6 +495,9 @@ typedef struct Program {
     const VM *hostvm; /* embedding: source of registered host modules (may be NULL) */
 } Program;
 
+/* a prototype's max_stack is its operand depth plus this headroom (the trace JIT spills into it) */
+#define SP_STACK_HEADROOM 40
+
 enum Op {
     OP_NOP = 0x00, OP_CONST = 0x01, OP_NIL = 0x02, OP_TRUE = 0x03, OP_FALSE = 0x04,
     OP_SMALLINT = 0x05, OP_POP = 0x06, OP_DUP = 0x07, OP_DUP2 = 0x08,
