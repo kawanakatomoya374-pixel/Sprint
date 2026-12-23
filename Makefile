@@ -220,9 +220,9 @@ check-deps:
 
 # LPCC, the C compiler (lpcc/cc/lpcc.c, as fast as TCC): the command line build/lpcc, and the Sprint module `lpcc` (lpcc/c/lpcc_mod.c)
 # the built-in headers and libc are plain C text (libc_head.h, libc_lib.c); prelude.inc is those two turned into string constants
-lpcc/cc/prelude.inc: lpcc/cc/libc_head.h lpcc/cc/libc_lib.c
+lpcc/cc/prelude.inc: lpcc/cc/libc_head.h lpcc/cc/immintrin_head.h lpcc/cc/libc_lib.c
 	{ echo '/* generated from libc_head.h and libc_lib.c by make; do not edit */'; \
-	  echo 'static const char PRELUDE_HEAD[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' lpcc/cc/libc_head.h; echo ';'; \
+	  echo 'static const char PRELUDE_HEAD[] ='; cat lpcc/cc/libc_head.h lpcc/cc/immintrin_head.h | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/'; echo ';'; \
 	  echo 'static const char PRELUDE_LIB[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' lpcc/cc/libc_lib.c; echo ';'; } > $@
 $(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)

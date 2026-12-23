@@ -45,6 +45,11 @@ if grep -q avx2 /proc/cpuinfo 2>/dev/null && command -v gcc >/dev/null 2>&1; the
     gcc -w -std=gnu11 -o "$T/vec.gcc" lpcc/tests/vec/vec_loops.c && "$T/vec.gcc" > "$T/vec.out.gcc"
     if lpcc_run lpcc/tests/vec/vec_loops.c -mavx2 -o "$T/vec.lp" 2> "$T/vec.err" && chmod +x "$T/vec.lp" && "$T/vec.lp" 2>&1 | cmp -s - "$T/vec.out.gcc"; then pass=$((pass+1)); else echo "FAIL vectorised loops: $(head -c 300 "$T/vec.err")"; fail=$((fail+1)); fi
 fi
+# <immintrin.h>: same output as gcc, only if the CPU has what the intrinsics need
+if grep -qw aes /proc/cpuinfo 2>/dev/null && grep -qw pclmulqdq /proc/cpuinfo && grep -qw sha_ni /proc/cpuinfo && grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && command -v gcc >/dev/null 2>&1; then
+    gcc -w -maes -mpclmul -msha -msse4.2 -mavx2 -mfma -o "$T/in.gcc" lpcc/tests/intrin/t_intrin.c && "$T/in.gcc" > "$T/in.out.gcc"
+    if lpcc_run lpcc/tests/intrin/t_intrin.c -o "$T/in.lp" 2> "$T/in.err" && chmod +x "$T/in.lp" && "$T/in.lp" 2>&1 | cmp -s - "$T/in.out.gcc"; then pass=$((pass+1)); else echo "FAIL intrinsics: $(head -c 300 "$T/in.err")"; fail=$((fail+1)); fi
+fi
 # the sanitizer: every case must stop with its message (and the same program without -fsanitize must run)
 for kind in "int x = 2147483647; x += k;|signed integer overflow" "int z = k - 1; k = 10 / z;|division by zero" "int s = 31 + k; k = 1 << s;|shift exponent out of range" "int *p = 0; k = *p;|null pointer dereference" "int a[4]; a[k + 3] = 5;|array index out of bounds"; do
     body=${kind%%|*}; want=${kind##*|}

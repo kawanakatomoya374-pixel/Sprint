@@ -1025,6 +1025,21 @@ static void i_syscall(void) { B(0x0F); B(0x05); }
 static void i_ret(void) { B(0xC3); }
 enum { REP_MOVSB, REP_STOSB };
 static void i_rep(int kind) { B(0xF3); B(kind == REP_MOVSB ? 0xA4 : 0xAA); }
+/* copy sz bytes from [rsi] to [rdi] (rcx and xmm0 are scratch).  rep movsb costs tens of cycles just to start, far more under a
+   hypervisor, so a short block is moved in the open: 16 bytes at a time, then what is left. */
+static void i_ld(int r, int base, i64 disp, int kind);
+static void i_st(int base, i64 disp, int r, int size);
+static void rm_mem(int w, int op, int reg, int base, i64 disp);
+static void i_mov_ri(int r, i64 v);
+static void i_copy(i64 sz) {
+    if (sz > 256) { i_mov_ri(RCX, sz); i_rep(REP_MOVSB); return; }
+    i64 o = 0;
+    for (; sz - o >= 16; o += 16) { B(0xF3); rm_mem(0, 0x0F6F, 0, RSI, o); B(0xF3); rm_mem(0, 0x0F7F, 0, RDI, o); }      /* movdqu */
+    if (sz - o >= 8) { i_ld(RCX, RSI, o, LD_Q); i_st(RDI, o, RCX, 8); o += 8; }
+    if (sz - o >= 4) { i_ld(RCX, RSI, o, LD_D); i_st(RDI, o, RCX, 4); o += 4; }
+    if (sz - o >= 2) { i_ld(RCX, RSI, o, LD_WZ); i_st(RDI, o, RCX, 2); o += 2; }
+    if (sz - o >= 1) { i_ld(RCX, RSI, o, LD_BZ); i_st(RDI, o, RCX, 1); }
+}
 static void i_ext(int bits, int un, int r) {
     if (un && sld_end == cpos() && sld_reg == r && last_lab != cpos() && ((bits == 8 && sld_kind == LD_BS && code[sld_pos + 1] == 0x0F && code[sld_pos + 2] == 0xBE) || (bits == 16 && sld_kind == LD_WS && code[sld_pos + 1] == 0x0F && code[sld_pos + 2] == 0xBF) || (bits == 32 && sld_kind == LD_SD && code[sld_pos + 1] == 0x63))) {
         int k = bits == 8 ? LD_BZ : bits == 16 ? LD_WZ : LD_D, mi = m_idx, ms = m_sc;
@@ -1480,6 +1495,7 @@ static void pp_define(Tok *rest, int n, int line) {
 typedef struct { int taken, active, parent; } Cond;
 static const char *hosted_header(const char *n);
 static const char *builtin_header(const char *name, size_t *len);
+static int is_intrin_header(const char *n);
 static const char *hosted_header(const char *n);
 /* #pragma pack: the value in force is recorded per token (pp_pk), a struct reads it at its '{' */
 typedef struct { int at, val; } PackChg;
@@ -1572,7 +1588,8 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         size_t tl = 0;
                         char full[2048];
                         { const char *h = lpcc_hosted ? hosted_header(hn) : NULL; if (h) { tl = strlen(h); text = xstrdup(h); } }
-                        for (int q = 0; q < inc_dirs.n && !text; q++) { snprintf(full, sizeof full, "%s/%s", inc_dirs.a[q], hn); text = read_file(full, &tl); }
+                        /* the system's intrinsic headers are written for gcc's vector types: always LPCC's own */
+                        for (int q = 0; q < inc_dirs.n && !text && !is_intrin_header(hn); q++) { snprintf(full, sizeof full, "%s/%s", inc_dirs.a[q], hn); text = read_file(full, &tl); }
                         if (text) {
                             TokVec it = {0};
                             lex(text, tl, &it);
@@ -2746,9 +2763,8 @@ static V assign(void) {
             if (l.ty->k == K_STRUCT) {
                 i_mov_rr(RSI, RAX);
                 i_pop(RDI);
-                i_mov_ri(RCX, l.ty->sz);
                 i_mov_rr(RDX, RDI);
-                i_rep(REP_MOVSB);
+                i_copy(l.ty->sz);
                 i_mov_rr(RAX, RDX);
                 return mkv(l.ty, 1);
             }
@@ -3850,8 +3866,7 @@ static V call(V fv) {
                     } else {
                         i_mov_rr(RSI, RAX);
                         i_mov_rr(RDI, RSP);
-                        i_mov_ri(RCX, at->sz);
-                        i_rep(REP_MOVSB);
+                        i_copy(at->sz);
                     }
                 }
                 bases[n] = T;
@@ -4375,8 +4390,7 @@ static void init_local(Type *ty, int off) {
             ld(assign());
             i_mov_rr(RSI, RAX);
             i_lea(RDI, RBP, off);
-            i_mov_ri(RCX, ty->sz);
-            i_rep(REP_MOVSB);
+            i_copy(ty->sz);
             return;
         }
         expect(P1('{'));
@@ -4914,7 +4928,7 @@ static const struct { const char *nm; unsigned char pp, map, op, w, fl, st; } VX
     {"vpermq", 1, 3, 0x00, 1, VXIMM | VXL1, 0}, {"vpermpd", 1, 3, 0x01, 1, VXIMM | VXL1, 0}, {"vperm2f128", 1, 3, 0x06, 0, VX3 | VXIMM | VXL1, 0}, {"vperm2i128", 1, 3, 0x46, 0, VX3 | VXIMM | VXL1, 0},
     {"vpshufd", 1, 1, 0x70, 0, VXIMM, 0}, {"vshufps", 0, 1, 0xC6, 0, VX3 | VXIMM, 0}, {"vblendps", 1, 3, 0x0C, 0, VX3 | VXIMM, 0}, {"vpblendd", 1, 3, 0x02, 0, VX3 | VXIMM, 0},
     {"vroundps", 1, 3, 0x08, 0, VXIMM, 0}, {"vcmpps", 0, 1, 0xC2, 0, VX3 | VXIMM, 0}, {"vpalignr", 1, 3, 0x0F, 0, VX3 | VXIMM, 0},
-    {"vmovmskps", 0, 1, 0x50, 0, 0, 0}, {"vpmovmskb", 1, 1, 0xD7, 0, 0, 0},
+    {"vpunpcklqdq", 1, 1, 0x6C, 0, VX3, 0}, {"vpunpckhqdq", 1, 1, 0x6D, 0, VX3, 0}, {"vmovmskps", 0, 1, 0x50, 0, 0, 0}, {"vpmovmskb", 1, 1, 0xD7, 0, 0, 0},
     {"vcvtdq2ps", 0, 1, 0x5B, 0, 0, 0}, {"vcvtps2dq", 1, 1, 0x5B, 0, 0, 0}, {"vcvttps2dq", 2, 1, 0x5B, 0, 0, 0},
 };
 static void a_vex(int pp, int map, int w, int l, int reg, int vvvv, const AOp *rm) {
@@ -4924,6 +4938,14 @@ static void a_vex(int pp, int map, int w, int l, int reg, int vvvv, const AOp *r
     else { B(0xC4); B(((r ? 0 : 1) << 7) | ((x ? 0 : 1) << 6) | ((b ? 0 : 1) << 5) | map); B((w << 7) | ((~vvvv & 15) << 3) | (l << 2) | pp); }
 }
 static int asm_vex(const char *m, AOp *o, int n) {
+    if (n == 3 && o[2].kind == 2) {             /* shift by an immediate: VEX.vvvv is the destination, /ext selects the shift */
+        static const struct { const char *nm; unsigned char op, ext; } sh[] = {{"vpsrlw",0x71,2},{"vpsraw",0x71,4},{"vpsllw",0x71,6},{"vpsrld",0x72,2},{"vpsrad",0x72,4},{"vpslld",0x72,6},{"vpsrlq",0x73,2},{"vpsllq",0x73,6}};
+        for (size_t i = 0; i < sizeof sh / sizeof *sh; i++) if (!strcmp(m, sh[i].nm)) {
+            if (o[0].kind != 1 || o[1].kind != 1) aerr("bad operands", m);
+            a_vex(1, 1, 0, o[0].size == 32, sh[i].ext, o[0].reg, &o[1]); B(sh[i].op); a_modrm_tail(sh[i].ext, &o[1]); B((int)(o[2].disp & 255));
+            return 1;
+        }
+    }
     int t = -1;
     for (size_t i = 0; i < sizeof VXT / sizeof *VXT; i++) if (!strcmp(m, VXT[i].nm)) { t = (int)i; break; }
     if (t < 0) return 0;
@@ -4958,6 +4980,60 @@ static int asm_vex(const char *m, AOp *o, int n) {
     if (fl & VXIMM) B(imm);
     return 1;
 }
+/* ---- the SSE / SSSE3 / SSE4 / AES / SHA / PCLMUL instructions on xmm registers: prefix 0F [38|3A] op /r [ib] ---- */
+static const struct { const char *nm; unsigned char pre, map, op, imm; } SSET[] = {
+    {"paddb",0x66,1,0xFC,0},{"paddw",0x66,1,0xFD,0},{"paddd",0x66,1,0xFE,0},{"paddq",0x66,1,0xD4,0},{"psubb",0x66,1,0xF8,0},{"psubw",0x66,1,0xF9,0},{"psubd",0x66,1,0xFA,0},{"psubq",0x66,1,0xFB,0},
+    {"paddusb",0x66,1,0xDC,0},{"paddsw",0x66,1,0xED,0},{"psubusb",0x66,1,0xD8,0},{"pmullw",0x66,1,0xD5,0},{"pmulld",0x66,2,0x40,0},{"pmulhuw",0x66,1,0xE4,0},{"pmuludq",0x66,1,0xF4,0},{"pmaddwd",0x66,1,0xF5,0},
+    {"pmaddubsw",0x66,2,0x04,0},{"psadbw",0x66,1,0xF6,0},{"pavgb",0x66,1,0xE0,0},{"pcmpeqb",0x66,1,0x74,0},{"pcmpeqw",0x66,1,0x75,0},{"pcmpeqd",0x66,1,0x76,0},{"pcmpgtb",0x66,1,0x64,0},{"pcmpgtw",0x66,1,0x65,0},{"pcmpgtd",0x66,1,0x66,0},
+    {"pminub",0x66,1,0xDA,0},{"pmaxub",0x66,1,0xDE,0},{"pminsw",0x66,1,0xEA,0},{"pmaxsw",0x66,1,0xEE,0},{"pminsd",0x66,2,0x39,0},{"pmaxsd",0x66,2,0x3D,0},{"pminud",0x66,2,0x3B,0},{"pmaxud",0x66,2,0x3F,0},
+    {"punpcklbw",0x66,1,0x60,0},{"punpcklwd",0x66,1,0x61,0},{"punpckldq",0x66,1,0x62,0},{"punpcklqdq",0x66,1,0x6C,0},{"punpckhbw",0x66,1,0x68,0},{"punpckhwd",0x66,1,0x69,0},{"punpckhdq",0x66,1,0x6A,0},{"punpckhqdq",0x66,1,0x6D,0},
+    {"packsswb",0x66,1,0x63,0},{"packssdw",0x66,1,0x6B,0},{"packuswb",0x66,1,0x67,0},{"packusdw",0x66,2,0x2B,0},{"pshufb",0x66,2,0x00,0},{"pabsd",0x66,2,0x1E,0},
+    {"pxor",0x66,1,0xEF,0},{"por",0x66,1,0xEB,0},{"pand",0x66,1,0xDB,0},{"pandn",0x66,1,0xDF,0},
+    {"aesenc",0x66,2,0xDC,0},{"aesenclast",0x66,2,0xDD,0},{"aesdec",0x66,2,0xDE,0},{"aesdeclast",0x66,2,0xDF,0},{"aesimc",0x66,2,0xDB,0},{"aeskeygenassist",0x66,3,0xDF,1},
+    {"sha1nexte",0,2,0xC8,0},{"sha1msg1",0,2,0xC9,0},{"sha1msg2",0,2,0xCA,0},{"sha256rnds2",0,2,0xCB,0},{"sha256msg1",0,2,0xCC,0},{"sha256msg2",0,2,0xCD,0},{"sha1rnds4",0,3,0xCC,1},
+    {"pshufd",0x66,1,0x70,1},{"pshuflw",0xF2,1,0x70,1},{"pshufhw",0xF3,1,0x70,1},{"pclmulqdq",0x66,3,0x44,1},{"palignr",0x66,3,0x0F,1},{"pblendw",0x66,3,0x0E,1},
+    {"addps",0,1,0x58,0},{"addpd",0x66,1,0x58,0},{"subps",0,1,0x5C,0},{"subpd",0x66,1,0x5C,0},{"mulps",0,1,0x59,0},{"mulpd",0x66,1,0x59,0},{"divps",0,1,0x5E,0},{"divpd",0x66,1,0x5E,0},
+    {"minps",0,1,0x5D,0},{"minpd",0x66,1,0x5D,0},{"maxps",0,1,0x5F,0},{"maxpd",0x66,1,0x5F,0},{"andps",0,1,0x54,0},{"andpd",0x66,1,0x54,0},{"orps",0,1,0x56,0},{"orpd",0x66,1,0x56,0},
+    {"xorps",0,1,0x57,0},{"xorpd",0x66,1,0x57,0},{"andnps",0,1,0x55,0},{"andnpd",0x66,1,0x55,0},{"sqrtps",0,1,0x51,0},{"sqrtpd",0x66,1,0x51,0},
+    {"movdqu",0xF3,1,0x6F,0},{"movdqa",0x66,1,0x6F,0},{"movups",0,1,0x10,0},{"movaps",0,1,0x28,0},{"pmovmskb",0x66,1,0xD7,0},
+};
+/* shifts by an immediate: 66 0F op /ext ib */
+static const struct { const char *nm; unsigned char op, ext; } SSESH[] = {
+    {"psrlw",0x71,2},{"psraw",0x71,4},{"psllw",0x71,6},{"psrld",0x72,2},{"psrad",0x72,4},{"pslld",0x72,6},{"psrlq",0x73,2},{"psrldq",0x73,3},{"psllq",0x73,6},{"pslldq",0x73,7},
+};
+static void sse_bytes(int pre, int map, int op, int reg, const AOp *rm) {
+    int rmr = rm->kind == 1 ? rm->reg : rm->base, idx = rm->kind == 3 ? rm->index : 0;
+    if (pre) B(pre);
+    int rex = (reg >= 8) << 2 | (idx >= 8) << 1 | (rmr >= 8);
+    if (rex) B(0x40 | rex);
+    B(0x0F);
+    if (map == 2) B(0x38); else if (map == 3) B(0x3A);
+    B(op);
+    a_modrm_tail(reg, rm);
+}
+static int asm_sse(const char *m, AOp *o, int n) {
+    int x = 0;
+    for (int i = 0; i < n; i++) if (o[i].kind == 1 && o[i].size == 16) x = 1;
+    if (!x) return 0;
+    if (n == 2 && o[1].kind == 2) for (size_t i = 0; i < sizeof SSESH / sizeof *SSESH; i++) if (!strcmp(m, SSESH[i].nm)) {
+        sse_bytes(0x66, 1, SSESH[i].op, SSESH[i].ext, &o[0]); B((int)(o[1].disp & 255)); return 1;
+    }
+    for (size_t i = 0; i < sizeof SSET / sizeof *SSET; i++) if (!strcmp(m, SSET[i].nm)) {
+        if (SSET[i].imm && (n != 3 || o[2].kind != 2)) aerr("immediate expected", m);
+        if (!SSET[i].imm && n != 2) aerr("two operands expected", m);
+        if (n >= 2 && o[0].kind == 3) {      /* a store */
+            int st = !strcmp(m, "movdqu") || !strcmp(m, "movdqa") ? 0x7F : !strcmp(m, "movups") ? 0x11 : !strcmp(m, "movaps") ? 0x29 : -1;
+            if (st < 0 || o[1].kind != 1) aerr("bad operands", m);
+            sse_bytes(SSET[i].pre, 1, st, o[1].reg, &o[0]);
+            return 1;
+        }
+        if (o[0].kind != 1 || o[1].kind == 2) aerr("bad operands", m);
+        sse_bytes(SSET[i].pre, SSET[i].map, SSET[i].op, o[0].reg, &o[1]);
+        if (SSET[i].imm) B((int)(o[2].disp & 255));
+        return 1;
+    }
+    return 0;
+}
 static void asm_insn_x(const char *line) {
     const char *p = askip(line);
     { int ln = a_ident_len(p); if (ln) { const char *q = askip(p + ln); if (*q == ':') { a_label_def(p, ln); p = askip(q + 1); } } }
@@ -4965,10 +5041,10 @@ static void asm_insn_x(const char *line) {
     if (!a_word(&p, m, sizeof m)) return;
     if (!strcmp(m, "lock")) { B(0xF0); asm_insn_x(p); return; }
     if (!strcmp(m, "rep") || !strcmp(m, "repe") || !strcmp(m, "repz") || !strcmp(m, "repne") || !strcmp(m, "repnz")) { B(!strncmp(m, "repn", 4) ? 0xF2 : 0xF3); asm_insn_x(p); return; }
-    AOp o[3];
-    int hint[3] = {0}, n = 0;
+    AOp o[4];                                        /* four: VEX dst, src1, src2, imm8 */
+    int hint[4] = {0}, n = 0;
     p = askip(p);
-    while (*p && n < 3) {
+    while (*p && n < 4) {
         a_operand(&p, &o[n], &hint[n]);
         n++;
         p = askip(p);
@@ -5001,6 +5077,7 @@ static void asm_insn_x(const char *line) {
         aerr("unknown instruction", m);
     }
     if (m[0] == 'v' && asm_vex(m, o, n)) return;
+    if (asm_sse(m, o, n)) return;
     int size = 0;                                   /* the operand size: from a register, else from the keyword */
     for (int i = 0; i < n; i++) if (o[i].kind == 1) { size = o[i].size; break; }
     if (!size) for (int i = 0; i < n; i++) if (hint[i]) size = hint[i];
@@ -5299,6 +5376,7 @@ static void inline_asm(void) {
                     nout++;
                 } else if (strchr(o->con, 'i') && !strchr(o->con, 'r') && !strchr(o->con, 'g')) {
                     o->hasimm = 1; o->imm = const_int(); o->ty = &tLONG;
+                    i_push(RAX);                      /* a slot like every other operand's: the offsets and the clean-up count on it */
                 } else {
                     V v = assign();
                     if (strchr(o->con, 'm') && !strchr(o->con, 'r') && !strchr(o->con, 'g') && (v.lv == 1 || v.lv == 3)) o->ty = v.ty;     /* a memory input: rax is the object's address */
@@ -5628,8 +5706,7 @@ static void local_decl(void) {
                     init_local(ty, tmp);
                     i_lea(RSI, RBP, tmp);
                     i_ld(RDI, RBP, ps, LD_Q);
-                    i_mov_ri(RCX, ty->sz);
-                    i_rep(REP_MOVSB);
+                    i_copy(ty->sz);
                 }
                 if (!accept(P1(','))) break;
                 continue;
@@ -5890,8 +5967,7 @@ static void statement(void) {
                     if (rs->sz > 16) {
                         i_mov_rr(RSI, RAX);
                         i_ld(RDI, RBP, cur_fn->hret, LD_Q);
-                        i_mov_ri(RCX, rs->sz);
-                        i_rep(REP_MOVSB);
+                        i_copy(rs->sz);
                         i_ld(RAX, RBP, cur_fn->hret, LD_Q);
                     } else {
                         i_mov_rr(RCX, RAX);
@@ -6355,7 +6431,12 @@ static void external_decl(void) {
 
 /* built-in headers: sections of libc_head.h that start with a line  //# name.h  (the text before the first one is always compiled) */
 static unsigned char hdr_done[64];
+static int is_intrin_header(const char *n) {
+    size_t l = strlen(n);
+    return l > 8 && !strcmp(n + l - 8, "intrin.h") && strcmp(n, "cpuid.h");
+}
 static const char *builtin_header(const char *name, size_t *len) {
+    if (is_intrin_header(name)) name = "immintrin.h";    /* emmintrin.h, wmmintrin.h, x86intrin.h ...: one header holds them all */
     static const char *const alias[][2] = {{"tgmath.h", "math.h"}, {"stdint.h", "inttypes.h"}, {"cstdint", "inttypes.h"}};
     for (size_t i = 0; i < sizeof alias / sizeof *alias; i++) if (!strcmp(name, alias[i][0])) name = alias[i][1];
     const char *p = PRELUDE_HEAD;
