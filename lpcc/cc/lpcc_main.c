@@ -108,28 +108,6 @@ int main(int argc, char **argv) {
     memcpy(src, pre, prelen);
     size_t got = fread(src + prelen, 1, (size_t)n, f);
     fclose(f);
-    if (memchr(src + prelen, '\r', got)) {   /* CRLF line ends */
-        char *b = src + prelen;
-        size_t w = 0;
-        for (size_t r = 0; r < got; r++) if (b[r] != '\r' || r + 1 >= got || b[r + 1] != '\n') b[w++] = b[r];
-        got = w;
-    }
-    {   /* a source that names a GCC builtin gets <__builtin.h> without -D__GNUC__ */
-        static const char *const nm[] = {"__builtin_", "__atomic_", "__sync_"};
-        int need = 0;
-        for (int k = 0; k < 3 && !need; k++) {
-            size_t l = strlen(nm[k]);
-            const char *b = src + prelen, *e = b + got;
-            for (const char *q; !need && b + l <= e && (q = memchr(b, '_', (size_t)(e - b))) != NULL; b = q + 1) if (q + l <= e && !memcmp(q, nm[k], l)) need = 1;   /* every name starts with '_': skip the rest cheaply */
-        }
-        if (need) {   /* a second include is a no-op */
-            const char *inc = "#" "include <__builtin.h>\n";
-            size_t il = strlen(inc);
-            memmove(src + prelen + il, src + prelen, got);
-            memcpy(src + prelen, inc, il);
-            prelen += il;
-        }
-    }
     for (size_t q = 0; q < prelen; q++) if (src[q] == '\n') lpcc_line_bias++;
     got += prelen;
     unsigned char *res;

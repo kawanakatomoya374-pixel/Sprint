@@ -2,6 +2,8 @@
 # Compiles every lpcc/tests/*.c with LPCC (run by build/sprint) and with the system gcc, and compares what the two programs print.
 cd "$(dirname "$0")/../.."
 SP=${SPRINT:-build/sprint}
+# LPCC's own library knows only the "C" locale and UTC (lpcc/README.md, known gaps): gcc's programs must run under the same
+export LC_ALL=C TZ=UTC0
 T=${TMPDIR:-/tmp}/lpcc-test.$$
 mkdir -p "$T"
 pass=0; fail=0

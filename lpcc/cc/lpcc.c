@@ -7171,6 +7171,28 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     return 0;
 }
 
+/* The text as compile() wants it: CRLF line ends become LF (so a backslash before them still joins the lines), and a source that
+ * names a GCC builtin gets <__builtin.h> without -D__GNUC__.  Both the command line and the Sprint module come through here. */
+static char *ready_source(const char *src, size_t *n) {
+    static const char *const nm[] = {"__builtin_", "__atomic_", "__sync_"};
+    const char *inc = "#" "include <__builtin.h>\n";
+    size_t il = strlen(inc), w = 0, got = *n;
+    char *buf = malloc(il + got + 64);
+    char *b = buf + il;
+    for (size_t r = 0; r < got; r++) if (src[r] != '\r' || r + 1 >= got || src[r + 1] != '\n') b[w++] = src[r];
+    int need = 0;
+    for (int k = 0; k < 3 && !need; k++) {
+        size_t l = strlen(nm[k]);
+        const char *p = b, *e = b + w;
+        for (const char *q; !need && p + l <= e && (q = memchr(p, '_', (size_t)(e - p))) != NULL; p = q + 1) if (q + l <= e && !memcmp(q, nm[k], l)) need = 1;   /* every name starts with '_': skip the rest cheaply */
+    }
+    if (need) { memcpy(buf, inc, il); lpcc_line_bias++; }   /* a second include is a no-op */
+    else { memmove(buf, b, w); il = 0; }
+    memset(buf + il + w, 0, 8);
+    *n = il + w;
+    return buf;
+}
+
 /* for the Sprint module: one compilation (the caller runs it in a child process, the state is static) */
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap) {
     Result res;
@@ -7186,7 +7208,10 @@ int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const
             p += l + (e ? 1 : 0);
         }
     }
-    if (compile(src, n, name, obj, &res)) { snprintf(errbuf, errcap, "%s", err_msg); return 1; }
+    char *ready = ready_source(src, &n);
+    int bad = compile(ready, n, name, obj, &res);
+    free(ready);
+    if (bad) { snprintf(errbuf, errcap, "%s", err_msg); return 1; }
     *out = res.data; *outn = res.n; *code_size = res.code_size;
     return 0;
 }
