@@ -276,6 +276,12 @@ typedef struct { int __c; int __n; } mbstate_t;
 #define __ATOMIC_RELEASE 3
 #define __ATOMIC_ACQ_REL 4
 #define __ATOMIC_SEQ_CST 5
+#define __atomic_is_lock_free(n, p) ((n) <= 8)
+#define __atomic_always_lock_free(n, p) ((n) <= 8)
+#define __atomic_load(p, r, m) ((void)(*(r) = *(volatile __typeof__(*(p)) *)(p)))
+#define __atomic_store(p, v, m) __atomic_store_n(p, *(v), m)
+#define __atomic_exchange(p, v, r, m) ((void)(*(r) = __atomic_exchange_n(p, *(v), m)))
+#define __atomic_compare_exchange(p, e, d, w, s, f) __atomic_compare_exchange_n(p, e, *(d), w, s, f)
 #define __atomic_load_n(p, m) (*(volatile __typeof__(*(p)) *)(p))
 #define __atomic_exchange_n(p, v, m) ({ __typeof__(*(p)) __x = (v); __asm__ volatile(".intel_syntax\nxchg [%1], %0" : "+r"(__x) : "r"(p) : "memory"); __x; })
 #define __atomic_store_n(p, v, m) ((void)__atomic_exchange_n(p, v, m))

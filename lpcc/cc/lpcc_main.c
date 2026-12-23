@@ -8,6 +8,22 @@ int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const
 
 extern int lpcc_line_bias;
 extern int lpcc_opt, lpcc_pie, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec, lpcc_hosted;
+extern char *lpcc_file_asm;
+/* join the file-scope asm to the object: assemble it with the system's cc and merge the two with ld -r */
+static int merge_file_asm(const char *out) {
+    size_t n = strlen(out);
+    if (n > 1000 || strchr(out, '\'')) return 1;
+    char path[1040], cmd[5000];
+    snprintf(path, sizeof path, "%s.fasm.s", out);
+    FILE *f = fopen(path, "wb");
+    if (!f) return 1;
+    fwrite(lpcc_file_asm, 1, strlen(lpcc_file_asm), f);
+    fputs("\n.section .note.GNU-stack,\"\",@progbits\n", f);
+    fclose(f);
+    snprintf(cmd, sizeof cmd, "cc -c '%s' -o '%s.fasm.o' && ld -r '%s' '%s.fasm.o' -o '%s.fasm.r' && mv '%s.fasm.r' '%s'; r=$?; rm -f '%s' '%s.fasm.o'; exit $r",
+             path, out, out, out, out, out, out, path, out);
+    return system(cmd) != 0;
+}
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
     int obj = 0;
@@ -125,6 +141,7 @@ int main(int argc, char **argv) {
     if (!f) { fprintf(stderr, "lpcc: cannot write %s\n", out); return 1; }
     fwrite(res, 1, rn, f);
     fclose(f);
+    if (lpcc_file_asm && merge_file_asm(out)) { fprintf(stderr, "lpcc: %s: cannot assemble the file-scope asm\n", in); return 1; }
     if (!obj) chmod(out, 0755);
     return 0;
 }

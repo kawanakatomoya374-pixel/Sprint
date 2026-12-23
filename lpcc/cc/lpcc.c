@@ -4241,12 +4241,21 @@ static int init_count(const Type *ty) {
 }
 
 typedef struct { Type *ty; int off, idx; } Desig;
+static int desig_hi = -1;          /* last index of a `[a ... b]` designator just read, else -1 */
+static int desig_range_ok;         /* set by the array initializer loops, which repeat the value */
 static Desig desig_target(Type *ty, int base) {
     Desig d;
+    int range_ok = desig_range_ok;
+    desig_range_ok = 0;
+    desig_hi = -1;
     if (is_p(P1('['))) {
         if (ty->k != K_ARR) err("array designator for a non-array");
         tp++;
         int i = (int)const_int();
+        if (accept(P3('.', '.', '.'))) {
+            desig_hi = (int)const_int();
+            if (!range_ok || desig_hi < i) err("unsupported range designator");
+        }
         expect(P1(']'));
         d.ty = ty->b; d.off = base + i * ty->b->sz; d.idx = i;
         return d;
@@ -4305,11 +4314,17 @@ static void init_local(Type *ty, int off) {
         int i = 0;
         while (!is_p(P1('}'))) {
             if (is_p(P1('['))) {
+                desig_range_ok = 1;
                 Desig d = desig_target(ty, off);
                 i = d.idx;
-                if (ty->n >= 0 && i >= ty->n) err("designator out of range");
-                if (is_p(P1('[')) || is_p(P1('.'))) init_desig_local(d.ty, d.off);
-                else { expect(P1('=')); init_local(d.ty, d.off); }
+                int hi = desig_hi < 0 ? i : desig_hi, val = tp;
+                if (ty->n >= 0 && hi >= ty->n) err("designator out of range");
+                for (int q = d.off; ; q += ty->b->sz, i++) {     /* a range repeats the value */
+                    tp = val;
+                    if (is_p(P1('[')) || is_p(P1('.'))) init_desig_local(d.ty, q);
+                    else { expect(P1('=')); init_local(d.ty, q); }
+                    if (i >= hi) break;
+                }
             } else {
                 if (ty->n >= 0 && i >= ty->n) err("too many initializers");
                 init_local(ty->b, off + i * ty->b->sz);
@@ -4527,10 +4542,16 @@ static void init_data(Type *ty, int pos) {
         int i = 0, mx = 0;
         while (!is_p(P1('}'))) {
             if (is_p(P1('['))) {
+                desig_range_ok = 1;
                 Desig d = desig_target(ty, pos);
                 i = d.idx;
-                if (is_p(P1('[')) || is_p(P1('.'))) init_desig_data(d.ty, d.off);
-                else { expect(P1('=')); init_data(d.ty, d.off); }
+                int hi = desig_hi < 0 ? i : desig_hi, val = tp;
+                for (int q = d.off; ; q += ty->b->sz, i++) {     /* a range repeats the value */
+                    tp = val;
+                    if (is_p(P1('[')) || is_p(P1('.'))) init_desig_data(d.ty, q);
+                    else { expect(P1('=')); init_data(d.ty, q); }
+                    if (i >= hi) break;
+                }
             } else {
                 if (ty->n >= 0 && i >= ty->n) err("too many initializers");
                 init_data(ty->b, pos + i * ty->b->sz);
@@ -4967,7 +4988,7 @@ static void asm_insn_x(const char *line) {
     }
     if (strcmp(m, "call") && strcmp(m, "jmp")) for (int i = 0; i < n; i++) if (o[i].kind == 4) { o[i].kind = 3; o[i].rip = 1; }     /* mov eax, counter  reads the variable */
     /* no-operand instructions */
-    struct { const char *nm; int op, len; } fixed[] = {{"movsb", 0xA4, 1}, {"movsq", 0x48A5, 2}, {"stosb", 0xAA, 1}, {"stosd", 0xAB, 1}, {"stosq", 0x48AB, 2}, {"movsd", 0xA5, 1}, {"cmpsb", 0xA6, 1}, {"scasb", 0xAE, 1}, {"pushfq", 0x9C, 1}, {"popfq", 0x9D, 1}, {"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
+    struct { const char *nm; int op, len; } fixed[] = {{"movsb", 0xA4, 1}, {"movsq", 0x48A5, 2}, {"stosb", 0xAA, 1}, {"stosd", 0xAB, 1}, {"stosq", 0x48AB, 2}, {"movsd", 0xA5, 1}, {"cmpsb", 0xA6, 1}, {"scasb", 0xAE, 1}, {"pushfq", 0x9C, 1}, {"popfq", 0x9D, 1}, {"nop", 0x90, 1}, {"ret", 0xC3, 1}, {"syscall", 0x0F05, 2}, {"cpuid", 0x0FA2, 2}, {"xgetbv", 0x0F01D0, 3}, {"rdtsc", 0x0F31, 2}, {"pause", 0xF390, 2}, {"mfence", 0x0FAEF0, 3},
         {"lfence", 0x0FAEE8, 3}, {"sfence", 0x0FAEF8, 3}, {"cqo", 0x4899, 2}, {"cdq", 0x99, 1}, {"cdqe", 0x4898, 2}, {"int3", 0xCC, 1}, {"hlt", 0xF4, 1}, {"leave", 0xC9, 1}, {"ud2", 0x0F0B, 2}, {"cld", 0xFC, 1}, {"std", 0xFD, 1}, {"vzeroupper", 0xC5F877, 3}, {"vzeroall", 0xC5FC77, 3}};
     if (n == 0) {
         for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++) if (!strcmp(m, fixed[i].nm)) { for (int k = fixed[i].len - 1; k >= 0; k--) B((fixed[i].op >> (8 * k)) & 255); return; }
@@ -5029,6 +5050,23 @@ static void asm_insn_x(const char *line) {
             else a_modrm(size, 0x0FA3 + 8 * k, o[1].reg, &o[0], 0);
             return;
         }
+    }
+    if (!strcmp(m, "rdrand") || !strcmp(m, "rdseed")) { a_modrm(size, 0x0FC7, m[2] == 'r' ? 6 : 7, &o[0], 0); return; }
+    if (!strcmp(m, "adcx") || !strcmp(m, "adox")) {          /* 66 / F3 REX.W 0F 38 F6 /r */
+        if (n != 2 || o[0].kind != 1) aerr("bad operands", m);
+        B(m[2] == 'c' ? 0x66 : 0xF3);
+        int rmr = o[1].kind == 1 ? o[1].reg : o[1].base;
+        a_rex(size == 8, o[0].reg, rmr < 0 ? 0 : rmr, o[1].kind == 3 ? o[1].index : 0, 0);
+        B(0x0F); B(0x38); B(0xF6);
+        a_modrm_tail(o[0].reg, &o[1]);
+        return;
+    }
+    if (!strcmp(m, "mulx")) {                                /* BMI2: mulx hi, lo, r/m */
+        if (n != 3 || o[0].kind != 1 || o[1].kind != 1) aerr("bad operands", m);
+        a_vex(3, 2, size == 8, 0, o[0].reg, o[1].reg, &o[2]);
+        B(0xF6);
+        a_modrm_tail(o[0].reg, &o[2]);
+        return;
     }
     if (!strcmp(m, "xadd") || !strcmp(m, "cmpxchg")) {
         if (n != 2 || o[1].kind != 1) aerr("bad operands", m);
@@ -5109,7 +5147,7 @@ static void asm_assemble(const char *text, int line) {
 /* AT&T syntax (what gcc reads): rewritten line by line into the Intel syntax of the assembler above */
 static int att_known(const char *m) {
     static const char *const k[] = {"mov", "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp", "test", "inc", "dec", "neg", "not", "mul", "imul", "div", "idiv", "shl", "sal", "shr", "sar", "rol", "ror",
-                                    "lea", "xchg", "xadd", "cmpxchg", "push", "pop", "bsf", "bsr", "bt", "bts", "btr", "btc", "bswap", "popcnt", "lzcnt", "tzcnt", "call", "jmp", "ret", "nop"};
+                                    "lea", "xchg", "xadd", "cmpxchg", "push", "pop", "bsf", "bsr", "bt", "bts", "btr", "btc", "bswap", "popcnt", "lzcnt", "tzcnt", "call", "jmp", "ret", "nop", "adcx", "adox", "mulx", "rdrand", "rdseed"};
     for (size_t i = 0; i < sizeof k / sizeof *k; i++) if (!strcmp(m, k[i])) return 1;
     return 0;
 }
@@ -5216,7 +5254,7 @@ static void att_to_intel(const char *t, Str *out) {
 }
 
 /* asm [volatile] ("template" : outputs : inputs : clobbers);  Intel syntax; %0 %1 or %[name] name the operands */
-typedef struct { Id *name; char con[16]; int out, reg, off, mem, hasimm; i64 imm; Type *ty; } AsmOp;
+typedef struct { Id *name; char con[16]; int out, reg, off, mem, hasimm, stk; i64 imm; Type *ty; } AsmOp;
 static void asm_string(Str *b) {
     if (toks[tp].k != T_STR) err("a string literal is expected");
     while (toks[tp].k == T_STR) { sadd(b, (const char *)toks[tp].u.s, TLEN(&toks[tp])); tp++; }
@@ -5256,9 +5294,14 @@ static void inline_asm(void) {
                 } else if (strchr(o->con, 'i') && !strchr(o->con, 'r') && !strchr(o->con, 'g')) {
                     o->hasimm = 1; o->imm = const_int(); o->ty = &tLONG;
                 } else {
-                    V v = ld(assign());
+                    V v = assign();
+                    if (strchr(o->con, 'm') && !strchr(o->con, 'r') && !strchr(o->con, 'g') && (v.lv == 1 || v.lv == 3)) o->ty = v.ty;     /* a memory input: rax is the object's address */
+                    else {
+                        if (strchr(o->con, 'm') && !strchr(o->con, 'r') && !strchr(o->con, 'g')) err("an asm memory operand must be a plain lvalue");
+                        v = ld(v);
+                        o->ty = v.ty;
+                    }
                     i_push(RAX);
-                    o->ty = v.ty;
                 }
                 expect(P1(')'));
                 nops++;
@@ -5270,7 +5313,7 @@ static void inline_asm(void) {
     expect(P1(';'));
     /* registers: fixed ones first, then a pool without the fixed and clobbered ones */
     int used[16] = {0};
-    used[11] = used[4] = used[5] = 1;
+    used[11] = used[4] = used[5] = 1;      /* rbp (5) is handed out only as the very last resort */
     int cr[16] = {0};                  /* the registers the clobber list names, at any width */
     for (int c = 0; c < nclob; c++) for (int r = 0; r < 16; r++) if (!strcmp(clob[c].s, R64N[r]) || !strcmp(clob[c].s, R32N[r]) || !strcmp(clob[c].s, R16N[r]) || !strcmp(clob[c].s, R8N[r])) used[r] = cr[r] = 1;
     for (int i = 0; i < nops; i++) {
@@ -5281,28 +5324,54 @@ static void inline_asm(void) {
             if (r >= 0) { o->reg = r; used[r] = 1; }
         }
     }
-    static const int pool[] = {8, 9, 10, 6, 7, 1, 2, 0};
+    /* a memory operand the template never names (`"=m"(*p)` only tells the compiler what is written) needs no register */
     for (int i = 0; i < nops; i++) {
         AsmOp *o = &ops[i];
-        if (o->reg >= 0 || o->hasimm || (o->con[0] >= '0' && o->con[0] <= '9')) continue;
-        int pick = -1;
-        for (int k = 0; k < 8 && pick < 0; k++) if (!used[pool[k]]) pick = pool[k];
-        if (pick < 0) err("asm: out of registers");
-        o->reg = pick; used[pick] = 1;
+        if (!o->mem || basic) continue;
+        int named = 0;
+        for (int k = 0; k + 1 < tmpl.n && !named; k++) {
+            if (tmpl.s[k] != '%') continue;
+            int j = k + 1;
+            if (tmpl.s[j] == '%') { k++; continue; }
+            if (tmpl.s[j] && strchr("bwkqhcPz", tmpl.s[j]) && j + 1 < tmpl.n && (tmpl.s[j + 1] == '[' || (tmpl.s[j + 1] >= '0' && tmpl.s[j + 1] <= '9'))) j++;
+            if (tmpl.s[j] == '[') { char *e = strchr(tmpl.s + j, ']'); if (e && o->name && intern(tmpl.s + j + 1, (int)(e - (tmpl.s + j + 1))) == o->name) named = 1; }
+            else if (tmpl.s[j] - '0' == i) named = 1;
+        }
+        if (!named) { o->stk = 2; o->reg = 4; }
     }
+    static const int pool[] = {8, 9, 10, 6, 7, 1, 2, 0, 12, 13, 14, 15, 3, 5};   /* the last six are saved around the asm; rbp last: nothing in the template is addressed through the frame */
+    for (int pass = 0; pass < 2; pass++)          /* input-only memory operands last: they can do without a register */
+        for (int i = 0; i < nops; i++) {
+            AsmOp *o = &ops[i];
+            if (o->reg >= 0 || o->hasimm || (o->con[0] >= '0' && o->con[0] <= '9') || pass != (o->mem && !o->out)) continue;
+            int pick = -1;
+            for (int k = 0; k < (int)(sizeof pool / sizeof *pool) && pick < 0; k++) if (!used[pool[k]] || (pool[k] == 5 && !cr[5])) pick = pool[k];
+            if (pick < 0 && pass) {               /* no register left: the value is copied into the operand's own stack slot */
+                int z = o->ty->k == K_PTR ? 8 : o->ty->sz;
+                if (z == 1 || z == 2 || z == 4 || z == 8) { o->stk = 1; o->reg = 4; continue; }
+            }
+            if (pick < 0) err("asm: out of registers");
+            o->reg = pick; used[pick] = 1; if (pick == 5) cr[5] = 2;
+            if (pick == 3 || pick == 5 || pick >= 12) cr[pick] = 1;
+        }
     for (int i = 0; i < nops; i++) if (ops[i].con[0] >= '0' && ops[i].con[0] <= '9') ops[i].reg = ops[ops[i].con[0] - '0'].reg;
-    int saved[5], nsaved = 0;
+    int saved[6], nsaved = 0;
     for (int i = 0; i < nops; i++) if (ops[i].reg == 3) cr[3] = 1;
     {
-        static const int cs[] = {3, 12, 13, 14, 15};
-        for (int k = 0; k < 5; k++) if (cr[cs[k]]) saved[nsaved++] = cs[k];
+        static const int cs[] = {3, 5, 12, 13, 14, 15};
+        for (int k = 0; k < 6; k++) if (cr[cs[k]]) saved[nsaved++] = cs[k];
     }
     for (int i = 0; i < nops; i++) ops[i].off = 8 * (nops - 1 - i);
     for (int i = 0; i < nsaved; i++) i_push(saved[i]);
     int sh = 8 * nsaved;
     for (int i = 0; i < nops; i++) {
         AsmOp *o = &ops[i];
-        if (o->hasimm) continue;
+        if (o->hasimm || o->stk == 2) continue;
+        if (o->stk) {
+            int z = o->ty->k == K_PTR ? 8 : o->ty->sz;
+            i_ld(R11, RSP, o->off + sh, LD_Q); load_ty(o->ty, R11, R11, 0); i_st(RSP, o->off + sh, R11, z);
+            continue;
+        }
         if (o->out && !o->mem) {
             if (strchr(o->con, '+') || !strchr(o->con, '=')) { i_ld(R11, RSP, o->off + sh, LD_Q); load_ty(o->ty, o->reg, R11, 0); }
         } else i_ld(o->reg, RSP, o->off + sh, LD_Q);
@@ -5327,6 +5396,7 @@ static void inline_asm(void) {
             char tmp[64];
             int osz = mod == 'b' ? 1 : mod == 'w' ? 2 : mod == 'k' ? 4 : mod == 'q' ? 8 : o->ty->k == K_PTR ? 8 : o->ty->sz;
             if (o->hasimm) sadd(&text, tmp, snprintf(tmp, sizeof tmp, "%s%lld", att && mod != 'c' && mod != 'P' ? "$" : "", (long long)o->imm));
+            else if (o->stk) sadd(&text, tmp, snprintf(tmp, sizeof tmp, att ? "%d(%%rsp)" : "[rsp+%d]", o->off + sh));
             else if (o->mem) sadd(&text, tmp, snprintf(tmp, sizeof tmp, att ? "(%%%s)" : "[%s]", R64N[o->reg]));
             else {
                 const char *rn = regname_sz(o->reg, osz);
@@ -6200,10 +6270,30 @@ static int same_type(const Type *a, const Type *b, int depth) {
     default: return 1;
     }
 }
+/* `__asm__("...");` at file scope (-hosted only): the text is kept for the driver, which assembles it with the system's assembler */
+char *lpcc_file_asm;
+static int file_asm_len;
+static void file_asm(void) {
+    tp++;
+    while (toks[tp].k == T_ID && (toks[tp].u.id->kw == KW_VOLATILE)) tp++;
+    expect(P1('('));
+    if (!lpcc_hosted) err("asm at file scope needs -hosted");
+    while (toks[tp].k == T_STR) {
+        int l = TLEN(&toks[tp]);
+        lpcc_file_asm = realloc(lpcc_file_asm, (size_t)(file_asm_len + l + 2));
+        if (!lpcc_file_asm) err("out of memory");
+        memcpy(lpcc_file_asm + file_asm_len, toks[tp].u.s, (size_t)l);
+        file_asm_len += l; tp++;
+    }
+    expect(P1(')'));
+    expect(P1(';'));
+    if (lpcc_file_asm) { lpcc_file_asm[file_asm_len++] = '\n'; lpcc_file_asm[file_asm_len] = 0; }
+}
 static void external_decl(void) {
     skip_pragma_op();
     if (toks[tp].k == T_EOF) return;
     if (is_p(P1(';'))) { tp++; return; }          /* a stray ; at file scope (GNU allows it) */
+    if (is_kw(KW_ASM)) { file_asm(); return; }
     if (is_kw(KW_STATIC_ASSERT)) { static_assert_decl(); return; }
     int storage;
     int dstart = tp;
@@ -6315,6 +6405,33 @@ static const char *const hosted_pre =
     "#define __SIZE_MAX__ 18446744073709551615UL\n"
     "#define __const const\n"
     "#define __signed__ signed\n"
+    "static int __builtin_signbit(double x) { union { double d; unsigned long u; } v; v.d = x; return (int)(v.u >> 63); }\n"
+    "static int __builtin_signbitf(float x) { union { float f; unsigned u; } v; v.f = x; return (int)(v.u >> 31); }\n"
+    "#define __builtin_signbitl(x) __builtin_signbit((double)(x))\n"
+    "#define __builtin___clear_cache(a, b) ((void)(a), (void)(b))\n"
+    "#define __builtin_frame_address(n) __extension__({ void *fp_; __asm__ volatile (\".intel_syntax\\n mov %0, rbp\" : \"=r\"(fp_)); fp_; })\n"
+    "static int __lpcc_cpu_supports(const char *n) {\n"
+    "    unsigned a, b, c, d, c1, d1, b7 = 0;\n"
+    "    __asm__ volatile (\".intel_syntax\\n cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(0), \"c\"(0));\n"
+    "    unsigned max = a;\n"
+    "    __asm__ volatile (\".intel_syntax\\n cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c1), \"=d\"(d1) : \"a\"(1), \"c\"(0));\n"
+    "    if (max >= 7) { __asm__ volatile (\".intel_syntax\\n cpuid\" : \"=a\"(a), \"=b\"(b7), \"=c\"(c), \"=d\"(d) : \"a\"(7), \"c\"(0)); }\n"
+    "    int ymm = 0;\n"
+    "    if (c1 & (1u << 27)) { unsigned lo, hi; __asm__ volatile (\".intel_syntax\\n mov ecx, 0\\n xgetbv\" : \"=a\"(lo), \"=d\"(hi) : : \"rcx\"); ymm = (lo & 6) == 6; }\n"
+    "    static const struct { const char *nm; int reg, bit, avx; } f[] = {\n"
+    "        {\"sse2\", 1, 26, 0}, {\"sse3\", 0, 0, 0}, {\"ssse3\", 0, 9, 0}, {\"sse4.1\", 0, 19, 0}, {\"sse4.2\", 0, 20, 0}, {\"popcnt\", 0, 23, 0}, {\"aes\", 0, 25, 0}, {\"pclmul\", 0, 1, 0},\n"
+    "        {\"avx\", 0, 28, 1}, {\"fma\", 0, 12, 1}, {\"avx2\", 2, 5, 1}, {\"bmi\", 2, 3, 0}, {\"bmi2\", 2, 8, 0}, {\"adx\", 2, 19, 0}, {\"sha\", 2, 29, 0}};\n"
+    "    for (int i = 0; i < (int)(sizeof f / sizeof *f); i++) {\n"
+    "        const char *p = f[i].nm, *q = n;\n"
+    "        while (*p && *p == *q) p++, q++;\n"
+    "        if (*p || *q) continue;\n"
+    "        unsigned r = f[i].reg == 0 ? c1 : f[i].reg == 1 ? d1 : b7;\n"
+    "        return (r >> f[i].bit & 1) && (!f[i].avx || ymm);\n"
+    "    }\n"
+    "    return 0;\n"
+    "}\n"
+    "#define __builtin_cpu_init() ((void)0)\n"
+    "#define __builtin_cpu_supports(n) __lpcc_cpu_supports(n)\n"
     "#define __builtin_va_start va_start\n"
     "#define __builtin_va_end va_end\n"
     "#define __builtin_va_arg va_arg\n"
