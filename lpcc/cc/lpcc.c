@@ -760,7 +760,7 @@ static int imin(int a, int b) { return a < b ? a : b; }
 enum { SK_LOCAL, SK_GLOBAL, SK_FUNC, SK_CONST, SK_TYPEDEF, SK_VLA, SK_REG, SK_XREG, SK_ALN, SK_VREG };
 struct Sym { int kind; Type *ty; int off, szoff, reg; i64 val; Id *label; Sym *prev; Id *id; int pre; };
 static int xreg_slot[16], xreg_used;
-static int vreg_free = 0xff00, vreg_used;   /* xmm8..xmm15 that can hold a 16-byte vector local right now / that have a save slot */
+static int vreg_free = 0xfff0, vreg_used;   /* xmm4..xmm15 that can hold a 16-byte vector local right now / that have a save slot */
 static int vreg_slot[16];
 static int xreg_free;         /* xmm14 and xmm15 that can hold a float local right now */
 static int reg_free;          /* callee-saved registers (rbx r12-r15) that can hold a local variable right now */
@@ -2355,7 +2355,7 @@ static void ld_store_rdx(void) {        /* the double bits in rax are stored as 
     B(0xDB); B(0x3A);                   /* fstp tbyte [rdx] */
 }
 /* ---- 16-byte vector locals in registers ----
-   A struct { T __lpv[N]; } of 16 bytes whose address is never taken lives in one of xmm8..xmm15 (SK_VREG, V.lv 8).  The __lp_v_*
+   A struct { T __lpv[N]; } of 16 bytes whose address is never taken lives in one of xmm4..xmm15 (SK_VREG, V.lv 8).  The __lp_v_*
    builtins leave their result in xmm1 (V.lv 9).  Anyone else who needs the value gets a copy in memory (vec_to_mem, from ld()).
    Calls clobber the registers, so the live ones are stored around them; a function with asm keeps everything in memory anyway. */
 static int alloc(int size, int al);
@@ -2370,7 +2370,7 @@ static V vec_to_mem(V v) {
     return mkv(v.ty, 1);
 }
 static void vregs_around(int op) {      /* op 0x7F: save the live vector registers, 0x6F: bring them back */
-    for (int r = 8; r <= 15; r++) if (!(vreg_free & (1 << r))) vmem(op, r, RBP, vreg_slot[r]);
+    for (int r = 4; r <= 15; r++) if (!(vreg_free & (1 << r))) vmem(op, r, RBP, vreg_slot[r]);
 }
 static V vec_builtin(const char *f);
 static void vec_into(V v, int x);
@@ -2422,7 +2422,7 @@ static V ld(V v) {
 static int xdepth;
 #define XB 8
 static void xmem(Type *t, int op, int x, int base, i64 disp) { B(t->k == K_DOUBLE ? 0xF2 : 0xF3); rm_mem(0, op, x, base, disp); }     /* op 0x0F10 load, 0x0F11 store */
-static int fx_ok(Type *t) { if (vreg_free != 0xff00) return 0;   /* the fast path computes in xmm8..xmm15, which vector locals own */
+static int fx_ok(Type *t) { if (vreg_free != 0xfff0) return 0;   /* the fast path computes in xmm8..xmm15, which vector locals own */
     return (t->c == 2 && t != &tLDV) || (t->c == 1 && t->k != K_PTR && !(t->sz == 8 && t->un)); }
 /* loads a floating or integer value into xmm x as type want (float or double) */
 static void fx_leaf(V v, int x, Type *want) {
@@ -2789,6 +2789,11 @@ static V assign(void) {
                 xmem(l.ty, 0x0F11, XB + xdepth, RDX, 0);
                 from_x(RAX, XB + xdepth, l.ty->k == K_DOUBLE);
                 return mkv(l.ty, 0);
+            }
+            if ((r0.lv == 8 || r0.lv == 9) && is_vec(l.ty)) {      /* register to memory, without a copy in between */
+                i_pop(RAX);
+                vmem(0x7F, r0.lv == 8 ? r0.reg : 1, RAX, 0);
+                return mkv(l.ty, 1);
             }
             V r = ld(r0);
             if (l.ty->k == K_STRUCT) {
@@ -3943,6 +3948,7 @@ static V call(V fv) {
         for (int k = n - 2; k >= 0; k--) { i_pop(ARG_REGS[plan.items[k].rno[0]]); T--; }
         n = 0;
     }
+    vregs_around(0x7F);                     /* before the argument registers: they include xmm4..xmm7 */
     for (int k = 0; k < n; k++) {
         Item *it = &plan.items[k];
         int low = 8 * (T - bases[k] - it->m);
@@ -3967,7 +3973,6 @@ static V call(V fv) {
     if (!(ft->proto && !ft->va)) i_mov_ri(RAX, plan.nx);
     int xlive = xreg_used & ~xreg_free & ((1 << 14) | (1 << 15));
     for (int r = 14; r <= 15; r++) if (xlive & (1 << r)) { B(0xF2); rm_mem(0, 0x0F11, r, RBP, xreg_slot[r]); }       /* the call clobbers every xmm register */
-    vregs_around(0x7F);
     if (direct) i_call_sym(direct); else i_call_r(R10);
     vregs_around(0x6F);
     for (int r = 14; r <= 15; r++) if (xlive & (1 << r)) { B(0xF2); rm_mem(0, 0x0F10, r, RBP, xreg_slot[r]); }
@@ -5083,6 +5088,21 @@ static void vec_into(V v, int x) {
 static int vec_simple(void) {       /* the next argument is one variable: evaluating it touches no xmm register */
     return toks[tp].k == T_ID && toks[tp].u.id->sym && toks[tp + 1].k == T_P && (toks[tp + 1].u.p == P1(',') || toks[tp + 1].u.p == P1(')'));
 }
+/* Does the argument that starts here make no call?  Then xmm3 survives its evaluation. */
+static int vec_no_call(void) {
+    int d = 0;
+    for (int k = tp; toks[k].k != T_EOF; k++) {
+        if (toks[k].k == T_ID && (toks[k].u.id->kw == KW_ASM || (toks[k + 1].k == T_P && toks[k + 1].u.p == P1('(') && strncmp(toks[k].u.id->s, "__lp_v_", 7)))) return 0;
+        if (toks[k].k != T_P) continue;
+        int c = toks[k].u.p;
+        if ((c == P1(')') || c == P1(']')) && toks[k + 1].k == T_P && toks[k + 1].u.p == P1('(')) return 0;
+        if (c == P1('(') || c == P1('[') || c == P1('{')) d++;
+        else if (c == P1(')') || c == P1(']') || c == P1('}')) { if (!d--) return 1; }
+        else if (c == P1(',') && !d) return 1;
+    }
+    return 0;
+}
+static int vec_held;            /* xmm3 holds the first operand of an enclosing builtin */
 static V vec_result(Type *t) { V v = mkv(t, 9); v.reg = 1; return v; }
 static V vec_builtin(const char *f) {
     expect(P1('('));
@@ -5126,10 +5146,13 @@ static V vec_builtin(const char *f) {
         return vec_result(ty);
     }
     expect(P1(','));
-    int slot = 0;
+    int slot = 0, held = 0, outer = vec_held;
     if (a.lv != 8) {
         vec_into(a, 1);
-        if (!vec_simple()) { slot = alloc(16, 16); vmem(0x7F, 1, RBP, slot); }    /* the second operand may use xmm1 */
+        if (!vec_simple()) {                    /* the second operand may use xmm1: keep the first one elsewhere */
+            if (!vec_held && strcmp(f, "sha256rnds2") && vec_no_call()) { vmov(3, 1); held = vec_held = 1; }
+            else { slot = alloc(16, 16); vmem(0x7F, 1, RBP, slot); }
+        }
     }
     V b = assign();
     int k = 0, kslot = 0;
@@ -5143,7 +5166,8 @@ static V vec_builtin(const char *f) {
     } else if (SSET[t].imm) { expect(P1(',')); n = const_int(); }
     expect(P1(')'));
     (void)k;
-    if (a.lv == 8) vmov(1, a.reg); else if (slot) vmem(0x6F, 1, RBP, slot);
+    if (a.lv == 8) vmov(1, a.reg); else if (slot) vmem(0x6F, 1, RBP, slot); else if (held) vmov(1, 3);
+    vec_held = outer;
     sse_bytes(SSET[t].pre, SSET[t].map, SSET[t].op, 1, &o);
     if (SSET[t].imm) B((int)(n & 255));
     return vec_result(ty);
@@ -6319,7 +6343,7 @@ static void prescan_function(void) {      /* tp is at the '{' of the body */
     reg_used = 0;
     xreg_free = (1 << 14) | (1 << 15);
     xreg_used = 0;
-    vreg_free = 0xff00;
+    vreg_free = 0xfff0;
     vreg_used = 0;
 }
 static int try_xreg(Id *name, Type *ty, int min) {
@@ -6334,7 +6358,7 @@ static int try_xreg(Id *name, Type *ty, int min) {
 }
 static int try_vreg(Id *name) {
     if (fn_noregs || !name || name->fn_serial != fn_serial || name->noreg || name->dotted) return -1;
-    for (int r = 8; r <= 15; r++) if (vreg_free & (1 << r) && !(r >= 14 && !(xreg_free & (1 << r)))) {
+    for (int r = 4; r <= 15; r++) if (vreg_free & (1 << r) && !(r >= 14 && !(xreg_free & (1 << r)))) {
         vreg_free &= ~(1 << r);
         if (!(vreg_used & (1 << r))) { vreg_used |= 1 << r; vreg_slot[r] = alloc(16, 16); }
         return r;
