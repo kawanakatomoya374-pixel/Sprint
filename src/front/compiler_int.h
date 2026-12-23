@@ -46,6 +46,7 @@ typedef struct MVar {
     const char *modname; /* non-NULL for `import m` bindings of builtin modules */
     int user_mod;        /* >= 0: `import m` binding of a user module */
     int alias_slot;      /* >= 0: `from m import x` alias of another module's slot */
+    const Node *fndecl;  /* a top-level `func` of the module being compiled (the name is constant) */
 } MVar;
 
 typedef struct ClassCtx {
@@ -101,6 +102,7 @@ typedef struct Comp {
     int ncls_keep;  /* REPL: classes of earlier chunks, kept across passes */
     int cur_mod;
     int entry_proto;
+    int repl;            /* compiling a REPL input */
     ExportEnt *exports;
     int nexp, capexp;
     ClassCtx *pending_cls;

@@ -193,6 +193,7 @@ static void compile_module_body(Comp *c, Node *root) {
         Node *s = root->list[i];
         if (s->kind != S_FUNC) continue;
         int slot = declare_mvar(c, s, s->decl->name, s->decl->len, 1, NULL);
+        if (!c->repl) c->mv[slot].fndecl = s->a;   /* in the REPL a later input may redefine the name in the same slot */
         if (s->exported) export_add(c, s, s->decl->name, s->decl->len, slot);
         Proto *shell = new_proto(c, s->str);
         s->ival = proto_index(c, shell);
@@ -324,6 +325,7 @@ void compile_module_scoped(Front *F, VM *vm, Program *prog, Node *root, const ch
     c.cur_mod = prog->nmods;
     if (rs) {
         c.ncls_keep = rs->ncls;
+        c.repl = 1;
         replscope_sync(rs, prog->nslots);
     }
     for (int pass = 0; pass < 2; pass++) {

@@ -375,6 +375,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
         m->modname = modname;
         m->user_mod = -1;
         m->alias_slot = -1;
+        m->fndecl = NULL;
         return prior;
     }
     if (c->nmv >= 65535) cerr(c, where, "ParseError", E_PARSE, "too many module-level names");
@@ -388,6 +389,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
     c->mv[c->nmv].modname = modname;
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
+    c->mv[c->nmv].fndecl = NULL;
     int index = c->nmv++;
     mv_index_insert(c, index);
     return index;
@@ -406,6 +408,7 @@ int declare_hidden_mvar(Comp *c, const Node *where) {
     c->mv[c->nmv].modname = NULL;
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
+    c->mv[c->nmv].fndecl = NULL;
     return c->nmv++;
 }
 

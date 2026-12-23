@@ -61,7 +61,50 @@ void check_member(Comp *c, const Node *obj, const Node *m) {
         cerr(c, m, "NameError", E_NAME, "module '%s' has no export '%s'", r.modname, m->str);
 }
 
+/* f(a, k = v) where f is a top-level function of this module and the named arguments come in parameter order: the positions are known here,
+ * so an ordinary call is emitted (skipped parameters get their literal defaults, as $ncall would pass them). Anything else, including every
+ * case $ncall reports as an error, is left to $ncall. */
+static int literal_node(const Node *d) {
+    return d && (d->kind == N_INT || d->kind == N_FLOAT || d->kind == N_STRING || d->kind == N_NIL || d->kind == N_TRUE || d->kind == N_FALSE);
+}
+static int compile_named_direct(Comp *c, Node *n) {
+    if (n->flag || n->n != 4 || n->a->kind != N_NAME || n->a->slen != 6 || memcmp(n->a->str, "$ncall", 6) != 0) return 0;
+    Node *target = n->list[0], *meth = n->list[1], *pos = n->list[2], *named = n->list[3];
+    if (target->kind != N_NAME || meth->kind != N_NIL) return 0;
+    Res r = resolve_name(c, target);
+    if (r.kind != R_MODULE || r.idx < c->dup_floor || r.idx >= c->nmv) return 0;
+    const Node *fn = c->mv[r.idx].fndecl;
+    if (!fn || fn->c || pos->n > fn->n) return 0;
+    int next = pos->n, gaps = 0, all_literal = 1;
+    for (int i = 0; i < fn->n; i++) if (fn->list[i]->a && !literal_node(fn->list[i]->a)) all_literal = 0;
+    for (int q = 0; q < named->n; q += 2) {
+        const Node *key = named->list[q];
+        int idx = next;
+        while (idx < fn->n && !(fn->list[idx]->decl->len == key->slen && memcmp(fn->list[idx]->decl->name, key->str, key->slen) == 0)) {
+            if (!literal_node(fn->list[idx]->a)) return 0;      /* a skipped parameter without a literal default */
+            idx++;
+        }
+        if (idx >= fn->n) return 0;                             /* unknown, repeated or out of order */
+        gaps += idx - next;
+        next = idx + 1;
+    }
+    if (gaps && !all_literal) return 0;
+    for (int i = next; i < fn->n; i++) if (!fn->list[i]->a) return 0;   /* a required parameter is missing */
+    if (next > 254) return 0;
+    expr(c, target);
+    for (int i = 0; i < pos->n; i++) expr(c, pos->list[i]);
+    int at = pos->n;
+    for (int q = 0; q < named->n; q += 2, at++) {
+        const Node *key = named->list[q];
+        for (; !(fn->list[at]->decl->len == key->slen && memcmp(fn->list[at]->decl->name, key->str, key->slen) == 0); at++) expr(c, fn->list[at]->a);
+        expr(c, named->list[q + 1]);
+    }
+    setpos(c, n);
+    op_u8(c, OP_CALL, (unsigned)at, -at);
+    return 1;
+}
 static void compile_call(Comp *c, Node *n) {
+    if (compile_named_direct(c, n)) return;
     Node *callee = n->a;
     int spread = n->flag;
     int fixed = spread ? n->n - 1 : n->n;
