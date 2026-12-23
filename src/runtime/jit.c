@@ -1235,9 +1235,20 @@ static int do_bitop(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     return 1;
 }
 
+/* the interpreter rewrote the + - * at pc (or the load sequence in front of it) to its integer form: both operands were ints */
+static int saw_int_arith(const JC *c, int op, uint32_t pc) {
+    if (op != OP_ADD && op != OP_SUB && op != OP_MUL) return 0;
+    const uint8_t *q = c->p->code;
+    if (pc >= 6U && q[pc - 6U] == (op == OP_ADD ? OP_Q_LLL_ADD : op == OP_SUB ? OP_Q_LLL_SUB : OP_Q_LLL_MUL)) return 1;
+    return pc >= 3U && q[pc - 3U] == (op == OP_ADD ? OP_Q_ADD_L : op == OP_SUB ? OP_Q_SUB_L : OP_Q_MUL_L);
+}
+
 static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+    /* two values of unknown type (results of calls, table fields): take the interpreter's word for it, under a guard */
+    if (c->st[pa].ty == TY_UNK && c->st[pb].ty == TY_UNK && hint_ty(c->st[pa].hint) == TY_UNK && hint_ty(c->st[pb].hint) == TY_UNK &&
+        saw_int_arith(c, op, pc) && (!need(c, pa, TY_INT) || !need(c, pb, TY_INT))) FAIL("non-numeric operands");
     if (!num_types(c, pa, pb)) FAIL("non-numeric operands");
     Ent *a = &c->st[pa], *b = &c->st[pb];
     int ta = a->ty, tb = b->ty;
@@ -2895,6 +2906,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
 #endif
         if (argc == 2 && strcmp(nd->name, "has") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_has);
         if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat_h(c, pc, pf, 1, nd, TY_INT, jh_toint);
+        if (argc == 2 && strcmp(nd->name, "delete") == 0) return emit_nat(c, pc, pf, 2, nd, TY_UNK);   /* runs no user code; a failure exits and is redone */
         if (argc == 1 && strcmp(nd->name, "to_string") == 0) {
             if (!emit_nat_h(c, pc, pf, 1, nd, TY_UNK, jh_tostr)) return 0;
             c->st[c->dep - 1].hint = &g_hint_string;
