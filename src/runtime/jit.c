@@ -1307,7 +1307,10 @@ static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
         }
     } else if (!fl) {                                   /* int / int -> float */
 #if SP_JIT_X86
-        if (form != 0 || a->kind == EK_K || b->kind == EK_K) FAIL("int division needs registers");
+        if (a->kind == EK_K && b->kind == EK_K) FAIL("int division of two constants");
+        /* the stencil takes two slots: a constant operand is put into the slot its stack position owns */
+        if (a->kind == EK_K) { EM(ST_movk, soff(c, pa), oa, 0, 0, 0, 0); oa = soff(c, pa); c->rax_off = -1; }
+        if (b->kind == EK_K) { EM(ST_movk, soff(c, pb), ob, 0, 0, 0, 0); ob = soff(c, pb); c->rax_off = -1; }
         EM(ST_idiv_rr, dst, oa, ob, 0, 0, 0);
 #else
         if (a->kind == EK_K && b->kind == EK_K) FAIL("int division of two constants");
@@ -1913,6 +1916,29 @@ static int do_invoke_poly(JC *c, uint32_t pc, int len, const SClass *k, const SS
     return after_call(c, pc + (uint32_t)len);
 }
 
+/* INVOKE on a value whose class is not known when compiling (the result of another method, say): the site's cache starts empty and is filled
+ * from the receivers seen at run time; anything that is not an instance leaves for the interpreter */
+static int do_invoke_any(JC *c, uint32_t pc, int len, const SString *name, int argc) {
+    if (!flush_regs(c)) return 0;
+    int pm = c->dep - 1 - argc;
+    JPic *pic = pic_for(c, pc, name);
+    if (!pic) FAIL("out of memory");
+    int pk = kadd(c, v_int((int64_t)(intptr_t)pic));
+    if (pk < 0) FAIL("too many constants");
+    if (!flush_from(c, c->d0, c->dep)) return 0;
+    int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = (uint64_t)(uintptr_t)jh_pic;
+    EM(ST_pinvoke, soff(c, pm), argc, koff(pk), 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len));
+    c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    r->hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+
 static int do_invoke_inst(JC *c, uint32_t pc, int len, const SClass *k, const SString *name, int argc) {
     if (c->poly && c->cur_ic == 0) return do_invoke_poly(c, pc, len, k, name, argc);
     c->inv_inst = 1;
@@ -2118,6 +2144,11 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             return 1;
         }
+        /* not a built-in method name and nothing says the receiver is some other kind of object: a method of a class seen at run time */
+        if (c->cur_ic == 0 && m->ty == TY_UNK && m->kind != EK_K && m->kind != EK_MOD &&
+            !(name->len == 6 && memcmp(name->dp, "append", 6) == 0) &&
+            !(m->hint && (m->hint->type == T_TABLE || m->hint->type == T_STRING || m->hint->type == T_NATIVE || m->hint->type == T_COROUTINE)))
+            return do_invoke_any(c, pc, len, name, argc);
         if (argc != 1) FAIL("invoke: nonmodule arity");
         if (!flush_regs(c)) return 0;
         m = &c->st[pm];
