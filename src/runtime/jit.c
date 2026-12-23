@@ -1640,7 +1640,11 @@ static int field_slot(const SClass *k, const SString *name) {
     return sv.as.i >= 0 && sv.as.i < 4096 ? (int)sv.as.i : -1;
 }
 
-static int do_get_index_h(JC *c, uint32_t pc);
+static int do_member_dyn(JC *c, uint32_t pc, int set);
+static int dyn_receiver(const Ent *a) {
+    if (a->kind == EK_K || a->kind == EK_MOD || a->ty == TY_ARR || a->ty == TY_MOD) return 0;
+    return !a->hint || (a->hint->type != T_CLASS && a->hint->type != T_INSTANCE && a->hint->type != T_MODULE);
+}
 static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     unsigned kix = rd16(c->code + pc + 1);
     int pa = c->dep - 1;
@@ -1665,15 +1669,10 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
         e->ppc = pc;
         return 1;
     }
-    if (!k && a->hint && a->hint->type == T_TABLE && a->ty != TY_ARR) {
-        /* `table.name` is a lookup of the constant key (nil when absent): the table helper does it and re-checks the type */
-        int ki = kadd(c, c->p->consts[kix]);
-        if (ki < 0) FAIL("too many constants");
-        Ent *e = push(c, EK_K, ty_of(&c->p->consts[kix], 0), ki);
-        if (!e) return 0;
-        e->hint = &c->p->consts[kix];
-        return do_get_index_h(c, pc);
-    }
+    /* `x.name` where x is not known to be an instance of one class (a table, or anything read from a container): the constant key goes
+     * through a helper that handles a table and a plain field of any instance, and leaves everything else to the interpreter */
+    if (!k && dyn_receiver(a))
+        return do_member_dyn(c, pc, 0);
     if (!k) FAIL("member of a non-instance");
     int slot = field_slot(k, name);
     if (slot < 0) FAIL("not a field");
@@ -1775,6 +1774,51 @@ static int emit_wb(JC *c, int objreg, const Ent *ve, int pv) {
     return 1;
 }
 
+static int jh_getmember(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst);
+static int jh_setmember(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v);
+static int do_member_dyn(JC *c, uint32_t pc, int set) {
+    const SpValue key = c->p->consts[rd16(c->code + pc + 1)];
+    const int pa = c->dep - 1 - set, pv = c->dep - 1;
+    const SpValue *rhint = NULL;
+    int64_t he = -1;
+    if (c->st[pa].hint && c->st[pa].hint->type == T_TABLE) {
+        const STable *ht = AS_TABLE(*c->st[pa].hint);
+        he = table_find_sstr(ht, AS_STR(key));
+        if (he >= 0 && !set) rhint = &ht->ents[he].val;
+    }
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q < c->dep; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    const int xe = gexit(c);                /* before the key is pushed: the interpreter redoes the instruction without it */
+    if (xe < 0) FAIL("out of memory");
+    const int ki = kadd(c, key);
+    if (ki < 0) FAIL("too many constants");
+    if (!push(c, EK_K, ty_of(&key, 0), ki) || !materialize(c, c->dep - 1)) return 0;
+    const int pk = c->dep - 1;
+    const Ent *a = &c->st[pa];
+    c->xe = xe;
+    if (!set) {
+        int st = ST_hget;
+#if SP_JIT_X86 || SP_JIT_A64
+        if (he >= 0 && he < (1 << 24)) st = ST_hget_sk;
+#endif
+        EM(st, soff(c, pa), roff(c, a, pa), soff(c, pk), st == ST_hget ? 0 : (int32_t)(he * (int64_t)sizeof(TEntry)), st == ST_hget ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_getmember);
+        c->dep -= 2;
+        Ent *r = push(c, EK_MEM, TY_UNK, 0);
+        if (!r) return 0;
+        r->ppc = pc;
+        r->hint = rhint;
+    } else {
+        int st = ST_hset;
+#if SP_JIT_X86 || SP_JIT_A64
+        if (he >= 0 && he < (1 << 24)) st = ST_hset_sk;
+#endif
+        EM(st, soff(c, c->dep), roff(c, a, pa), soff(c, pk), roff(c, &c->st[pv], pv), st == ST_hset ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_setmember);
+        c->dep -= 3;
+    }
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+
 static int do_set_member(JC *c, uint32_t pc) {
     unsigned kix = rd16(c->code + pc + 1);
     int pv = c->dep - 1, pr = c->dep - 2;
@@ -1782,6 +1826,8 @@ static int do_set_member(JC *c, uint32_t pc) {
     const SString *name = AS_STR(c->p->consts[kix]);
     Ent *r = &c->st[pr], *v = &c->st[pv];
     const SClass *k = inst_class(r);
+    if (!k && dyn_receiver(r) && v->kind != EK_MOD && v->ty != TY_MOD)
+        return do_member_dyn(c, pc, 1);
     if (!k) FAIL("member of a non-instance");
     int slot = field_slot(k, name);
     if (slot < 0) FAIL("not a field");
@@ -3688,6 +3734,26 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
     if (o->type == T_NATIVE) return typed_is(*o) && typed_poke(*o, *k, *v);
     return 0;
 }
+/* a member access on a receiver of unknown kind: a table, or a plain field of an instance (methods, hooks and errors are the interpreter's) */
+static int jh_getmember(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
+    if (o->type == T_TABLE) return jh_getidx(vm, o, k, dst);
+    if (o->type != T_INSTANCE) return 0;
+    const SInstance *in = AS_INSTANCE(*o);
+    SpValue sv;
+    if (!table_get_sstr(in->cls->fields, AS_STR(*k), &sv)) return 0;
+    *dst = in->slots[sv.as.i];
+    return 1;
+}
+static int jh_setmember(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v) {
+    if (o->type == T_TABLE) return jh_setidx(vm, o, k, v);
+    if (o->type != T_INSTANCE) return 0;
+    SInstance *in = AS_INSTANCE(*o);
+    SpValue sv;
+    if (!table_get_sstr(in->cls->fields, AS_STR(*k), &sv)) return 0;
+    gc_wb(vm, &in->h, *v);
+    in->slots[sv.as.i] = *v;
+    return 1;
+}
 /* [a, b, ...] / []: the elements sit in the consecutive stack slots ops[0..n-1] (published to the collector by ST_hconcat) */
 static int jh_newarr(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
@@ -5116,7 +5182,7 @@ static int walk(JC *c) {
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
         case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
         case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE: ok = do_cell(c, pc, op); break;
-        case OP_RAISE_ERR: ok = do_exit_here(c); reach = 0; break;   /* an error path (a constructor's `super` called twice): the interpreter raises it */
+        case OP_RAISE_ERR: case OP_MATCH_FAIL: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
             uint32_t tpc;
@@ -5179,7 +5245,7 @@ static int op_allowed(int op, int unit) {
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
-    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
+    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL:
     case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL:
