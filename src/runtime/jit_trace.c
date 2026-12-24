@@ -909,6 +909,26 @@ static void ta_skip_end(TraceAsm *a, size_t at) {
 #endif
     memcpy(a->bytes + at, &w, 4U);
 }
+/* Every register that holds floats, saved (or loaded back) around the call that allocates: the C function may use them all. Only on the way out of
+ * a trace, so nothing is spared; the flags survive. */
+#if SP_JIT_X86
+static int ta_raw_bytes(TraceAsm *a, const uint8_t *b, size_t n);
+static int ta_float_regs(TraceAsm *a, int save) {
+    static const uint8_t down[8] = {0x48U, 0x8dU, 0xa4U, 0x24U, 0x20U, 0xffU, 0xffU, 0xffU}, up[8] = {0x48U, 0x8dU, 0xa4U, 0x24U, 0xe0U, 0U, 0U, 0U};   /* lea rsp, [rsp -/+ 224] */
+    if (save && !ta_raw_bytes(a, down, sizeof down)) return 0;
+    for (unsigned x = 2U; x < 16U; x++) {   /* movups */
+        const uint8_t o[9] = {(uint8_t)(x >= 8U ? 0x44U : 0x40U), 0x0fU, save ? 0x11U : 0x10U, (uint8_t)(0x84U | ((x & 7U) << 3)), 0x24U, (uint8_t)(16U * (x - 2U)), 0U, 0U, 0U};
+        if (!ta_raw_bytes(a, o, sizeof o)) return 0;
+    }
+    return save || ta_raw_bytes(a, up, sizeof up);
+}
+#else
+static int ta_float_regs(TraceAsm *a, int save) {   /* d8 .. d15 are the callee's to preserve */
+    if (save && !ta64_e(a, 0xD100C3FFu)) return 0;                                                                                       /* sub sp, sp, #48 */
+    for (unsigned d = 2U; d < 8U; d += 2U) if (!ta64_e(a, (save ? 0x6D000000u : 0x6D400000u) | ((d - 2U) << 15) | ((d + 1U) << 10) | (31U << 5) | d)) return 0;   /* stp / ldp */
+    return save || ta64_e(a, 0x9100C3FFu);                                                                                               /* add sp, sp, #48 */
+}
+#endif
 /* A loop variable whose object is sunk leaves the trace: build the object. Until the first turn is over the variable still holds the
  * object it had at entry, which other names may refer to: it stays. */
 static int ta_materialize(const SpTraceIR *ir, const uint8_t *regs, SpTIRValue object, uint32_t slot, TraceAsm *a) {
@@ -916,7 +936,7 @@ static int ta_materialize(const SpTraceIR *ir, const uint8_t *regs, SpTIRValue o
     size_t skip = 0U;
     for (size_t i = 0U; i < ir->count; i++)
         if (ir->inst[i].dst == object && ir->inst[i].op == SP_TIR_PHI) cls = ir->inst[i].imm;
-    if (cls == 0U || !ta_skip_first_turn(a, &skip) || !ta_new_inst_raw(a, cls)) return 0;
+    if (cls == 0U || !ta_skip_first_turn(a, &skip) || !ta_float_regs(a, 1) || !ta_new_inst_raw(a, cls) || !ta_float_regs(a, 0)) return 0;
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *vf = &ir->inst[i];
         if (vf->op != SP_TIR_VFIELD || vf->a != object) continue;

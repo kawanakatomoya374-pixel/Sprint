@@ -74,7 +74,28 @@ static inline void mark_obj(VM *vm, Obj *o) {
 }
 
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+/* ASan builds: everything above the published stack top is dead, so it is filled with a pattern at every collection. A slot below the top that
+ * still has the pattern (or names a freed object) was published by compiled code that had not written it: a dangling reference in the making. */
+enum { STALE_FILL = 256 };
+static void stack_verify(const ExecState *st) {
+    for (SpValue *p = st->stack; p < st->sp; p++) {
+        int f = st->nframes - 1;
+        const unsigned t = (unsigned)p->type;
+        if (t <= (unsigned)T_UNINIT && (t < (unsigned)T_STRING || t == (unsigned)T_UNINIT || p->as.o == NULL || !__asan_address_is_poisoned(p->as.o))) continue;
+        while (f > 0 && st->frames[f].base > p) f--;
+        (void)fprintf(stderr, "gc-verify: stack slot %ld of %s (%d locals, %ld in use, frame %d of %d) was published but not written\n", (long)(p - st->frames[f].base),
+                      st->frames[f].fn->proto->name ? st->frames[f].fn->proto->name : "?", st->frames[f].fn->proto->nlocals, (long)(st->sp - st->frames[f].base), f, st->nframes);
+        p->type = T_NIL;
+    }
+    for (SpValue *p = st->sp; p < st->stack_end && p < st->sp + STALE_FILL; p++) memset(p, 0xbe, sizeof *p);
+}
+#endif
 static void mark_exec(VM *vm, const ExecState *st) {
+#if defined(__SANITIZE_ADDRESS__)
+    stack_verify(st);
+#endif
     for (const SpValue *p = st->stack; p < st->sp; p++) mark_val(vm, *p);
     for (int i = 0; i < st->nframes; i++) {
         mark_obj(vm, (Obj *)st->frames[i].fn);

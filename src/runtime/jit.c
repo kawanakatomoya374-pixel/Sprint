@@ -382,6 +382,8 @@ typedef struct {
     int nbcs, cbcs;
     int has_try;                         /* the region contains a try block: a unit cannot return from inside it (the interpreter's RETURN pops the handlers) */
     int nest;                            /* inlined calls the translated code is inside of (0: the region itself) */
+    struct { int lo, hi; } outer[8];     /* ... and the entries of st[] that each of the frames around it still has pending */
+    int pubkey;                          /* the next publishing stencil's top entry is a key the helper copies before it may collect */
     int nic, capic, cur_ic;              /* cur_ic: 0, or 1 + the inlined call being translated */
     int32_t bias;                        /* byte offset of the translated frame's base from r12 */
     int pos0;                            /* index in st[] of the translated frame's stack bottom */
@@ -532,7 +534,7 @@ static int a64_branch(uint8_t *at, int kind, int64_t rel) {
 }
 #endif
 
-static int em(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, int32_t h4, uint64_t hq) {
+static int em_raw(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, int32_t h4, uint64_t hq) {
     const JStencil *s = &jst_tab[sid];
     if (s->len == 0) { if (!c->why) { (void)snprintf(c->whybuf, sizeof c->whybuf, "stencil #%d not available", sid); c->why = c->whybuf; } return 0; }
     if (!cb_room(c, s->len)) { if (!c->why) c->why = "out of memory"; return 0; }
@@ -615,6 +617,7 @@ static int em(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, in
     c->xmm_off = -1;
     return 1;
 }
+static int em(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, int32_t h4, uint64_t hq);
 #define EM(...) do { if (!em(c, __VA_ARGS__)) return 0; } while (0)
 
 static int exit_for(JC *c, uint32_t pc, int depth) {
@@ -655,6 +658,47 @@ static int32_t koff(int idx) { return idx * 16; }
 static int32_t soff(const JC *c, int pos) { return (c)->bias + (c->nloc + pos - c->pos0) * 16; }
 /* byte offset of a register operand (local or materialised stack slot) */
 static int32_t roff(const JC *c, const Ent *e, int pos) { return e->kind == EK_LOC ? LOFF(c, e->idx) : soff(c, pos); }
+/* Stencils that publish the stack top to a helper that may collect. An entry that is not in its stack slot (a local, a constant) leaves
+ * whatever the slot held before, possibly a reference to an object collected long ago, which the collector would follow: such slots are set to
+ * nil first. The writes into containers (hset*, the frequent ones) publish less instead when nothing above needs a root. */
+static int em_nils(JC *c, int lo, int hi) {
+    for (int q = lo; q < hi; q++) {
+        if (c->st[q].kind == EK_MEM) continue;
+        const int k = kadd(c, v_nil());
+        if (k < 0) { if (!c->why) c->why = "too many constants"; return 0; }
+        if (!em_raw(c, ST_movk, soff(c, q), koff(k), 0, 0, 0, 0)) return 0;
+    }
+    return 1;
+}
+static int em(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, int32_t h4, uint64_t hq) {
+    int set = sid == ST_hset;
+#if SP_JIT_X86 || SP_JIT_A64
+    set = set || sid == ST_hset_sk || sid == ST_hset_ti || sid == ST_hset_ts;
+#endif
+    if (set || sid == ST_hnat || sid == ST_hconcat || sid == ST_pinvoke || sid == ST_unewc) {
+        const uint64_t hq2 = c->hq2;
+        const int32_t h5 = c->h5;
+        const int xe = c->xe;
+        int top = c->dep;
+        c->hq2 = 0;
+        c->h5 = 0;
+        c->xe = -1;
+        c->skip1 = 0;
+        c->skipx = 0;
+        if (set) {
+            if (c->pubkey) top--;
+            while (top > c->pos0 && c->st[top - 1].kind != EK_MEM) top--;
+            h0 = soff(c, top);
+        }
+        c->pubkey = 0;
+        for (int i = 0; i < c->nest; i++) if (!em_nils(c, c->outer[i].lo, c->outer[i].hi)) return 0;
+        if (sid != ST_unewc && !em_nils(c, c->pos0, top)) return 0;   /* (the arguments of a construction are in their slots, not where the entries say) */
+        c->hq2 = hq2;
+        c->h5 = h5;
+        c->xe = xe;
+    }
+    return em_raw(c, sid, h0, h1, h2, h3, h4, hq);
+}
 
 static Ent *push(JC *c, int kind, int ty, int idx) {
     if (c->dep >= c->stcap) { c->why = "stack overflow"; return NULL; }
@@ -1942,6 +1986,7 @@ static int do_member_dyn(JC *c, uint32_t pc, int set) {
         if (he >= 0 && he < (1 << 24)) st = ST_hset_sk;
         else if (HAVE_TS) st = ST_hset_ts;
 #endif
+        c->pubkey = 1;
         EM(st, soff(c, c->dep), roff(c, a, pa), soff(c, pk), roff(c, &c->st[pv], pv), st != ST_hset_sk ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_setmember);
         c->dep -= 3;
     }
@@ -2841,6 +2886,9 @@ static int inl_body(JC *c, const Proto *kp, const uint8_t *kcode, int argc, int 
     c->nmv = 0;
     c->pin = -1;
     c->cur_ic = ic + 1;
+    if (c->nest >= (int)(sizeof c->outer / sizeof c->outer[0])) { c->why = "inline: depth"; c->nest++; goto out; }
+    c->outer[c->nest].lo = sv.pos0;
+    c->outer[c->nest].hi = pf + 1;
     c->nest++;
     c->bias = bias;
     c->pos0 = pos0;
@@ -4176,7 +4224,10 @@ static int jh_getmember(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst
     return 1;
 }
 static int jh_setmember(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v) {
-    if (o->type == T_TABLE) return jh_setidx(vm, o, k, v);
+    if (o->type == T_TABLE) {
+        const SpValue key = *k;   /* (its slot is above the published top) */
+        return jh_setidx(vm, o, &key, v);
+    }
     if (o->type != T_INSTANCE) return 0;
     SInstance *in = AS_INSTANCE(*o);
     SpValue sv;

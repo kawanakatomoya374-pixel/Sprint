@@ -277,6 +277,15 @@ test-san-nopool-stress: $(BUILD)/nopool/dbg-nopool
 	  [ "$$out" = "$$(cat $$b.out)" ] || { echo "FAIL (gc stress, no pool) $$f"; fail=1; }; \
 	done; [ $$fail = 0 ] && echo 'gc stress without pools: language and class tests clean'
 
+# ... and the JIT tests with everything compiled at the first opportunity. In these builds the collector also checks that every stack slot
+# compiled code publishes was written (stack_verify in gc.c). Slow programs are cut off after 20 seconds.
+test-san-nopool-jit: $(BUILD)/nopool/dbg-nopool
+	@mkdir -p $(BUILD)/gcslots
+	@ls tests/cases/jit/*.sp tests/cases/class/*.sp | xargs -P $$(nproc) -I{} sh tools/gcslots.sh $(BUILD)/nopool/sprint-san {} $(BUILD)/gcslots > $(BUILD)/gcslots/all.log
+	@! grep '^FAIL' $(BUILD)/gcslots/all.log
+	@echo "gc stress without pools, compiled code: $$(grep -c '^ok' $(BUILD)/gcslots/all.log) clean, $$(grep -c '^cut' $(BUILD)/gcslots/all.log) cut off"
+.PHONY: test-san-nopool-jit
+
 # (about 15 minutes) The whole suite with a collection at every allocation (and, second, with the JIT compiling every loop and function at its first
 # opportunity): any object a C frame or the compiled code forgot to keep reachable shows up as a crash or a wrong result.
 test-gc-stress-all: $(BUILD)/sprint $(FFI_LIBS)

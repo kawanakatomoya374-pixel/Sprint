@@ -1254,6 +1254,7 @@ func make_fn(address, pr):
     func call(...args):
         let conv = []
         let temps = []
+        let held = []
         for i in range(len(args)):
             let a = args[i]
             let t = type(a)
@@ -1262,7 +1263,9 @@ func make_fn(address, pr):
             if t == "instance" or t == "native":
                 a = addr(a)
             elif t == "function" and i < nfixed and fnp[i] != nil:
-                let cb = _ffi.callback(cb_wrap(a, fnp[i]), fnp[i].csig)
+                let w = cb_wrap(a, fnp[i])
+                held.append(w)          # C knows it by its slot only: it must stay reachable from here during the call
+                let cb = _ffi.callback(w, fnp[i].csig)
                 temps.append(cb)
                 a = cb
             conv.append(a)
