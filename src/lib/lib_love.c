@@ -146,5 +146,70 @@ static int l_call(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return vm_call(vm, argv[0], n, a, ret);
 }
 
+/* list(v): a table with the keys 1, 2, ... (a Lua list) as an array, its elements likewise; anything else stays what it is */
+static int to_list(VM *vm, SpValue v, SpValue *out, int depth) {
+    *out = v;
+    if (depth > 8) return 0;
+    if (v.type == T_ARRAY) {
+        const SArray *a = AS_ARRAY(v);
+        int any = 0;
+        for (int64_t i = 0; i < a->len && !any; i++) any = array_get(a, i).type == T_TABLE;
+        if (!any) return 0;
+    } else if (v.type != T_TABLE) return 0;
+    SArray *r = vm_new_array(vm, 0);
+    SpValue *slot = vm->sp;
+    if (slot + 8 > vm->stack_end) return vm_set_error(vm, E_RUNTIME, "a list nested too deeply");
+    slot[0] = v_obj(T_ARRAY, r);
+    vm->sp++;
+    int rc = 0;
+    for (int64_t i = 0; !rc; i++) {
+        SpValue e, c;
+        int found = 1;
+        if (v.type == T_ARRAY) {
+            if (i >= AS_ARRAY(v)->len) break;
+            e = array_get(AS_ARRAY(v), i);
+        } else if (table_get(vm, AS_TABLE(v), v_int(i + 1), &e, &found)) { rc = 1; break; }
+        else if (!found) break;
+        rc = to_list(vm, e, &c, depth + 1) || array_push(vm, r, c);
+    }
+    vm->sp = slot;
+    if (!rc && (r->len > 0 || v.type == T_ARRAY || AS_TABLE(v)->count == 0)) *out = v_obj(T_ARRAY, r);
+    return rc;
+}
+static int l_list(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return to_list(vm, argv[0], ret, 0); }
+/* flat([[a, b, ...]]) = [a, b, ...]: the values of a function that takes them one by one or as one list */
+static int l_flat(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_ARRAY) return vm_set_error(vm, E_TYPE, "flat() needs an array");
+    const SArray *a = AS_ARRAY(argv[0]);
+    if (a->len == 1) {
+        const SpValue v = array_get(a, 0);
+        if (v.type == T_ARRAY || v.type == T_TABLE) return to_list(vm, v, ret, 0);
+    }
+    if (a->len == 0 || array_get(a, 0).type != T_TABLE) { *ret = argv[0]; return 0; }
+    return to_list(vm, argv[0], ret, 0);
+}
+/* table(a): an array as a table with the keys 1, 2, ..., its elements likewise */
+static int from_list(VM *vm, SpValue v, SpValue *out, int depth) {
+    *out = v;
+    if (v.type != T_ARRAY || depth > 8) return 0;
+    SpValue *slot = vm->sp;
+    if (slot + 8 > vm->stack_end) return vm_set_error(vm, E_RUNTIME, "a list nested too deeply");
+    STable *t = vm_new_table(vm, AS_ARRAY(v)->len);
+    slot[0] = v_obj(T_TABLE, t);
+    vm->sp++;
+    int rc = 0;
+    for (int64_t i = 0; i < AS_ARRAY(v)->len && !rc; i++) {
+        SpValue c;
+        rc = from_list(vm, array_get(AS_ARRAY(v), i), &c, depth + 1);
+        if (!rc && c.type != T_NIL) rc = table_set(vm, t, v_int(i + 1), c);
+    }
+    vm->sp = slot;
+    if (!rc) *out = slot[0];
+    return rc;
+}
+static int l_table(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return from_list(vm, argv[0], ret, 0); }
+
 const NativeDesc lib_love_fns[] = {
+    {"list", 1, 1, l_list}, {"flat", 1, 1, l_flat}, {"table", 1, 1, l_table},
     {"seed", 2, 2, l_seed}, {"rand", 1, 1, l_rand}, {"noise", 1, 4, l_noise}, {"call", 2, 2, l_call}, {NULL, 0, 0, NULL}};

@@ -35,7 +35,9 @@ typedef struct BridgeCell {
     int (*fast)(VM *, SpValue *, struct BridgeCell *, uint8_t *);   /* offset 24: jit_trace_bridge */
     uint32_t hdr_pc, depth, sp_off, exit_pc;
 } BridgeCell;
+#if SP_JIT
 _Static_assert(offsetof(BridgeCell, gen) == 16 && offsetof(BridgeCell, pending) == 20 && offsetof(BridgeCell, fast) == 24, "BridgeCell layout (stencils.S)");
+#endif
 int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *side_parent_slot_out);
 void jit_trace_bridge_arm(VM *vm, Proto *p, uint32_t hdr_pc, uint32_t depth, uint32_t exit_pc, BridgeCell *c);
 

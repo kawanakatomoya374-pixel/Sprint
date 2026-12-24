@@ -119,6 +119,16 @@ static const char *proto_file(const VM *vm, const Proto *p) {
     return vm->prog->mods[p->mod].file;
 }
 
+int vm_where(const VM *vm, int level, const char **file, int *line) {
+    if (level < 1 || level > vm->nframes || !vm->prog) return 0;
+    const Frame *f = &vm->frames[vm->nframes - level];
+    int col;
+    if (!f->fn->proto) return 0;
+    line_for(f->fn->proto, level == 1 ? f->pc : f->pc - 1, line, &col);
+    *file = proto_file(vm, f->fn->proto);
+    return 1;
+}
+
 static const char *frame_name(const Frame *f) {
     if (f->fn->nat) return f->fn->nat->name;
     if (f->fn->proto->is_module) return "<module>";

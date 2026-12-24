@@ -117,6 +117,7 @@ static void blacken(VM *vm, Obj *o) {
                 mark_val(vm, t->ents[i].key);
                 mark_val(vm, t->ents[i].val);
             }
+        if (t->meta) mark_obj(vm, &t->meta->h);
         break;
     }
     case T_FUNCTION: {
@@ -251,6 +252,7 @@ static void each_child(VM *vm, Obj *o, ChildFn f, void *ctx) {
         STable *t = (STable *)o;
         for (int64_t i = 0; i < t->nent; i++)
             if (t->ents[i].key.type != T_NIL) { f(vm, o, t->ents[i].key, ctx); f(vm, o, t->ents[i].val, ctx); }
+        if (t->meta) f(vm, o, v_obj(T_TABLE, t->meta), ctx);
         break;
     }
     case T_FUNCTION: { SFunc *fn = (SFunc *)o; for (int i = 0; i < fn->nup; i++) f(vm, o, v_obj(T_CELL, fn->up[i]), ctx); break; }
@@ -324,6 +326,10 @@ static void gc_mark_roots(VM *vm) {
     for (const HostRef *r = vm->hrefs; r; r = r->next) mark_val(vm, r->v);
     mark_val(vm, vm->pend_obj);
     mark_val(vm, vm->uncaught);
+    if (vm->lua_str) mark_obj(vm, &vm->lua_str->h);
+    if (vm->lua_globals) mark_obj(vm, &vm->lua_globals->h);
+    mark_val(vm, vm->lua_put);
+    for (int i = 0; i < 24; i++) if (vm->lua_names[i]) mark_obj(vm, &vm->lua_names[i]->h);
     for (int i = 0; i < 17; i++) mark_obj(vm, (Obj *)vm->type_names[i]);
     for (int i = 0; i < 4; i++) mark_obj(vm, (Obj *)vm->co_status_names[i]);
 }

@@ -150,7 +150,7 @@ export class BezierCurve:
         let out = []
         for i in range(n + 1):
             out.extend(self.evaluate(i / n))
-        return out
+        return listed(out)
     func getDerivative(self):
         let n = len(self.p) // 2 - 1
         return BezierCurve([(self.p[i + 2] - self.p[i]) * n for i in range(n * 2)])
@@ -175,7 +175,7 @@ export class BezierCurve:
         return true
 
 func flat(a):
-    return a[0] if len(a) == 1 and type(a[0]) == "array" else a
+    return _love.flat(a)
 func m_isConvex(...pts):
     let p = flat(pts)
     let n = len(p) // 2
@@ -231,7 +231,7 @@ func m_triangulate(...pts):
             i = (i + 1) % m
             tries += 1
     out.append([p[idx[0] * 2], p[idx[0] * 2 + 1], p[idx[1] * 2], p[idx[1] * 2 + 1], p[idx[2] * 2], p[idx[2] * 2 + 1]])
-    return out
+    return listed(out)
 func inside(x, y, ax, ay, bx, by, cx, cy):
     let a = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
     let b = (cx - bx) * (y - by) - (cy - by) * (x - bx)

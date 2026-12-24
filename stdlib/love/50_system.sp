@@ -42,7 +42,7 @@ export class File:
         files.put(self.name, to_string(s), true)
         return true
     func lines(self):
-        return text_of(files.bytes(self.name)).split_lines()
+        return stepped(text_of(files.bytes(self.name)).split_lines())
     func getSize(self):
         return len(files.bytes(self.name)) if files.has(self.name) else 0
     func isEOF(self):
@@ -96,7 +96,7 @@ func f_items(dir):
                 seen[rest.split("/")[0]] = true
     let out = table.keys(seen)
     out.sort()
-    return out
+    return listed(out)
 func f_read(name, size = nil):
     if name == "data" or name == "string":
         return f_read(size)
@@ -134,7 +134,7 @@ export const filesystem = {
     read: f_read, write: (n, d, size = nil) => files.put(n, d.bytes if is_instance(d, FileData) else to_string(d), false), append: (n, d, size = nil) => files.put(n, to_string(d), true),
     getInfo: (n, a = nil, b = nil) => f_info(n, a), getDirectoryItems: f_items, createDirectory: f_mkdir, remove: f_remove,
     exists: n => files.has(n), isFile: n => f_info(n)?["type"] == "file", isDirectory: n => f_info(n)?["type"] == "directory",
-    lines: n => text_of(files.bytes(n)).split_lines(), newFile: (n, mode = nil) => open_file(n, mode), newFileData: (d, n = "") => FileData(typed.u8(str.to_bytes(d)), n) if type(d) == "string" else FileData(files.bytes(d), d),
+    lines: n => stepped(text_of(files.bytes(n)).split_lines()), newFile: (n, mode = nil) => open_file(n, mode), newFileData: (d, n = "") => FileData(typed.u8(str.to_bytes(d)), n) if type(d) == "string" else FileData(files.bytes(d), d),
     setIdentity: (n, append = nil) => set_identity(n), getIdentity: () => files.identity,
     getSource: () => files.source ?? "", getSourceBaseDirectory: () => (files.source ?? "") .. "/..", getSaveDirectory: () => files.save ?? "", getWorkingDirectory: () => ".",
     getUserDirectory: () => "", getAppdataDirectory: () => "", getRealDirectory: n => files.source if files.locate(n) != nil else nil,
@@ -262,23 +262,30 @@ export class Source:
         return true
 
 export class SoundData:
-    let data = []
+    let data = nil        # allocated when a sample is asked for
     let rate = 44100
     let bits = 16
     let channels = 2
     let frames = 0
     func init(self, frames, rate, bits, channels):
-        self.frames = frames
+        if type(frames) != "int" and type(frames) != "float":      # a file, FileData or Decoder: its length is known, its samples are silence
+            let i = sound_info(frames)
+            frames = i[0]
+            rate = i[1]
+            channels = i[2]
+        self.frames = to_int(frames)
         self.rate = rate
         self.bits = bits
         self.channels = channels
-        self.data = typed.f32(frames * channels)
     func setSample(self, i, a, b = nil):
+        self.data ??= typed.f32(self.frames * self.channels)
         if b != nil:
             self.data[i * self.channels + a - 1] = b
         else:
             self.data[i] = a
     func getSample(self, i, c = nil):
+        if self.data == nil:
+            return 0.0
         return self.data[i] if c == nil else self.data[i * self.channels + c - 1]
     func getSampleCount(self):
         return self.frames
@@ -297,26 +304,68 @@ export class SoundData:
     func release(self):
         return true
 
-func a_length(b):
+class Decoder:
+    let bytes = nil
+    let facts = []
+    func init(self, what):
+        self.bytes = sound_bytes(what)
+        self.facts = sound_facts(self.bytes)
+    func getDuration(self):
+        return self.facts[0] / self.facts[1] if self.facts[0] != nil else -1
+    func getSampleRate(self):
+        return self.facts[1]
+    func getChannelCount(self):
+        return self.facts[2]
+    func getBitDepth(self):
+        return 16
+    func decode(self):
+        return nil
+    func seek(self, t):
+        return nil
+    func type(self):
+        return "Decoder"
+    func typeOf(self, n):
+        return n in ["Decoder", "Object"]
+    func release(self):
+        return true
+# [frames, rate, channels] of a WAV or Ogg Vorbis file; frames is nil for another format
+func sound_facts(b):
+    let n = len(b)
+    if n > 58 and b[0] == 79 and b[1] == 103 and b[2] == 103 and b[3] == 83 and b[29] == 118 and b[30] == 111:      # OggS ... vorbis
+        let i = n - 14
+        while i > 0 and not (b[i] == 79 and b[i + 1] == 103 and b[i + 2] == 103 and b[i + 3] == 83):
+            i -= 1
+        let at = 0
+        for k in range(6):
+            at |= b[i + 6 + k] << (8 * k)
+        return [at, b[40] | b[41] << 8 | b[42] << 16, b[39]]
     try:
         let i = wav.info(b)
-        return i.frames / i.rate
+        return [i.frames, i.sample_rate, i.channels]
     catch e:
-        return nil      # another format: how long it is, is not known, so it plays until it is stopped
-func a_newSource(what, mode = "static"):
+        return [nil, 44100, 2]
+func a_length(b):
+    let i = sound_facts(b)
+    return i[0] / i[1] if i[0] != nil else nil      # not known: it plays until it is stopped
+func sound_bytes(what):
     if type(what) == "string":
         if not files.has(what):
             fail("Could not open file " .. what .. ". Does not exist.")
-        return Source(a_length(files.bytes(what)), mode ?? "static")
+        return files.bytes(what)
+    if is_instance(what, FileData) or is_instance(what, Decoder):
+        return what.bytes
+    if is_instance(what, File):
+        return files.bytes(what.name)
+    fail("expected a file name, FileData or Decoder, not " .. type(what))
+func sound_info(what):
+    let i = sound_facts(sound_bytes(what))
+    return [i[0] ?? 0, i[1], i[2]]
+func a_newSource(what, mode = "static"):
     if is_instance(what, SoundData):
         return Source(what.getDuration(), "static")
-    if is_instance(what, FileData):
-        return Source(a_length(what.bytes), mode ?? "static")
-    fail("expected a file name or SoundData, not " .. type(what))
+    return Source(a_length(sound_bytes(what)), mode ?? "static")
 func a_each(f, list):
-    let l = list
-    if len(l) == 1 and type(l[0]) == "array":
-        l = l[0]
+    let l = flat(list)
     for s in playing.copy() if len(l) == 0 else l:
         f(s)
 func a_volume(v):
@@ -325,7 +374,7 @@ export const audio = {
     newSource: a_newSource, play: (...s) => a_each(v => v.play(), s), stop: (...s) => a_each(v => v.stop(), s), pause: (...s) => a_each(v => v.pause(), s),
     setVolume: a_volume, getVolume: () => volume, getActiveSourceCount: () => len([s for s in playing if s.isPlaying()]), getSourceCount: () => len([s for s in playing if s.isPlaying()]),
     setPosition: (...a) => nil, setOrientation: (...a) => nil, setVelocity: (...a) => nil, setDistanceModel: m => nil}
-export const sound = {newSoundData: (a, rate = 44100, bits = 16, channels = 2) => SoundData(a, rate ?? 44100, bits ?? 16, channels ?? 2)}
+export const sound = {newSoundData: (a, rate = 44100, bits = 16, channels = 2) => SoundData(a, rate ?? 44100, bits ?? 16, channels ?? 2), newDecoder: (a, size = nil) => Decoder(a)}
 
 export const system = {
     getOS: () => "Windows" if sysm.platform == "windows" else "OS X" if sysm.platform == "macos" else "Linux", getProcessorCount: () => 1,
@@ -413,7 +462,7 @@ func w_flags():
     return out
 export const window = {
     setMode: w_setMode, updateMode: (w, h, f = nil) => w_setMode(w, h, f), getMode: () => [screen.width(), screen.height(), w_flags()], setTitle: w_title, getTitle: () => caption,
-    setFullscreen: (on, how = nil) => false, getFullscreen: () => [false, "desktop"], getFullscreenModes: (d = 1) => [{width: 800, height: 600}, {width: 1280, height: 720}, {width: 1920, height: 1080}],
+    setFullscreen: (on, how = nil) => false, getFullscreen: () => [false, "desktop"], getFullscreenModes: (d = 1) => listed([{width: 800, height: 600}, {width: 1280, height: 720}, {width: 1920, height: 1080}]),
     getDesktopDimensions: (d = 1) => [1920, 1080], getDisplayCount: () => 1, getDisplayName: (d = 1) => "display", isOpen: () => win != nil, close: () => quit_now(), hasFocus: () => focused, hasMouseFocus: () => focused,
     isVisible: () => true, isMinimized: () => false, isMaximized: () => false, minimize: () => nil, maximize: () => nil, restore: () => nil, requestAttention: (...a) => nil,
     setIcon: d => true, getIcon: () => nil, setPosition: (...a) => nil, getPosition: () => [0, 0, 1], setVSync: v => nil, getVSync: () => 1, getDPIScale: () => 1.0, toPixels: (...v) => v, fromPixels: (...v) => v,
@@ -432,10 +481,15 @@ func take_queue():
     let q = queue
     queue = []
     return q
-export const joystick = {getJoysticks: () => [], getJoystickCount: () => 0, loadGamepadMappings: (...a) => false, setGamepadMapping: (...a) => false}
-export const touch = {getTouches: () => [], getPosition: id => [0, 0], getPressure: id => 1.0}
+export const joystick = {getJoysticks: () => listed([]), getJoystickCount: () => 0, loadGamepadMappings: (...a) => false, setGamepadMapping: (...a) => false}
+export const touch = {getTouches: () => listed([]), getPosition: id => [0, 0], getPressure: id => 1.0}
 
+# a program with a frame loop of its own (Lua's love.run) takes the events one by one instead
+let gather = false
 func call(name, args):
+    if gather:
+        queue.append([name] + args)
+        return nil
     let f = callbacks[name]
     if f != nil:
         return _love.call(f, args)
@@ -444,7 +498,7 @@ func call(name, args):
 func deliver(ev):
     match ev["type"]:
         case "key_down":
-            let rep = ev["repeat"]
+            let rep = ev["repeat"] ?? false
             keys[ev["key"]] = true
             if not rep or key_repeat:
                 call("keypressed", [ev["key"], ev["key"], rep])
@@ -509,20 +563,21 @@ func frame():
     if canvas_of != nil:
         g_setCanvas(nil)
     for how in pending_shots:
-        let d = ImageData(gfx.from_rgba(screen.rgba(), screen.width(), screen.height()))
-        if type(how) == "string":
-            d.px.save_png((files.save ?? files.source ?? ".") .. "/" .. how)
-        else:
-            _love.call(how, [d])
+        shoot(how)
     pending_shots.clear()
+func shoot(how):
+    let d = ImageData(gfx.from_rgba(screen.rgba(), screen.width(), screen.height()))
+    if type(how) == "string":
+        d.px.save_png((files.save ?? files.source ?? ".") .. "/" .. how)
+    else:
+        _love.call(how, [d])
 
 # Open a window and run the program until it quits. options: width, height, title; backend ("native", or "headless": no window, a clock that
 # advances dt = 1/60 s each frame); frames: stop after so many; events: {frame number: [window events]} for headless runs;
 # on_frame(number, canvas): called after each frame; source / save: directories for love.filesystem. Returns the exit code.
-export func run(what = nil, options = nil):
+# open(options) only opens the window (run does it otherwise), so that load-time code can ask for its size and draw on canvases
+export func open(options = nil):
     let o = options ?? {}
-    for k, v in what ?? {}:
-        callbacks[k] = v
     if "source" in o:
         files.source = o.source
     if "save" in o:
@@ -544,13 +599,55 @@ export func run(what = nil, options = nil):
     delta = 0.0
     fps_from = 0.0
     running = true
+export func run(what = nil, options = nil):
+    let o = options ?? {}
+    for k, v in what ?? {}:
+        callbacks[k] = v
+    if win == nil:
+        open(o)
     let step = o["dt"] ?? 1.0 / 60.0
     let limit = o["frames"] ?? -1
     let script = o["events"] ?? {}
     let on_frame = o["on_frame"]
     let n = 0
     defer finish()
-    call("load", [o["args"] ?? []])
+    # one frame's events: into the callbacks, or (gather) into the queue
+    func pump():
+        if real:
+            win.set_wait(0)
+        else:
+            win.feed_all(script[n] ?? [])
+        gather = true
+        for ev in win.poll():
+            if ev["type"] != "tick":
+                deliver(ev)
+        gather = false
+        if win.closed or not running:
+            queue.append(["quit", 0])
+    func present():
+        for how in pending_shots:
+            shoot(how)
+        pending_shots.clear()
+        win.present(screen)
+        if on_frame != nil:
+            on_frame(n, screen)
+        n += 1
+        if not real:
+            delta = step
+            clock += step
+        if limit >= 0 and n > limit:
+            running = false
+    if "loop" in o:      # loop(pump, present) returns a function that is called until it gives a number, or the function's end
+        n = 1
+        let body = o["loop"](pump, present)
+        if type(body) != "function":
+            return exit_code
+        while running:
+            let r = body()
+            if r != nil:
+                return r if type(r) == "int" else 0
+        return exit_code
+    call("load", [listed(o["args"] ?? [])])
     if real:
         t_step()
     let due = now()
@@ -585,6 +682,8 @@ export func run(what = nil, options = nil):
             else:
                 due = t
     return exit_code
+export func close_window():
+    finish()
 func finish():
     running = false
     if win != nil:

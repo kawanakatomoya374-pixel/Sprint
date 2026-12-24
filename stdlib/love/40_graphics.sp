@@ -1,6 +1,7 @@
 # ---- love.graphics ----------------------------------------------------------
 func color4(r, g = nil, b = nil, a = nil):
-    if type(r) == "array":
+    if g == nil:
+        r = _love.list(r)
         return [r[0], r[1], r[2], (r[3] if len(r) > 3 else nil) ?? 1.0]
     return [r, g, b, a ?? 1.0]
 func use_matrix(m):
@@ -43,7 +44,8 @@ func with_place(x, y, r, sx, sy, ox, oy, kx, ky, f):
     use_matrix(old)
 
 func g_setColor(r, g = nil, b = nil, a = nil):
-    if type(r) == "array":
+    if g == nil:
+        r = _love.list(r)
         a = r[3] if len(r) > 3 else nil
         b = r[2]
         g = r[1]
@@ -205,7 +207,8 @@ func g_newImage(src, settings = nil):
 func g_newCanvas(w = nil, h = nil, settings = nil):
     return Texture(gfx.canvas(to_int(w ?? screen.width()), to_int(h ?? screen.height())), "Canvas")
 func g_setCanvas(c = nil, ...more):
-    if type(c) == "array":
+    if type(c) == "array" or type(c) == "table":
+        c = _love.list(c)
         c = c[0] if len(c) > 0 else nil
     canvas_of = c
     target = screen if c == nil else c.px
@@ -336,6 +339,11 @@ func g_setDefaultFilter(min, mag = nil, aniso = 1):
     default_min = min
     default_mag = mag ?? min
 
+func g_newMesh(a, b = "fan", c = nil, d = nil):
+    let v = _love.list(a)
+    if type(v) == "array" and len(v) > 0 and type(v[0]) == "array" and len(v[0]) > 0 and type(v[0][0]) == "string":      # a vertex format comes first
+        return Mesh(b, c ?? "fan")
+    return Mesh(v, b ?? "fan")
 export const graphics = {
     setColor: g_setColor, getColor: g_getColor, setBackgroundColor: g_setBackgroundColor, getBackgroundColor: g_getBackgroundColor, clear: g_clear,
     rectangle: g_rectangle, circle: g_circle, ellipse: g_ellipse, arc: g_arc, line: g_line, polygon: g_polygon, points: g_points,
@@ -345,7 +353,7 @@ export const graphics = {
     newText: (f, s = nil) => Text(f, s),
     newSpriteBatch: (t, n = 1000, usage = nil) => SpriteBatch(t),
     newParticleSystem: (t, n = 1000) => ParticleSystem(t, n ?? 1000),
-    newMesh: (a, b = "fan", c = nil, d = nil) => Mesh(b, c ?? "fan") if type(a) == "array" and len(a) > 0 and type(a[0]) == "array" and len(a[0]) > 0 and type(a[0][0]) == "string" else Mesh(a, b ?? "fan"),
+    newMesh: g_newMesh,
     push: g_push, pop: g_pop, origin: g_origin, translate: g_translate, scale: g_scale, rotate: g_rotate, shear: g_shear,
     applyTransform: t => use_matrix(product(mat, t.m)), replaceTransform: t => use_matrix(t.m),
     transformPoint: (x, y) => through(mat, x, y), inverseTransformPoint: (x, y) => through(inverted(mat), x, y),

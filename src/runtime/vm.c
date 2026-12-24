@@ -111,22 +111,22 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     if (a.type == T_INT && b.type == T_INT) {
         int64_t x = a.as.i, y = b.as.i, r;
         switch (op) {
-        case OP_ADD: if (add_ovf(x, y, &r)) return vm_set_error(vm, E_ARITH, "integer overflow in +"); *out = v_int(r); return 0;
-        case OP_SUB: if (sub_ovf(x, y, &r)) return vm_set_error(vm, E_ARITH, "integer overflow in -"); *out = v_int(r); return 0;
-        case OP_MUL: if (mul_ovf(x, y, &r)) return vm_set_error(vm, E_ARITH, "integer overflow in *"); *out = v_int(r); return 0;
+        case OP_ADD: if (add_ovf(x, y, &r)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "integer overflow in +"); *out = v_int(r); return 0;
+        case OP_SUB: if (sub_ovf(x, y, &r)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "integer overflow in -"); *out = v_int(r); return 0;
+        case OP_MUL: if (mul_ovf(x, y, &r)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "integer overflow in *"); *out = v_int(r); return 0;
         case OP_DIV:
-            if (y == 0) return vm_set_error(vm, E_ARITH, "division by zero");
+            if (y == 0) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "division by zero");
             *out = v_float((double)x / (double)y);
             return 0;
         case OP_FLOOR_DIV:
-            if (y == 0) return vm_set_error(vm, E_ARITH, "division by zero");
+            if (y == 0) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "division by zero");
             if (x == INT64_MIN && y == -1) return vm_set_error(vm, E_ARITH, "integer overflow in //");
             r = x / y;
             if ((x % y != 0) && ((x < 0) != (y < 0))) r--;
             *out = v_int(r);
             return 0;
         case OP_MOD:
-            if (y == 0) return vm_set_error(vm, E_ARITH, "modulo by zero");
+            if (y == 0) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "modulo by zero");
             if (y == -1) { *out = v_int(0); return 0; }
             if (((uint64_t)x | (uint64_t)y) >> 32 == 0) { *out = v_int((int64_t)((uint32_t)x % (uint32_t)y)); return 0; }
             r = x % y;
@@ -135,10 +135,10 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
             return 0;
         case OP_POW:
             if (y >= 0) {
-                if (ipow(x, y, &r)) return vm_set_error(vm, E_ARITH, "integer overflow in **");
+                if (ipow(x, y, &r)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "integer overflow in **");
                 *out = v_int(r);
             } else {
-                if (x == 0) return vm_set_error(vm, E_ARITH, "zero raised to a negative power");
+                if (x == 0) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "zero raised to a negative power");
                 *out = v_float(pow((double)x, (double)y));
             }
             return 0;
@@ -152,15 +152,15 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         case OP_SUB: *out = v_float(x - y); return 0;
         case OP_MUL: *out = v_float(x * y); return 0;
         case OP_DIV:
-            if (sp_feq(y, 0.0)) return vm_set_error(vm, E_ARITH, "division by zero");
+            if (sp_feq(y, 0.0)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "division by zero");
             *out = v_float(x / y);
             return 0;
         case OP_FLOOR_DIV:
-            if (sp_feq(y, 0.0)) return vm_set_error(vm, E_ARITH, "division by zero");
+            if (sp_feq(y, 0.0)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "division by zero");
             *out = v_float(floor(x / y));
             return 0;
         case OP_MOD: {
-            if (sp_feq(y, 0.0)) return vm_set_error(vm, E_ARITH, "modulo by zero");
+            if (sp_feq(y, 0.0)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "modulo by zero");
             double r = fmod(x, y);
             if (!sp_feq(r, 0.0) && ((r < 0) != (y < 0))) r += y;
             *out = v_float(r);
@@ -170,6 +170,7 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         default: break;
         }
     }
+    if (vm->lua && ((a.type == T_TABLE && AS_TABLE(a)->meta) || (b.type == T_TABLE && AS_TABLE(b)->meta) || a.type == T_STRING || b.type == T_STRING || a.type == T_NIL || b.type == T_NIL)) return lua_arith(vm, op, a, b, out);
     if (op == OP_ADD && a.type == T_TABLE && b.type == T_TABLE) {   /* s + t: a new table, t's entries win */
         STable *x = AS_TABLE(a), *y = AS_TABLE(b);
         STable *r = vm_new_table(vm, x->count + y->count);
@@ -246,6 +247,7 @@ static int compare(VM *vm, SpValue a, SpValue b, int *unordered) {
         if (c != 0) return c < 0 ? -1 : 1;
         return x->len < y->len ? -1 : x->len > y->len;
     }
+    if (vm->lua) return lua_compare(vm, a, b);
     (void)vm_set_error(vm, E_TYPE, "cannot compare %s with %s", type_name(a), type_name(b));
     return 2;
 }
@@ -254,6 +256,10 @@ static int compare(VM *vm, SpValue a, SpValue b, int *unordered) {
 /* indexing and members                                              */
 /* ---------------------------------------------------------------- */
 static int get_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
+    if (vm->lua && (o.type != T_TABLE || k.type == T_NIL) && (o.type == T_NIL || k.type == T_STRING || k.type == T_NIL)) {
+        const int rc = lua_index(vm, o, k, out);
+        if (rc >= 0) return rc;
+    }
     switch (o.type) {
     case T_ARRAY: {
         if (k.type != T_INT) return vm_set_error(vm, E_TYPE, "array index must be int, not %s", type_name(k));
@@ -286,6 +292,7 @@ static int get_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
 }
 
 static int set_index(VM *vm, SpValue o, SpValue k, SpValue v) {
+    if (vm->lua && (o.type == T_NIL || o.type == T_STRING || o.type == T_BOOL || o.type == T_FUNCTION || k.type == T_NIL)) return lua_setindex_error(vm, o, k);
     switch (o.type) {
     case T_ARRAY: {
         if (k.type != T_INT) return vm_set_error(vm, E_TYPE, "array index must be int, not %s", type_name(k));
@@ -801,7 +808,34 @@ int vm_call_prepped(VM *vm, const VmCallPrep *cp, int argc, const SpValue *argv,
 
 /* Call a Sprint value from a native (SPEC 20.5). The only C recursion in the
  * VM; bounded by max_native_reentry. Returns 1 with the error pending. */
+static int vm_call_exact(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret);
+/* Lua's rules for a call: missing arguments are nil, surplus ones are dropped, a table may have __call. The arguments are laid out anew on the
+ * operand stack, where the GC sees them. */
+static int vm_call_lua(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {
+    SpValue callee = fnv;
+    const int obj = fnv.type != T_FUNCTION && fnv.type != T_CLASS;
+    if (obj && lua_callee(vm, &callee)) return 1;
+    if (callee.type == T_CLASS) callee = v_obj(T_FUNCTION, AS_CLASS(callee)->ctor);
+    int n = argc + obj, want = n;
+    if (callee.type == T_FUNCTION) {
+        const SFunc *f = AS_FUNC(callee);
+        if (f->nat) { if (f->nat->max_args >= 0 && n > f->nat->max_args) want = f->nat->max_args; }
+        else if (n < f->proto->nrequired) want = f->proto->nrequired;
+        else if (!f->proto->has_rest && n > f->proto->nparams) want = f->proto->nparams;
+    }
+    if (!obj && want <= n) return vm_call_exact(vm, callee, want, argv, ret);
+    SpValue *a = vm->sp;
+    if (a + want + n + 16 > vm->stack_end) vm_fatal(vm, RS_MEMORY, "operand stack overflow");
+    for (int i = 0; i < want; i++) a[i] = i >= n ? v_nil() : obj && i == 0 ? fnv : argv[i - obj];
+    vm->sp = a + want;
+    const int rc = vm_call_exact(vm, callee, want, a, ret);
+    vm->sp = a;
+    return rc;
+}
 int vm_call(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {
+    return vm->lua ? vm_call_lua(vm, fnv, argc, argv, ret) : vm_call_exact(vm, fnv, argc, argv, ret);
+}
+static int vm_call_exact(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {
 #if SP_JIT
     /* a callback (array.map(f), sort comparators, ...) whose function has compiled code runs it directly instead of entering the interpreter
      * loop. The frame is an ordinary one while the code runs (its return stores the result in the callee slot fv[0]); when the code leaves
@@ -929,6 +963,23 @@ static void run_link_range(VM *vm, Program *prog, int from) {
     }
 }
 
+/* Modules compiled while the program runs (Lua chunks). The arrays compiled code points into were given room for them at the start. */
+int vm_run_new_modules(VM *vm, Program *prog, int first_mod, int first_proto, int first_link, int first_slot) {
+    if (prog->nslots > vm->slots_have || prog->nlinks > vm->links_have)
+        return vm_set_error(vm, E_RUNTIME, "too many module variables for a program that loads modules while it runs");
+    for (int i = first_slot; i < prog->nslots; i++) vm->slots[i] = v_uninit();
+    for (int i = first_link; i < prog->nlinks; i++) vm->links[i] = v_nil();
+    if (!vm->no_quicken) for (int i = first_proto; i < prog->nprotos; i++) vm_proto_quicken(prog->protos[i]);
+    run_link_range(vm, prog, first_link);
+    const int last_mod = prog->nmods;
+    vm->mods_run = last_mod;   /* they run here, not in the main loop */
+    for (int mi = first_mod; mi < last_mod; mi++) {
+        SpValue r = v_nil();
+        if (vm_call(vm, v_obj(T_FUNCTION, vm_new_closure_obj(vm, prog->protos[prog->mods[mi].entry_proto], 0)), 0, NULL, &r)) return 1;
+    }
+    return 0;
+}
+
 static RunStatus run_module(VM *vm, Program *prog, int mi) {
     Proto *entry = prog->protos[prog->mods[mi].entry_proto];
     SFunc *f = vm_new_closure_obj(vm, entry, 0);
@@ -955,8 +1006,12 @@ RunStatus vm_run_program(VM *vm, Program *prog, int argc, char **argv) {
     vm_hof_init(vm);
     vm->prog_argc = argc;
     vm->prog_argv = argv;
-    vm->slots = malloc(sizeof(SpValue) * (size_t)(prog->nslots ? prog->nslots : 1));
-    vm->links = malloc(sizeof(SpValue) * (size_t)(prog->nlinks ? prog->nlinks : 1));
+    int extra = 0;   /* a program that can load modules while it runs gets room for them (untouched pages cost nothing) */
+    for (int i = 0; i < prog->nlinks && !extra; i++) if (prog->links[i].module && strcmp(prog->links[i].module, "_lua") == 0) extra = SP_EXTRA_SLOTS;
+    vm->slots = malloc(sizeof(SpValue) * ((size_t)(prog->nslots ? prog->nslots : 1) + (size_t)extra));
+    vm->links = malloc(sizeof(SpValue) * ((size_t)(prog->nlinks ? prog->nlinks : 1) + (size_t)extra));
+    vm->slots_have = prog->nslots + extra;
+    vm->links_have = prog->nlinks + extra;
     if (!vm->slots || !vm->links) return RS_MEMORY;
     for (int i = 0; i < prog->nslots; i++) vm->slots[i] = v_uninit();
     for (int i = 0; i < prog->nlinks; i++) vm->links[i] = v_nil();
@@ -968,7 +1023,8 @@ RunStatus vm_run_program(VM *vm, Program *prog, int argc, char **argv) {
     if (setjmp(vm->fatal_jb) == 0) {
         run_link_range(vm, prog, 0);
         vm->result = RS_OK;
-        for (int mi = 0; mi < prog->nmods && vm->result == RS_OK; mi++) { const RunStatus mrs = run_module(vm, prog, mi); vm->result = (RunStatusInt)mrs; }
+        const int nmods = prog->nmods;   /* modules loaded on the way run where they are loaded */
+        for (int mi = 0; mi < nmods && vm->result == RS_OK; mi++) { const RunStatus mrs = run_module(vm, prog, mi); vm->result = (RunStatusInt)mrs; }
     } else {
         vm->result = vm->fatal_status;
     }

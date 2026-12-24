@@ -539,7 +539,7 @@ Program *load_program(Front *F, VM *vm, const char *path, char *src, size_t len)
  * earlier chunks are reused. Takes ownership of `src`. Longjmps through F on error, leaving the
  * session program and scope unchanged except for unreferenced garbage. *keep receives the AST
  * arena that the scope refers to (the caller frees it when the session ends). */
-void load_chunk(Front *F, VM *vm, Program *prog, ReplScope *rs, Arena **keep, char *src, size_t len, const char *name) {
+static void load_more(Front *F, VM *vm, Program *prog, ReplScope *rs, Arena **keep, char *src, size_t len, const char *name, const char *path) {
     Loader L;
     memset(&L, 0, sizeof L);
     L.F = F;
@@ -561,7 +561,7 @@ void load_chunk(Front *F, VM *vm, Program *prog, ReplScope *rs, Arena **keep, ch
         LMod *m = add_mod(&L, prog->mods[i].name, prog->mods[i].file);
         m->state = MS_DONE;
     }
-    LMod *m = add_mod(&L, name, "<repl>");
+    LMod *m = add_mod(&L, name, path);
     L.chunk_idx = (int)(m - L.mods);
     load_module(&L, m, src, len);
     front_pop(F);
@@ -574,4 +574,10 @@ void load_chunk(Front *F, VM *vm, Program *prog, ReplScope *rs, Arena **keep, ch
     free(L.mods);
     for (int i = 0; i < L.nroots; i++) free(L.roots[i]);
     free(L.roots);
+}
+void load_chunk(Front *F, VM *vm, Program *prog, ReplScope *rs, Arena **keep, char *src, size_t len, const char *name) {
+    load_more(F, vm, prog, rs, keep, src, len, name, "<repl>");
+}
+void load_extra_module(Front *F, VM *vm, Program *prog, char *src, size_t len, const char *name, const char *path) {
+    load_more(F, vm, prog, NULL, NULL, src, len, name, path);
 }

@@ -27,13 +27,14 @@ static int m_sqrt(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     double x;
     if (need_num(vm, argv[0], "sqrt() argument", &x)) return 1;
-    if (x < 0) return vm_set_error(vm, E_VALUE, "sqrt() of a negative number");
+    if (x < 0 && !vm->lua) return vm_set_error(vm, E_VALUE, "sqrt() of a negative number");
     *ret = v_float(sqrt(x));
     return 0;
 }
 static int m_log(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     double x, b = 0;
     if (need_num(vm, argv[0], "log() argument", &x)) return 1;
+    if (x <= 0 && vm->lua) { *ret = v_float(log(x)); return 0; }
     if (x <= 0) return vm_set_error(vm, E_VALUE, "log() of a non-positive number");
     if (argc > 1 && argv[1].type != T_NIL) {
         if (need_num(vm, argv[1], "log() base", &b)) return 1;

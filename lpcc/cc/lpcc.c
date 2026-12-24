@@ -7351,7 +7351,11 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         time_t now = time(NULL);
         struct tm tmv;
         char dl[96];
+#ifdef _WIN32
+        (void)gmtime_s(&tmv, &now);
+#else
         gmtime_r(&now, &tmv);
+#endif
         static const char *const mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
         int dn = snprintf(dl, sizeof dl, "#define __DATE__ \"%s %2d %d\"\n#define __TIME__ \"%02d:%02d:%02d\"\n", mon[tmv.tm_mon], tmv.tm_mday, tmv.tm_year + 1900, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
         compile_text(dl, (size_t)dn);

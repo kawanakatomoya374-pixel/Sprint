@@ -1,0 +1,15 @@
+load	1	x	320	Test game	g1test
+60	4	hello wide 	userdata	Canvas	true
+a,b,c,a
+b
+c	5
+file	nil
+ball.lua conf.lua main.lua save.txt 
+true	function	nil	Could not open file nope.lua. Does not exist.
+42	true
+key	a	a	false
+frame 10 at 80,66: 255 128 0
+frame 12 at 26,14: 255 255 255
+key	escape	escape	false
+bye	89
+exit 3

@@ -265,6 +265,7 @@ typedef struct STable {
     int32_t *idx;
     int64_t idxcap; /* power of two or 0 */
     uint64_t version;
+    struct STable *meta; /* the metatable a Lua program gave it (lib_lua.c), NULL otherwise */
 } STable;
 
 typedef struct SCell {
@@ -856,6 +857,13 @@ struct VM {
     const Proto *side_req_p;
     uint32_t side_req_hdr;
     uint8_t side_req_slot;
+    int lua;                      /* Lua chunks run in this VM (lib_lua.c): operations that fail in Sprint try Lua's rules first */
+    int in_pure;                  /* a native runs inside compiled code: it must not call back */
+    STable *lua_str;              /* Lua's string library: s:upper() */
+    STable *lua_globals;
+    SString *lua_names[24];       /* "__index" and the other metamethod names */
+    SpValue lua_put;              /* what a loaded chunk handed over */
+    int64_t lua_nc;               /* where the last next() stopped */
 };
 
 
@@ -942,6 +950,20 @@ SNativeObj *vm_new_native_obj_nz(VM *vm, const NativeClass *cls, size_t size);
 int lib_fs_check(VM *vm, SpValue pv, int write, const char *op, char *out);
 int lib_io_fail(VM *vm, int err, const char *op, const char *path);
 extern const NativeDesc lib_gfx_fns[];
+/* Lua's rules for what fails in Sprint (lib_lua.c); only consulted when vm->lua is set. 0 = done, 1 = error pending */
+int lua_arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out);
+int lua_compare(VM *vm, SpValue a, SpValue b);   /* -1, 0, 1; 2 = error pending */
+int lua_neg(VM *vm, SpValue a, SpValue *out);
+int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out);
+int lua_setindex_error(VM *vm, SpValue o, SpValue k);
+int lua_callee(VM *vm, SpValue *fv);             /* the __call handler of a table called like a function goes to *fv */
+int lua_newindex(VM *vm, SpValue o, SpValue k, SpValue v);   /* a new key for a table with a metatable; -1 = store it as usual */
+int vm_where(const VM *vm, int level, const char **file, int *line);   /* the place the level-th innermost frame is at */
+int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val);
+int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -1 */
+int lua_pure_native(const NativeDesc *d);
+extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
+extern const NativeDesc lib_lua_fns[];
 extern const NativeDesc lib_love_fns[]; /* helpers of the love module (lib_love.c) */
 const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h); /* host access to a canvas (the OS kernel) */
 extern const NativeDesc lib_ffi_fns[];
@@ -1154,6 +1176,11 @@ void jit_configure(VM *vm);
 int verify_program(const Program *pg, char *errbuf, size_t errsz);
 Program *load_program(Front *F, VM *vm, const char *path, char *src, size_t len);
 void load_chunk(Front *F, VM *vm, Program *prog, ReplScope *rs, Arena **keep, char *src, size_t len, const char *name);
+/* one more module for a running program, shown as `path`; not a REPL chunk: it only sees what it imports. Run it with vm_run_new_modules */
+void load_extra_module(Front *F, VM *vm, Program *prog, char *src, size_t len, const char *name, const char *path);
+/* room for modules added while the program runs (module variables and links must not move then) */
+enum { SP_EXTRA_SLOTS = 65000 };
+int vm_run_new_modules(VM *vm, Program *prog, int first_mod, int first_proto, int first_link, int first_slot);
 Program *load_program_host(Front *F, VM *vm, const char *disp_path, char *src, size_t len);
 char *sp_read_file(const char *path, size_t *len);
 size_t sp_normalize(char *b, size_t n);

@@ -21,18 +21,22 @@ const NativeDesc lib_win32_fns[] = {{"open", 3, 3, w32_unsupported}, {NULL, 0, 0
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef UNICODE
+#define UNICODE   /* IDC_ARROW and friends are wide */
+#endif
 #include <windows.h>
 #include <windowsx.h>
+#undef near       /* a leftover of 16-bit Windows in some headers */
 
 /* queued event: a small tagged record; dicts are built in poll() where the VM is available */
 typedef struct WEv {
-    int kind; /* 1 move, 2 down, 3 up, 4 wheel, 5 key, 6 text, 7 quit */
+    int kind; /* 1 move, 2 down, 3 up, 4 wheel, 5 key, 6 text, 7 quit, 8 key_down, 9 key_up, 10 focus (dy: 1 = gained; for 8: a repeat) */
     int x, y, button, clicks, dy;
     char mods[24];
     char text[64]; /* key name or UTF-8 text */
 } WEv;
 
-enum { QMAX = 1024, NCUR = 12 };
+enum { QMAX = 1024, NCUR = 12, CUR_NONE = 10 };
 typedef struct W32 {
     HWND hwnd;
     int w, h, open;
@@ -45,6 +49,7 @@ typedef struct W32 {
     int last_x, last_y, last_btn, clicks;
     wchar_t high_surrogate;
     int moved_in_queue;
+    int raw;                /* set_raw: key_down / key_up / focus events as well */
 } W32;
 
 static const NativeClass w32_class;
@@ -91,6 +96,31 @@ static const char *vk_name(WPARAM vk, int shift, int *no_shift_prefix) {
     return NULL;
 }
 
+/* raw keys (set_raw): the key's own name, whatever the modifiers: "a", "1", "space", "left", "lshift", ... as in lib_x11.c */
+static void raw_name(WPARAM vk, LPARAM lp, char *out, size_t cap) {
+    static const struct { int vk; const char *name; } m[] = {
+        {VK_SPACE, "space"}, {VK_BACK, "backspace"}, {VK_TAB, "tab"}, {VK_ESCAPE, "escape"}, {VK_DELETE, "delete"}, {VK_INSERT, "insert"},
+        {VK_HOME, "home"}, {VK_END, "end"}, {VK_PRIOR, "pageup"}, {VK_NEXT, "pagedown"}, {VK_LEFT, "left"}, {VK_UP, "up"}, {VK_RIGHT, "right"},
+        {VK_DOWN, "down"}, {VK_LWIN, "lgui"}, {VK_RWIN, "rgui"}, {VK_CAPITAL, "capslock"}, {VK_NUMLOCK, "numlock"}, {VK_PAUSE, "pause"},
+        {VK_SNAPSHOT, "printscreen"}, {VK_APPS, "menu"}, {VK_MULTIPLY, "kp*"}, {VK_ADD, "kp+"}, {VK_SUBTRACT, "kp-"}, {VK_DECIMAL, "kp."},
+        {VK_DIVIDE, "kp/"}};
+    const int ext = (int)(lp >> 24 & 1);
+    const char *name = NULL;
+    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) if ((WPARAM)m[i].vk == vk) name = m[i].name;
+    if (vk == VK_RETURN) name = ext ? "kpenter" : "return";
+    else if (vk == VK_CONTROL) name = ext ? "rctrl" : "lctrl";
+    else if (vk == VK_MENU) name = ext ? "ralt" : "lalt";
+    else if (vk == VK_SHIFT) name = MapVirtualKeyW((UINT)(lp >> 16 & 0xff), MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? "rshift" : "lshift";
+    if (name) (void)snprintf(out, cap, "%s", name);
+    else if (vk >= VK_F1 && vk <= VK_F12) (void)snprintf(out, cap, "f%d", (int)(vk - VK_F1) + 1);
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) (void)snprintf(out, cap, "kp%d", (int)(vk - VK_NUMPAD0));
+    else {
+        const UINT c = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0xffff;   /* the character without modifiers */
+        if (c > 0x20 && c < 0x7f) (void)snprintf(out, cap, "%c", (int)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+        else (void)snprintf(out, cap, "unknown");
+    }
+}
+
 static int utf16_to_utf8(const wchar_t *src, int n, char *dst, int cap) {
     return WideCharToMultiByte(CP_UTF8, 0, src, n, dst, cap, NULL, NULL);
 }
@@ -100,7 +130,21 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!w) return DefWindowProcW(hwnd, msg, wp, lp);
     WEv e;
     memset(&e, 0, sizeof e);
+    if (w->raw && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)) {
+        const int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        if (down && wp == VK_F4 && (GetKeyState(VK_MENU) & 0x8000)) return DefWindowProcW(hwnd, msg, wp, lp);   /* Alt+F4 closes the window */
+        e.kind = down ? 8 : 9;
+        e.button = (int)(lp >> 16 & 0x1ff);
+        e.dy = down && (lp >> 30 & 1);
+        raw_name(wp, lp, e.text, sizeof e.text);
+        push(w, &e);
+        if (!down || wp == VK_MENU || wp == VK_F10) return 0;   /* neither key opens the window's menu */
+        memset(&e, 0, sizeof e);
+    }
     switch (msg) {
+    case WM_SETFOCUS: case WM_KILLFOCUS:
+        if (w->raw) { e.kind = 10; e.dy = msg == WM_SETFOCUS; push(w, &e); }
+        break;
     case WM_MOUSEMOVE:
         e.kind = 1; e.x = GET_X_LPARAM(lp); e.y = GET_Y_LPARAM(lp);
         if (w->qn > 0 && w->q[w->qn - 1].kind == 1) { w->q[w->qn - 1].x = e.x; w->q[w->qn - 1].y = e.y; return 0; }
@@ -180,6 +224,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         push(w, &e);
         return 0; /* the program decides (window.run closes the window on "quit") */
     case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && w->cur_id == CUR_NONE) { SetCursor(NULL); return TRUE; }
         if (LOWORD(lp) == HTCLIENT && w->cur[w->cur_id]) { SetCursor(w->cur[w->cur_id]); return TRUE; }
         break;
     case WM_ERASEBKGND:
@@ -278,6 +323,13 @@ static int wm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         case 5: t = new_event(vm, out, "key"); set_str(vm, t, "key", e->text, strlen(e->text)); break;
         case 6: t = new_event(vm, out, "text"); set_str(vm, t, "text", e->text, strlen(e->text)); break;
         case 7: (void)new_event(vm, out, "quit"); break;
+        case 8: case 9:
+            t = new_event(vm, out, e->kind == 8 ? "key_down" : "key_up");
+            set_str(vm, t, "key", e->text, strlen(e->text));
+            set_int(vm, t, "code", e->button);
+            if (e->kind == 8) table_set_str(vm, t, "repeat", 6, v_bool(e->dy));
+            break;
+        case 10: t = new_event(vm, out, "focus"); table_set_str(vm, t, "on", 2, v_bool(e->dy)); break;
         default: break;
         }
     }
@@ -296,6 +348,35 @@ static int wm_present(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     memcpy(w->buf, px, (size_t)cw * (size_t)ch * sizeof *px);
     InvalidateRect(w->hwnd, NULL, FALSE);
     UpdateWindow(w->hwnd);
+    return 0;
+}
+
+/* resize(w, h): the program gives the window (and the frames it will present) another size */
+static int wm_resize(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    W32 *w = self_win(vm, argv[0], 1);
+    if (!w) return 1;
+    if (argv[1].type != T_INT || argv[2].type != T_INT) return vm_set_error(vm, E_TYPE, "width and height must be ints");
+    const int64_t W = argv[1].as.i, H = argv[2].as.i;
+    if (W < 1 || H < 1 || W > 16384 || H > 16384) return vm_set_error(vm, E_VALUE, "window size out of range");
+    uint32_t *nb = (uint32_t *)calloc((size_t)W * (size_t)H, sizeof *nb);
+    if (!nb) return vm_set_error(vm, E_MEMORY, "out of memory");
+    free(w->buf);
+    w->buf = nb;
+    w->w = (int)W;
+    w->h = (int)H;
+    RECT r = {0, 0, (LONG)W, (LONG)H};
+    AdjustWindowRect(&r, (DWORD)GetWindowLongPtrW(w->hwnd, GWL_STYLE), FALSE);
+    (void)SetWindowPos(w->hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return 0;
+}
+
+/* set_raw(on): poll() also reports key_down / key_up (under the key's own name) and focus */
+static int wm_set_raw(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    W32 *w = self_win(vm, argv[0], 1);
+    if (!w) return 1;
+    w->raw = sp_truthy(argv[1]);
     return 0;
 }
 
@@ -329,7 +410,7 @@ static int wm_set_cursor(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         if (strcmp(map[i].name, AS_STR(argv[1])->dp) == 0) { id = i; break; }
     if (!w->cur[id]) w->cur[id] = LoadCursorW(NULL, map[id].res);
     w->cur_id = id;
-    SetCursor(w->cur[id]);
+    SetCursor(id == CUR_NONE ? NULL : w->cur[id]);
     return 0;
 }
 
@@ -389,7 +470,7 @@ static int wm_close(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 static const NativeDesc w32_methods[] = {
     {"poll", 2, 2, wm_poll}, {"present", 2, 2, wm_present}, {"set_title", 2, 2, wm_set_title},
-    {"set_cursor", 2, 2, wm_set_cursor}, {"set_clipboard", 2, 2, wm_set_clipboard},
+    {"resize", 3, 3, wm_resize}, {"set_raw", 2, 2, wm_set_raw}, {"set_cursor", 2, 2, wm_set_cursor}, {"set_clipboard", 2, 2, wm_set_clipboard},
     {"get_clipboard", 1, 1, wm_get_clipboard}, {"close", 1, 1, wm_close}, {NULL, 0, 0, NULL}};
 static const NativeClass w32_class = {"win32_window", w32_methods, w32_release, NULL};
 

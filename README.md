@@ -38,6 +38,8 @@ build/sprint run --json program.sp     # 診断・未処理エラーをJSONで
 build/sprint repl                      # 対話環境（:help :names :reset :quit、直前の値は _）
 build/sprint fmt [--check] [-w] FILE... # 整形（トークン同値を検査してから出力）
 build/sprint lint [--json] FILE...     # L001-L006 の警告（未使用・到達不能・重複key など）
+build/sprint love DIR | GAME.love      # Lua で書かれた LÖVE のゲームを遊ぶ（ウィンドウが開く）
+build/sprint lua FILE.lua [引数...]    # Lua 5.1 のプログラムを実行
 ```
 
 実行時オプション: `--deterministic` / `--max-heap N` / `--max-instr N` /
@@ -309,8 +311,16 @@ total 12
 - **gui**: 同梱module（Sprintで書かれバイナリに埋め込み）。ウィジェットとイベントループに加え、layout engine（`column`/`row`/`grid`/flex/`scroll`）、theme切替（dark/light）、仮想時計の`animate`、イベントの記録/再生、スナップショットhash検査、Tabs/Dropdown/TextArea/MenuBar/Tree/Table/Splitter/Spinner/RadioGroup/右クリックメニュー/tooltip/toast/modal dialog。ウィンドウは持たず、合成イベントで駆動して `draw()` で gfx canvas（PNG出力）に描く決定的なheadless GUI。`examples/gui/` 参照
 - **gui の入力と編集**（2.4）: テキスト編集（選択・clipboard・undo/redo・単語移動・ダブル/トリプルクリック）、`mods`/`clicks` つきのイベント、`app.bind("Ctrl+S", fn)`、スクロールバー、折り返しLabel、`Flow`/`Stack`/`Expander`、ドラッグ＆ドロップ
 - **guiplus**（2.4）: 描画中心のウィジェット集（`gui.Widget` を別moduleから継承）。`chart`（line/area/bar/scatter/pie/donut、凡例・格子・ホバー表示・選択）、`canvas_view`（お絵描き面）、`color_picker`（HSV）、`calendar`、アイコン19種・`toolbar`・`StatusBar`。整数演算のみで決定的。`examples/gui/gui_studio.sp` 参照
-- **window / vfs / proc / wm**（2.6）: Sprint製の同梱module。ウィンドウのバックエンド層（headlessとLinuxのネイティブX11を同梱、`--allow-window`。Win32は未実装）、メモリ上のファイルシステム、協調マルチタスクのカーネルとシェル、ウィンドウ/タスクバー/ターミナル/ポインタを持つデスクトップ。`examples/os/minios.sp` 参照。
+- **window / vfs / proc / wm**（2.6）: Sprint製の同梱module。ウィンドウのバックエンド層（headless・LinuxのネイティブX11・Win32を同梱、`--allow-window`。Win32はビルドだけ確認し、Windows上での動作は未確認）、メモリ上のファイルシステム、協調マルチタスクのカーネルとシェル、ウィンドウ/タスクバー/ターミナル/ポインタを持つデスクトップ。`examples/os/minios.sp` 参照。
 - **gui の当たり判定とポインタ**（2.6）: `shape_ellipse/round/polygon/mask`、`set_through`、`Widget.pointer`、`App.show_cursor`（ソフトウェアポインタ）。
+- **love**: LÖVE 11 の API を Sprint から使うmodule。ウィンドウ、毎フレームのコールバック、変形・半透明・画像・フォント・SpriteBatch・Mesh・ParticleSystem・Canvas の描画（ソフトウェア描画）、キーボードとマウス、`love.math` / `love.filesystem` など。`love.run({draw: draw}, {width: 640, height: 480})`
+- **lovelua**: Lua で書かれた LÖVE のゲームを動かす（`sprint love`）。`conf.lua`、`require`、`.love` ファイル、独自の `love.run` に対応。例は `examples/love/breakout`。確認に使った実際のゲームは「Mr. Rescue」1本（ランダム操作で3000フレームを3回、エラーなし、768x600 で1フレーム平均 4〜7 ms）
+  - 使えないもの: シェーダー、ステンシル、`love.physics`、スレッド、動画、ジョイスティック。**音は出ない**（再生中かどうかや長さは答える）
+  - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
+- **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致
+  - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文の言い回し、`pairs` は挿入順
+  - 使えないもの: ffi、C module、`string.dump`、`load` で作った関数以外への `setfenv`、ループの末尾か直後以外への `goto`、メタメソッド・`sort` の比較・`gsub` の関数の中での `yield`
+  - 速さ: 12本の小さな試験では、LuaJIT より速いのは関数呼び出し・数値ループ・`gsub`・クロージャ。表の読み書き（11〜25倍）、`math`（約9倍）、グローバル変数（約15倍）は LuaJIT よりかなり遅い
 - **itertools / strutil**: 同梱module（Sprintで書かれバイナリに埋め込み）。`itertools` は `enumerate` `zip` `take`/`drop` `chunks` `windows` `flatten` `unique` `group_by` `partition` `sum` `min_by`/`max_by` `sort_by` など、`strutil` は `pad_left`/`pad_right`/`center` `title` `words` `truncate` `wrap` `indent` `reverse` など
 - **ffi**: 同梱module。Cの共有ライブラリ（`extern "C"` のC++も）を `ffi.open(nil).fn("sqrt", "double sqrt(double)")(2.0)`（または `ffi.cdef` で宣言して `bind`）のように呼べる。構造体・配列・コールバック（Sprint関数をqsortなどへ渡す）に対応。型安全の外にあるため `--allow-ffi` が必要で `--allow-all` には含まれず、`--deterministic` では使えない。x86-64 / AArch64 のみ（整数6・浮動小数8引数まで。構造体の値渡し/返却は x86-64 で16バイト以下＋大きい構造体の返却に対応）。`examples/ffi/ffi_demo.sp` 参照
 - **gfx**: ソフトウェア描画canvas（整数のみの決定的ラスタライザ、5x7フォント、clip・角丸・グラデーション・AA線・`hash`/`diff`）。`c.save("out.png")` で PNG/PPM/BMP を出力（`--allow-write` 要）

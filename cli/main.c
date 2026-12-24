@@ -1,5 +1,6 @@
 /* sprint CLI: run / check / disasm / version / features */
 #define _POSIX_C_SOURCE 200809L
+#include <sys/stat.h>
 #include "sp.h"
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -12,6 +13,8 @@ static int usage(FILE *f) {
     (void)fputs("usage: sprint run [--json] [--deterministic] [--max-heap N] [--max-instr N]\n"
                 "                  [--max-runtime-ms N] [--no-quicken] [--no-jit] [--allow-read=DIR] [--allow-write=DIR] [--allow-random] [--allow-ffi] [--allow-asm] [--allow-window] [--allow-all] [--deny-clock]\n"
                 "                  FILE [ARGS...]\n"
+                "       sprint love [options] DIR | GAME.love [ARGS...]      (play a LÖVE game)\n"
+                "       sprint lua [options] FILE.lua [ARGS...]\n"
                 "       sprint check [--json] FILE\n"
                 "       sprint compile [-o OUT.spc] FILE\n"
                 "       sprint exec [options] FILE.spc [ARGS...]\n"
@@ -74,7 +77,14 @@ static int parse_u64(const char *s, uint64_t *out) {
     return 1;
 }
 
-static int cmd_file(const char *cmd, int argc, char **argv) {
+static char *copy_text(const char *s) {
+    char *r = malloc(strlen(s) + 1);
+    if (r) memcpy(r, s, strlen(s) + 1);
+    return r;
+}
+
+/* program: source text to run instead of the contents of the named file, or NULL */
+static int cmd_file(const char *cmd, const char *program, int argc, char **argv) {
     Opts o;
     memset(&o, 0, sizeof o);
     int i = 0;
@@ -102,7 +112,8 @@ static int cmd_file(const char *cmd, int argc, char **argv) {
     if (i >= argc) return usage(stderr);
     const char *path = argv[i++];
     size_t len = 0;
-    char *src = sp_read_file(path, &len);
+    char *src = program ? copy_text(program) : sp_read_file(path, &len);
+    if (src && program) len = strlen(src);
     if (!src) { (void)fprintf(stderr, "sprint: cannot read '%s'\n", path); return 3; }
     int is_img = len >= 4 && memcmp(src, "SPRC", 4) == 0;
     if (strcmp(cmd, "exec") == 0 && !is_img) {
@@ -227,6 +238,73 @@ static int cmd_file(const char *cmd, int argc, char **argv) {
     return rc;
 }
 
+/* the directory a program may read: DIR itself, or the one FILE is in */
+static void dir_of(char *out, size_t cap, const char *path, int is_dir) {
+    (void)snprintf(out, cap, "%s", path);
+    if (is_dir) return;
+    char *sl = strrchr(out, '/');
+    if (sl == out) sl++;
+    if (sl) *sl = 0;
+    else (void)snprintf(out, cap, ".");
+}
+static int is_directory(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+static void make_dirs(char *path) {
+    for (char *q = path + 1; ; q++) {
+        if (*q != '/' && *q != 0) continue;
+        const char c = *q;
+        *q = 0;
+#ifdef _WIN32
+        (void)mkdir(path);
+#else
+        (void)mkdir(path, 0755);
+#endif
+        *q = c;
+        if (c == 0) return;
+    }
+}
+/* sprint love DIR, sprint lua FILE: the modules lovelua and lua do the work. A game may open a window, read its own directory and write to its
+ * save directory; a Lua script may read the directory it is in. More is granted with the usual options. */
+static int cmd_lua(int love, int argc, char **argv) {
+    int n = 0, i = 0;
+    char dir[1024], rd[1100], save[1024] = "", sr[1100], sw[1100];
+    static char window[] = "--allow-window", rnd[] = "--allow-random", name_love[] = "<love>", name_lua[] = "<lua>";
+    while (i < argc && argv[i][0] == '-' && argv[i][1]) i += (strcmp(argv[i], "--max-heap") == 0 || strcmp(argv[i], "--max-instr") == 0 || strcmp(argv[i], "--max-runtime-ms") == 0) ? 2 : 1;
+    if (i >= argc) return usage(stderr);
+    struct stat st;
+    if (stat(argv[i], &st) != 0) { (void)fprintf(stderr, "sprint: cannot read '%s'\n", argv[i]); return 3; }
+    char **av = malloc(((size_t)argc + 10) * sizeof *av);
+    if (!av) return 5;
+    dir_of(dir, sizeof dir, argv[i], love && is_directory(argv[i]));
+    (void)snprintf(rd, sizeof rd, "--allow-read=%s", dir);
+    if (love) {
+        const char *h = getenv("XDG_DATA_HOME"), *home = getenv("HOME"), *app = getenv("APPDATA");
+        if (h && *h) (void)snprintf(save, sizeof save, "%s/sprint-love", h);
+        else if (app && *app) (void)snprintf(save, sizeof save, "%s/sprint-love", app);
+        else if (home && *home) (void)snprintf(save, sizeof save, "%s/.local/share/sprint-love", home);
+        if (save[0]) make_dirs(save);
+        if (!is_directory(save)) save[0] = 0;     /* nowhere to write: files live in memory */
+        av[n++] = window;
+        av[n++] = rnd;
+        if (save[0]) {
+            (void)snprintf(sr, sizeof sr, "--allow-read=%s", save);
+            (void)snprintf(sw, sizeof sw, "--allow-write=%s", save);
+            av[n++] = sr;
+            av[n++] = sw;
+        }
+    }
+    av[n++] = rd;
+    for (int k = 0; k < i; k++) av[n++] = argv[k];
+    av[n++] = love ? name_love : name_lua;
+    if (love) av[n++] = save;
+    for (; i < argc; i++) av[n++] = argv[i];
+    const int rc = cmd_file("run", love ? "import lovelua\nlovelua.main()\n" : "import lua\nlua.main()\n", n, av);
+    free(av);
+    return rc;
+}
+
 int main(int argc, char **argv) {
 #ifdef __GLIBC__
     /* big arrays and strings are mmap'ed and handed back to the system as soon as they are freed (glibc would otherwise
@@ -247,7 +325,8 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "run") == 0 || strcmp(cmd, "check") == 0 || strcmp(cmd, "disasm") == 0 ||
         strcmp(cmd, "compile") == 0 ||
         strcmp(cmd, "exec") == 0)
-        return cmd_file(cmd, argc - 2, argv + 2);
+        return cmd_file(cmd, NULL, argc - 2, argv + 2);
+    if (strcmp(cmd, "love") == 0 || strcmp(cmd, "lua") == 0) return cmd_lua(cmd[2] == 'v', argc - 2, argv + 2);
     if (strcmp(cmd, "fmt") == 0) { int r = tool_fmt(argc - 2, argv + 2); return r == 2 ? usage(stderr) : r; }
     if (strcmp(cmd, "repl") == 0) { int ue; int r = tool_repl(argc - 2, argv + 2, &ue); return ue ? usage(stderr) : r; }
     if (strcmp(cmd, "lint") == 0) { int r = tool_lint(argc - 2, argv + 2); return r == 2 ? usage(stderr) : r; }

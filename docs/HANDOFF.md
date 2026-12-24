@@ -14,7 +14,7 @@
 - 自分で起動したプロセス以外は止めない。`lpcc/tests/run.sh` は同時に2本走らせない。
 
 ## 検証手順
-1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 942 件すべて成功)
+1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 962 件すべて成功)
 2. `make fuzz-trace`、`python3 tools/jitfuzz.py build/sprint`、`python3 tools/jitfuzz_float.py 1 500 build/sprint`、`python3 tools/jitfuzz_inline.py 1 1000 build/sprint`、`python3 tools/jitfuzz_named.py 1 700 build/sprint [比較用バイナリ]`、`python3 tools/jitfuzz_calls.py 1 400 build/sprint [比較用バイナリ]`
 3. `make test-san-nopool-stress WERROR="-w"`(その後 `make -j4` で戻す)
 4. ベンチ: `python3 tools/bench/all.py -n 5 [名前...]`(`tools/bench/NAME.sp` と `tools/bench/lua/NAME.lua` の組。比は Sprint ÷ LuaJIT)。悪化に見えるものは、新旧のバイナリを交互に測って確かめる(全体計測だけでは5割ほど揺れることがある)
@@ -23,6 +23,10 @@
 調査用の環境変数: `SPRINT_JIT_DEBUG=1|2`、`SPRINT_TRACE_JIT_DEBUG=1`、`SPRINT_TRACE_JIT=0`、`SPRINT_JIT_INLINE=0`、`SPRINT_JIT_STATS=1`、`SPRINT_GC_STRESS=1`、`--no-jit`、`sprint disasm`。
 
 ## 直近に終わったこと
+- **LÖVE 互換**: `stdlib/love/`(描画と API)、`stdlib/luafront.sp`(Lua → Sprint の翻訳)、`stdlib/lua.sp`(Lua の標準ライブラリ)、`stdlib/lovelua.sp`(ゲームの起動)、`src/lib/lib_lua.c`(メタテーブル、パターン、実行時のコンパイル)。`sprint love DIR` と `sprint lua FILE`。Lua の規則は `vm->lua` が立っているときだけ働く
+- 翻訳の誤りは実際のコードで見つかる。Ubuntu のパッケージ `mrrescue`(LÖVE のゲーム)、`lua-penlight`、`lua-inspect`、`lua-argparse` を取り出して試すとよい
+- 整数で始まり途中から小数になる値(`x = 100` のあと `x = x + v * dt`)で、コンパイル済みコードが毎回抜けていたのを修正。32回抜けたら今の型でコンパイルし直す(表のフィールド更新で 40ms → 9ms)。古いコードは `JRegion.older` に残す
+- `make windows` と `make wasm` が今の zig(0.17.1)で通らなくなっていたのを修正。Windows の窓に `resize` と `set_raw` を追加(ビルドだけ確認。この環境では Wine が起動しない)
 - **誤った結果を返すバグを修正**: 数値だけになった非パック配列(一度でも文字列などを入れた配列)で記録したトレースが、パック配列を違う配置で読み、合計などが狂っていた。原因は `sp_tir_elide_tags`(`trace_ir.c`)。以前の版から既定の設定で起きていた。テストは `trace_boxed_ints`
 - 関数単位のコードにも型フィードバックを追加(`unit_recompile`)。呼び出しの戻り値の型が推測と違ったら、その場でコンパイルし直す(`ray` 0.35s → 0.11s)
 - 配列リテラルに配置の手がかりを付け、`append` の容量拡張・配置変更をコンパイル済みコードの中で処理(`game2048` 0.35s → 0.13s)
@@ -59,6 +63,8 @@
 | fft | 1.5倍 | 最初の段の反復が短いのでトレースが領域 JIT に戻され、反復が長い段でもそのまま |
 
 調べ方のこつ: `SPRINT_JIT_DEBUG=2` の `jit: exit` の行を数えると、毎回コンパイル済みコードから抜けている場所がわかる(`ray` と `game2048` はこれで見つけた)。
+
+Lua から翻訳したコードで遅いところ: 要素の多い整数キーの table(LuaJIT の配列部にあたるものが無い)、`math.floor` などのネイティブ呼び出し(1回 約 10 ns)、グローバル変数(`G["x"]` の検索)。
 
 ## 未確認・注意
 - 全体の幾何平均は 0.766(`-n 3` を2回行った最小値、`restargs` を除く189本。ひとつ前の版は 0.801)。README の表もこの測定の値(`restargs` の行だけ以前の値)。

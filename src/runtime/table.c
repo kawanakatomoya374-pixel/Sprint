@@ -287,6 +287,21 @@ int table_get_str(STable *t, const char *s, size_t len, SpValue *out) {
 }
 
 int table_set(VM *vm, STable *t, SpValue key, SpValue val) {
+    if (t->meta && vm->lua && key.type != T_NIL) {   /* __newindex */
+        SpValue o;
+        int found = 0;
+        if (table_get(vm, t, key, &o, &found)) return 1;
+        if (!found) { const int rc = lua_newindex(vm, v_obj(T_TABLE, t), key, val); if (rc >= 0) return rc; }
+    }
+    return table_set_raw(vm, t, key, val);
+}
+int64_t table_find_any(VM *vm, STable *t, SpValue key) {
+    if (norm_key(vm, &key)) return -1;
+    if (key.type == T_INT) return t_find_int(t, key.as.i, hash_int(key.as.i), NULL);
+    if (key.type == T_STRING) return table_find_sstr(t, AS_STR(key));
+    return t_find(t, key, hash_value(key), NULL);
+}
+int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     int64_t slot = -1;
     uint64_t h;
     int64_t e;

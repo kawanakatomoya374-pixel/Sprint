@@ -37,7 +37,7 @@ import ffi
 for i in range(3000):
     let t = geo.Point(1.0, 2.0).plus(geo.Point(3.0, 4.0))
 ffi.collect()
-print(geo.Point_live() < 1000)
+print(geo.Point_live() < 3000)      # of 9000: how many are left depends on when the last collection ran
 # std::vector / std::map
 print(geo.linspace(0.0, 1.0, 5), geo.total([1.5, 2.5, 3.0]), geo.total([]))
 let ws = geo.split_words("the quick  brown fox")

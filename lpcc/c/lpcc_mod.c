@@ -4,6 +4,16 @@
  *   fs.write_bytes("prog", r.elf)                                    # r.size, r.code_size
  * The compiler keeps its state in static variables, so every compilation runs in a forked child (also: a crash cannot take the interpreter down). #include "file"
  * reads follow the --allow-read directories of the program. */
+#if defined(_WIN32) || defined(__wasi__)
+/* no fork / exec: the module is there, its functions say so */
+#include "lib/lib_int.h"
+static int lp_none(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)argv; (void)ret;
+    return vm_set_error(vm, E_RUNTIME, "the C compiler is not available on this platform");
+}
+const NativeDesc lib_lpcc_fns[] = {{"compile", 2, 5, lp_none}, {"run", 2, 4, lp_none}, {"live_start", 2, 3, lp_none}, {"live_reload", 3, 4, lp_none},
+                                   {"live_wait", 1, 1, lp_none}, {"live_stop", 1, 1, lp_none}, {NULL, 0, 0, NULL}};
+#else
 #define _DEFAULT_SOURCE
 #include <stdlib.h>
 #include <string.h>
@@ -262,3 +272,4 @@ static int lp_live_stop(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 const NativeDesc lib_lpcc_fns[] = {{"compile", 2, 5, lp_compile}, {"run", 2, 4, lp_run}, {"live_start", 2, 3, lp_live_start}, {"live_reload", 3, 4, lp_live_reload},
                                    {"live_wait", 1, 1, lp_live_wait}, {"live_stop", 1, 1, lp_live_stop}, {NULL, 0, 0, NULL}};
+#endif

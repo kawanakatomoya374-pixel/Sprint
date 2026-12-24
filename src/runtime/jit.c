@@ -176,6 +176,9 @@ typedef struct JRegion {
     int poly;                /* loop regions: compiled with polymorphic method calls (after the monomorphic code kept being left) */
     int inv_inst;            /* the code has an INVOKE on an instance guarded by one class: a candidate for polymorphic recompilation */
     uint8_t recomp, nrecomp; /* new type feedback arrived (loop regions: recompile at the next visit; units: see unit_recompile), and how many times that happened */
+    uint8_t retype;          /* how many times the code was made again because its guards kept failing */
+    int left;                /* times a guard inside the code sent it back to the interpreter */
+    struct JRegion *older;   /* units: the code this one replaces. Compiled callers hold the address of its `u` (kept up to date) and activations may still run it */
     int active;              /* loop regions: activations running now (a native callback can enter the same loop again): the code must stay */
     JitUnit u;
     Proto *proto;
@@ -290,6 +293,7 @@ static void region_reset(JRegion *r) {
 
 static void region_free(JRegion *r) {
     if (!r) return;
+    region_free(r->older);
     pics_free(r->pics, r->npics);
     jit_code_unmap(r->mem, r->msize);
     free(r->kt);
@@ -303,8 +307,8 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) {
     const struct JitProto *jp = p->jit;
     if (!jp) return;
     for (int i = 0; i <= jp->n; i++) {
-        const JRegion *r = i < jp->n ? jp->r[i] : jp->unit;
-        if (!r || !r->kt) continue;
+      for (const JRegion *r = i < jp->n ? jp->r[i] : jp->unit; r; r = r->older) {
+        if (!r->kt) continue;
         for (int k = r->nk0; k < r->nk; k++) mark(vm, r->kt[k]);
         for (int q = 0; q < r->npics; q++)
             for (int j = 0; j < 4; j++) {
@@ -318,6 +322,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) {
                 if (r->pics[q]->dfn[j]) mark(vm, v_obj(T_FUNCTION, r->pics[q]->dfn[j]));
             }
 #endif
+      }
     }
 }
 
@@ -995,6 +1000,11 @@ static int pin_sync(JC *c, uint32_t tpc);
 static int merge_to(JC *c, uint32_t tpc) {
     return merge_to_core(c, tpc) && pin_sync(c, tpc);
 }
+/* does the hint point at a constant of the code rather than at a live value? */
+static int const_hint(const JC *c, const SpValue *h) {
+    const uintptr_t a = (uintptr_t)h;
+    return (a >= (uintptr_t)c->kt && a < (uintptr_t)(c->kt + c->nk)) || (a >= (uintptr_t)c->p->consts && a < (uintptr_t)(c->p->consts + c->p->nconsts)) || h == &g_hint_int;
+}
 static int merge_to_core(JC *c, uint32_t tpc) {
     int li = c->lmap[tpc - c->hdr];
     if (li < 0) return 0;
@@ -1008,7 +1018,7 @@ static int merge_to_core(JC *c, uint32_t tpc) {
         for (int k = 0; k < depth && k < LH_MAX; k++) {
             const SpValue *h = c->st[c->d0 + k].hint;
             if (!c->lvalid[li]) dh[k] = h;
-            else if (dh[k] && (!h || h->type != dh[k]->type)) { dh[k] = NULL; c->changed = 1; }
+            else if (dh[k] && h && h->type != dh[k]->type && !const_hint(c, h)) { dh[k] = NULL; c->changed = 1; }   /* `t.x ?? 0`: what t.x held is the better guess */
         }
     }
     uint8_t *d = lstate(c, li);
@@ -2186,6 +2196,7 @@ static double (*libm_fn(const char *name))(double) {
 
 static int jh_nat(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty);
+static int jh_lua(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int nat_result_ty(const NativeDesc *nd, JC *c, int pf, int argc);
 static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2372,7 +2383,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     int is_sqrt = strcmp(nd->name, "sqrt") == 0;
     double (*lf)(double) = is_sqrt ? NULL : libm_fn(nd->name);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
-        if (!(math_pure_native(nd) || gfx_pure_native(nd)) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
+        if (!(math_pure_native(nd) || (gfx_pure_native(nd) || lua_pure_native(nd))) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
 #if SP_JIT_X86 || SP_JIT_A64
         {   /* abs / min / max of ints that are known to be ints: three instructions inline instead of a helper call */
             int ist = -1;
@@ -2506,6 +2517,7 @@ static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
 static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper);
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty) {
+    if (lua_pure_native(nd)) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lua);
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
 }
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper) {
@@ -3812,7 +3824,10 @@ static int jh_nat(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
     int code = vm->pend_code;
     SpValue po = vm->pend_obj;
     SpValue r = v_nil();
-    if (fn(vm, (int)argc, argv, &r)) {
+    vm->in_pure = 1;
+    const int failed = fn(vm, (int)argc, argv, &r);
+    vm->in_pure = 0;
+    if (failed) {
         vm->pend_code = code;
         vm->pend_obj = po;
         return 0;
@@ -3820,6 +3835,11 @@ static int jh_nat(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
     if (want != 0xffu && (unsigned)r.type != want) return 0;
     *dst = r;
     return 1;
+}
+/* the natives of translated Lua code (lib_lua.c); they may allocate */
+static int jh_lua(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    return jh_nat(vm, argv, argc, dst, fn, want);
 }
 /* to_string(x) for the scalar types: no user code can run (an instance could carry its own to_string), the result is a new string
  * (ST_hnat publishes the live stack first, so a collection triggered by the allocation is safe) */
@@ -4082,6 +4102,15 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
     if (o->type == T_TABLE) {
         STable *t = AS_TABLE(*o);
+        if (__builtin_expect(t->meta != NULL, 0)) {   /* a Lua table with a metatable: __newindex may want the new key */
+            const int pc = vm->pend_code;
+            const SpValue po = vm->pend_obj;
+            vm->in_pure = 1;
+            const int failed = table_set(vm, t, *k, *v);
+            vm->in_pure = 0;
+            if (failed) { vm->pend_code = pc; vm->pend_obj = po; }
+            return !failed;
+        }
         if (k->type != T_STRING && k->type != T_INT) return jh_setfloat(vm, t, k, v);
         if (v->type != T_NIL) {   /* the key is already there: overwrite the value in place (the common case of t[k] = t[k] + 1) */
             int64_t e;
@@ -6054,20 +6083,24 @@ done:
 /* entry from the interpreter                                          */
 /* ------------------------------------------------------------------ */
 
-/* A call inside unit x returned a type its code did not expect: compile it again with that knowledge. Code compiled earlier holds the address of
- * x->u, so the new code goes into the same JRegion. Only used when no compiled code is active anywhere (not inside a native's callback). f is an
- * activation of the function: its parameters serve as the samples the types are guessed from. If the new code cannot be made the old one stays. */
-static void unit_recompile(VM *vm, JRegion *x, const Frame *f) {
-    JRegion old = *x;
-    memset(x, 0, sizeof *x);
-    x->unit = 1;
-    x->hdr = old.hdr;
-    if (!compile_region(vm, old.proto, x, f->fn, f->base, 0)) { *x = old; return; }
-    x->state = JS_OK;
-    x->nrecomp = old.nrecomp;
-    x->oks = old.oks;
-    x->fails = old.fails;
-    region_reset(&old);
+/* The types unit x was compiled for no longer fit (a call inside it returned another one, or its guards keep failing): compile it again with
+ * the values f, an activation of the function, holds now. The old code stays: a native's callback may have activations of it below, and compiled
+ * callers hold the address of x->u, which is made to lead to the new code. If that cannot be made nothing changes. */
+static void unit_recompile(VM *vm, struct JitProto *jp, JRegion *x, const Frame *f) {
+    JRegion *r = calloc(1, sizeof *r);
+    if (!r) return;
+    r->unit = 1;
+    r->hdr = x->hdr;
+    if (!compile_region(vm, x->proto, r, f->fn, f->base, 0)) { region_free(r); return; }
+    r->state = JS_OK;
+    r->nrecomp = x->nrecomp;
+    r->retype = x->retype;
+    r->oks = x->oks;
+    r->fails = x->fails;
+    r->older = x;
+    jp->unit = r;
+    if (x->proto->junit) x->proto->junit = &r->u;
+    for (JRegion *o = x; o; o = o->older) o->u = r->u;
 }
 
 /* Compiled code has left (exit `id`, possibly deep inside native calls): point the interpreter at the instruction the
@@ -6113,15 +6146,23 @@ static void jit_finish(VM *vm, int id) {
         const uint8_t *oc = fp->ocode ? fp->ocode : fp->code;
         const SpValue top = vm->sp[-1];
         if ((top.type == T_FLOAT || top.type == T_BOOL) && ((e->pc >= 4 && oc[e->pc - 4] == OP_INVOKE) || (e->pc >= 6 && oc[e->pc - 6] == OP_INVOKE_NAMED) || (e->pc >= 2 && oc[e->pc - 2] == OP_CALL))) {
-            struct JitProto *jp = x->unit && vm->native_depth > 0 ? NULL : jit_proto(fp);   /* a unit is compiled again at once or not at all */
+            struct JitProto *jp = jit_proto(fp);
             if (jp && !jp->rfb) jp->rfb = calloc((size_t)fp->code_len + 1U, 1);
             if (jp && jp->rfb && e->pc <= fp->code_len && jp->rfb[e->pc] != (uint8_t)top.type) {
                 jp->rfb[e->pc] = (uint8_t)top.type;
                 if (!x->unit && x->nrecomp < 2) { x->recomp = 1; x->nrecomp++; }
                 if (vm->jit_dbg > 1) (void)fprintf(stderr, "jit: feedback pc %u -> type %d\n", e->pc, (int)top.type);
-                if (x->unit && x == jp->unit && x->nrecomp < 4) { x->nrecomp++; unit_recompile(vm, x, f); }
+                if (x->unit && x == jp->unit && x->nrecomp < 4) { x->nrecomp++; unit_recompile(vm, jp, x, f); return; }
             }
         }
+    }
+    /* a value that was an int when the code was made and is a float ever since (x = 100, then x = x + v * dt): the guards would fail for good */
+    if (e->pc >= x->hdr && (x->unit || e->pc < x->end) && ++x->left >= 32 << (3 * x->retype) && x->retype < 3 && fp == x->proto) {
+        if (vm->jit_dbg) (void)fprintf(stderr, "jit: %s left %d times by a guard (pc %u): compiled again\n", fp->name ? fp->name : "?", x->left, e->pc);
+        x->retype++;
+        x->left = 0;
+        if (x->unit) { struct JitProto *jp = jit_proto(fp); if (jp && x == jp->unit) unit_recompile(vm, jp, x, f); }
+        else x->recomp = 1;
     }
 }
 
@@ -6276,6 +6317,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     if (r->recomp) {                    /* a call returned a type the code did not expect: compile again with that knowledge */
         r->recomp = 0;
         region_reset(r);
+        r->cnt = vm->jit_thresh;
         r->state = JS_NEW;
         jp->nok--;
         return 1;

@@ -10,7 +10,13 @@ void out_put(Out *o, const char *s, size_t n) {
     o->len += n;
 }
 
+int sp_lua_numbers;
 void fmt_float(double d, char *buf) {
+    if (sp_lua_numbers && !isnan(d)) {
+        if (d > -1e14 && d < 1e14 && sp_feq(d, floor(d)) && !(sp_feq(d, 0.0) && signbit(d))) { buf[sp_fmt_int(buf, (int64_t)d)] = 0; return; }
+        (void)snprintf(buf, 40, "%.14g", d);
+        return;
+    }
     if (isnan(d)) { strcpy(buf, "nan"); return; }
     if (isinf(d)) { strcpy(buf, d < 0 ? "-inf" : "inf"); return; }
     if (sp_feq(d, 0.0)) { strcpy(buf, signbit(d) ? "-0.0" : "0.0"); return; }

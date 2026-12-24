@@ -64,6 +64,8 @@ export class SpriteBatch:
 
 # lines of (possibly coloured) text laid out as print / printf do
 func layout(font, s, limit, align):
+    if type(s) == "table":
+        s = _love.list(s)
     if limit == nil and type(s) != "array":
         return font.run_of(to_string(s))
     let run = Run()
@@ -74,7 +76,7 @@ func layout(font, s, limit, align):
         let known = font.cache[key]
         if known != nil:
             return known
-        let lines = font.getWrap(s, limit)[1]
+        let lines = font.wrap(s, limit)[1]
         for i in range(len(lines)):
             let line = lines[i].trim_end()
             let w = font.measure(line)
@@ -99,7 +101,7 @@ func layout(font, s, limit, align):
         else:
             for cp in to_string(v).codepoints():
                 marks.append([cp, cur])
-    let lines = font.getWrap(s, limit)[1] if limit != nil else plain(s).split("\n")
+    let lines = font.wrap(s, limit)[1] if limit != nil else plain(s).split("\n")
     let at = 0
     for line in lines:
         let w = font.measure(line.trim_end())
@@ -138,7 +140,7 @@ export class Text:
         self.lines = plain(s).count("\n") + 1
     func setf(self, s, limit, align = "left"):
         self.parts = [[layout(self.font, s, limit, align), 0, 0, 0, 1, 1, 0, 0, 0, 0]]
-        self.lines = len(self.font.getWrap(s, limit)[1])
+        self.lines = len(self.font.wrap(s, limit)[1])
     func add(self, s, x = 0, y = 0, r = 0, sx = 1, sy = nil, ox = 0, oy = 0, kx = 0, ky = 0):
         self.parts.append([layout(self.font, s, nil, "left"), x ?? 0, y ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0])
         return len(self.parts)
@@ -196,6 +198,8 @@ export class Mesh:
                 out[i] = v[i]
         return out
     func setVertices(self, v, start = 1, count = nil):
+        v = _love.list(v)
+        start ??= 1
         for i in range(count ?? len(v)):
             let e = self.one(v[i])
             let at = (start - 1 + i) * 8
@@ -206,7 +210,7 @@ export class Mesh:
                     self.verts[at + k] = e[k]
         self.index = nil
     func setVertex(self, i, ...v):
-        let e = self.one(v[0] if type(v[0]) == "array" else v)
+        let e = self.one(flat(v))
         for k in range(8):
             self.verts[(i - 1) * 8 + k] = e[k]
     func getVertex(self, i):
@@ -214,10 +218,10 @@ export class Mesh:
     func getVertexCount(self):
         return len(self.verts) // 8
     func setVertexMap(self, ...m):
-        self.map = m[0] if len(m) > 0 and type(m[0]) == "array" else m if len(m) > 0 else nil
+        self.map = flat(m) if len(m) > 0 and m[0] != nil else nil
         self.index = nil
     func getVertexMap(self):
-        return self.map
+        return listed(self.map)
     func setTexture(self, t = nil):
         self.tex = t
     func getTexture(self):
@@ -578,6 +582,7 @@ export class ParticleSystem:
         return self.off ?? [self.tex.w / 2.0, self.tex.h / 2.0]
     func setColors(self, ...c):
         self.colors = []
+        c = _love.list(c)
         if type(c[0]) == "array":
             for v in c:
                 self.colors.append([numf(v[0]), numf(v[1]), numf(v[2]), numf(v[3]) if len(v) > 3 else 1.0])
@@ -587,9 +592,9 @@ export class ParticleSystem:
     func getColors(self):
         return self.colors
     func setQuads(self, ...q):
-        self.quads = q[0] if len(q) > 0 and type(q[0]) == "array" else q
+        self.quads = flat(q)
     func getQuads(self):
-        return self.quads
+        return listed(self.quads)
     func setRelativeRotation(self, on):
         self.relative = on
     func hasRelativeRotation(self):

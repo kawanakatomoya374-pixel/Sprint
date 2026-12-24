@@ -15,7 +15,8 @@ export class ImageData:
         let v = self.px.argb(to_int(x), to_int(y))
         return [(v >> 16 & 255) / 255.0, (v >> 8 & 255) / 255.0, (v & 255) / 255.0, (v >> 24) / 255.0]
     func setPixel(self, x, y, r, g = nil, b = nil, a = 1.0):
-        if type(r) == "array":
+        if g == nil:
+            r = _love.list(r)
             self.px.argb(to_int(x), to_int(y), pack(r[0], r[1], r[2], r[3] if len(r) > 3 else 1.0))
         else:
             self.px.argb(to_int(x), to_int(y), pack(r, g, b, a ?? 1.0))
@@ -353,6 +354,9 @@ export class Font:
         return w
     # lines no wider than limit, broken at spaces (inside a word only when it does not fit alone): [width, lines]
     func getWrap(self, s, limit):
+        let r = self.wrap(s, limit)
+        return [r[0], listed(r[1])]
+    func wrap(self, s, limit):
         let out = []
         let widest = 0
         for part in to_string(plain(s)).split("\n"):
@@ -448,6 +452,8 @@ func chunks(s):
     return out
 # the characters of coloured text ([colour, string, colour, string, ...])
 func plain(s):
+    if type(s) == "table":
+        s = _love.list(s)
     if type(s) != "array":
         return to_string(s)
     let out = ""

@@ -33,6 +33,22 @@ func fail(msg):
     throw error("LoveError", msg)
 func unsupported(what):
     throw error("LoveError", what .. " is not supported by Sprint's love module")
+# lists may also be tables with the keys 1, 2, ... (Lua's); for a Lua program lists are returned like that
+let lua_mode = false
+func listed(v):
+    return _love.table(v) if lua_mode else v
+func stepped(v):      # what `for x in f()` runs over in Lua: a function that gives the next element
+    if not lua_mode:
+        return v
+    let i = 0
+    func next_one():
+        i += 1
+        return v[i - 1] if i <= len(v) else nil
+    return next_one
+export func set_lua(on):
+    lua_mode = on
+export func text(b):
+    return text_of(b)
 func to_rad(v):
     return v * mth.pi / 180.0
 func numf(v):

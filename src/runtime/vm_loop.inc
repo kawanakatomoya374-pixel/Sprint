@@ -460,6 +460,12 @@ extern void opstat_note(unsigned op);
                 if (a.as.i == INT64_MIN) { (void)vm_set_error(vm, E_ARITH, "integer overflow in unary -"); RAISE(); }
                 sp[-1] = v_int(-a.as.i);
             } else if (a.type == T_FLOAT) sp[-1] = v_float(-a.as.f);
+            else if (vm->lua) {
+                SpValue nr = v_nil();
+                SYNC();
+                if (lua_neg(vm, a, &nr)) RAISE();
+                sp[-1] = nr;
+            }
             else { (void)vm_set_error(vm, E_TYPE, "bad operand type for unary -: %s", type_name(a)); RAISE(); }
             break;
         }
@@ -1957,8 +1963,16 @@ extern void opstat_note(unsigned op);
             /* call the value at sp[-nargs-1] */
             SpValue *fv = sp - nargs - 1;
             if (fv->type != T_FUNCTION) {
-                (void)vm_set_error(vm, E_TYPE, "'%s' object is not callable", type_name(*fv));
-                RAISE();
+                if (!vm->lua) {
+                    (void)vm_set_error(vm, E_TYPE, "'%s' object is not callable", type_name(*fv));
+                    RAISE();
+                }
+                SpValue callee = *fv;
+                if (lua_callee(vm, &callee)) RAISE();
+                for (int i = nargs; i >= 0; i--) fv[i + 1] = fv[i];
+                *fv = callee;
+                nargs++;
+                sp++;
             }
             SFunc *f = AS_FUNC(*fv);
             if (f->nat) {
@@ -1967,6 +1981,7 @@ extern void opstat_note(unsigned op);
                     double mr;
                     if (math_fast1(d, fv[1].as.f, &mr)) { sp = fv; PUSH(v_float(mr)); continue; }
                 }
+                if (vm->lua && d->max_args >= 0 && nargs > d->max_args) { sp -= nargs - d->max_args; nargs = d->max_args; }   /* Lua ignores surplus arguments */
                 if (nargs < d->min_args || (d->max_args >= 0 && nargs > d->max_args)) {
                     (void)vm_set_error(vm, E_TYPE, "%s() takes %s%d argument%s but %d %s given", d->name,
                                        d->max_args == d->min_args ? "" : (nargs < d->min_args ? "at least " : "at most "),
@@ -1987,6 +2002,14 @@ extern void opstat_note(unsigned op);
                 continue;
             }
             Proto *p = f->proto;
+            if (vm->lua) {   /* missing arguments are nil, surplus ones are dropped */
+                if (sp + p->nrequired + 8 > vm->stack_end) {
+                    SYNC();
+                    vm_fatal(vm, RS_MEMORY, "operand stack limit exceeded");
+                }
+                while (nargs < p->nrequired) { *sp++ = v_nil(); nargs++; }
+                if (!p->has_rest && nargs > p->nparams) { sp -= nargs - p->nparams; nargs = p->nparams; }
+            }
             if (nargs < p->nrequired) {
                 (void)vm_set_error(vm, E_TYPE, "%s() missing %d required argument%s", p->name ? p->name : "<anonymous>",
                                    p->nrequired - nargs, p->nrequired - nargs == 1 ? "" : "s");
