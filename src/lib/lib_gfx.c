@@ -18,6 +18,10 @@ typedef struct Canvas {
     int w, h;
     int alpha; /* 0..255, applies to every drawing call */
     int cx0, cy0, cx1, cy1; /* clip box [cx0,cx1) x [cy0,cy1), initially the whole canvas */
+    /* state of the calls in gfx2d.inc */
+    int blend, join, smooth, linear;
+    uint32_t col;       /* 0xAARRGGBB */
+    double lw, m[6];    /* line width; x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5 */
     uint32_t px[];
 } Canvas;
 
@@ -781,7 +785,7 @@ static int cm_get(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     SELF(); COORD(1, "x", x); COORD(2, "y", y);
     if (x < 0 || y < 0 || x >= c->w || y >= c->h) return vm_set_error(vm, E_INDEX, "pixel (%d, %d) outside the %dx%d canvas", x, y, c->w, c->h);
-    *ret = v_int(c->px[(size_t)y * (size_t)c->w + (size_t)x]);
+    *ret = v_int(c->px[(size_t)y * (size_t)c->w + (size_t)x] & 0xFFFFFFu);
     return 0;
 }
 static int cm_line(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -1007,6 +1011,9 @@ static int cm_save_png(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)ar
 static int cm_save_ppm(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; (void)ret; return save_as(vm, argv, 1); }
 static int cm_save_bmp(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; (void)ret; return save_as(vm, argv, 2); }
 
+static int g_canvas(VM *vm, int argc, SpValue *argv, SpValue *ret);
+#include "gfx2d.inc"
+
 static const NativeDesc canvas_methods[] = {
     {"width", 1, 1, cm_width}, {"height", 1, 1, cm_height}, {"clear", 2, 2, cm_clear},
     {"set_alpha", 2, 2, cm_set_alpha}, {"alpha", 1, 1, cm_alpha},
@@ -1019,6 +1026,10 @@ static const NativeDesc canvas_methods[] = {
     {"gradient_rect", 7, 8, cm_gradient_rect}, {"blit_part", 8, 8, cm_blit_part}, {"blit_scaled", 4, 5, cm_blit_scaled},
     {"hash", 1, 1, cm_hash}, {"diff", 2, 2, cm_diff},
     {"text", 5, 6, cm_text}, {"text_width", 2, 3, cm_text_width}, {"blit", 4, 4, cm_blit},
+    {"set_color", 5, 5, cm_set_color}, {"clear_rgba", 5, 5, cm_clear_rgba}, {"set_matrix", 7, 7, cm_set_matrix}, {"set_blend", 2, 2, cm_set_blend},
+    {"set_line", 4, 4, cm_set_line}, {"set_linear", 2, 2, cm_set_linear}, {"poly", 4, 4, cm_poly}, {"shape", 9, 9, cm_shape}, {"points", 3, 3, cm_points},
+    {"image", 15, 15, cm_image}, {"images", 4, 4, cm_images}, {"mesh", 4, 4, cm_mesh}, {"argb", 3, 4, cm_argb}, {"rgba", 1, 1, cm_rgba},
+    {"outline", 9, 9, cm_outline}, {"fill_path", 2, 2, cm_fill_path}, {"stamp", 5, 5, cm_stamp},
     {"save_png", 2, 2, cm_save_png}, {"save_ppm", 2, 2, cm_save_ppm}, {"save_bmp", 2, 2, cm_save_bmp},
     {NULL, 0, 0, NULL}};
 
@@ -1041,6 +1052,9 @@ static int g_canvas(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     c->alpha = 255;
     c->cx1 = c->w;
     c->cy1 = c->h;
+    c->col = 0xFFFFFFFFu;
+    c->lw = 1.0;
+    c->m[0] = c->m[3] = 1.0;
     if (bg != 0) fill32(c->px, bg, (size_t)(w * h));   /* a new object's payload is zero */
     *ret = v_obj(T_NATIVE, o);
     return 0;
@@ -1090,7 +1104,7 @@ static int g_hsv(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 const NativeDesc lib_gfx_fns[] = {
-    {"canvas", 2, 3, g_canvas}, {"rgb", 3, 3, g_rgb}, {"hsv", 3, 3, g_hsv}, {"text_advance", 1, 2, g_text_advance}, {NULL, 0, 0, NULL}};
+    {"canvas", 2, 3, g_canvas}, {"from_rgba", 3, 3, g_from_rgba}, {"rgb", 3, 3, g_rgb}, {"hsv", 3, 3, g_hsv}, {"text_advance", 1, 2, g_text_advance}, {NULL, 0, 0, NULL}};
 /* module functions the JIT may call directly: no allocation, no VM state; an error leaves the call to the interpreter */
 int gfx_pure_native(const NativeDesc *d) { return d->fn == g_text_advance || d->fn == g_rgb; }
 

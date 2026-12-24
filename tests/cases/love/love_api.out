@@ -1,0 +1,35 @@
+args ["a"] [260, 240]
+pixel [1000, 0, 502, 1000] [8, 8] ImageData
+[8, 8] ["nearest", "nearest", 1] true Image
+[2, 2, 4, 4]
+batch 12
+[33, 28] 14 29 [60, ["one two ", "three four ", "five"]]
+frame 1 4075430005050540856
+down left false
+text x
+move 30 40 30 40
+press 31 41 1 true
+release 31 41 1
+wheel -1
+press 1 1 2 false
+frame 5 4053883492788010799
+up left
+focus false
+frame 19 4188181245486071835
+down escape false
+quit?
+state [200, 900, 400, 800] nil 0
+exit 3
+[63, 83, 22, 34, 45, 34, 84, 9] 5
+63 [42, 0] [-1834, 10722]
+true
+[816, 177, 497, 500]
+[11430, 29897] [3000, 4000]
+[[10, 0, 10, 10, 5, 5], [10, 0, 5, 5, 0, 10], [0, 0, 10, 0, 0, 10]] true false
+[10000, 10000] 18 [20.0, 40.0]
+[1.0, 0.0, 0.2] [255, 128, 0]
+["one\ntwo\nthree", 13] ["one", "two", "three"] {"type": "file", "size": 13, "modtime": 0} nil ["save"] ["a.txt"]
+true nil [nil, "Could not open file ../etc. Does not exist."]
+true 1.0 1
+love.graphics.newShader is not supported by Sprint's love module
+LoveError Invalid draw mode: filled

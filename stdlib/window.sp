@@ -52,6 +52,13 @@ export class Backend:
         return nil
     func set_title(self, s):
         self.title = s
+    # give the window another size; the frames shown from now on have it too
+    func resize(self, w, h):
+        self.width = w
+        self.height = h
+    # also report key_down {key, code, repeat} / key_up {key, code} under the keys' own names, and focus {on}
+    func set_raw(self, on):
+        return nil
     func close(self):
         self.closed = true
 
@@ -141,6 +148,12 @@ export class Native extends Backend:
     override func set_title(self, s):
         self.title = s
         self.win.set_title(s)
+    override func resize(self, w, h):
+        self.width = w
+        self.height = h
+        self.win.resize(w, h)
+    override func set_raw(self, on):
+        self.win.set_raw(on)
     override func close(self):
         if not self.closed:
             self.win.close()

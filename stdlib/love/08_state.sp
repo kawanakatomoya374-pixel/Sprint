@@ -1,0 +1,47 @@
+# ---- graphics state ---------------------------------------------------------
+let screen = nil                     # the frame shown in the window
+let target = gfx.canvas(1, 1)        # what is drawn on: the screen or a Canvas
+let canvas_of = nil                  # the active Canvas object, nil for the screen
+let color = [1.0, 1.0, 1.0, 1.0]
+let back = [0.0, 0.0, 0.0, 1.0]
+let mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+let stack = []
+let scissor = nil
+let font = nil
+let line_width = 1.0
+let line_style = "smooth"
+let line_join = "miter"
+let point_size = 1.0
+let blend = ["alpha", "alphamultiply"]
+let color_mask = [true, true, true, true]
+let pending_shots = []
+
+# ---- the rest of the program's state: clock, input, window, events ----------
+let clock = 0.0          # seconds since the start, as the frame loop sees it
+let delta = 0.0
+let fps = 0
+let fps_from = 0.0
+let fps_frames = 0
+let real = false         # true: a real window; the clock is the computer's
+let started = 0.0
+let volume = 1.0
+let playing = []
+let win = nil
+let keys = {}
+let buttons = {}
+let mouse_x = 0
+let mouse_y = 0
+let mouse_visible = true
+let mouse_grabbed = false
+let mouse_relative = false
+let key_repeat = false
+let text_input = true
+let focused = true
+let flags = {}
+let caption = "Untitled"
+let cursor = nil
+let queue = []
+let running = false
+let exit_code = 0
+let default_min = "linear"
+let default_mag = "linear"

@@ -942,6 +942,7 @@ SNativeObj *vm_new_native_obj_nz(VM *vm, const NativeClass *cls, size_t size);
 int lib_fs_check(VM *vm, SpValue pv, int write, const char *op, char *out);
 int lib_io_fail(VM *vm, int err, const char *op, const char *path);
 extern const NativeDesc lib_gfx_fns[];
+extern const NativeDesc lib_love_fns[]; /* helpers of the love module (lib_love.c) */
 const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h); /* host access to a canvas (the OS kernel) */
 extern const NativeDesc lib_ffi_fns[];
 extern const NativeDesc lib_x11_fns[]; /* native X11 window (lib_x11.c) */
