@@ -3743,12 +3743,21 @@ static __attribute__((noinline)) int jh_setfloat(VM *vm, STable *t, const SpValu
     if (k->type != T_FLOAT || isnan(k->as.f)) return 0;
     return table_set(vm, t, *k, *v) == 0;
 }
+/* vm->lk_*: the last lookup (cleared by a collection). An integer key that was absent is noted with the table's version, a string key
+ * (its address) with the version's complement, so that the two cannot be taken for each other. */
+static inline void lk_note_str(VM *vm, const STable *t, const SString *ks, int64_t e) {
+    vm->lk_t = t; vm->lk_e = e; vm->lk_k = (int64_t)(intptr_t)ks; vm->lk_ver = ~t->version;
+}
 static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
     SpValue r;
     switch (o->type) {
     case T_TABLE: {
         const STable *t = AS_TABLE(*o);
         int64_t e;
+        if (t == vm->lk_t && vm->lk_k == k->as.i && ((k->type == T_INT && vm->lk_ver == t->version) || (k->type == T_STRING && vm->lk_ver == ~t->version))) {
+            r = vm->lk_e >= 0 ? t->ents[vm->lk_e].val : v_nil();   /* `k in t` or an earlier read has just searched for it */
+            break;
+        }
         if (k->type == T_INT) { e = table_find_int(t, k->as.i); vm->lk_t = t; vm->lk_e = e; vm->lk_k = k->as.i; vm->lk_ver = t->version; }
         else if (k->type == T_STRING) {
             const SString *ks = AS_STR(*k);
@@ -3771,7 +3780,7 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
                 e = table_find_sstr(t, ks);
             }
         tiny_miss:
-            vm->lk_t = t; vm->lk_e = e; vm->lk_ver = UINT64_MAX;
+            lk_note_str(vm, t, ks, e);
         }
         else return jh_getfloat(vm, t, k, dst);
         r = e >= 0 ? t->ents[e].val : v_nil();
@@ -4013,7 +4022,21 @@ static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn
         while (i < a->len && d[i] != x.as.i) i++;
         *dst = v_bool(i < a->len);
         return 1;
-    } else if (c.type == T_TABLE) return jh_has(vm, (SpValue[2]){c, x}, 2, dst, fn, want) || jh_nat(vm, argv, argc, dst, fn, want);
+    } else if (c.type == T_TABLE) {   /* the lookup is noted: `if k in t: ... t[k]` and `t[k] = v` after it search once */
+        const STable *t = AS_TABLE(c);
+        if (x.type == T_INT) {
+            const int64_t e = table_find_int(t, x.as.i);
+            vm->lk_t = t; vm->lk_e = e; vm->lk_k = x.as.i; vm->lk_ver = t->version;
+            *dst = v_bool(e >= 0);
+            return 1;
+        }
+        if (x.type == T_STRING) {
+            const int64_t e = table_find_sstr(t, AS_STR(x));
+            lk_note_str(vm, t, AS_STR(x), e);
+            *dst = v_bool(e >= 0);
+            return 1;
+        }
+    }
     return jh_nat(vm, argv, argc, dst, fn, want);
 }
 static int jh_streq(const SpValue *a, const SpValue *b) {   /* two strings: pointer, length and cached hash settle most cases before any byte is read */
@@ -4071,14 +4094,21 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
                 if (t == vm->lk_t && vm->lk_e >= 0 && vm->lk_e < t->nent && t->ents[vm->lk_e].key.type == T_INT && t->ents[vm->lk_e].key.as.i == k->as.i) e = vm->lk_e;   /* just looked up (t[k] = t[k] + 1) */
                 else e = table_find_int(t, k->as.i);
             }
-            else if (t == vm->lk_t && vm->lk_e >= 0 && vm->lk_e < t->nent && t->ents[vm->lk_e].key.type == T_STRING && AS_STR(t->ents[vm->lk_e].key) == AS_STR(*k)) e = vm->lk_e;   /* just looked up (t[k] = t[k] + 1) */
-            else e = table_find_sstr(t, AS_STR(*k));
+            else if (t != vm->lk_t || vm->lk_k != (int64_t)(intptr_t)AS_STR(*k) || vm->lk_ver != ~t->version) e = table_find_sstr(t, AS_STR(*k));
+            else if (vm->lk_e >= 0) e = vm->lk_e;   /* just looked up (t[k] = t[k] + 1) */
+            else {
+                table_insert_sstr_absent(vm, t, AS_STR(*k), *v);
+                vm->lk_t = NULL;
+                return 1;
+            }
             if (e >= 0) {
                 gc_wb(vm, &t->h, *v);
                 t->ents[e].val = *v;
                 return 1;
             }
-            if (k->type == T_INT) { table_insert_int_absent(vm, t, k->as.i, *v); return 1; }   /* searched just now and absent: no second search */
+            if (k->type == T_INT) table_insert_int_absent(vm, t, k->as.i, *v);   /* searched just now and absent: no second search */
+            else table_insert_sstr_absent(vm, t, AS_STR(*k), *v);
+            return 1;
         }
         if (v->type == T_NIL && k->type == T_INT) { table_delete_int(t, k->as.i); return 1; }
         return table_set(vm, t, *k, *v) == 0;

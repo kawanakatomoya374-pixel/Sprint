@@ -1939,6 +1939,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                  * on side exits or when the budget is exhausted. */
                 if (!ta_load_budget(a) || !ta_label(a, TA_LOOP)) goto done;
             }
+            if (!entry && in->a == in->b && in->op == SP_TIR_ICMP_EQ && dst == UINT8_MAX) break;   /* the loop head's mark (g_head_mode): always true */
             if (entry && cc != 0U && ra != UINT8_MAX) {
                 int64_t kb = 0;
                 if (!ta_const_i64(ir, in->b, &kb)) kb = 0;
@@ -3314,6 +3315,9 @@ typedef struct {
     unsigned n;
     SpTIRValue ne_a[16], ne_b[16];   /* pairs of objects already guarded to be different */
     unsigned nne;
+    SpTIRValue ro[8], rv[8];         /* reference fields already read in this iteration (a trace never writes references into fields): the same SSA value stands for every read */
+    uint32_t roff[8];
+    unsigned nr;
 } FieldState;
 /* a class / identity guard on a value that an earlier guard of this iteration already covers is redundant */
 typedef struct { SpTIRValue v[32]; uint64_t k[32]; unsigned n; } GuardSet;
@@ -3388,7 +3392,11 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
         *out = fs->val[k - 1U];
         return 1;
     }
-    return sp_tir_emit_fload(ir, fty, tag, obj, off, out);
+    if (fty != SP_TIR_T_REF) return sp_tir_emit_fload(ir, fty, tag, obj, off, out);
+    for (unsigned k = 0U; k < fs->nr; k++) if (fs->ro[k] == obj && fs->roff[k] == off) { *out = fs->rv[k]; return 1; }
+    if (!sp_tir_emit_fload(ir, fty, tag, obj, off, out)) return 0;
+    if (fs->nr < 8U) { fs->ro[fs->nr] = obj; fs->roff[fs->nr] = off; fs->rv[fs->nr] = *out; fs->nr++; }
+    return 1;
 }
 
 
@@ -3602,6 +3610,8 @@ static int walk_dir(const TraceStep *steps, unsigned count, unsigned *cur, const
 static _Thread_local VM *g_tvm;   /* the VM of the compilation under way (builtins are read from its link table) */
 static _Thread_local uint8_t g_mod_w;   /* module variables the path just built stores to (bit k) */
 static _Thread_local int g_nopred;      /* 1: `if cond: <stores>` blocks are walked as ordinary branches (the predicated form could not be built) */
+static _Thread_local int g_head_mode;   /* 1: the loop's head is marked explicitly (see trace_build_ir_path), so that the body may start with any work */
+static _Thread_local int g_head_wanted; /* a build failed only because the body does not start with the loop's test */
 static _Thread_local int g_leaf_mode;   /* 0: branchy callees are walked (guards on the recorded path); 1: they are called as native leaf predicates */
 static int sink_leaf_ok(Proto *cp, unsigned nargs) {
     if (!g_leaf_mode) return 0;
@@ -4211,6 +4221,17 @@ walked:
             kmask[i] = 1U;
         }
     }
+    if (g_head_mode) {   /* v == v on a loop-carried integer: always true, no code; everything after it is the loop's body */
+        SpTIRValue m = 0U, t;
+        for (uint32_t i = 0U; i < slot_total; i++) {
+            if (!used[i] || SLOTV(i).type != T_INT || kmask[i]) continue;
+            for (unsigned k = 0U; k < np && m == 0U; k++)
+                if (path[k].op == OP_STORE_LOCAL && path[k].arg == i && (path[k].lvl == 0U || path[k].mod)) m = phi[i];
+        }
+        for (uint32_t i = 0U; i < slot_total && m == 0U; i++) if (used[i] && SLOTV(i).type == T_INT && !kmask[i]) m = phi[i];
+        if (m == 0U) { why = "no integer to mark the loop's head with"; goto done; }
+        if (!sp_tir_emit_binary(ir, SP_TIR_ICMP_EQ, m, m, &t) || !sp_tir_emit_guard(ir, t, 1U, SP_TIR_GUARD_DEOPT)) goto done;
+    }
     depth = stack_depth;
     for (uint32_t i = 0U; i < stack_depth; i++) stack[i] = phi[(uint32_t)p->nlocals + i];
 
@@ -4698,13 +4719,23 @@ walked:
                         if (ksl == NULL) { why = "member read: unknown field type"; goto done; }
                         fty = SP_TIR_T_REF;
                         break;
+                    case T_ARRAY:   /* an array held in a field: the one it holds now says what the elements are */
+                        if (h == NULL) { why = "member read: array field of a new object"; goto done; }
+                        fty = SP_TIR_T_REF;
+                        break;
+                    case T_STRING: case T_TABLE:   /* s[i], len(s), t[k] on it; the tag is checked when it is loaded */
+                        fty = SP_TIR_T_REF;
+                        break;
                     default: why = "member read: field type"; goto done;
                     }
                 }
                 if (!trace_field_access(ir, &fs, 0, a, foff, 0U, fty, ksl != NULL ? (uint8_t)ksl[sv.as.i].type : (uint8_t)T_INT, &r)) {
                     why = "member read may alias a pending write"; goto done;
                 }
-                if (fty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ihint[r] = AS_INSTANCE(ksl[sv.as.i]);
+                if (fty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
+                    if (ksl[sv.as.i].type == T_ARRAY) vhint[r] = AS_ARRAY(ksl[sv.as.i]);
+                    else if (ksl[sv.as.i].type == T_INSTANCE) ihint[r] = AS_INSTANCE(ksl[sv.as.i]);
+                }
                 stack[depth++] = r;
             }
             break;
@@ -4735,10 +4766,15 @@ walked:
                 case T_INT: fty = SP_TIR_T_I64; break;
                 case T_FLOAT: fty = SP_TIR_T_F64; break;
                 case T_BOOL: fty = SP_TIR_T_BOOL; break;
+                case T_ARRAY: case T_STRING: case T_TABLE: case T_INSTANCE: fty = SP_TIR_T_REF; break;
                 default: why = "upvalue type"; goto done;
                 }
                 if (!trace_field_access(ir, &fs, 0, cv, (uint32_t)offsetof(SCell, v), 0U, fty, (uint8_t)cell->v.type, &r)) {
                     why = "upvalue read may alias a pending write"; goto done;
+                }
+                if (fty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
+                    if (cell->v.type == T_ARRAY) vhint[r] = AS_ARRAY(cell->v);
+                    else if (cell->v.type == T_INSTANCE) ihint[r] = AS_INSTANCE(cell->v);
                 }
                 stack[depth++] = r;
             }
@@ -4809,6 +4845,14 @@ walked:
                         stack[depth++] = r;
                         break;
                     }
+                }
+                if (nf != NULL && nf->nat != NULL && n == 1U && strcmp(nf->nat->name, "len") == 0 && ir->value_types[args[0]] == SP_TIR_T_REF &&
+                    trace_ir_runtime_type(ir, args[0]) == (uint8_t)T_STRING) {   /* a string's length: 32 bits, where an array keeps 64 */
+                    SpTIRValue l, m;
+                    _Static_assert(offsetof(SString, len) == offsetof(SArray, len), "alen reads the length of a string too");
+                    if (!sp_tir_emit_alen(ir, args[0], &l) || !sp_tir_emit_const_i64(ir, INT64_C(0xffffffff), &m) || !sp_tir_emit_binary(ir, SP_TIR_IAND, l, m, &r)) goto done;
+                    stack[depth++] = r;
+                    break;
                 }
                 if (nf == NULL || nf->nat == NULL || n != 1U || strcmp(nf->nat->name, "len") != 0 ||
                     ir->value_types[args[0]] != SP_TIR_T_REF || trace_ir_runtime_type(ir, args[0]) != (uint8_t)T_ARRAY) { why = "native call: not len(array)"; goto done; }
@@ -5286,7 +5330,7 @@ walked:
                 for (size_t k = last_phi + 1U; k < first_cmp; k++)
                     if (ir->inst[k].op >= SP_TIR_ICMP_EQ && ir->inst[k].op <= SP_TIR_ICMP_GE && ta_is_entry_cmp(ir, k) &&
                         (ir->inst[k].b == in->dst || ir->inst[k].a == in->dst)) used_by_entry = 1;
-                if (!used_by_entry || (in->op != SP_TIR_CONST_I64 && in->op != SP_TIR_CONST_F64)) { why = "work before the first comparison"; goto done; }
+                if (!used_by_entry || (in->op != SP_TIR_CONST_I64 && in->op != SP_TIR_CONST_F64)) { g_head_wanted = 1; why = "work before the first comparison"; goto done; }
             }
         }
         for (int side = 0; side < 2; side++) {
@@ -5295,7 +5339,7 @@ walked:
             for (size_t i = 0U; i < first_cmp && !def_ok; i++)
                 def_ok = ir->inst[i].dst == v && (ir->inst[i].op == SP_TIR_PHI || ir->inst[i].op == SP_TIR_CONST_I64 ||
                                                   ir->inst[i].op == SP_TIR_CONST_F64 || (ir->inst[i].op == SP_TIR_ALEN && side == 1));
-            if (!def_ok) { why = "first comparison operand is computed"; goto done; }
+            if (!def_ok) { g_head_wanted = 1; why = "first comparison operand is computed"; goto done; }
         }
     }
 
@@ -5348,6 +5392,8 @@ static int trace_build_ir_path(Proto *p, const SpValue *locals, const SpValue *m
                                unsigned *nmod_out, uint16_t *mod_idx_out, unsigned nmod_seed, const uint16_t *mod_seed) {
     int ok;
     g_nopred = 0;
+    g_head_mode = 0;
+    g_head_wanted = 0;
     ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
                                    nmod_out, mod_idx_out, nmod_seed, mod_seed);
     if (!ok) {   /* the predicated form of `if cond: <stores>` could not be built: walk it as a branch, as before */
@@ -5356,6 +5402,17 @@ static int trace_build_ir_path(Proto *p, const SpValue *locals, const SpValue *m
         ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
                                        nmod_out, mod_idx_out, nmod_seed, mod_seed);
         g_nopred = 0;
+    }
+    if (!ok && g_head_wanted) {
+        g_head_mode = 1;
+        for (int np = 0; np < 2 && !ok; np++) {
+            sp_tir_init(ir);
+            g_nopred = np;
+            ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
+                                           nmod_out, mod_idx_out, nmod_seed, mod_seed);
+        }
+        g_nopred = 0;
+        g_head_mode = 0;
     }
     return ok;
 }

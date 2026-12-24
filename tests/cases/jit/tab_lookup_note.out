@@ -1,0 +1,13 @@
+3 3 6000
+8 8 6000
+9 9 6000
+40 40 8250
+1000 1000 11670
+46500
+[false, false, false, 7, nil] [false, false, false, 7, nil] [false, false, false, 7, nil] [false, false, false, 7, nil] 1 100
+[false, false, false, 7, nil] [false, false, false, 7, nil] [false, false, false, 7, nil] [false, false, false, 7, nil] 1 100
+[false, false, false, 7, nil] [false, false, false, 7, nil] [false, false, false, 7, nil] [false, false, false, 7, nil] 1 100
+[false, 1, 2, 8]
+[false, 1, 2, 18]
+[false, 1, 2, 8]
+[false, 1, 2, 18]

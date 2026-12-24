@@ -1,0 +1,5 @@
+3639488 3950 50 0
+429000.0
+927503
+1042656
+error: <IndexError: array index 1000 out of range (length 1000)>

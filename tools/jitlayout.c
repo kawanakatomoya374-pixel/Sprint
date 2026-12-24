@@ -39,6 +39,7 @@ int main(void) {
     P("L_SARRAY_ITEMS", offsetof(SArray, data));
     P("L_SSTR_LEN", offsetof(SString, len));
     P("L_SSTR_DP", offsetof(SString, dp));
+    P("L_SSTR_HASH", offsetof(SString, hash));
     P("L_CELL_V", offsetof(SCell, v));
     P("L_PROTO_JUNIT", offsetof(Proto, junit));
     P("L_JU_ENTRY", offsetof(JitUnit, entry));

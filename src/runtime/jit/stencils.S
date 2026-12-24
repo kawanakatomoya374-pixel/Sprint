@@ -38,6 +38,16 @@
 #define T_FUNCTION 7
 #define T_INSTANCE 9
 
+# vm->lk_*: the last table lookup (lk_note_str in jit.c). Table in rdi, string key in rdx, entry index (-1: absent) in rax; clobbers rax
+.macro LK_NOTE_S
+    mov %rdi,L_VM_LKT(%rbx)
+    mov %rax,L_VM_LKE(%rbx)
+    mov %rdx,L_VM_LKK(%rbx)
+    mov L_TAB_VERSION(%rdi),%rax
+    not %rax
+    mov %rax,L_VM_LKVER(%rbx)
+.endm
+
 # ---- generational write barrier ---------------------------------------------------------------------------------------------------
 # Storing a reference into an OLD object that is not yet remembered must tell the collector (gc_wb in sp.h). The check is inline (obj marked
 # & 6 == 2, value type between T_STRING and T_CELL); the rare slow path calls vm->jit_wb (rbx = VM), which keeps every register.
@@ -2048,11 +2058,10 @@ ST hget_sk                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     movq $0,H0(%r12)                # absent: nil
     movq $0,H0+8(%r12)
     jmp 3f
-5:  mov %rdi,L_VM_LKT(%rbx)         # noted for a store to the same key (hset_ts, jh_setidx)
-    mov %rcx,%rax
+5:  mov %rcx,%rax                   # noted for a store to the same key (hset_ts, jh_setidx)
     sub L_TAB_ENTS(%rdi),%rax
     shr $5,%rax
-    mov %rax,L_VM_LKE(%rbx)
+    LK_NOTE_S
     mov 16(%rcx),%rax
     mov 24(%rcx),%rdx
     mov %rax,H0(%r12)
@@ -2069,7 +2078,8 @@ ST hget_sk                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
 3:
 
 # table[string] where the container was seen to be a table, or a member of a value of unknown kind: a table without an index (at most 8
-# entries) is searched here when the key and every string key it passes are interned (Obj.xt = 1), so that comparing pointers decides.
+# entries) is searched here when the key and every string key it passes are interned (Obj.xt = 1), so that comparing pointers decides; a
+# table with an index is probed when the key's hash is known.
 ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the helper
     cmpq $T_TABLE,H1(%r12)
     jne 9f
@@ -2077,9 +2087,10 @@ ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     cmpq $T_STRING,H2(%r12)
     jne 9f
     mov H2+8(%r12),%rdx
+    mov L_TAB_IDX(%rdi),%rsi
+    test %rsi,%rsi
+    jnz 6f
     cmpb $1,L_OBJ_XT(%rdx)          # an interned key: another interned string is another key
-    jne 9f
-    cmpq $0,L_TAB_IDX(%rdi)
     jne 9f
     mov L_TAB_ENTS(%rdi),%rcx
     mov L_TAB_NENT(%rdi),%r8
@@ -2099,15 +2110,71 @@ ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     movq $0,H0(%r12)                # absent: nil
     movq $0,H0+8(%r12)
     jmp 3f
-5:  mov %rdi,L_VM_LKT(%rbx)         # noted for a store to the same key (hset_ts, jh_setidx)
-    mov %rcx,%rax
+5:  mov %rcx,%rax                   # noted for a store to the same key (hset_ts, jh_setidx)
     sub L_TAB_ENTS(%rdi),%rax
     shr $5,%rax
-    mov %rax,L_VM_LKE(%rbx)
-    mov 16(%rcx),%rax
+    LK_NOTE_S
+12: mov 16(%rcx),%rax
     mov 24(%rcx),%rdx
     mov %rax,H0(%r12)
     mov %rdx,H0+8(%r12)
+    jmp 3f
+6:  cmp %rdi,L_VM_LKT(%rbx)         # with an index: what `k in t` has just found out, else the probe of t_find_sstr
+    jne 7f
+    cmp %rdx,L_VM_LKK(%rbx)
+    jne 7f
+    mov L_TAB_VERSION(%rdi),%rax
+    not %rax
+    cmp %rax,L_VM_LKVER(%rbx)
+    jne 7f
+    mov L_VM_LKE(%rbx),%rcx
+    test %rcx,%rcx
+    js 11f
+    shl $5,%rcx
+    add L_TAB_ENTS(%rdi),%rcx
+    jmp 12b
+7:  mov L_SSTR_HASH(%rdx),%r11d
+    test %r11d,%r11d
+    jz 9f
+    mov %r11,%rax                   # mix64
+    shr $30,%rax
+    xor %r11,%rax
+    movabs $0xbf58476d1ce4e5b9,%rcx
+    imul %rcx,%rax
+    mov %rax,%rcx
+    shr $27,%rcx
+    xor %rcx,%rax
+    movabs $0x94d049bb133111eb,%rcx
+    imul %rcx,%rax
+    mov %rax,%rcx
+    shr $31,%rcx
+    xor %rcx,%rax
+    mov L_TAB_IDXCAP(%rdi),%r9
+    dec %r9
+    mov L_TAB_ENTS(%rdi),%r10
+8:  and %r9,%rax
+    movslq (%rsi,%rax,4),%rcx
+    inc %rax
+    test %rcx,%rcx
+    js 10f
+    shl $5,%rcx
+    add %r10,%rcx
+    cmpq $T_STRING,(%rcx)
+    jne 8b
+    mov 8(%rcx),%r8
+    cmp %rdx,%r8
+    je 5b
+    cmp %r11d,L_SSTR_HASH(%r8)      # another string: a different hash settles it, the same one (or none yet) is for the helper
+    je 9f
+    cmpl $0,L_SSTR_HASH(%r8)
+    jne 8b
+    jmp 9f
+10: cmp $-1,%rcx
+    jne 8b                          # a deleted entry
+    mov $-1,%rax                    # absent: noted for the insertion
+    LK_NOTE_S
+11: movq $0,H0(%r12)
+    movq $0,H0+8(%r12)
     jmp 3f
 9:  mov %rbx,%rdi
     lea H1(%r12),%rsi
@@ -2294,16 +2361,18 @@ ST hset_ts                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     mov H1+8(%r12),%rdi
     cmp %rdi,L_VM_LKT(%rbx)
     jne 9f
+    mov H2+8(%r12),%rdx
+    cmp %rdx,L_VM_LKK(%rbx)
+    jne 9f
+    mov L_TAB_VERSION(%rdi),%rax
+    not %rax
+    cmp %rax,L_VM_LKVER(%rbx)
+    jne 9f
     mov L_VM_LKE(%rbx),%r8
-    cmp L_TAB_NENT(%rdi),%r8
-    jae 9f
+    test %r8,%r8
+    js 9f
     shl $5,%r8
     add L_TAB_ENTS(%rdi),%r8
-    cmpq $T_STRING,(%r8)
-    jne 9f
-    mov H2+8(%r12),%rdx
-    cmp %rdx,8(%r8)
-    jne 9f
     mov H3(%r12),%rax
     mov H3+8(%r12),%rdx
     mov %rax,16(%r8)

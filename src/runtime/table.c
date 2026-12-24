@@ -356,6 +356,24 @@ void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val) {
     t->version++;
 }
 
+/* the same for a string key */
+void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val) {
+    const SpValue k = v_obj(T_STRING, key);
+    const uint32_t h32 = str_hash(key);
+    gc_wb(vm, &t->h, k);
+    gc_wb(vm, &t->h, val);
+    if (t->nent == t->cap) {
+        int64_t nc = t->count * 2 > t->cap ? (t->cap ? t->cap * 2 : 4) : (t->cap ? t->cap : 4);
+        t_rebuild(vm, t, nc);
+    }
+    t->ents[t->nent].key = k;
+    t->ents[t->nent].val = val;
+    if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, mix64(h32));
+    t->nent++;
+    t->count++;
+    t->version++;
+}
+
 /* the pairs of a table literal (n <= TABLE_SMALL, a fresh table of capacity n): entries are appended directly, a repeated key overwrites
  * the earlier value. Returns 1 when a key needs the general path (nil, a float), 0 when done. */
 int table_init_small(STable *t, const SpValue *kv, unsigned n) {
