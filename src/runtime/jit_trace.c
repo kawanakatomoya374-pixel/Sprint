@@ -947,8 +947,8 @@ static int ta_op_mem8(TraceAsm *a, uint8_t op, uint8_t reg, uint8_t base, uint32
     return 1;
 }
 /* The entry of integer key rb in the table ra when the table is a run (table_run: its position is computed) and the value there is an integer:
- * dst = the value, or the value = src (store). Anything else falls through to the code that follows; *over is then to be patched to its end. */
-static int ta_run_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int store, size_t *over) {
+ * dst = the value. Anything else falls through to the code that follows; *over is then to be patched to its end. */
+static int ta_run_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, size_t *over) {
     static const uint8_t cc[4] = {0x75U, 0x76U, 0x73U, 0x75U};
     size_t at[4];
     for (unsigned k = 0U; k < 4U; k++) {
@@ -964,7 +964,7 @@ static int ta_run_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int s
         if (!ok || a->len + 2U > sizeof a->bytes) return 0;
         a->bytes[a->len] = cc[k]; at[k] = a->len + 2U; a->len += 2U;
     }
-    if (!ta_op_mem8(a, store ? 0x89U : 0x8bU, reg, 10U, 24U, -1) || a->len + 5U > sizeof a->bytes) return 0;
+    if (!ta_op_mem8(a, 0x8bU, reg, 10U, 24U, -1) || a->len + 5U > sizeof a->bytes) return 0;
     a->bytes[a->len] = 0xe9U;
     *over = a->len + 1U;
     memset(&a->bytes[a->len + 1U], 0, 4U);
@@ -1145,12 +1145,49 @@ static int ta_tlen(TraceAsm *a, uint8_t dst, uint8_t ra) {
     return 1;
 }
 #endif
-/* argv[0] = the table, argv[1] = the key, argv[2] = the value (integers); table_set grows the table but never collects */
+/* argv[0] = the table, argv[1] = the integer key, argv[2] = the value's payload, tag = its type; table_set grows the table but never collects */
 static unsigned trace_tset(VM *vm, SpValue *argv, unsigned tag) {
-    (void)tag;
-    (void)table_set(vm, (STable *)argv[0].as.o, v_int(argv[1].as.i), v_int(argv[2].as.i));
+    SpValue v = argv[2];
+    v.w = v_int(0).w;
+    v.type = (SpType)tag;
+    (void)table_set(vm, (STable *)argv[0].as.o, v_int(argv[1].as.i), v);
     return 1U;
 }
+#if SP_JIT_X86
+/* t[rb] = v, a number or a boolean, in a run (table_run): an entry is overwritten, the key after the last one is appended while there is room.
+ * Both ways jump over the helper call that follows (*over); everything else falls through to it. */
+static int ta_short(TraceAsm *a, uint8_t cc, size_t *at) {
+    if (a->len + 2U > sizeof a->bytes) return 0;
+    a->bytes[a->len] = cc;
+    a->len += 2U;
+    *at = a->len;
+    return 1;
+}
+static int ta_far(TraceAsm *a, size_t *at) {
+    if (a->len + 5U > sizeof a->bytes) return 0;
+    a->bytes[a->len] = 0xe9U;
+    *at = a->len + 1U;
+    memset(&a->bytes[*at], 0, 4U);
+    a->len += 5U;
+    return 1;
+}
+static int ta_run_store(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t src, uint8_t tag, size_t over[2]) {
+    size_t slow[5], app;
+    if (!ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_IDX, 0) || !ta_short(a, 0x75U, &slow[0]) || !ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_CAP, L_TAB_SMALL) || !ta_short(a, 0x76U, &slow[1]) ||
+        !ta_op_mem8(a, 0x8bU, 10U, ra, L_TAB_ENTS, -1) || !ta_op_mem8(a, 0x8bU, 10U, 10U, 8U, -1) || !ta_reg_neg(a, 10U) || !ta_reg_binop(a, 10U, rb, 0x01U) ||
+        !ta_op_mem8(a, 0x3bU, 10U, ra, L_TAB_NENT, -1) || !ta_short(a, 0x77U, &slow[2]) || !ta_short(a, 0x74U, &app) ||
+        !ta_shift_imm(a, 10U, 4U, 5U) || !ta_op_mem8(a, 0x03U, 10U, ra, L_TAB_ENTS, -1) || !ta_field_store(a, src, 10U, 16U, tag) || !ta_far(a, &over[0])) return 0;
+    a->bytes[app - 1U] = (uint8_t)(a->len - app);
+    if (!ta_op_mem8(a, 0x3bU, 10U, ra, L_TAB_CAP, -1) || !ta_short(a, 0x73U, &slow[3]) || !ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_META, 0) || !ta_short(a, 0x75U, &slow[4]) ||
+        !ta_shift_imm(a, 10U, 4U, 5U) || !ta_op_mem8(a, 0x03U, 10U, ra, L_TAB_ENTS, -1) || !ta_field_store(a, rb, 10U, 0U, (uint8_t)T_INT) || !ta_field_store(a, src, 10U, 16U, tag) ||
+        !ta_op_mem8(a, 0xffU, 0U, ra, L_TAB_NENT, -1) || !ta_op_mem8(a, 0xffU, 0U, ra, L_TAB_COUNT, -1) || !ta_op_mem8(a, 0xffU, 0U, ra, L_TAB_VERSION, -1) || !ta_far(a, &over[1])) return 0;
+    for (unsigned k = 0U; k < 5U; k++) {
+        if (a->len - slow[k] > 127U) return 0;
+        a->bytes[slow[k] - 1U] = (uint8_t)(a->len - slow[k]);
+    }
+    return 1;
+}
+#endif
 #if SP_JIT_X86
 static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {
     TracePatch p = ta_patch();
@@ -1274,11 +1311,14 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
         else if (!ta_xt_notpacked(a, regs[st->a])) return 0;
         if (pr) ta_skip_here(a, pat);
     }
-    for (size_t k = 0U; k < npending; k++) {
+    /* writes under integer keys of tables come last: they may move the entries that writes under names go to (other keys: the order does not show) */
+    for (size_t k2 = 0U; k2 < npending * 2U; k2++) {
+        const size_t k = k2 % npending;
         const SpTIRInst *st = &ir->inst[pending[k]];
         const int pr = ppred[k] != UINT8_MAX;
         size_t pat = 0U;
         uint8_t tag;
+        if ((st->op != SP_TIR_FSTORE && (st->imm & 0x1000U) == 0U && (st->imm & 3U) == 3U) != (k2 >= npending)) continue;
         if (pr && (st->op == SP_TIR_FSTORE || (st->imm & 0x1000U) || (st->imm & 3U) == 1U || (st->imm & 3U) == 3U)) return 0;
         if (st->op == SP_TIR_FSTORE && (st->imm & TIR_RAW)) {   /* an ffi view's element / field */
 #if SP_JIT_RAW
@@ -1310,20 +1350,24 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
 #endif
 #if SP_JIT_X86
         if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
-            size_t at, over;
+            size_t at = 0U, over[2] = {0U, 0U};
             TracePatch tp = ta_patch();
-            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U || !ta_run_access(a, regs[st->a], regs[st->b], regs[st->aux], 1, &over)) return 0;
-            /* an existing integer entry is overwritten inline (r10 = 0); otherwise the helper inserts or converts */
-            if (!ta_push(a, regs[st->a]) || !ta_push(a, regs[st->b]) || !ta_push(a, regs[st->aux]) || !ta_stencil(a, ST_tr_tset_i, &tp) ||
-                !ta_reg_test(a, 10U) || a->len + 6U > sizeof a->bytes) return 0;
-            a->bytes[a->len] = 0x0fU; a->bytes[a->len + 1U] = 0x84U;   /* jz over the helper call */
-            at = a->len + 2U;
-            memset(&a->bytes[at], 0, 4U);
-            a->len += 6U;
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || (regs[st->aux] >= 16U && !ta_isx(regs[st->aux])) || !ta_store_tag(ir, st, &tag)) return 0;
+            if (st->type != SP_TIR_T_REF && !ta_run_store(a, regs[st->a], regs[st->b], regs[st->aux], tag, over)) return 0;
+            if (tag == (uint8_t)T_INT) {   /* an existing integer entry is overwritten inline (r10 = 0); otherwise the helper inserts or converts */
+                if (!ta_push(a, regs[st->a]) || !ta_push(a, regs[st->b]) || !ta_push(a, regs[st->aux]) || !ta_stencil(a, ST_tr_tset_i, &tp) ||
+                    !ta_reg_test(a, 10U) || a->len + 6U > sizeof a->bytes) return 0;
+                a->bytes[a->len] = 0x0fU; a->bytes[a->len + 1U] = 0x84U;   /* jz over the helper call */
+                at = a->len + 2U;
+                memset(&a->bytes[at], 0, 4U);
+                a->len += 6U;
+            }
             if (!ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
-                !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
-            { const int32_t d = (int32_t)(a->len - (at + 4U)); memcpy(&a->bytes[at], &d, sizeof d); }
-            ta_run_end(a, over);
+                !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, tag)) return 0;
+            for (unsigned q = 0U; q < 3U; q++) {
+                const size_t w = q == 0U ? at : over[q - 1U];
+                if (w != 0U) { const int32_t d = (int32_t)(a->len - (w + 4U)); memcpy(&a->bytes[w], &d, sizeof d); }
+            }
             continue;
         }
 #else
@@ -1332,7 +1376,7 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U || !ta_tset_i(a, regs[st->a], regs[st->b], regs[st->aux], &slow, &skip)) return 0;
             ta64_patch(a, slow, a->len);   /* a table without an index takes the long way too */
             if (!ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
-                !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
+                !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, (uint32_t)T_INT)) return 0;
             endp = a->len; ta64_patch(a, skip, endp);
             continue;
         }
@@ -2273,7 +2317,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     TracePatch tp = ta_patch();
                     tp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));
                     tp.b[1] = (uint8_t)(0x04U | ((dst & 7U) << 3));
-                    if (!ta_run_access(a, ra, rb, dst, 0, &over) || !ta_push(a, ra) || !ta_push(a, rb) || !ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&tr_tget_hit) ||
+                    if (!ta_run_access(a, ra, rb, dst, &over) || !ta_push(a, ra) || !ta_push(a, rb) || !ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&tr_tget_hit) ||
                         !ta_stencil(a, ST_tr_tget_i, &tp) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
                     ta_run_end(a, over);
 #endif
@@ -3545,7 +3589,7 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
 
 /* The entries under constant string keys that a trace uses: each (table value, key) has one entry-array reference for the iteration (nothing in it
  * moves the entries: a trace that inserts keys has no writes through them, and those are all performed at the iteration's end) */
-typedef struct { SpTIRValue t[48], base[48]; const SString *key[48]; uint32_t e[48]; unsigned n; int stored, grown; SpTIRValue lt[8]; const SString *lk[8]; unsigned nl; } TentState;
+typedef struct { SpTIRValue t[48], base[48]; const SString *key[48]; uint32_t e[48]; unsigned n; int grown; SpTIRValue lt[8]; const SString *lk[8]; unsigned nl; } TentState;
 #if SP_JIT_X86
 static int trace_tent(SpTraceIR *ir, TentState *ts, const STable *h, SpTIRValue t, const SString *key, uint32_t *e, SpTIRValue *base) {
     int64_t at = -1;
@@ -5447,18 +5491,18 @@ walked:
                 uint32_t te;
                 SpTIRValue eb;
                 const STable *th = a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? thint[a] : NULL;
-                if (th == NULL || trace_ir_runtime_type(ir, a) != (uint8_t)T_TABLE || po->pred == 2U || tes.grown || (v < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && (skey[v] != NULL || fhint[v] != NULL)) ||
+                if (th == NULL || trace_ir_runtime_type(ir, a) != (uint8_t)T_TABLE || po->pred == 2U || (v < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && (skey[v] != NULL || fhint[v] != NULL)) ||
                     ir->value_types[v] == SP_TIR_T_REF || !trace_tent(ir, &tes, th, a, skey[b], &te, &eb)) { why = "table write: not a number under a key that is there"; goto done; }
                 if (!trace_field_access(ir, &fs, 1, eb, te * (uint32_t)sizeof(TEntry) + (uint32_t)offsetof(TEntry, val), v, SP_TIR_T_I64, 0U, NULL)) { why = "table write"; goto done; }
-                tes.stored = 1;
                 array_stored = 1; ast_other = 1;
                 break;
             }
 #endif
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE) {
-                if (tes.stored) { why = "a table may grow while a write to an entry is pending"; goto done; }
                 tes.grown = 1;
-                if (ir->value_types[b] != SP_TIR_T_I64 || ir->value_types[v] != SP_TIR_T_I64) { why = "table write: key or value type"; goto done; }
+                if (ir->value_types[b] != SP_TIR_T_I64 || (!SP_JIT_X86 && ir->value_types[v] != SP_TIR_T_I64) ||
+                    (ir->value_types[v] == SP_TIR_T_REF && (trace_ir_runtime_type(ir, v) == UINT8_MAX || trace_ir_runtime_type(ir, v) == (uint8_t)T_NIL))) { why = "table write: key or value type"; goto done; }
+                if (trace_vobj_find(vobj, nvobj, v) != NULL) { why = "a sunk object escapes into a table"; goto done; }
                 for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == v && tg_k[k] == 2U) { why = "table write of an absent value"; goto done; }
                 if (po->pred == 2U && !sp_tir_emit_guard(ir, pcond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
                 if (!sp_tir_emit_astore(ir, a, b, v)) goto done;
