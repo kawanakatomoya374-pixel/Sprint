@@ -3133,10 +3133,11 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     uint64_t retpc = (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len);
     const Proto *kp = (f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
     if (kp && kp->pure != NULL && kp->nparams == argc && !kp->has_rest && kp->ndefaults == 0 && c->cur_ic == 0) {   /* pure recursive integer function: native, no frames */
+        const int pty = jit_pure_is_bool(kp) ? TY_BOOL : TY_INT;
         c->hq2 = (uint64_t)(uintptr_t)kp;
-        EM(ST_hnat, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), (int32_t)tag_of(TY_INT), (uint64_t)(uintptr_t)jh_pure);
+        EM(ST_hnat, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), (int32_t)tag_of(pty), (uint64_t)(uintptr_t)jh_pure);
         c->dep -= argc + 1;
-        Ent *pr = push(c, EK_MEM, TY_INT, 0);
+        Ent *pr = push(c, EK_MEM, pty, 0);
         if (!pr) return 0;
         pr->ppc = pc;
         c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
@@ -3810,7 +3811,7 @@ static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn 
     left = vm->ileft - 1U;
     if (!jit_pure_enter(vm, p, argv, &left, &out)) return 0;
     vm->ileft = left;
-    *dst = v_int(out);
+    *dst = jit_pure_is_bool(p) ? v_bool(out != 0) : v_int(out);
     return 1;
 }
 /* to_int(x): an int passes, a float in range truncates, a string parses; anything else (and every error) leaves for the interpreter, which raises it */

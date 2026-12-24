@@ -15,7 +15,7 @@
 
 ## 検証手順
 1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 907 件すべて成功)
-2. `make fuzz-trace`、`python3 tools/jitfuzz.py build/sprint`、`python3 tools/jitfuzz_float.py 1 500 build/sprint`、`python3 tools/jitfuzz_inline.py 1 1000 build/sprint`、`python3 tools/jitfuzz_named.py 1 700 build/sprint [比較用バイナリ]`
+2. `make fuzz-trace`、`python3 tools/jitfuzz.py build/sprint`、`python3 tools/jitfuzz_float.py 1 500 build/sprint`、`python3 tools/jitfuzz_inline.py 1 1000 build/sprint`、`python3 tools/jitfuzz_named.py 1 700 build/sprint [比較用バイナリ]`、`python3 tools/jitfuzz_calls.py 1 400 build/sprint [比較用バイナリ]`
 3. `make test-san-nopool-stress WERROR="-w"`(その後 `make -j4` で戻す)
 4. ベンチ: `python3 tools/bench/all.py -n 5 [名前...]`(`tools/bench/NAME.sp` と `tools/bench/lua/NAME.lua` の組。比は Sprint ÷ LuaJIT)
 

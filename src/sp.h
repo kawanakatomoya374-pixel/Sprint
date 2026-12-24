@@ -1135,6 +1135,7 @@ struct JitLeaf *jit_leaf_compile(VM *vm, Proto *p);
 void *jit_leaf_fn(const struct JitLeaf *jl);
 int jit_leaf_is_bool(const struct JitLeaf *jl);
 void jit_leaf_free(struct JitLeaf *jl);
+int jit_pure_is_bool(const Proto *p);   /* p->pure returns a bool, not an int */
 void jit_pure_free(Proto *p);
 int jit_pure_enter(VM *vm, Proto *p, const SpValue *args, uint64_t *left, int64_t *out);
 /* Run a unit whose frame is already pushed (nf = top frame, base = its base); state as for jit_site. */
@@ -1225,6 +1226,7 @@ int lib_invoke_builtin_method_s(VM *vm, SpValue recv, const SString *name, int a
 const NativeDesc *lib_string_method(const SString *name);
 const NativeDesc *lib_array_plain_method(const SString *name);   /* array methods that run no Sprint code */
 int lib_string_method_id(const SString *name);
+SFunc *class_op_hook(const SClass *k, int op);
 int lib_named_slow(VM *vm, SString *name, const SString *spec, int argc, SpValue *argv, SpValue *ret);   /* INVOKE_NAMED when named_match says no */
 int lib_invoke_string_method_id(VM *vm, SpValue recv, unsigned id, int argc, SpValue *argv, SpValue *ret);
 

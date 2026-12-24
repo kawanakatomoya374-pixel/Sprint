@@ -3920,8 +3920,24 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 lvl--;
                 wp = saved_p[lvl]; wc = wp->ocode ? wp->ocode : wp->code; pc = saved_pc[lvl];
                 continue;
+            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: {
+                unsigned k = cur;   /* did the recorded path go from this function into another one here?  Then an operator method was called */
+                Proto *cp;
+                while (k < count && steps[k].proto == wp && steps[k].pc <= pc) k++;
+                if (k == cur || k >= count || steps[k].proto == wp || steps[k].pc != 0U) break;
+                cp = (Proto *)(uintptr_t)steps[k].proto;
+                if (lvl > 0U && cp == saved_p[lvl - 1U]) break;   /* back in the caller */
+                if (lvl >= 3U) { why = "call nesting"; goto done; }
+                if (cp->nlocals > 64 || cp->nparams != 2 || cp->has_rest || cp->ndefaults != 0 || cp->nrequired != 2) { why = "callee shape"; goto done; }
+                po->callee = cp;
+                po->arg = 1U;
+                saved_pc[lvl] = pc + 1U; saved_p[lvl] = wp;
+                lvl++;
+                wp = cp; wc = cp->ocode ? cp->ocode : cp->code; pc = 0U; cur = k;
+                continue;
+            }
             case OP_NOP: case OP_POP: case OP_DUP: case OP_DUP2:
-            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: case OP_NEG: case OP_POW:
+            case OP_NEG: case OP_POW:
             case OP_BAND: case OP_BOR: case OP_BXOR: case OP_BNOT: case OP_SHL: case OP_SHR: case OP_NOT:
             case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
             case OP_GET_INDEX: case OP_SET_INDEX: case OP_TRUE: case OP_FALSE: case OP_NIL:
@@ -4189,6 +4205,23 @@ walked:
             int isf;
             if (depth < 2U) goto done;
             b = stack[--depth]; a = stack[--depth];
+            if (po->callee != NULL) {   /* the operator method of a's class: as INVOKE */
+                const SInstance *h = a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? ihint[a] : NULL;
+                const SClass *kc = h != NULL ? h->cls : (a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? khint[a] : NULL);
+                const VObj *vo = trace_vobj_find(vobj, nvobj, a);
+                const SFunc *hf;
+                if (vo != NULL) kc = vo->cls;
+                hf = kc != NULL ? class_op_hook(kc, po->op) : NULL;
+                if (blvl >= 3U || hf == NULL || hf->proto != po->callee || ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_INSTANCE) {
+                    why = "operator method of an unknown class"; goto done;
+                }
+                if (h != NULL && !trace_guard_once(ir, &gs, 0, a, (uint64_t)(uintptr_t)h->cls)) goto done;
+                blvl++;
+                ffn[blvl] = 0U; ffh[blvl] = hf; fbase[blvl] = depth; fctor[blvl] = 0U;
+                memset(fl[blvl], 0, sizeof fl[blvl]);
+                fl[blvl][0] = a; fl[blvl][1] = b;
+                break;
+            }
             ta = ir->value_types[a]; tb = ir->value_types[b];
             if ((ta != SP_TIR_T_I64 && ta != SP_TIR_T_F64) || (tb != SP_TIR_T_I64 && tb != SP_TIR_T_F64)) { why = "non-numeric operands"; goto done; }
             if (ta != tb || (po->op == OP_DIV && ta == SP_TIR_T_I64)) {

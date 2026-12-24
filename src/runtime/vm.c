@@ -77,6 +77,19 @@ static int inst_call(VM *vm, SpValue o, const char *name, int nargs, const SpVal
     return rc;
 }
 
+/* the method that `x op y` calls for an instance x of class k (a Sprint function), or NULL */
+SFunc *class_op_hook(const SClass *k, int op) {
+    const char *n = op == OP_ADD ? "__add" : op == OP_SUB ? "__sub" : op == OP_MUL ? "__mul" : op == OP_DIV ? "__div" :
+                    op == OP_FLOOR_DIV ? "__floordiv" : op == OP_MOD ? "__mod" : op == OP_POW ? "__pow" : NULL;
+    const size_t l = n ? strlen(n) : 0;
+    for (int64_t i = 0; n && i < k->methods->nent; i++) {
+        const SpValue key = k->methods->ents[i].key, m = k->methods->ents[i].val;
+        if (key.type == T_STRING && AS_STR(key)->len == l && memcmp(AS_STR(key)->dp, n, l) == 0)
+            return m.type == T_FUNCTION && AS_FUNC(m)->proto ? AS_FUNC(m) : NULL;
+    }
+    return NULL;
+}
+
 static int inst_binop(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     const char *n, *rn;
     switch (op) {

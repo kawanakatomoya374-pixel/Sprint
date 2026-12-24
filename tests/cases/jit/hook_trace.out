@@ -1,0 +1,11 @@
+[5000, 10000]
+[12492500, -12492500, 15006]
+4501500
+27500
+7500
+[807, 9223372036854775807, "integer overflow in +"]
+7
+<ArithmeticError: division by zero>
+hook_trace.sp:101:10 in <module>
+hook_trace.sp:90:16 in fails
+hook_trace.sp:29:20 in __add

@@ -37,6 +37,18 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
 #define RAISE() goto raise
 /* Step budget (SPEC 17.x): one tick per backward jump, call and defer run. */
 #define TICK() do { if (left-- == 0) { SYNC(); left = tick_refill(vm); } } while (0)
+/* `a op b` with an instance a whose class defines the operator: a method call like any other (a frame of this loop), so that traces see it */
+#define OP_HOOK(OP) do { \
+        if (a.type == T_INSTANCE) { \
+            SFunc *hf_ = class_op_hook(AS_INSTANCE(a)->cls, (OP)); \
+            if (hf_) { \
+                if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); } \
+                sp[0] = b; sp[-1] = a; sp[-2] = v_obj(T_FUNCTION, hf_); sp++; \
+                nargs = 2; \
+                goto do_call; \
+            } \
+        } \
+    } while (0)
 /* Hot-loop JIT (src/runtime/jit.c): consulted at backward jumps once the proto is warm; HDR is the loop header. When
  * the loop runs compiled, control comes back here at the instruction where it left the region. */
 #define JIT_HOOK(HDR, JR, RESUME) do { \
@@ -325,6 +337,7 @@ extern void opstat_note(unsigned op);
             if ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT)) {
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) + (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
+            OP_HOOK(OP_ADD);
             SpValue r;
             SYNC();
             if (arith(vm, OP_ADD, a, b, &r)) RAISE();
@@ -343,6 +356,7 @@ extern void opstat_note(unsigned op);
             if ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT)) {
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) - (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
+            OP_HOOK(OP_SUB);
             SpValue r;
             SYNC();
             if (arith(vm, OP_SUB, a, b, &r)) RAISE();
@@ -361,6 +375,7 @@ extern void opstat_note(unsigned op);
             if ((a.type == T_FLOAT && b.type == T_INT) || (a.type == T_INT && b.type == T_FLOAT)) {
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) * (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
+            OP_HOOK(OP_MUL);
             SpValue r;
             SYNC();
             if (arith(vm, OP_MUL, a, b, &r)) RAISE();
@@ -389,6 +404,7 @@ extern void opstat_note(unsigned op);
                 sp[-1] = r;
                 NEXT();
             }
+            OP_HOOK(op);
             SYNC();
             if (arith(vm, op, a, b, &r)) RAISE();
             sp--;
@@ -667,7 +683,7 @@ extern void opstat_note(unsigned op);
                         if (jit_pure_enter(vm, cp, cfv + 1, &pure_left, &pure_r)) {
                             left = pure_left;
                             sp = cfv;
-                            PUSH(v_int(pure_r));
+                            PUSH(jit_pure_is_bool(cp) ? v_bool(pure_r != 0) : v_int(pure_r));
                             break;
                         }
                     }
@@ -2203,6 +2219,7 @@ extern void opstat_note(unsigned op);
 #undef RET
 #undef TICK
 #undef JIT_HOOK
+#undef OP_HOOK
 #undef TRACE_STEP
 #undef NEXT
 

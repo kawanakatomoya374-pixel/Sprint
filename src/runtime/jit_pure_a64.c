@@ -849,6 +849,7 @@ void jit_leaf_free(struct JitLeaf *jl) {
     free(jl);
 }
 
+int jit_pure_is_bool(const Proto *p) { (void)p; return 0; }
 void jit_pure_free(Proto *p) {
     JitPure *jp = p->pure;
     if (!jp) return;
