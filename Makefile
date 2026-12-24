@@ -460,7 +460,7 @@ test-wasm: $(BUILD)/sprint.wasm
 .PHONY: windows
 windows: $(BUILD)/sprint.exe
 $(BUILD)/sprint.exe: $(ALLSRC)
-	$(ZIG) cc -target x86_64-windows-gnu -O2 -fomit-frame-pointer -std=gnu11 -Isrc -DNDEBUG_SP -Wl,--stack,8388608 -o $@ $(filter %.c,$^) -lgdi32 -luser32
+	$(ZIG) cc -target x86_64-windows-gnu -O2 -fomit-frame-pointer -std=gnu11 -Isrc -DNDEBUG_SP -Wl,--stack,8388608 -o $@ $(filter %.c,$^) -lgdi32 -luser32 -ladvapi32
 
 # ---- AArch64 Linux (cross build, run under qemu-user) ------------------------------------------------------------------
 # apt install qemu-user libc6-arm64-cross;  make test-arm64 ZIG="python3 -m ziglang"

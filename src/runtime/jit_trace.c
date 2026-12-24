@@ -933,6 +933,46 @@ static int ta_push(TraceAsm *a, uint8_t reg) {
     return ta_stencil(a, ST_tr_push, &p);
 }
 #endif
+#if SP_JIT_X86
+/* op reg, [base + disp8] with 64-bit operands (reg = the opcode extension for the immediate forms, whose byte follows) */
+static int ta_op_mem8(TraceAsm *a, uint8_t op, uint8_t reg, uint8_t base, uint32_t disp, int imm) {
+    if (disp > 127U || a->len + 6U > sizeof a->bytes) return 0;
+    a->bytes[a->len++] = (uint8_t)(0x48U | (reg >= 8U ? 0x04U : 0U) | (base >= 8U ? 0x01U : 0U));
+    a->bytes[a->len++] = op;
+    a->bytes[a->len++] = (uint8_t)(0x40U | ((reg & 7U) << 3) | (base & 7U));
+    if ((base & 7U) == 4U) a->bytes[a->len++] = 0x24U;
+    a->bytes[a->len++] = (uint8_t)disp;
+    if (imm >= 0) a->bytes[a->len++] = (uint8_t)imm;
+    return 1;
+}
+/* The entry of integer key rb in the table ra when the table is a run (table_run: its position is computed) and the value there is an integer:
+ * dst = the value, or the value = src (store). Anything else falls through to the code that follows; *over is then to be patched to its end. */
+static int ta_run_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int store, size_t *over) {
+    static const uint8_t cc[4] = {0x75U, 0x76U, 0x73U, 0x75U};
+    size_t at[4];
+    for (unsigned k = 0U; k < 4U; k++) {
+        int ok = 0;
+        switch (k) {
+        case 0U: ok = ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_IDX, 0); break;
+        case 1U: ok = ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_CAP, L_TAB_SMALL); break;
+        case 2U: ok = ta_op_mem8(a, 0x8bU, 10U, ra, L_TAB_ENTS, -1) && ta_op_mem8(a, 0x8bU, 10U, 10U, 8U, -1) && ta_reg_neg(a, 10U) &&
+                      ta_reg_binop(a, 10U, rb, 0x01U) && ta_op_mem8(a, 0x3bU, 10U, ra, L_TAB_NENT, -1); break;
+        case 3U: ok = ta_shift_imm(a, 10U, 4U, 5U) && ta_op_mem8(a, 0x03U, 10U, ra, L_TAB_ENTS, -1) && ta_op_mem8(a, 0x83U, 7U, 10U, 16U, T_INT); break;
+        default: break;
+        }
+        if (!ok || a->len + 2U > sizeof a->bytes) return 0;
+        a->bytes[a->len] = cc[k]; at[k] = a->len + 2U; a->len += 2U;
+    }
+    if (!ta_op_mem8(a, store ? 0x89U : 0x8bU, reg, 10U, 24U, -1) || a->len + 5U > sizeof a->bytes) return 0;
+    a->bytes[a->len] = 0xe9U;
+    *over = a->len + 1U;
+    memset(&a->bytes[a->len + 1U], 0, 4U);
+    a->len += 5U;
+    for (unsigned k = 0U; k < 4U; k++) a->bytes[at[k] - 1U] = (uint8_t)(a->len - at[k]);
+    return 1;
+}
+static void ta_run_end(TraceAsm *a, size_t over) { const int32_t d = (int32_t)(a->len - (over + 4U)); memcpy(&a->bytes[over], &d, sizeof d); }
+#endif
 /* dst = byte `rb` of the string in ra; an index outside 0 .. len-1 deoptimises */
 #if SP_JIT_X86
 static int ta_sload(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb) {
@@ -1193,9 +1233,9 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
 #endif
 #if SP_JIT_X86
         if ((st->imm & 3U) == 3U) {   /* a table write: the three operands go to scratch slots, the helper does the rest */
-            size_t at;
+            size_t at, over;
             TracePatch tp = ta_patch();
-            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U) return 0;
+            if (regs[st->a] >= 16U || regs[st->b] >= 16U || regs[st->aux] >= 16U || !ta_run_access(a, regs[st->a], regs[st->b], regs[st->aux], 1, &over)) return 0;
             /* an existing integer entry is overwritten inline (r10 = 0); otherwise the helper inserts or converts */
             if (!ta_push(a, regs[st->a]) || !ta_push(a, regs[st->b]) || !ta_push(a, regs[st->aux]) || !ta_stencil(a, ST_tr_tset_i, &tp) ||
                 !ta_reg_test(a, 10U) || a->len + 6U > sizeof a->bytes) return 0;
@@ -1206,6 +1246,7 @@ static int ta_emit_pending_stores(const SpTraceIR *ir, const uint8_t *regs, cons
             if (!ta_local_store_reg(a, scratch, regs[st->a]) || !ta_local_store_reg(a, scratch + 1U, regs[st->b]) ||
                 !ta_local_store_reg(a, scratch + 2U, regs[st->aux]) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_tset, scratch, 0U)) return 0;
             { const int32_t d = (int32_t)(a->len - (at + 4U)); memcpy(&a->bytes[at], &d, sizeof d); }
+            ta_run_end(a, over);
             continue;
         }
 #else
@@ -2142,11 +2183,13 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
 #if !SP_JIT_X86
                     if (!ta_tget_i(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
 #else
+                    size_t over;
                     TracePatch tp = ta_patch();
                     tp.b[0] = (uint8_t)(0x48U | (dst >= 8U ? 0x04U : 0U));
                     tp.b[1] = (uint8_t)(0x04U | ((dst & 7U) << 3));
-                    if (!ta_push(a, ra) || !ta_push(a, rb) || !ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&tr_tget_hit) ||
+                    if (!ta_run_access(a, ra, rb, dst, 0, &over) || !ta_push(a, ra) || !ta_push(a, rb) || !ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&tr_tget_hit) ||
                         !ta_stencil(a, ST_tr_tget_i, &tp) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
+                    ta_run_end(a, over);
 #endif
                 }
                 break;

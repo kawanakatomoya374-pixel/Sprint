@@ -3774,7 +3774,7 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
         else if (k->type == T_STRING) {
             const SString *ks = AS_STR(*k);
             e = -1;
-            if (!t->idx) {   /* small table: the key is nearly always the very string object it was stored under */
+            if (!t->idx && !table_run(t)) {   /* small table: the key is nearly always the very string object it was stored under */
                 const TEntry *ents = t->ents;
                 for (int64_t j = 0, n = t->nent; j < n; j++) if (ents[j].key.type == T_STRING && AS_STR(ents[j].key) == ks) { e = j; break; }
             }
@@ -4022,7 +4022,7 @@ static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
     if (argv[1].type == T_STRING) {
         const SString *ks = AS_STR(argv[1]);
         e = -1;
-        if (!t->idx) for (int64_t j = 0, n = t->nent; j < n; j++) if (t->ents[j].key.type == T_STRING && AS_STR(t->ents[j].key) == ks) { e = j; break; }
+        if (!t->idx && !table_run(t)) for (int64_t j = 0, n = t->nent; j < n; j++) if (t->ents[j].key.type == T_STRING && AS_STR(t->ents[j].key) == ks) { e = j; break; }
         if (e < 0) e = table_find_sstr(t, ks);
     } else if (argv[1].type == T_INT) e = table_find_int(t, argv[1].as.i);
     else return 0;
@@ -4139,7 +4139,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
             else table_insert_sstr_absent(vm, t, AS_STR(*k), *v);
             return 1;
         }
-        if (v->type == T_NIL && k->type == T_INT) { table_delete_int(t, k->as.i); return 1; }
+        if (v->type == T_NIL && k->type == T_INT) { table_delete_int(vm, t, k->as.i); return 1; }
         return table_set(vm, t, *k, *v) == 0;
     }
     if (o->type == T_ARRAY) {

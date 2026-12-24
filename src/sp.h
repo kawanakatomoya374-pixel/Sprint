@@ -888,6 +888,8 @@ SArray *vm_new_array(VM *vm, int64_t cap);
 static inline int array_inline(const SArray *a) { return a->h.icap != 0U && a->data == (const void *)(a + 1); }
 /* a small table made with its final entry count keeps its entries inside the object block (STable + icap entries); a rebuild that grows it moves them out */
 static inline int table_inline(const STable *t) { return t->h.icap != 0U && t->ents == (const TEntry *)(const void *)(t + 1); }
+#define SP_TABLE_SMALL 8   /* up to this capacity a table's entries are scanned */
+static inline int table_run(const STable *t) { return t->idx == NULL && t->cap > SP_TABLE_SMALL; }   /* consecutive integer keys, no index (table.c) */
 #ifndef SP_PACKED_ARRAYS
 #define SP_PACKED_ARRAYS 1   /* 1: bool / int / float arrays store 8-byte payloads (see SArray) */
 #endif
@@ -941,7 +943,7 @@ SString *vm_concat_fast(VM *vm, const SpValue *ops, unsigned n); /* strings and 
 int table_set(VM *vm, STable *t, SpValue key, SpValue val); /* nil val deletes */
 void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val); /* val is not nil and the integer key is known not to be in t */
 void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val); /* the same for a string key */
-void table_delete_int(STable *t, int64_t key);   /* t[key] = nil */
+void table_delete_int(VM *vm, STable *t, int64_t key);   /* t[key] = nil */
 int table_init_small(STable *t, const SpValue *kv, unsigned n); /* table literal fast path; returns 1 if the general path is needed */
 int table_init_distinct(STable *t, const SpValue *kv, unsigned n);
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out);

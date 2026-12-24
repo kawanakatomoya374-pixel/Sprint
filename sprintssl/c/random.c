@@ -1,5 +1,5 @@
 /* The random number generator: HMAC-DRBG with SHA-256 (NIST SP 800-90A), reseeded from the platform on every request.
- * Entropy sources: getrandom() on Linux; RDRAND on x86 when the CPU has it (plus the time stamp counter, which is mixed in but never counted as entropy).
+ * Entropy sources: getrandom() on Linux, getentropy() under WASI; RDRAND on x86 when the CPU has it (plus the time stamp counter, which is mixed in but never counted as entropy).
  * ssl_random() FAILS (returns -1) until a source worth at least 256 bits has been mixed in: it never silently falls back to a guessable state.
  * Where there is no hardware source (QEMU's default CPU has no RDRAND, SprintOS has no getrandom) the embedder must say so explicitly with
  * ssl_random_allow_weak(): the output is then only as unpredictable as the seeds given to ssl_random_seed(), which is acceptable for tests, not for production. */
@@ -15,6 +15,12 @@ static ssize_t sp_getrandom(void *buf, size_t n, unsigned flags) { return (ssize
 #include <sys/random.h>
 #define sp_getrandom getrandom
 #endif
+#define HAVE_GETRANDOM 1
+#elif defined(__wasi__)
+#include <sys/types.h>
+#include <sys/random.h>
+#define sp_getrandom(p, n, f) (getentropy(p, n) == 0 ? (ssize_t)(n) : -1)
+#define HAVE_GETRANDOM 1
 #endif
 
 static uint8_t drbg_k[32], drbg_v[32];
@@ -91,7 +97,7 @@ int ssl_random(uint8_t *out, size_t n) {
     uint8_t e[64];
     size_t el = 0;
     int bits = 0;
-#if !defined(SP_OS) && !defined(SP_OS_USER) && defined(__linux__)
+#ifdef HAVE_GETRANDOM
     ssize_t got = sp_getrandom(e, 32, 0);
     if (got == 32) { el = 32; bits += 256; }
 #endif

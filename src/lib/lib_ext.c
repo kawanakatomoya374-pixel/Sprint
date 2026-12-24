@@ -66,14 +66,31 @@ static void rng_seed(VM *vm, uint64_t x) {
     vm->rng_seeded = 1;
 }
 
+/* n bytes from the system's random source; 0 when there is none */
+#if defined(_WIN32)
+extern __declspec(dllimport) unsigned char __stdcall SystemFunction036(void *buf, unsigned long n);   /* RtlGenRandom */
+static int os_random(void *p, size_t n) { return SystemFunction036(p, (unsigned long)n) != 0; }
+#elif defined(__wasi__)
+#include <sys/random.h>
+static int os_random(void *p, size_t n) {
+    for (size_t i = 0; i < n; i += 256) if (getentropy((char *)p + i, n - i < 256 ? n - i : 256) != 0) return 0;
+    return 1;
+}
+#else
+static int os_random(void *p, size_t n) {
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return 0;
+    const int ok = n == 0 || fread(p, 1, n, f) == n;
+    (void)fclose(f);
+    return ok;
+}
+#endif
 static int rng_ready(VM *vm) {
     if (vm->rng_seeded) return 0;
     if (!(vm->caps & CAP_RANDOM) || vm->deterministic)
         return vm_set_error(vm, E_PERM, "random is not seeded; call random.seed(n) or run with --allow-random");
     uint64_t seed = 0;
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (!f || fread(&seed, sizeof seed, 1, f) != 1) seed = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
-    if (f) (void)fclose(f);
+    if (!os_random(&seed, sizeof seed)) seed = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
     rng_seed(vm, seed);
     return 0;
 }
@@ -145,13 +162,10 @@ static int r_bytes(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     size_t n = (size_t)argv[0].as.i;
     unsigned char *b = malloc(n ? n : 1);
     if (!b) return vm_set_error(vm, E_MEMORY, "out of memory");
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (!f || (n && fread(b, 1, n, f) != n)) {
-        if (f) (void)fclose(f);
+    if (!os_random(b, n)) {
         free(b);
-        return vm_set_error(vm, E_IO, "cannot read /dev/urandom");
+        return vm_set_error(vm, E_IO, "cannot read the system's random source");
     }
-    (void)fclose(f);
     *ret = typed_u8_from(vm, b, n);
     free(b);
     return 0;

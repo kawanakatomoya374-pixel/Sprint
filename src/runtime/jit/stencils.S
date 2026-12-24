@@ -2038,8 +2038,8 @@ ST hget_sk                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     mov H2+8(%r12),%rdx
     cmpb $1,L_OBJ_XT(%rdx)          # an interned key: another interned string is another key
     jne 9f
-    cmpq $0,L_TAB_IDX(%rdi)
-    jne 9f
+    cmpq $L_TAB_SMALL,L_TAB_CAP(%rdi)   # a bigger one has an index, or no string key at all
+    ja 9f
     mov L_TAB_ENTS(%rdi),%rcx
     mov L_TAB_NENT(%rdi),%r8
     shl $5,%r8
@@ -2092,6 +2092,8 @@ ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     jnz 6f
     cmpb $1,L_OBJ_XT(%rdx)          # an interned key: another interned string is another key
     jne 9f
+    cmpq $L_TAB_SMALL,L_TAB_CAP(%rdi)
+    ja 9f
     mov L_TAB_ENTS(%rdi),%rcx
     mov L_TAB_NENT(%rdi),%r8
     shl $5,%r8
@@ -2196,9 +2198,29 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     jne 9f
     mov H1+8(%r12),%rdi
     mov L_TAB_IDX(%rdi),%rsi
-    test %rsi,%rsi
-    jz 9f
     mov H2+8(%r12),%rdx
+    test %rsi,%rsi
+    jnz 7f
+    mov L_TAB_NENT(%rdi),%r9        # no index: consecutive keys (table_run), or a small table where the same guess is tried
+    test %r9,%r9
+    jz 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov %rdx,%r8
+    sub 8(%rcx),%r8
+    cmp %r9,%r8
+    jae 6f
+    mov %r8,%rax
+    shl $5,%rax
+    add %rax,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 9f
+    cmp %rdx,8(%rcx)
+    je 5f
+    jmp 9f
+6:  cmpq $L_TAB_SMALL,L_TAB_CAP(%rdi)
+    ja 4f
+    jmp 9f
+7:
     movabs $0x9e3779b97f4a7c15,%rax
     imul %rdx,%rax
     mov %rax,%rcx
@@ -2219,7 +2241,7 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     jne 2f
     cmp %rdx,8(%rcx)
     jne 2f
-    mov %rdi,L_VM_LKT(%rbx)
+5:  mov %rdi,L_VM_LKT(%rbx)
     mov %r8,L_VM_LKE(%rbx)
     mov %rdx,L_VM_LKK(%rbx)
     mov L_TAB_VERSION(%rdi),%rax
@@ -2263,9 +2285,41 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     ja 9f
     mov H1+8(%r12),%rdi
     mov L_TAB_IDX(%rdi),%rsi
-    test %rsi,%rsi
-    jz 9f
     mov H2+8(%r12),%rdx
+    test %rsi,%rsi
+    jnz 7f
+    mov L_TAB_NENT(%rdi),%r9        # no index: see hget_ti
+    test %r9,%r9
+    jz 9f
+    mov L_TAB_ENTS(%rdi),%r8
+    mov %rdx,%rcx
+    sub 8(%r8),%rcx
+    cmp %r9,%rcx
+    ja 9f
+    je 6f
+    shl $5,%rcx
+    add %rcx,%r8
+    cmpq $T_INT,(%r8)
+    jne 9f
+    cmp %rdx,8(%r8)
+    je 5f
+    jmp 9f
+6:  mov L_TAB_CAP(%rdi),%rax        # the key after the last one of a run with room: appended
+    cmp %rax,%r9
+    jae 9f
+    cmp $L_TAB_SMALL,%rax
+    jbe 9f
+    cmpq $0,L_TAB_META(%rdi)
+    jne 9f
+    shl $5,%rcx
+    add %rcx,%r8
+    movq $T_INT,(%r8)
+    mov %rdx,8(%r8)
+    incq L_TAB_NENT(%rdi)
+    incq L_TAB_COUNT(%rdi)
+    incq L_TAB_VERSION(%rdi)
+    jmp 5f
+7:
     movabs $0x9e3779b97f4a7c15,%rax
     imul %rdx,%rax
     mov %rax,%rcx
@@ -2285,7 +2339,7 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     jne 2f
     cmp %rdx,8(%r8)
     jne 2f
-    mov H3(%r12),%rax
+5:  mov H3(%r12),%rax
     mov H3+8(%r12),%rdx
     mov %rax,16(%r8)
     mov %rdx,24(%r8)
@@ -3112,7 +3166,23 @@ ST tr_tget_i
     mov 72(%rsp),%rdx
     mov L_TAB_IDX(%rdi),%rsi
     test %rsi,%rsi
+    jnz 5f
+    mov L_TAB_NENT(%rdi),%r9        # no index: see hget_ti
+    test %r9,%r9
     jz 6f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov %rdx,%r8
+    sub 8(%rcx),%r8
+    cmp %r9,%r8
+    jae 6f
+    shl $5,%r8
+    add %r8,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 6f
+    cmp %rdx,8(%rcx)
+    jne 6f
+    jmp 4f
+5:
     movabs $0x9e3779b97f4a7c15,%rax
     imul %rdx,%rax
     mov %rax,%rcx
@@ -3133,7 +3203,7 @@ ST tr_tget_i
     jne 2f
     cmp %rdx,8(%rcx)
     jne 2f
-    cmpq $T_INT,16(%rcx)
+4:  cmpq $T_INT,16(%rcx)
     jne 8f
     mov 24(%rcx),%rax
     xor %r10d,%r10d
@@ -3177,7 +3247,23 @@ ST tr_tset_i
     mov $1,%r10d
     mov L_TAB_IDX(%rdi),%rsi
     test %rsi,%rsi
+    jnz 5f
+    mov L_TAB_NENT(%rdi),%r9        # no index: see hget_ti
+    test %r9,%r9
     jz 8f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov %rdx,%r8
+    sub 8(%rcx),%r8
+    cmp %r9,%r8
+    jae 8f
+    shl $5,%r8
+    add %r8,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 8f
+    cmp %rdx,8(%rcx)
+    jne 8f
+    jmp 4f
+5:
     movabs $0x9e3779b97f4a7c15,%rax
     imul %rdx,%rax
     mov %rax,%rcx
@@ -3198,7 +3284,7 @@ ST tr_tset_i
     jne 2f
     cmp %rdx,8(%rcx)
     jne 2f
-    cmpq $T_INT,16(%rcx)
+4:  cmpq $T_INT,16(%rcx)
     jne 8f
     mov 64(%rsp),%rax
     mov %rax,24(%rcx)

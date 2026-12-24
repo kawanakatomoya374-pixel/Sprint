@@ -54,6 +54,10 @@ int main(void) {
     P("L_CLS_ID", offsetof(SClass, cid));
     P("L_TAB_ENTS", offsetof(STable, ents));
     P("L_TAB_NENT", offsetof(STable, nent));
+    P("L_TAB_COUNT", offsetof(STable, count));
+    P("L_TAB_CAP", offsetof(STable, cap));
+    P("L_TAB_META", offsetof(STable, meta));
+    P("L_TAB_SMALL", SP_TABLE_SMALL);
     P("L_TAB_IDX", offsetof(STable, idx));
     P("L_TAB_IDXCAP", offsetof(STable, idxcap));
     P("L_TAB_VERSION", offsetof(STable, version));
