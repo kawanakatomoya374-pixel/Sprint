@@ -86,3 +86,31 @@ struct LDS { char c; long double x; };
 int lds_size(void) { return (int)sizeof(struct LDS); }
 int lds_off(void) { return (int)offsetof(struct LDS, x); }
 void lds_fill(struct LDS *s) { s->c = 'q'; s->x = 2.5L; }
+
+/* arguments beyond the registers, structs that no longer fit them, and homogeneous float aggregates (all ABIs) */
+int64_t sum10(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int64_t i, int64_t j) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j;
+}
+double sumd12(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j, double k, double l) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + 11 * k + 12 * l;
+}
+double mixed12(int a, double b, int c, double d, int e, double f, int g, double h, int i, double j, int k, double l, int m, double n) {
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11 + l * 12 + m * 13 + n * 14;
+}
+struct P2 { int64_t a, b; };
+int64_t late_pair(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, struct P2 p, int64_t z) {
+    return a + b + c + d + e + f + g + p.a * 100 + p.b * 1000 + z * 10000;
+}
+struct Q4 { double a, b, c, d; };
+double q4_sum(struct Q4 q) { return q.a + 2 * q.b + 3 * q.c + 4 * q.d; }
+struct Q4 q4_make(double x) { struct Q4 q = {x, x + 1, x + 2, x + 3}; return q; }
+struct F2 { float a, b; };
+float f2_sum(struct F2 f, struct F2 g) { return f.a + 2 * f.b + 3 * g.a + 4 * g.b; }
+struct F2 f2_make(float a, float b) { struct F2 r = {a, b}; return r; }
+int64_t many_structs(struct Q4 q, struct Q4 r, struct Q4 s) { return (int64_t)(q.a + r.b * 10 + s.c * 100 + s.d * 1000); }
+typedef int64_t (*sum10_cb)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+int64_t apply10(sum10_cb f) { return f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10); }
+typedef double (*d12_cb)(double, double, double, double, double, double, double, double, double, double, double, double);
+double apply12(d12_cb f) { return f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12); }
+typedef struct Q4 (*q4_cb)(struct Q4, int);
+double q4_apply(q4_cb f) { struct Q4 q = {1, 2, 3, 4}; struct Q4 r = f(q, 5); return r.a + r.b * 10 + r.c * 100 + r.d * 1000; }

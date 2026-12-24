@@ -212,6 +212,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
         [OP_Q_SETIDX_LLL] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_SETIDX_LLB] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_LL_IDX] = &&L_OP_Q_LL_IDX,
+        [OP_Q_LOAD2] = &&L_OP_Q_LOAD2,
         [OP_Q_INVOKE_STR_FIRST ... OP_Q_INVOKE_STR_LAST] = &&call_general,
         [OP_Q_INVOKE_CO_RESUME] = &&L_OP_Q_INVOKE_CO_RESUME,
         [OP_Q_INVOKE_CO_STATUS] = &&L_OP_Q_INVOKE_CO_STATUS
@@ -325,6 +326,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) + (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
+            SYNC();
             if (arith(vm, OP_ADD, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -342,6 +344,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) - (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
+            SYNC();
             if (arith(vm, OP_SUB, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -359,6 +362,7 @@ extern void opstat_note(unsigned op);
                 sp--; sp[-1] = v_float((a.type == T_FLOAT ? a.as.f : (double)a.as.i) * (b.type == T_FLOAT ? b.as.f : (double)b.as.i)); NEXT();
             }
             SpValue r;
+            SYNC();
             if (arith(vm, OP_MUL, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -385,6 +389,7 @@ extern void opstat_note(unsigned op);
                 sp[-1] = r;
                 NEXT();
             }
+            SYNC();
             if (arith(vm, op, a, b, &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -472,7 +477,11 @@ extern void opstat_note(unsigned op);
             SpValue a = sp[-2], b = sp[-1];
             int c;
             if (a.type == T_INT && b.type == T_INT) { c = a.as.i < b.as.i ? -1 : a.as.i > b.as.i; un = 0; }
-            else {
+            else if (a.type == T_FLOAT && b.type == T_FLOAT) {
+                /* IEEE comparison: a NaN makes every one of < <= > >= false, the same as the unordered result of compare() */
+                int fr_ = op == OP_LT ? a.as.f < b.as.f : op == OP_LE ? a.as.f <= b.as.f : op == OP_GT ? a.as.f > b.as.f : a.as.f >= b.as.f;
+                sp--; sp[-1] = v_bool(fr_); NEXT();
+            } else {
                 c = compare(vm, a, b, &un);
                 if (c == 2) RAISE();
             }
@@ -508,11 +517,19 @@ extern void opstat_note(unsigned op);
                 if (fe >= 0) { se->site = ipc; se->cls = NULL; se->kind = 4; se->slot = fe; sp--; sp[-1] = gt->ents[fe].val; NEXT(); }
                 sp--; sp[-1] = v_nil();   /* absent key: nil */
                 NEXT();
+            } else if (sp[-2].type == T_TABLE && sp[-1].type == T_INT) {
+                /* integer key: straight into the probe, a missing key reads as nil */
+                const STable *gt = AS_TABLE(sp[-2]);
+                int64_t fe = table_find_int(gt, sp[-1].as.i);
+                vm->ihint = fe;
+                sp--; sp[-1] = fe >= 0 ? gt->ents[fe].val : v_nil();
+                NEXT();
             } else if (sp[-2].type == T_NATIVE && typed_peek(sp[-2], sp[-1], &r)) {
                 sp--;
                 sp[-1] = r;
                 NEXT();
             }
+            vm->sp = sp;
             if (get_index(vm, sp[-2], sp[-1], &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -536,11 +553,19 @@ extern void opstat_note(unsigned op);
                     if (fe >= 0) { se->site = ipc; se->cls = NULL; se->kind = 4; se->slot = fe; }
                 }
                 if (fe >= 0) { gc_wb(vm, &st->h, sp[-1]); st->ents[fe].val = sp[-1]; sp -= 3; NEXT(); }
+            } else if (sp[-3].type == T_TABLE && sp[-2].type == T_INT && sp[-1].type != T_NIL) {
+                /* overwrite of an existing integer key; a new key takes the general path */
+                STable *st = AS_TABLE(sp[-3]);
+                int64_t fe = vm->ihint;
+                if (!((uint64_t)fe < (uint64_t)st->nent && st->ents[fe].key.type == T_INT && st->ents[fe].key.as.i == sp[-2].as.i))
+                    fe = table_find_int(st, sp[-2].as.i);
+                if (fe >= 0) { gc_wb(vm, &st->h, sp[-1]); st->ents[fe].val = sp[-1]; sp -= 3; NEXT(); }
             } else if (sp[-3].type == T_NATIVE && typed_poke(sp[-3], sp[-2], sp[-1])) {
                 sp -= 3;
                 NEXT();
             }
             GCP();
+            vm->sp = sp;
             if (set_index(vm, sp[-3], sp[-2], sp[-1])) RAISE();
             sp -= 3;
             NEXT();
@@ -556,6 +581,7 @@ extern void opstat_note(unsigned op);
                 if (ce) { se->site = ipc; se->cls = gi->cls; se->kind = ce->kind; se->slot = ce->slot; se->fn = ce->fn; sp[-1] = ce->kind == 1 ? gi->slots[ce->slot] : ce->fn; NEXT(); }
             }
             SYNC();   /* a __get hook runs Sprint code above the operand stack */
+            vm->sp = sp;
             if (get_member(vm, sp[-1], name, &r)) RAISE();
             sp[-1] = r;
             NEXT();
@@ -571,6 +597,7 @@ extern void opstat_note(unsigned op);
             }
             GCP();
             SYNC();   /* a __set hook runs Sprint code above the operand stack */
+            vm->sp = sp;
             if (set_member(vm, sp[-2], name, sp[-1])) RAISE();
             sp -= 2;
             NEXT();
@@ -652,8 +679,7 @@ extern void opstat_note(unsigned op);
                     vm->nframes++;
                     nf->fn = cf;
                     nf->base = nb;
-                    nf->kind = FK_NORMAL;
-                    nf->uev = v_nil();
+                    nf->kind = FK_NORMAL;   /* uev is not written: it is only read (and marked by the GC) for FK_DEFER_UNWIND and FK_CTOR frames */
                     nf->dbase = vm->ndr;
                     nf->pc = cp->code;
 #if (SP_JIT || SP_JIT_A64) && !RUN_LOOP_RECORDING
@@ -807,6 +833,7 @@ extern void opstat_note(unsigned op);
                 }
                 SpValue fv;
                 if (recv.type == T_TABLE || recv.type == T_MODULE) {
+                    vm->sp = sp;
                     if (recv.type == T_MODULE ? !mc_get(vm, AS_MODULE(recv)->exports, mname, &fv) && get_member(vm, recv, mname, &fv) : get_member(vm, recv, mname, &fv)) RAISE();
                     *ov = fv;
                     if (recv.type == T_MODULE && (op == OP_Q_INVOKE_CO_RESUME || op == OP_Q_INVOKE_CO_STATUS) && fv.type == T_FUNCTION &&
@@ -827,10 +854,13 @@ extern void opstat_note(unsigned op);
                         sp++;
                         nargs++;
                     } else {
-                        (void)vm_set_error(vm, E_NAME, "'%s' instance has no field or method '%s'", in->cls->name->dp, mname->dp);
-                        RAISE();
+                        /* no field or method: the class's __get hook (or its error) decides; a function it returns is called without self */
+                        vm->sp = sp;
+                        if (get_member(vm, recv, mname, &fv)) RAISE();
+                        *ov = fv;
                     }
                 } else if (recv.type == T_CLASS) {
+                    vm->sp = sp;
                     if (get_member(vm, recv, mname, &fv)) RAISE();
                     *ov = fv;
                 } else {
@@ -899,6 +929,11 @@ extern void opstat_note(unsigned op);
         case OP_FOR_PREP: {
             unsigned s = U16();
             SpValue it = *--sp;
+            if (it.type == T_STRING) {   /* for c in "text": the code points, as codepoints() */
+                base[s] = it;   /* keeps the string reachable across the allocation */
+                SYNC();
+                it = v_obj(T_ITERATOR, vm_new_iterator(vm, str_codepoints_class(), it, 0, 0, 0));
+            }
             if (it.type != T_ARRAY && !typed_is(it) && it.type != T_TABLE && it.type != T_COROUTINE && it.type != T_ITERATOR) {
                 (void)vm_set_error(vm, E_TYPE, "'%s' object is not iterable", type_name(it));
                 RAISE();
@@ -1023,6 +1058,15 @@ extern void opstat_note(unsigned op);
             vm->pend_obj = v;
             RAISE();
         }
+        case OP_RETHROW_WITH: {
+            unsigned s = U16();
+            SpValue e2 = sp[-1];
+            if (base[s].type != T_ERROR || e2.type != T_ERROR) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: RETHROW_WITH"); RAISE(); }
+            sp--;
+            vm->pend_obj = combine_errors(vm, base[s], e2);
+            RAISE();
+        }
+        case OP_FINALLY_BEGIN:
         case OP_TRY_BEGIN: {
             int32_t off = I32();
             if (vm->nh >= vm->hcap) { SYNC(); vm_fatal(vm, RS_MEMORY, "try nesting limit exceeded"); }
@@ -1031,6 +1075,7 @@ extern void opstat_note(unsigned op);
             h->pc = pc + off;
             h->sp = sp;
             h->ddepth = vm->ndr;
+            h->fin = pc[-5] == OP_FINALLY_BEGIN;
             break;
         }
         case OP_TRY_END: vm->nh--; break;
@@ -1083,6 +1128,7 @@ extern void opstat_note(unsigned op);
                     (void)vm_set_error(vm, E_TYPE, "'%s' object has no method '%s'", type_name(*ov), mname->dp);
                     RAISE();
                 }
+                vm->sp = sp;
                 if (get_member(vm, *ov, mname, &fv)) RAISE();
                 if (ov->type == T_INSTANCE && fv.type == T_FUNCTION &&
                     table_get_sstr(AS_INSTANCE(*ov)->cls->methods, mname, &(SpValue){0})) {
@@ -1763,6 +1809,7 @@ extern void opstat_note(unsigned op);
             }
             goto q_deopt;
         }
+        case OP_Q_LOAD2: L_OP_Q_LOAD2: sp[0] = base[rd16(ipc + 1)]; sp[1] = base[rd16(ipc + 4)]; sp += 2; pc = ipc + 6; NEXT();
         case OP_Q_LL_IDX: L_OP_Q_LL_IDX: {
             SpValue qa = base[rd16(ipc + 1)], qb = base[rd16(ipc + 4)];
             if (qa.type == T_ARRAY && qb.type == T_INT) {
@@ -1793,7 +1840,6 @@ extern void opstat_note(unsigned op);
             }
 
         /* every byte value has a case, so the compiler needs no range check before the jump table */
-        case 0xE6:
         case 0xE7: case 0xE8: case 0xE9: case 0xEA:
         case 0xEB: case 0xEC: case 0xED: case 0xEE: case 0xEF: case 0xF0: case 0xF1: case 0xF2:
         case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF7: case 0xF8: case 0xF9: case 0xFA:
@@ -2052,7 +2098,9 @@ extern void opstat_note(unsigned op);
             fr = &vm->frames[top];
             int is_panic = uncatchable(AS_ERROR(ev));
             Handler *h = NULL;
-            if (!is_panic && vm->nh > 0 && vm->handlers[vm->nh - 1].frame == top) h = &vm->handlers[vm->nh - 1];
+            if (is_panic)   /* a panic passes the `catch` handlers by, not the `finally` ones */
+                while (vm->nh > 0 && vm->handlers[vm->nh - 1].frame == top && !vm->handlers[vm->nh - 1].fin) vm->nh--;
+            if (vm->nh > 0 && vm->handlers[vm->nh - 1].frame == top) h = &vm->handlers[vm->nh - 1];
             int stop = h ? h->ddepth : fr->dbase;
             if (vm->ndr > stop) {
                 defer_mode = FK_DEFER_UNWIND;

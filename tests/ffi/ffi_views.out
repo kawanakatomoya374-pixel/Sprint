@@ -1,0 +1,3 @@
+464700000 3001.0 2999
+ffi array index 100 out of range 0..99
+expected an int, not string

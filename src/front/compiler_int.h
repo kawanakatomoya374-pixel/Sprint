@@ -26,8 +26,9 @@ typedef struct Up {
 } Up;
 
 typedef struct ExitEnt {
-    int is_defer; /* 0 = try handler, 1 = defer scope */
-    int slot;
+    int is_defer; /* 0 = try handler, 1 = defer scope, 2 = the handler of a `finally` copied in place */
+    int slot;     /* defer: the scope's local; finally: the number of locals in scope at the try statement */
+    Node *fin;    /* finally: its block */
 } ExitEnt;
 
 typedef struct Loop {
@@ -46,6 +47,7 @@ typedef struct MVar {
     const char *modname; /* non-NULL for `import m` bindings of builtin modules */
     int user_mod;        /* >= 0: `import m` binding of a user module */
     int alias_slot;      /* >= 0: `from m import x` alias of another module's slot */
+    const Node *fndecl;  /* a top-level `func` of the module being compiled (the name is constant) */
 } MVar;
 
 typedef struct ClassCtx {
@@ -101,6 +103,7 @@ typedef struct Comp {
     int ncls_keep;  /* REPL: classes of earlier chunks, kept across passes */
     int cur_mod;
     int entry_proto;
+    int repl;            /* compiling a REPL input */
     ExportEnt *exports;
     int nexp, capexp;
     ClassCtx *pending_cls;
@@ -150,6 +153,8 @@ int declare_hidden_mvar(Comp *c, const Node *where);
 Res resolve_name(Comp *c, const Node *n);
 void emit_load(Comp *c, Res r);
 void emit_store(Comp *c, Res r);
+int name_is_visible(Comp *c, const Node *n);
+void bind_new_var(Comp *c, Node *where, Decl *d);
 int binop_code(int tk);
 void emit_int(Comp *c, int64_t v);
 void check_member(Comp *c, const Node *obj, const Node *m);

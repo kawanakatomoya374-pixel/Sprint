@@ -122,7 +122,173 @@ while let job = next_job():                      # nil になるまで繰り返�
 print(r"C:\new\table")                           # 生文字列（エスケープなし）
 ```
 
+2.3 より後の版や、上の例に無い構文です（`with` は 2.5。全構文の一覧は [`docs/Sprint-Complete-Syntax.md`](docs/Sprint-Complete-Syntax.md)）:
+
+```sprint
+class Resource:
+    func close(self):
+        print("close")
+
+with r = Resource():                             # ブロックを抜けるとき必ず r.close()
+    print("using")
+
+func risky(n):
+    if n < 0:
+        throw error("ValueError", "negative")
+    return n
+
+print(try risky(-1) else 0)                      # try 式（else を省くと nil）
+try:
+    risky(1)
+catch e:
+    print(e.kind)
+finally:                                         # どの抜け方でも最後に1回
+    print("done")
+
+if (size := len("abc")) > 2:                     # walrus: 式の中で代入
+    print(size)
+
+enum Color:                                      # {名前: 整数} の table
+    Red
+    Green = 10
+    Blue
+print(Color.Blue)
+
+class Vec:
+    let x = 0
+    func init(self, x):
+        self.x = x
+    func __add(self, o):                         # 演算子フック（通常の演算が失敗したときだけ呼ばれる）
+        return Vec(self.x + o.x)
+print((Vec(1) + Vec(2)).x)
+
+let a = [10, 20, 30, 40]
+print(a[^1], a[^3:^1])                           # ^n は末尾から数えた位置
+
+outer: for i in range(3):                        # ラベル付き break / continue
+    if i == 1:
+        continue outer
+    print(i)
+else:                                            # break せずに終わったときだけ
+    print("no break")
+```
+
 `examples/` に動く例があります（`basics/` の `tour.sp` `wordcount.sp` `generator.sp` `json_roundtrip.sp`、`gfx/gfx_demo.sp`、`gui/` の `gui_demo.sp` `gui_layout.sp` `gui_workbench.sp` `gui_studio.sp` など、埋め込みは `examples/embed/host.c`）。
+
+## 参考プログラム 3 例
+
+それぞれ違う書き方を使った、そのまま動く例です。
+
+```sprint
+# 例1: 在庫管理（class・例外・match）
+class Stock:
+    let items = {}
+
+    func add(self, name, n):
+        if n <= 0:
+            throw error("ValueError", f"bad count for {name}: {n}")
+        self.items[name] = (self.items[name] ?? 0) + n
+
+    func take(self, name, n):
+        let have = self.items[name] ?? 0
+        if have < n:
+            throw error("Shortage", f"{name}: have {have}, need {n}")
+        self.items[name] = have - n
+
+let shop = Stock()
+for line in ["add apple 5", "add pear 2", "take apple 3", "take pear 9", "add fig 0"]:
+    let [cmd, name, count] = line.split(" ")
+    try:
+        match cmd:
+            case "add":
+                shop.add(name, to_int(to_float(count)))
+            case "take":
+                shop.take(name, to_int(to_float(count)))
+    catch e:
+        print(e.kind, "->", e.message)
+print(shop.items)
+```
+
+出力:
+
+```text
+Shortage -> pear: have 2, need 9
+ValueError -> bad count for fig: 0
+{"apple": 2, "pear": 2}
+```
+
+```sprint
+# 例2: 成績の集計（パイプ・内包表記・ラムダ）
+let scores = [
+    {name: "Aoi", math: 91, eng: 78},
+    {name: "Ren", math: 64, eng: 88},
+    {name: "Yui", math: 45, eng: 52}
+]
+
+func total(s):
+    return s.math + s.eng
+
+func passed(list):
+    return [s for s in list if total(s) >= 120]
+
+func names(list):
+    return list.map(s => s.name).join(", ")
+
+print(scores |> passed |> names)
+let rank = {(s.name): total(s) for s in scores}
+for name, points in rank:
+    let grade = match points:
+        case p if p >= 160 => "A"
+        case p if p >= 120 => "B"
+        case _ => "C"
+    print(f"{name}: {points} ({grade})")
+```
+
+出力:
+
+```text
+Aoi, Ren
+Aoi: 169 (A)
+Ren: 152 (B)
+Yui: 97 (C)
+```
+
+```sprint
+# 例3: 信号機シミュレーション（coroutine・enum・defer）
+import coroutine
+
+enum Light:
+    Red
+    Yellow
+    Green
+
+func signal(cycles):
+    defer print("signal off")
+    for i in range(cycles):
+        yield [Light.Green, 3]
+        yield [Light.Yellow, 1]
+        yield [Light.Red, 2]
+
+let labels = {0: "STOP", 1: "CAUTION", 2: "GO"}
+let time = 0
+for [light, seconds] in coroutine.create(func(): signal(2)):
+    print(f"t={time}s {labels[light]} for {seconds}s")
+    time += seconds
+print("total", time)
+```
+
+出力:
+
+```text
+t=0s GO for 3s
+t=3s CAUTION for 1s
+t=4s STOP for 2s
+t=6s GO for 3s
+t=9s CAUTION for 1s
+t=10s STOP for 2s
+signal off
+total 12
+```
 
 ## 言語の要点
 
@@ -154,6 +320,8 @@ print(r"C:\new\table")                           # 生文字列（エスケー�
 - **fs**: `read_file write_file(atomic) append_file exists is_file is_dir list_dir make_dir remove`（`--allow-*` が必要、エラーの `data` に `{errno, op, path}`）
 - **string メソッド**: `slice find contains starts_with ends_with count split split_lines trim upper lower replace repeat char_count char_at is_boundary codepoints`
 - **array メソッド**: `append extend insert pop remove_at clear slice copy index_of contains reverse join sort each map filter reduce any all find`
+
+`math.dot(a, b)` は 2 つの配列の内積を float で返します。要素がすべて float の配列は、x86-64 で AVX2 があれば AVX2 で計算します。足す順番が普通のループと違うため、結果の末尾の桁が変わることがあります（AVX2 の有無では変わりません）。実測では、1000 要素の繰り返しで Sprint のループの約 5 倍、100 万要素では約 1.3 倍の速さでした（大きい配列はメモリの読み出しが限界になります）。
 
 ## ソース構成
 
@@ -190,7 +358,7 @@ print(r"C:\new\table")                           # 生文字列（エスケー�
 `.spc` イメージ・エラー位置は変わりません。整数でない/オーバーフローする場合は元の命令列に戻って実行します）。
 実行制限 `--max-instr` は「後方jumpと呼出しの回数」を数えるステップ予算で、命令ごとの計数コストがありません。
 
-同一マシン・同一ベンチでの実測（秒、小さいほど速い）:
+融合命令を導入した当時の実測です（秒、小さいほど速い。**JIT 導入前のインタプリタ同士の比較**で、現在の性能は下の「Copy-and-Patch JIT」の節の表を見てください）:
 
 | ベンチ | 最適化前 | 最適化後 |
 |---|---|---|
@@ -213,6 +381,128 @@ print(r"C:\new\table")                           # 生文字列（エスケー�
 
 測り方は `tools/bench/`（`make bench`）。2つのバイナリの比較は `python3 tools/bench/cmp.py OLD NEW [RUNS]`（最小user CPU時間）。
 
+### LuaJIT との比較（現在）
+
+`python3 tools/bench/all.py -n 5`（同じアルゴリズムの Sprint 版と Lua 版 190 本、壁時間の最小値、4コアの x86-64 コンテナ、LuaJIT 2.1.1703358377、2026-12 測定）。比は Sprint ÷ LuaJIT で、**1 より小さいほど Sprint が速い**です。
+
+- **幾何平均 0.897**。比が 1.1 以下は 129 本、1.5 以下は 159 本、1.5 超は 30 本。出力の不一致は 0 本。この集計は `restargs`（後述）を除く 189 本です。
+- 特に遅いもの: `methodkw` 47.03（メソッドのキーワード引数）、`mutualrec` 17.88（相互再帰の末尾呼び出し）、`deferloop` 7.98（`defer`）、`opoverload` 6.33（演算子のオーバーロード）、`typeswitch` 4.32（`type()` の分岐）。
+- 速いもの: `oop_alloc` / `strcat` 0.02、`rle` 0.24、`str` 0.25、`csv` 0.26。
+- 0.05 秒未満の短いベンチは起動時間の影響とばらつきが大きく、個々の比は目安です。このベンチ群は本リポジトリで用意したもので、一般のプログラム全体の性能を示すものではありません。
+
+#### 言語機能を中心に追加した 24 本（これらだけの幾何平均 1.347）
+
+これまでのベンチでほぼ使っていなかった構文（`match`・`enum`・`defer`・パイプ・`super`・内包表記・f 文字列・`?.`・`in` など）を中心にしています。結果に関係なく全部載せています。Sprint の呼び出し深さの上限は 1024 なので、`mutualrec` は深さを 900 未満にしています。
+
+| ベンチ | Sprint（秒） | LuaJIT（秒） | 比 |
+|---|---|---|---|
+| mutualrec | 0.220 | 0.012 | 17.88 |
+| deferloop | 0.060 | 0.007 | 7.98 |
+| pipeline | 0.162 | 0.041 | 3.92 |
+| optchain | 0.078 | 0.030 | 2.62 |
+| inop | 0.194 | 0.083 | 2.32 |
+| superchain | 0.071 | 0.036 | 1.99 |
+| mathminmax | 0.092 | 0.054 | 1.71 |
+| pqueue | 0.159 | 0.097 | 1.64 |
+| enumstate | 0.242 | 0.154 | 1.58 |
+| grid2d | 0.047 | 0.034 | 1.39 |
+| strmethods | 0.098 | 0.071 | 1.39 |
+| dispatchtbl | 0.144 | 0.107 | 1.34 |
+| floatacc | 0.086 | 0.067 | 1.27 |
+| records | 0.040 | 0.032 | 1.23 |
+| tblcomp | 0.054 | 0.053 | 1.01 |
+| setops | 0.073 | 0.074 | 0.99 |
+| gencoro | 0.060 | 0.074 | 0.81 |
+| matchdisp | 0.047 | 0.064 | 0.73 |
+| destructure | 0.025 | 0.043 | 0.59 |
+| comprehension | 0.027 | 0.051 | 0.53 |
+| slicewin | 0.066 | 0.130 | 0.51 |
+| closalloc | 0.024 | 0.051 | 0.48 |
+| splitjoin | 0.051 | 0.119 | 0.43 |
+| fstrings | 0.042 | 0.118 | 0.36 |
+
+#### さらに追加した 18 本（これらだけの幾何平均 1.017）
+
+デフォルト引数・キーワード引数、例外、小さなオブジェクトの生成、入れ子の table、文字列と数値の変換などです。
+
+| ベンチ | Sprint（秒） | LuaJIT（秒） | 比 |
+|---|---|---|---|
+| nested_tbl | 0.024 | 0.008 | 2.84 |
+| chars | 0.020 | 0.010 | 2.05 |
+| trycatch | 0.016 | 0.008 | 2.01 |
+| dflargs | 0.022 | 0.012 | 1.92 |
+| enumzip | 0.005 | 0.003 | 1.75 |
+| tbliter | 0.004 | 0.003 | 1.25 |
+| toplevel | 0.014 | 0.011 | 1.23 |
+| logic | 0.044 | 0.040 | 1.11 |
+| powsqrt | 0.016 | 0.016 | 1.02 |
+| backtrack | 0.020 | 0.020 | 0.97 |
+| sortby | 0.020 | 0.021 | 0.96 |
+| vecmath | 0.006 | 0.006 | 0.94 |
+| bigarr | 0.032 | 0.035 | 0.90 |
+| polycall | 0.012 | 0.015 | 0.79 |
+| tostr | 0.033 | 0.044 | 0.75 |
+| globals | 0.011 | 0.018 | 0.61 |
+| arrstack | 0.035 | 0.071 | 0.50 |
+| strbuild | 0.007 | 0.049 | 0.14 |
+
+#### 追加した 24 本（これらだけの幾何平均 0.773）
+
+既存のベンチと処理内容が重ならないように選び、結果に関係なく全部載せています。
+
+| ベンチ | Sprint（秒） | LuaJIT（秒） | 比 |
+|---|---|---|---|
+| varargs | 0.102 | 0.047 | 2.17 |
+| game2048 | 0.526 | 0.332 | 1.59 |
+| lru | 0.248 | 0.159 | 1.56 |
+| exceptions | 0.435 | 0.305 | 1.43 |
+| astwalk | 0.179 | 0.148 | 1.21 |
+| kmeans | 0.127 | 0.118 | 1.07 |
+| toposort | 0.371 | 0.380 | 0.98 |
+| bloom | 0.193 | 0.204 | 0.95 |
+| determinant | 0.130 | 0.139 | 0.93 |
+| rule30 | 0.159 | 0.179 | 0.89 |
+| coins | 0.229 | 0.273 | 0.84 |
+| modpow | 0.142 | 0.186 | 0.76 |
+| statemachine | 0.245 | 0.337 | 0.73 |
+| anagram | 0.172 | 0.236 | 0.73 |
+| minimax | 0.058 | 0.082 | 0.71 |
+| kmp | 0.241 | 0.352 | 0.69 |
+| huffman | 0.210 | 0.312 | 0.68 |
+| cipher | 0.064 | 0.095 | 0.67 |
+| lis | 0.136 | 0.260 | 0.52 |
+| trie | 0.133 | 0.294 | 0.45 |
+| floodfill | 0.188 | 0.426 | 0.44 |
+| brainfuck | 0.051 | 0.143 | 0.36 |
+| fmtlog | 0.096 | 0.284 | 0.34 |
+| looksay | 0.012 | 0.044 | 0.28 |
+
+#### 追加した 19 本（restargs を除く幾何平均 1.617）
+
+演算子のオーバーロード・省略引数とキーワード引数・`finally`・`type()`・スプレッドなどを中心にしています。結果に関係なく全部載せています。`restargs` は Lua 版の書き方が LuaJIT にとって極端に遅い（約 5 秒）ため、比は Sprint の速さを表しません。
+
+| ベンチ | Sprint（秒） | LuaJIT（秒） | 比 |
+|---|---|---|---|
+| methodkw | 0.513 | 0.011 | 47.03 |
+| finallyloop | 0.006 | 0.004 | 1.56 |
+| opoverload | 0.019 | 0.003 | 6.33 |
+| typeswitch | 0.030 | 0.007 | 4.32 |
+| anyall | 0.015 | 0.004 | 3.64 |
+| strorder | 0.006 | 0.003 | 2.17 |
+| cache_get | 0.017 | 0.011 | 1.65 |
+| labelled | 0.008 | 0.006 | 1.40 |
+| tryexpr | 0.015 | 0.011 | 1.37 |
+| whilebreak | 0.014 | 0.013 | 1.09 |
+| intfloat | 0.017 | 0.016 | 1.07 |
+| matrix3d | 0.003 | 0.003 | 1.00 |
+| memostr | 0.036 | 0.056 | 0.64 |
+| objlist | 0.005 | 0.009 | 0.60 |
+| multiret | 0.007 | 0.013 | 0.53 |
+| nestedclos | 0.042 | 0.081 | 0.52 |
+| spreadcall | 0.016 | 0.038 | 0.42 |
+| chaincmp | 0.022 | 0.064 | 0.34 |
+| restargs | 0.022 | 5.036 | 0.00 |
+
 ### Copy-and-Patch JIT (2.9.0、2.10.0で関数呼出し、2.11.0でオブジェクトに対応)
 
 x86-64 Linux では、熱くなった**ループ**を機械語にコンパイルします。方式は Copy-and-Patch です。あらかじめアセンブリで書いた小さな機械語片（ステンシル、`src/runtime/jit/stencils.S`）をバイトコードの順に`memcpy`し、スロットのオフセット・即値・分岐先の穴をパッチして繋ぐだけで、実行時にコード生成器を持ちません。
@@ -223,50 +513,39 @@ x86-64 Linux では、熱くなった**ループ**を機械語にコンパイル
 - **2.11.0: オブジェクト。** インスタンスのフィールド参照・代入（クラスをガードして固定スロットを直接読み書き）、メソッド呼出し（`obj.method(...)`は受け手のクラスをガードしてネイティブ呼出し）、`Class(...)`によるインスタンス生成（インタプリタの構築fast pathと同じ手順。割当てだけはCのヘルパを呼び、GCが走り得るのでスタックを整えてから呼びます）、`return`のコンストラクタフレーム対応が入りました。コンパイル済みコードが参照するクラスやメソッドはGCの根として保持されます。呼出し先が既知のときは、プロトタイプ検査だけで即値を使うネイティブ呼出し（自己再帰は直接`call`）に特化します。
 - 例外・テーブルや文字列の操作・`print`などの組込み呼出しを含むコードはコンパイルされず、そのままインタプリタで動きます（遅くなりません）。`--no-jit` または環境変数 `SPRINT_JIT=0` で無効、`SPRINT_JIT_THRESHOLD=N` でしきい値、`SPRINT_JIT_DEBUG=1`（`2` で出口も）で経過をstderrに出します。SprintOS・非x86-64・`-DSP_NO_JIT` ではJITなしでビルドされます。
 
-`tools/bench/cmp.sh` の結果（秒、最小の壁時間、同一マシン。`jit/lj` は Sprint(JIT) ÷ LuaJIT 2.1、小さいほど速い）:
+以下は過去の版の結果です（`tools/bench/cmp.sh`、Sprint 2.72.0、秒、各3回の最小の壁時間、同一マシン、4コアのコンテナ上。`JIT÷LuaJIT` と `JIT÷V8` は小さいほど Sprint が速い。C の欄は `tools/bench/c/` に C 版がある11本だけで、無いものは —）:
 
-| bench | Sprint JIT | Sprint (JITなし) | Lua 5.4 | LuaJIT | jit/lj |
-|---|---|---|---|---|---|
-| loop | 0.30 | 0.71 | 0.78 | 0.26 | 1.2 |
-| collatz | 0.23 | 1.32 | 1.80 | 0.46 | 0.5 |
-| sieve | 0.18 | 0.33 | 0.50 | 0.11 | 1.7 |
-| nbody | 0.25 | 0.65 | 0.60 | 0.23 | 1.1 |
-| arr | 0.06 | 0.14 | 0.18 | 0.03 | 1.8 |
-| matmul | 0.04 | 0.19 | 0.19 | 0.02 | 2.3 |
-| sort | 0.22 | 0.23 | 0.33 | 0.31 | 0.7 |
-| str / strops | 0.13 / 0.06 | 0.13 / 0.06 | 0.48 / 0.15 | 0.31 / 0.09 | 0.4 / 0.7 |
-| tblit | 0.12 | 0.12 | 0.78 | 0.09 | 1.5 |
-| tbl | 0.25 | 0.21 | 0.39 | 0.11 | 2.2 |
-| fib | 0.17 | 0.53 | 0.59 | 0.11 | 1.5 |
-| closure | 0.10 | 0.37 | 0.46 | 0.02 | 6.6 |
-| oop | 0.11 | 0.48 | 0.71 | 0.01 | 15 |
+| bench | Sprint JIT | JITなし | Lua 5.4 | LuaJIT | V8 | C (-O3) | JIT÷LuaJIT | JIT÷V8 |
+|---|---|---|---|---|---|---|---|---|
+| loop | 0.13 | 0.57 | 0.77 | 0.26 | 0.16 | 0.08 | 0.51 | 0.82 |
+| collatz | 0.20 | 1.18 | 1.70 | 0.42 | 0.83 | 0.14 | 0.48 | 0.24 |
+| sieve | 0.19 | 0.34 | 0.71 | 0.22 | 0.42 | 0.03 | 0.89 | 0.47 |
+| nbody | 0.20 | 0.56 | 0.50 | 0.20 | 0.23 | 0.20 | 0.98 | 0.86 |
+| arr | 0.03 | 0.15 | 0.21 | 0.05 | 0.23 | 0.02 | 0.73 | 0.15 |
+| matmul | 0.02 | 0.14 | 0.16 | 0.02 | 0.06 | 0.01 | 1.15 | 0.35 |
+| fib | 0.05 | 0.43 | 0.55 | 0.08 | 0.11 | 0.02 | 0.70 | 0.46 |
+| closure | 0.02 | 0.32 | 0.49 | 0.02 | 0.08 | <0.01 | 1.16 | 0.23 |
+| oop | 0.02 | 0.51 | 0.80 | 0.01 | 0.10 | 0.03 | 1.81 | 0.16 |
+| sort | 0.13 | 0.18 | 0.30 | 0.29 | 0.19 | — | 0.44 | 0.65 |
+| str | 0.12 | 0.15 | 0.79 | 0.50 | 0.26 | — | 0.24 | 0.47 |
+| strops | 0.05 | 0.06 | 0.18 | 0.11 | 0.11 | — | 0.43 | 0.46 |
+| strcat | 0.05 | 0.06 | 2.25 | 2.35 | 0.14 | — | 0.02 | 0.34 |
+| tbl | 0.18 | 0.21 | 0.44 | 0.12 | 0.21 | — | 1.45 | 0.84 |
+| tblit | 0.11 | 0.24 | 1.47 | 0.13 | 0.27 | — | 0.81 | 0.39 |
+| tokenize | 0.07 | 0.53 | 0.76 | 0.06 | 0.09 | 0.02 | 1.03 | 0.77 |
+| minivm | 0.02 | 0.17 | 0.17 | 0.04 | 0.07 | 0.01 | 0.52 | 0.33 |
+| wordfreq | 0.14 | 0.19 | 0.18 | 0.12 | 0.25 | — | 1.14 | 0.54 |
 
-数値ループ（loop・collatz）はLuaJIT並みかそれ以上、nbody・sieve・arr・fibは2倍以内まで来ました。JITなしでもLua 5.4より速い（nbodyだけ僅かに遅い）です。**LuaJITに大差で負けるのは、LuaJITがインライン展開と割当ての除去でほぼ消してしまう処理（closure・oop）と行列積（matmul）**です。Sprintのコンパイラはループ・関数単位の領域JIT（型ガード+インタプリタへの安全な離脱）で、トレース記録・領域をまたぐレジスタ割当て・アロケーションの除去はまだ持ちません（2.14.0で小さな関数のインライン展開、2.17.0で式の途中の値とローカルのレジスタ保持が入りました）。次の課題はこの3つです。
+プロセスの起動だけで Sprint は約0.003秒、Lua 5.4 は約0.004秒、LuaJIT は約0.003秒、V8 は約0.028秒かかります。表の値はこの起動時間を含み、0.05秒以下の項目は測定の揺れ（±0.01秒前後）が大きいので、比は目安として読んでください。以前の表（2.31.1 時点）は別のマシンで測ったものなので、数値を直接比べることはできません。
 
-2.31.1 時点の五者比較（`tools/bench/cmp.sh`、秒、最小の壁時間、同一マシン。`v8` は node 22 で、**プロセスの起動だけで約 0.046 秒**かかります（Sprint・Lua・LuaJIT は 0.004〜0.005 秒）。共有マシンのため ±20% 程度の揺れがあります。LuaJIT の wordfreq は `lua/wordfreq.luajit.lua` で測りました）:
+**読み方（この測定で言えること）:**
 
-| bench | Sprint JIT | JITなし | Lua 5.4 | LuaJIT | V8 | jit/lj | jit/v8 |
-|---|---|---|---|---|---|---|---|
-| loop | 0.50 | 1.68 | 2.10 | 0.38 | 0.34 | 1.3 | 1.5 |
-| collatz | 0.36 | 1.62 | 3.41 | 0.49 | 0.96 | 0.7 | 0.4 |
-| sieve | 0.37 | 0.54 | 0.72 | 0.19 | 0.45 | 2.0 | 0.8 |
-| nbody | 0.24 | 0.84 | 0.93 | 0.20 | 0.25 | 1.2 | 1.0 |
-| arr | 0.10 | 0.28 | 0.33 | 0.07 | 0.26 | 1.5 | 0.4 |
-| matmul | 0.07 | 0.27 | 0.34 | 0.03 | 0.08 | 2.7 | 0.8 |
-| fib | 0.25 | 0.68 | 0.81 | 0.11 | 0.20 | 2.4 | 1.2 |
-| closure | 0.11 | 0.59 | 0.65 | 0.03 | 0.11 | 3.8 | 1.0 |
-| oop | 0.16 | 0.80 | 1.26 | 0.01 | 0.13 | 12 | 1.2 |
-| sort | 0.24 | 0.27 | 0.49 | 0.40 | 0.25 | 0.6 | 1.0 |
-| str | 0.17 | 0.18 | 0.94 | 0.64 | 0.42 | 0.3 | 0.4 |
-| strops | 0.08 | 0.09 | 0.20 | 0.12 | 0.17 | 0.7 | 0.5 |
-| strcat | 1.40 | 1.46 | 1.53 | 5.06 | 0.24 | 0.3 | 5.8 |
-| tbl | 0.24 | 0.31 | 0.51 | 0.11 | 0.29 | 2.1 | 0.8 |
-| tblit | 0.17 | 0.32 | 1.30 | 0.20 | 0.32 | 0.8 | 0.5 |
-| tokenize | 0.21〜0.37 | 0.79 | 0.88 | 0.07 | 0.15 | 3〜5 | 1.4〜2.5 |
-| minivm | 0.04 | 0.27 | 0.28 | 0.07 | 0.11 | 0.5 | 0.4 |
-| wordfreq | 0.29 | 0.35 | 0.25 | 0.18 | 0.40 | 1.6 | 0.7 |
+- **JITなしでも Lua 5.4 と同等以上**です（minivm は同点、nbody と wordfreq だけ僅かに遅い）。
+- **LuaJIT より速いか同等**: arr・collatz・fib・loop・minivm・sieve・nbody・sort・str・strcat・strops・tblit。特に strcat（約0.02倍）と str・sort・strops・collatz・loop・minivm は大きく上回ります。
+- **LuaJIT より遅い**: closure（約1.2倍）・matmul（約1.2倍）・tbl（約1.5倍）・wordfreq（約1.1倍）、**oop は最大の差で約1.8倍**です（tokenize は約1.03倍でほぼ同等）。LuaJIT がインライン展開と割り当ての除去で消してしまう処理が残る課題です。
+- **V8 との比較**では、この測定では18本すべてで Sprint(JIT) の方が短い時間でした。ただし V8 は起動に約0.028秒かかるため、0.1秒前後の短いベンチでは起動時間の差が大きく効いています。長く走るプログラムでの定常状態の速度を比べたものではありません。
+- **C（-O3）との比**は、nbody で約1.0倍、oop で約0.5倍（どちらも0.03秒以下で測定の揺れの範囲です）、sieve は約6倍、fib・matmul は約3倍です（closure の C 版は0.01秒未満で比を出せません）。
 
-V8 の起動時間（約 0.046 秒）を引いた定常状態で見ると、V8 が速いのは fib・closure・oop・tokenize・loop・matmul（約2倍）・nbody と strcat（V8 は `+=` を rope にして連結を遅延する。約6倍）、ほぼ同じなのは sieve・tbl・sort、Sprint が速いのは arr（約2倍）・collatz・str・strops・tblit・minivm・wordfreq です。つまり JIT された型付きの数値コードや小さなオブジェクトの扱いでは V8 の方が上で、文字列・表・配列の組込み操作が中心のコードでは Sprint が並ぶか上回ります。
 
 - **2.11.1: 小さな最適化。** 書き込み先が整数型と確定している変数への整数演算ではタグの書き込みを省き、直前の演算結果がraxに残っている場合は次の演算・比較分岐の先頭のロードを省きます（結果は従来どおりメモリにも書くので、出口の挙動は変わりません）。fibなど呼出し中心のベンチで効果があり、パリティ分岐が支配的なcollatzではほぼ変わりません。
 
@@ -283,25 +562,25 @@ V8 の起動時間（約 0.046 秒）を引いた定常状態で見ると、V8 �
 
 **メモリ（2.11.0）**: オブジェクトヘッダを24→16バイトにし、GCの最小しきい値を4MB→1MBにしました（速度は変わらず）。起動直後は約2.3MB（Lua 5.4は約2.6MB）、oop 6.9→3.5MB、tbl 7.4→3.5MB。連結（`..`）が毎回4KBのスクラッチ配列をゼロ初期化していた無駄も除きました（tbl 0.36→0.21秒）。
 
-### Lua 5.4 との比較 (2.8.0)
+### Lua 5.4 との比較
 
-`tools/bench/cmp.sh`（Lua 5.4 版は `tools/bench/lua/`）で同じ処理を並べて測ります（最小の壁時間、同一マシン、`lua5.4`）。2.8.0 の結果は下の通りで、ほとんどがLuaと同等以上（比 < 1 がSprintの方が速い）です。
+`tools/bench/cmp.sh`（Lua 5.4 版は `tools/bench/lua/`）で同じ処理を並べて測ります。最新の数値は上の表です（以前ここにあった 2.8.0 の比の表は、上の表と重複し古いので削除しました）。
 
 実プログラム風のベンチ（2.31.0）: `tokenize.sp`（字句解析。述語関数・文字列の切り出し・表への追加）、`minivm.sp`（小さなバイトコードVM）、`wordfreq.sp`（`split`・文字列キーの表の更新・コールバック付き `sort`）、`tsieve.sp` / `tmatmul.sp`（`typed` 配列）。`cmp.sh` は `tools/bench/<名前>.sp` と `tools/bench/lua/<名前>.lua` が両方ある組を自動で並べます（`wordfreq.lua` は `//` を使うので LuaJIT では動かず、LuaJIT の欄は 0 になります）。
-
-| bench | 比 | | bench | 比 |
-|---|---|---|---|---|
-| arr | 0.7 | | oop | 0.65 |
-| closure | 0.7 | | sieve | 0.6 |
-| collatz | 0.8 | | sort | 0.7 |
-| fib | 0.75 | | str / strops | 0.35 / 0.5 |
-| loop | 0.85 | | strcat | 0.9 |
-| matmul | 0.95 | | tbl / tblit | 0.9 / 0.2 |
-| nbody (float + `math.sqrt` 1000万回) | 1.05 | | | |
 
 2.8.0 で追加: `LOAD_LOCAL k; <算術>`（`top op local`）・`x % m == k` を条件にした分岐・ループ末尾の `JUMP` から比較分岐への直行を融合命令にし、ディスパッチの範囲チェックを消し、テーブル/モジュールのメンバ参照にキャッシュを入れました、`math.sqrt/sin/cos/exp/tan/atan` を float 引数で呼ぶときの近道（collatz 1.95→1.5秒、nbody 0.9→0.58秒）。
 
 主な変更: 長い文字列のハッシュを初回使用時まで遅延（`s = s .. "x"` の繰り返しが 31秒→2秒、二次的に遅かった致命的な点）、`s += x % k` / `s += x` / `a[i] = v` / `a[i][j]` / `x % k == c` / float演算・比較 / クロージャの `n += 1` などの融合命令、インタプリタ本体 (`vm.c`) のみ `-fno-strict-overflow` と関数単位のスタックcanaryを外す（他の全ファイルのハードニングは維持。理由は Makefile のコメント）。測定は共有VM上で±15%ほどぶれます。
+
+## LPCC（同梱の C コンパイラ）
+
+`lpcc/` は C11 コンパイラ LPCC（Low Power C Compiler）です。単一スレッド・単一パスで、任意の IR バックエンドを持ちます。`make build/lpcc` でビルドし、詳しくは [`lpcc/README.md`](lpcc/README.md) を参照してください。最近追加した主な言語機能:
+
+- `_Complex` / `<complex.h>`、80ビット `long double`、`__int128`（`-O1` 以上）
+- GNU 拡張: 文式 `({ ... })`、computed goto（`&&label` / `goto *p`）、`__attribute__((aligned))`、`#pragma pack`
+- インラインアセンブル: AT&T 記法（`-hosted`）、テンプレート内のラベルとジャンプ、シンボル名の参照
+- SIMD: `<immintrin.h>`（SSE2〜SSE4、AVX2、AES、PCLMUL、SHA）。128 ビットのベクトル変数は XMM レジスタに置かれます
+- `#embed` と `lpcc --embed`、未使用の static / inline 関数の除去、`-O2`（コンパイル時間より生成コードを優先）
 
 ## 状況
 

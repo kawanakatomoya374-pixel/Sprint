@@ -9,12 +9,12 @@ int op_len(int op) {
     case OP_LOAD_CELL: case OP_STORE_CELL: case OP_LOAD_UPVAL: case OP_STORE_UPVAL:
     case OP_LOAD_MODULE: case OP_STORE_MODULE: case OP_LOAD_LINK: case OP_GET_MEMBER:
     case OP_SET_MEMBER: case OP_NEW_ARRAY: case OP_NEW_TABLE: case OP_FOR_PREP:
-    case OP_RANGE_PREP: case OP_TEST_ARRAY: case OP_TEST_HAS: case OP_DEFER_SCOPE: case OP_RUN_DEFERS:
+    case OP_RANGE_PREP: case OP_RETHROW_WITH: case OP_TEST_ARRAY: case OP_TEST_HAS: case OP_DEFER_SCOPE: case OP_RUN_DEFERS:
     case OP_CLASS: case OP_SET_SLOT: case OP_CTOR_CHECK:
         return 3;
     case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: return 2;
     case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP:
-    case OP_JUMP_IF_TRUE_OR_POP: case OP_CLOSURE: case OP_TRY_BEGIN:
+    case OP_JUMP_IF_TRUE_OR_POP: case OP_CLOSURE: case OP_TRY_BEGIN: case OP_FINALLY_BEGIN:
         return 5;
     case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_RAISE_ERR:
     case OP_Q_INVOKE_STR_SLICE: case OP_Q_INVOKE_STR_FIND: case OP_Q_INVOKE_STR_CONTAINS:
@@ -87,7 +87,7 @@ static const char *op_name(int op) {
     case OP_RETURN: return "RETURN"; case OP_RETURN_NIL: return "RETURN_NIL";
     case OP_FOR_PREP: return "FOR_PREP"; case OP_FOR_NEXT: return "FOR_NEXT";
     case OP_RANGE_PREP: return "RANGE_PREP"; case OP_RANGE_NEXT: return "RANGE_NEXT";
-    case OP_THROW: return "THROW"; case OP_TRY_BEGIN: return "TRY_BEGIN"; case OP_TRY_END: return "TRY_END";
+    case OP_THROW: return "THROW"; case OP_FINALLY_BEGIN: return "FINALLY_BEGIN"; case OP_RETHROW_WITH: return "RETHROW_WITH"; case OP_TRY_BEGIN: return "TRY_BEGIN"; case OP_TRY_END: return "TRY_END";
     case OP_PANIC: return "PANIC"; case OP_ASSERT_FAIL: return "ASSERT_FAIL";
     case OP_TEST_ARRAY: return "TEST_ARRAY"; case OP_TEST_HAS: return "TEST_HAS"; case OP_MATCH_FAIL: return "MATCH_FAIL";
     case OP_DEFER_SCOPE: return "DEFER_SCOPE"; case OP_RUN_DEFERS: return "RUN_DEFERS";

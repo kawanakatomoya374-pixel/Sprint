@@ -10,7 +10,7 @@
 
 static int usage(FILE *f) {
     (void)fputs("usage: sprint run [--json] [--deterministic] [--max-heap N] [--max-instr N]\n"
-                "                  [--no-quicken] [--no-jit] [--allow-read=DIR] [--allow-write=DIR] [--allow-random] [--allow-ffi] [--allow-asm] [--allow-window] [--allow-all] [--deny-clock]\n"
+                "                  [--max-runtime-ms N] [--no-quicken] [--no-jit] [--allow-read=DIR] [--allow-write=DIR] [--allow-random] [--allow-ffi] [--allow-asm] [--allow-window] [--allow-all] [--deny-clock]\n"
                 "                  FILE [ARGS...]\n"
                 "       sprint check [--json] FILE\n"
                 "       sprint compile [-o OUT.spc] FILE\n"
@@ -49,7 +49,7 @@ static void print_diag(const Diag *d, int json) {
 #define MAX_ALLOW 16
 typedef struct Opts {
     int json, deterministic;
-    uint64_t max_heap, max_instr;
+    uint64_t max_heap, max_instr, max_ms;
     const char *allow_r[MAX_ALLOW], *allow_w[MAX_ALLOW];
     int nr, nw;
     int allow_random, allow_ffi, allow_window, allow_asm, deny_clock, allow_all, no_quicken, no_jit;
@@ -83,6 +83,7 @@ static int cmd_file(const char *cmd, int argc, char **argv) {
         else if (strcmp(argv[i], "--deterministic") == 0) o.deterministic = 1;
         else if (strcmp(argv[i], "--max-heap") == 0 && i + 1 < argc && parse_u64(argv[i + 1], &o.max_heap)) i++;
         else if (strcmp(argv[i], "--max-instr") == 0 && i + 1 < argc && parse_u64(argv[i + 1], &o.max_instr)) i++;
+        else if (strcmp(argv[i], "--max-runtime-ms") == 0 && i + 1 < argc && parse_u64(argv[i + 1], &o.max_ms)) i++;
         else if (strncmp(argv[i], "--allow-read=", 13) == 0 && o.nr < MAX_ALLOW) o.allow_r[o.nr++] = argv[i] + 13;
         else if (strncmp(argv[i], "--allow-write=", 14) == 0 && o.nw < MAX_ALLOW) o.allow_w[o.nw++] = argv[i] + 14;
         else if (strcmp(argv[i], "--allow-random") == 0) o.allow_random = 1;
@@ -135,6 +136,11 @@ static int cmd_file(const char *cmd, int argc, char **argv) {
     if (o.allow_asm) caps |= CAP_ASM; /* likewise: running machine code is a separate, stronger grant */
     VM *vm = vm_new(&lim, caps);
     vm->deterministic = o.deterministic;
+    if (o.max_ms) {
+        struct timespec ts;
+        (void)SP_WALLCLOCK(ts);
+        vm->deadline_s = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9 + (double)o.max_ms / 1000.0;
+    }
     vm->no_quicken = o.no_quicken;
     if (o.no_jit) vm->jit_on = 0;
     if (o.allow_all) {

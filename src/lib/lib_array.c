@@ -132,6 +132,11 @@ int n_in(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     case T_ARRAY: return am_contains(vm, 2, a, ret);
     case T_STRING: return sm_contains(vm, 2, a, ret);
     case T_TABLE: return n_has(vm, 2, a, ret);
+    case T_ITERATOR: {
+        int has = 0;
+        if (range_has(argv[1], argv[0], &has)) { *ret = v_bool(has); return 0; }
+        return vm_set_error(vm, E_TYPE, "'in' requires an array, string, table or range, not iterator");
+    }
     default: return vm_set_error(vm, E_TYPE, "'in' requires an array, string or table, not %s", type_name(argv[1]));
     }
 }

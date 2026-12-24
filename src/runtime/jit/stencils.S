@@ -228,9 +228,8 @@ ST ret_nil
     jne JIT_X
     cmpq $0,L_VM_ILEFT(%rbx)
     je JIT_X
-    mov L_VM_NFRAMES(%rbx),%ecx
-    cmp L_VM_JFMAX(%rbx),%ecx
-    jge JIT_X
+    cmp L_VM_JFLIM(%rbx),%r15               # the current frame is at the limit (jit_flim = &frames[jit_fmax - 1])
+    jae JIT_X
     lea H0+16(%r12),%r8                     # new base
     mov L_JU_NEED(%rdx),%r9
     add %r8,%r9
@@ -253,8 +252,7 @@ ST ret_nil
 2:  movabs $\retq,%r9
     mov %r9,L_FR_PC(%r15)
     add $L_FRAME,%r15
-    inc %ecx
-    mov %ecx,L_VM_NFRAMES(%rbx)
+    incl L_VM_NFRAMES(%rbx)
     mov %rax,L_FR_FN(%r15)
     mov %r8,L_FR_BASE(%r15)
     movl $\kind,L_FR_KIND(%r15)
@@ -279,9 +277,8 @@ ST ret_nil
 .macro UCK_BODY self, nf=-1
     cmpq $0,L_VM_ILEFT(%rbx)
     je JIT_X
-    mov L_VM_NFRAMES(%rbx),%ecx
-    cmp L_VM_JFMAX(%rbx),%ecx
-    jge JIT_X
+    cmp L_VM_JFLIM(%rbx),%r15
+    jae JIT_X
     lea H0+16(%r12),%r8                     # new base
     lea H3(%r8),%r9
     cmp L_VM_STACK_END(%rbx),%r9
@@ -310,19 +307,13 @@ ST ret_nil
     movabs $HQ,%r9
     mov %r9,L_FR_PC(%r15)
     add $L_FRAME,%r15
-    inc %ecx
-    mov %ecx,L_VM_NFRAMES(%rbx)
+    incl L_VM_NFRAMES(%rbx)
     mov %rax,L_FR_FN(%r15)
     mov %r8,L_FR_BASE(%r15)
     movl $0,L_FR_KIND(%r15)
     mov L_VM_NDR(%rbx),%r9d
     mov %r9d,L_FR_DBASE(%r15)
-    .if \nf < 0
-    movq $0,L_FR_UEV(%r15)
-    movq $0,L_FR_UEV+8(%r15)
-    .else
-    movups %xmm0,L_FR_UEV(%r15)
-    .endif
+                                            # frame->uev is not written: it is only read for kind != 0
 .if \self
     mov L_PROTO_CODE(%rdx),%r9
 .else
@@ -534,9 +525,8 @@ ST ucall_s0
     jne JIT_X
     cmpq $0,L_VM_ILEFT(%rbx)
     je JIT_X
-    mov L_VM_NFRAMES(%rbx),%ecx
-    cmp L_VM_JFMAX(%rbx),%ecx
-    jge JIT_X
+    cmp L_VM_JFLIM(%rbx),%r15
+    jae JIT_X
     lea H0+16(%r12),%r8
     lea H3(%r8),%r9
     cmp L_VM_STACK_END(%rbx),%r9
@@ -545,15 +535,12 @@ ST ucall_s0
     movabs $HQ,%r9
     mov %r9,L_FR_PC(%r15)
     add $L_FRAME,%r15
-    inc %ecx
-    mov %ecx,L_VM_NFRAMES(%rbx)
+    incl L_VM_NFRAMES(%rbx)
     mov %rax,L_FR_FN(%r15)
     mov %r8,L_FR_BASE(%r15)
     movl $0,L_FR_KIND(%r15)
     mov L_VM_NDR(%rbx),%r9d
     mov %r9d,L_FR_DBASE(%r15)
-    movq $0,L_FR_UEV(%r15)
-    movq $0,L_FR_UEV+8(%r15)
     mov L_PROTO_CODE(%rdx),%r9
     mov %r9,L_FR_PC(%r15)
     mov %r8,%r12

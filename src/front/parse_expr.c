@@ -12,8 +12,24 @@ static void parse_call_args(Parser *P, Node *c) {
     advance(P); /* ( */
     enter(P);
     NodeVec v = {0};
+    NodeVec named = {0};   /* name = value arguments: key, value pairs (an N_TABLE) */
     while (!at(P, TK_RPAREN)) {
+        if (at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_ASSIGN) {
+            const Token *nt = advance(P);
+            advance(P);
+            Node *key = mk(P, N_STRING, nt);
+            key->str = arena_strndup(P->A, nt->s, nt->len);
+            key->slen = nt->len;
+            for (int q = 0; q < named.n; q += 2)
+                if (named.v[q]->slen == key->slen && memcmp(named.v[q]->str, key->str, key->slen) == 0) perr_at(P, nt, "named argument '%s' given twice", key->str);
+            nv_push(P, &named, key);
+            nv_push(P, &named, expression(P));
+            if (!accept(P, TK_COMMA)) break;
+            continue;
+        }
+        if (named.n > 0 && !at(P, TK_ELLIPSIS)) perr_at(P, cur(P), "positional argument after a named argument");
         if (at(P, TK_ELLIPSIS)) {
+            if (named.n > 0) perr_at(P, cur(P), "a spread argument cannot follow named arguments");
             advance(P);
             nv_push(P, &v, expression(P));
             c->flag = 1;
@@ -28,6 +44,43 @@ static void parse_call_args(Parser *P, Node *c) {
     leave(P);
     c->list = v.v;
     c->n = v.n;
+    if (named.n > 0) {
+        if (c->flag) perr_at(P, cur(P), "named arguments cannot be combined with a spread argument");
+        Node *tab = mk(P, N_TABLE, cur(P));
+        tab->list = named.v;
+        tab->n = named.n;
+        c->c = tab;   /* picked up by call_with_named */
+    }
+}
+
+/* f(a, k = v) and o.m(a, k = v): `$ncall(target, method name or nil, [a], {k: v})`; the native matches the names against the callee's parameters */
+static Node *call_with_named(Parser *P, Node *c) {
+    const Token *t = cur(P);
+    Token ft = *t;
+    Node *target = c->a, *meth;
+    if (target->kind == N_MEMBER) {
+        meth = mk(P, N_STRING, t);
+        meth->str = arena_strndup(P->A, target->str, target->slen);
+        meth->slen = target->slen;
+        target = target->a;
+    } else {
+        meth = mk(P, N_NIL, t);
+    }
+    Node *pos = mk(P, N_ARRAY, t);
+    pos->list = c->list;
+    pos->n = c->n;
+    ft.kind = TK_IDENT;
+    ft.s = "$ncall";
+    ft.len = 6;
+    Node *call = mk(P, N_CALL, t);
+    call->a = make_name(P, &ft);
+    call->list = arena_alloc(P->A, sizeof *call->list * 4);
+    call->list[0] = target;
+    call->list[1] = meth;
+    call->list[2] = pos;
+    call->list[3] = c->c;
+    call->n = 4;
+    return call;
 }
 
 /* f"text {expr} text": desugared to a `..` chain (one CONCAT, SPEC 7.4). */
@@ -188,10 +241,90 @@ static Node *parse_comprehension(Parser *P, const Token *open, Node *elem, Node 
 }
 
 
+static int ffi_word(const Token *t) {
+    static const char *const w[] = {"struct", "union", "enum", "unsigned", "signed", "long", "short", "const"};
+    for (size_t i = 0; i < sizeof w / sizeof *w; i++)
+        if (t->len == strlen(w[i]) && memcmp(t->s, w[i], t->len) == 0) return 1;
+    return 0;
+}
+
+static Node *str_node(Parser *P, const Token *t, const char *s, size_t n) {
+    Node *x = mk(P, N_STRING, t);
+    x->str = arena_strndup(P->A, s, n);
+    x->slen = n;
+    return x;
+}
+
+/* `new T`, `new T[n]`, `new T[n] [..]`, `new T {..}`, `new T[] [a, b]`, `new "unsigned char"[16]`:
+ * sugar for ffi.new("T", init) / ffi.new("T[n]", init) / ffi.new("T[?]", n, init). Needs `import ffi`. */
+static Node *ffi_new_expr(Parser *P) {
+    const Token *t = advance(P);   /* new */
+    char ty[128];
+    size_t tl = 0;
+    if (at(P, TK_STRING)) {
+        const Token *st = advance(P);
+        if (st->slen >= sizeof ty) perr_at(P, st, "type name too long");
+        memcpy(ty, st->sval, st->slen);
+        tl = st->slen;
+    } else {
+        for (;;) {
+            const Token *w = expect(P, TK_IDENT, "C type name");
+            if (tl + w->len + 2 >= sizeof ty) perr_at(P, w, "type name too long");
+            if (tl) ty[tl++] = ' ';
+            memcpy(ty + tl, w->s, w->len);
+            tl += w->len;
+            if (!(ffi_word(w) && at(P, TK_IDENT))) break;
+        }
+    }
+    Node *cnt = NULL, *init = NULL;
+    int bracket = 0;
+    if (at(P, TK_LBRACK)) {
+        advance(P);
+        enter(P);
+        bracket = 1;
+        if (!at(P, TK_RBRACK)) cnt = expression(P);
+        expect(P, TK_RBRACK, "']'");
+        leave(P);
+    }
+    if (at(P, TK_LBRACE) || at(P, TK_LBRACK)) init = primary(P);
+    Node *args[3];
+    int na = 0;
+    char buf[160];
+    if (bracket && cnt == NULL) {
+        if (init == NULL || init->kind != N_ARRAY) perr_at(P, t, "'new T[]' needs an array literal to take the length from");
+        int n = snprintf(buf, sizeof buf, "%.*s[%d]", (int)tl, ty, init->n);
+        args[na++] = str_node(P, t, buf, (size_t)n);
+    } else if (bracket && cnt->kind == N_INT && cnt->ival >= 0) {
+        int n = snprintf(buf, sizeof buf, "%.*s[%lld]", (int)tl, ty, (long long)cnt->ival);
+        args[na++] = str_node(P, t, buf, (size_t)n);
+    } else if (bracket) {
+        int n = snprintf(buf, sizeof buf, "%.*s[?]", (int)tl, ty);
+        args[na++] = str_node(P, t, buf, (size_t)n);
+        args[na++] = cnt;
+    } else {
+        args[na++] = str_node(P, t, ty, tl);
+    }
+    if (init) args[na++] = init;
+    Token ft = *t;
+    ft.s = "ffi";
+    ft.len = 3;
+    Node *m = mk(P, N_MEMBER, t);
+    m->a = make_name(P, &ft);
+    m->str = arena_strndup(P->A, "new", 3);
+    m->slen = 3;
+    Node *c = mk(P, N_CALL, t);
+    c->a = m;
+    c->list = arena_alloc(P->A, sizeof *c->list * 3);
+    for (int i = 0; i < na; i++) c->list[i] = args[i];
+    c->n = na;
+    return c;
+}
+
 Node *primary(Parser *P) {
     const Token *t = cur(P);
     switch (t->kind) {
     case TK_KW_MATCH: return match_expr(P);
+    case TK_KW_TRY: return try_expr(P);
     case TK_KW_NIL: advance(P); return mk(P, N_NIL, t);
     case TK_KW_TRUE: advance(P); return mk(P, N_TRUE, t);
     case TK_KW_FALSE: advance(P); return mk(P, N_FALSE, t);
@@ -220,6 +353,8 @@ Node *primary(Parser *P) {
         return parse_fstring(P, t);
     }
     case TK_IDENT: {
+        if (t->len == 3 && memcmp(t->s, "new", 3) == 0 && (peek_at(P, 1)->kind == TK_IDENT || peek_at(P, 1)->kind == TK_STRING))
+            return ffi_new_expr(P);
         advance(P);
         Node *n = mk(P, N_NAME, t);
         n->str = arena_strndup(P->A, t->s, t->len);
@@ -239,7 +374,19 @@ Node *primary(Parser *P) {
         enter(P);
         Node *n = mk(P, N_ARRAY, t);
         NodeVec v = {0};
+        Node *acc = NULL;   /* [a, ...xs, b] is [a] + xs + [b] */
         while (!at(P, TK_RBRACK)) {
+            if (at(P, TK_ELLIPSIS)) {
+                advance(P);
+                Node *seg = mk(P, N_ARRAY, t);
+                seg->list = v.v;
+                seg->n = v.n;
+                if (acc == NULL || v.n > 0) acc = acc ? bin(P, t, TK_PLUS, acc, seg) : seg;
+                v.v = NULL; v.n = 0; v.cap = 0;
+                acc = bin(P, t, TK_PLUS, acc, expression(P));
+                if (!accept(P, TK_COMMA)) break;
+                continue;
+            }
             nv_push(P, &v, expression(P));
             if (v.n == 1 && (at(P, TK_KW_FOR))) {
                 Node *cmp = parse_comprehension(P, t, v.v[0], NULL);
@@ -253,6 +400,7 @@ Node *primary(Parser *P) {
         leave(P);
         n->list = v.v;
         n->n = v.n;
+        if (acc != NULL) return v.n > 0 ? bin(P, t, TK_PLUS, acc, n) : acc;
         return n;
     }
     case TK_LBRACE: {
@@ -260,7 +408,22 @@ Node *primary(Parser *P) {
         enter(P);
         Node *n = mk(P, N_TABLE, t);
         NodeVec v = {0};
+        Node *tacc = NULL;   /* {...a, k: v} is {} + a + {k: v} */
         while (!at(P, TK_RBRACE)) {
+            if (at(P, TK_ELLIPSIS)) {
+                advance(P);
+                Node *src = expression(P);
+                if (tacc == NULL) tacc = mk(P, N_TABLE, t);   /* {} + ... */
+                if (v.n > 0) {
+                    Node *seg = mk(P, N_TABLE, t);
+                    seg->list = v.v; seg->n = v.n;
+                    v.v = NULL; v.n = 0; v.cap = 0;
+                    tacc = bin(P, t, TK_PLUS, tacc, seg);
+                }
+                tacc = bin(P, t, TK_PLUS, tacc, src);
+                if (!accept(P, TK_COMMA)) break;
+                continue;
+            }
             const Token *kt = cur(P);
             Node *key;
             if (is_name_tok(kt->kind)) {
@@ -308,6 +471,10 @@ Node *primary(Parser *P) {
         leave(P);
         n->list = v.v;
         n->n = v.n;
+        if (tacc != NULL) {
+            if (v.n == 0) return tacc;
+            return bin(P, t, TK_PLUS, tacc, n);
+        }
         return n;
     }
     case TK_KW_SUPER: {
@@ -326,6 +493,7 @@ Node *primary(Parser *P) {
         }
         parse_call_args(P, n);
         if (n->flag) perr_at(P, t, "'super' does not accept a spread argument");
+        if (n->c != NULL) perr_at(P, t, "'super' does not accept named arguments");
         return n;
     }
     default:
@@ -360,7 +528,9 @@ static Node *optional_chain(Parser *P, Node *e) {
     int nl = snprintf(nm, sizeof nm, "$o%d", (*P->ndestr)++);
     Node *let = dlet(P, t, 0, nm, (size_t)nl, e);
     Node *inner;
-    if (t->kind == TK_QDOT) {
+    if (t->kind == TK_QDOT && at(P, TK_LPAREN)) {   /* f?.(x): call only if f is not nil */
+        inner = hidden_ref(P, t, nm, nl);
+    } else if (t->kind == TK_QDOT) {
         const Token *nt = expect_name(P, "member name");
         inner = mk(P, N_MEMBER, t);
         inner->a = hidden_ref(P, t, nm, nl);
@@ -385,6 +555,44 @@ static Node *optional_chain(Parser *P, Node *e) {
 
 Node *postfix(Parser *P) { return postfix_tail(P, primary(P)); }
 
+/* a target that can be evaluated twice without a visible difference: a name, a member chain, or an index of those with a name / literal key */
+static int simple_target(const Node *e);
+static int simple_key(const Node *e) {   /* an index: a literal, a name, `$len(simple) - key` or arithmetic of these */
+    switch (e->kind) {
+    case N_INT: case N_NAME: case N_STRING: return 1;
+    case N_BINARY: return simple_key(e->a) && simple_key(e->b);
+    case N_CALL: return e->n == 1 && e->a->kind == N_NAME && e->a->slen == 4 && memcmp(e->a->str, "$len", 4) == 0 && simple_target(e->list[0]);
+    default: return 0;
+    }
+}
+static int simple_target(const Node *e) {
+    switch (e->kind) {
+    case N_NAME: return 1;
+    case N_MEMBER: return simple_target(e->a);
+    case N_INDEX: return simple_target(e->a) && simple_key(e->b);
+    default: return 0;
+    }
+}
+
+/* an index or slice bound; `^k` counts from the end: e[^1] is e[len(e) - 1] (e is evaluated twice, so it must be a simple target) */
+static Node *index_expr(Parser *P, Node *e) {
+    const Token *t = cur(P);
+    if (t->kind != TK_CARET) return expression(P);
+    advance(P);
+    if (!simple_target(e)) perr_at(P, t, "'^' index needs a variable, member or index expression before the '['; assign the value to a variable first");
+    Node *k = unary(P);
+    Token ft = *t;
+    ft.kind = TK_IDENT;
+    ft.s = "$len";
+    ft.len = 4;
+    Node *call = mk(P, N_CALL, t);
+    call->a = make_name(P, &ft);
+    call->list = arena_alloc(P->A, sizeof *call->list);
+    call->list[0] = e;
+    call->n = 1;
+    return bin(P, t, TK_MINUS, call, k);
+}
+
 static Node *postfix_tail(Parser *P, Node *e) {
     for (;;) {
         const Token *t = cur(P);
@@ -392,16 +600,16 @@ static Node *postfix_tail(Parser *P, Node *e) {
             Node *c = mk(P, N_CALL, t);
             c->a = e;
             parse_call_args(P, c);
-            e = c;
+            e = c->c != NULL ? call_with_named(P, c) : c;
         } else if (t->kind == TK_LBRACK) {
             advance(P);
             enter(P);
             Node *lo = NULL, *hi = NULL;
             int is_slice = 0;
-            if (!at(P, TK_COLON)) lo = expression(P);
+            if (!at(P, TK_COLON)) lo = index_expr(P, e);
             if (accept(P, TK_COLON)) {
                 is_slice = 1;
-                if (!at(P, TK_RBRACK)) hi = expression(P);
+                if (!at(P, TK_RBRACK)) hi = index_expr(P, e);
             }
             expect(P, TK_RBRACK, "']'");
             leave(P);
@@ -586,8 +794,32 @@ static Node *cmp_chain(Parser *P, int i, int nops, const Token **ot, const int *
     return mk_seq1(P, ot[i], let, a);
 }
 
+/* `x is C` / `x is not C` (contextual `is`): `$is(x, C)`, the unshadowable is_instance() */
+static Node *is_expr(Parser *P, Node *l) {
+    const Token *t = advance(P);
+    int neg = accept(P, TK_KW_NOT) != 0;
+    Node *r = bit_or(P);
+    Node *c = mk(P, N_CALL, t);
+    Token ft = *t;
+    ft.s = "$is";
+    ft.len = 3;
+    c->a = make_name(P, &ft);
+    c->list = arena_alloc(P->A, sizeof *c->list * 2);
+    c->list[0] = l;
+    c->list[1] = r;
+    c->n = 2;
+    if (!neg) return c;
+    Node *u = mk(P, N_UNARY, t);
+    u->op = TK_KW_NOT;
+    u->a = c;
+    return u;
+}
+
 static Node *comparison(Parser *P) {
     Node *l = bit_or(P);
+    if (cur(P)->kind == TK_IDENT && cur(P)->len == 2 && cur(P)->s[0] == 'i' && cur(P)->s[1] == 's' &&
+        (peek_at(P, 1)->kind == TK_IDENT || peek_at(P, 1)->kind == TK_KW_NOT))
+        return is_expr(P, l);
     if (!at_cmp(P)) return l;
     const Token *ot[MAX_CMP_CHAIN];
     int ok[MAX_CMP_CHAIN];
@@ -660,11 +892,54 @@ static Node *coalesce(Parser *P) {
 }
 
 /* x |> f  /  x |> f(a, b): sugar for f(x) / f(x, a, b) (SPEC 7.10). */
+static int arrow_ahead(Parser *P);
+
+/* the body of a lambda that is a pipe's right side: an expression below the pipe level, so `x |> (v) => v * 2 |> print` pipes on after the lambda */
+Node *expr_nopipe(Parser *P) {
+    if ((at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_FATARROW) || (at(P, TK_LPAREN) && arrow_ahead(P))) return expression(P);
+    enter(P);
+    Node *x = coalesce(P);
+    if (at(P, TK_KW_IF)) {
+        const Token *t = advance(P);
+        Node *c = or_expr(P);
+        expect(P, TK_KW_ELSE, "'else' in conditional expression");
+        Node *n = mk(P, N_COND, t);
+        n->a = c;
+        n->b = x;
+        n->c = expr_nopipe(P);
+        x = n;
+    }
+    leave(P);
+    return x;
+}
+
+/* `x |> v => body` / `x |> (a, b) => body`: the lambda is called with x (as its first argument) */
+static Node *pipe_lambda(Parser *P) {
+    const Token *f = cur(P);
+    if (at(P, TK_IDENT)) {
+        const Token *pt = advance(P);
+        advance(P);   /* => */
+        Node *e = mk(P, N_FUNC, pt);
+        Node *pn = mk(P, N_NAME, pt);
+        pn->str = arena_strndup(P->A, pt->s, pt->len);
+        pn->slen = pt->len;
+        pn->decl = mkdecl(P, pt->s, pt->len, 0);
+        e->list = arena_alloc(P->A, sizeof *e->list);
+        e->list[0] = pn;
+        e->n = 1;
+        e->flag = 1;
+        e->a = expr_nopipe(P);
+        return e;
+    }
+    P->lam_nopipe = 1;
+    return parse_func_rest(P, f, NULL, 2);
+}
+
 Node *pipe_expr(Parser *P) {
     Node *l = coalesce(P);
     while (at(P, TK_PIPEGT)) {
         const Token *t = advance(P);
-        Node *r = postfix(P);
+        Node *r = ((at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_FATARROW) || (at(P, TK_LPAREN) && arrow_ahead(P))) ? pipe_lambda(P) : postfix(P);
         if (r->kind == N_CALL && r->flag == 0) {
             Node **nl = arena_alloc(P->A, sizeof *nl * (size_t)(r->n + 1));
             nl[0] = l;
@@ -740,6 +1015,14 @@ Node *expression(Parser *P) {
         /* (a, b = 1) => expr */
         const Token *f = cur(P);
         e = parse_func_rest(P, f, NULL, 2);
+    } else if (at(P, TK_IDENT) && peek_at(P, 1)->kind == TK_WALRUS) {
+        /* name := expr  assigns an existing variable, or declares a new one here; the value is the result */
+        const Token *nt = advance(P);
+        advance(P);
+        e = mk(P, N_WALRUS, nt);
+        e->a = make_name(P, nt);
+        e->decl = mkdecl(P, nt->s, nt->len, 0);
+        e->b = expression(P);
     } else {
         e = conditional(P);
     }

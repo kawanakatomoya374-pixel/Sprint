@@ -42,6 +42,7 @@ typedef enum {
     SP_TIR_CGUARD,  /* deoptimise unless instance a has class imm (a pointer); aux == 1: unless reference a itself equals imm; no result */
     SP_TIR_LDLOC,   /* dst (I64) = the frame slot of the spilled loop-carried PHI a (register pressure: the PHI lives in its slot); added only by the emitter's retry */
     SP_TIR_STLOC,   /* the frame slot of the spilled PHI a = value b (no result); at the end of the iteration, after every LDLOC */
+    SP_TIR_FFCALL,  /* dst (F64 or I64) = the pure scalar C function imm applied to a (and b when aux & 3 == 2); aux bit 2 / 3: argument a / b is a double; bits 8..11: result extension (see TA_FF_*) */
     SP_TIR_LOOP,
     SP_TIR_RETURN
 } SpTIROp;
@@ -93,15 +94,23 @@ int sp_tir_emit_aload(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTI
 int sp_tir_emit_astore(SpTraceIR *ir, SpTIRValue array, SpTIRValue index, SpTIRValue value);
 int sp_tir_emit_fload(SpTraceIR *ir, SpTIRType type, uint8_t tag, SpTIRValue object, uint32_t slot, SpTIRValue *out);
 int sp_tir_emit_fstore(SpTraceIR *ir, SpTIRValue object, uint32_t slot, SpTIRValue value);
+/* Raw memory (ffi views): an FLOAD / FSTORE whose imm has TIR_RAW set. The address is an I64 value (not an instance), the low byte of imm is the
+ * ffi type code (lib_ffi.c: 1 i8, 2 u8, 3 i16, 4 u16, 5 i32, 6 u32, 7 i64, 8 u64, 9 f32, 10 f64, 11 pointer); the loaded / stored value is I64
+ * (integers, pointers) or F64. No checks: the bounds and the view's layout are guarded by ordinary guards before it. */
+#define TIR_RAW 0x100U
+int sp_tir_emit_rload(SpTraceIR *ir, SpTIRType type, unsigned tc, SpTIRValue addr, SpTIRValue *out);
+int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue value);
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
 int sp_tir_hoist_loads(SpTraceIR *ir);
 int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
+int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
 int sp_tir_elide_bounds(SpTraceIR *ir);
 int sp_tir_narrow(SpTraceIR *ir);   /* 32-bit rotates and redundant masks from bit-width analysis (ISHR with aux == 1 is ror32); entry guards for the loop-carried assumptions */
 int sp_tir_elide_tags(SpTraceIR *ir);
 int sp_tir_emit_sload(SpTraceIR *ir, SpTIRValue string, SpTIRValue index, SpTIRValue *out);
+int sp_tir_emit_ffcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, unsigned aux, SpTIRValue a, SpTIRValue b, SpTIRValue *out);
 int sp_tir_emit_leafcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, SpTIRValue a, SpTIRValue b, unsigned argc, SpTIRValue *out);
 int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *out);
 int sp_tir_emit_fparam(SpTraceIR *ir, SpTIRType type, SpTIRValue object, uint32_t offset, uint64_t cls, SpTIRValue *out);

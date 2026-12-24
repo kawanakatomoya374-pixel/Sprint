@@ -49,6 +49,21 @@ int compile_func(Comp *c, Node *fn, Proto *shell) {
         int si = declare_hidden(c, fn);
         nfs.super_slot = nfs.loc[si].slot;
     }
+    if (nparams > 0) {   /* the parameter names, for named arguments: one string constant "\x01" name "\x02" name ... (the image format keeps constants) */
+        size_t tot = 1;
+        for (int i = 0; i < nparams; i++) tot += (size_t)fn->list[i]->decl->len + 1U;
+        char *nb = malloc(tot + 1U);
+        if (!nb) exit(14);
+        size_t o = 0;
+        nb[o++] = 1;
+        for (int i = 0; i < nparams; i++) {
+            memcpy(nb + o, fn->list[i]->decl->name, fn->list[i]->decl->len);
+            o += fn->list[i]->decl->len;
+            nb[o++] = 2;
+        }
+        (void)str_const(c, nb, o);
+        free(nb);
+    }
     p->nparams = nparams;
     p->nrequired = nreq;
     p->has_rest = fn->c != NULL;
@@ -96,7 +111,7 @@ int compile_func(Comp *c, Node *fn, Proto *shell) {
     end_scope(c);
 
     p->nlocals = nfs.max_slot;
-    p->max_stack = nfs.max_depth + 4;
+    p->max_stack = nfs.max_depth + SP_STACK_HEADROOM;
     p->nupvals = nfs.nup;
     free(p->upvals);
     p->upvals = NULL;
@@ -178,6 +193,7 @@ static void compile_module_body(Comp *c, Node *root) {
         Node *s = root->list[i];
         if (s->kind != S_FUNC) continue;
         int slot = declare_mvar(c, s, s->decl->name, s->decl->len, 1, NULL);
+        if (!c->repl) c->mv[slot].fndecl = s->a;   /* in the REPL a later input may redefine the name in the same slot */
         if (s->exported) export_add(c, s, s->decl->name, s->decl->len, slot);
         Proto *shell = new_proto(c, s->str);
         s->ival = proto_index(c, shell);
@@ -192,7 +208,7 @@ static void compile_module_body(Comp *c, Node *root) {
     op0(c, OP_RETURN_NIL, 0);
 
     mp->nlocals = fs.max_slot;
-    mp->max_stack = fs.max_depth + 4;
+    mp->max_stack = fs.max_depth + SP_STACK_HEADROOM;
     {
         char **old = c->prog->slot_names;
         int nold = c->prog->nslots;
@@ -309,6 +325,7 @@ void compile_module_scoped(Front *F, VM *vm, Program *prog, Node *root, const ch
     c.cur_mod = prog->nmods;
     if (rs) {
         c.ncls_keep = rs->ncls;
+        c.repl = 1;
         replscope_sync(rs, prog->nslots);
     }
     for (int pass = 0; pass < 2; pass++) {

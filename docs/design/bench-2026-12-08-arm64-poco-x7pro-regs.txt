@@ -1,0 +1,23 @@
+# AArch64 region-JIT register path (jit/raw_a64.inc + wbk/wbm stencils), POCO X7 Pro (MT6899), Termux, battery-saver, best of 5.
+# `sh tools/arm64/termux-bench.sh 5` on commit d9e010b: correctness 320/320, every bench output identical with and without the JIT.
+# speedup = nojit_ms / jit_ms. Compared with the first device run (docs/design/bench-2026-12-08-arm64-poco-x7pro.txt):
+#   mandel 3.40x -> 7.51x   tmatmul 0.96x -> 3.56x   nbody_obj 1.52x -> 4.71x   blur 2.14x -> 5.40x   fft 2.96x -> 5.02x
+#   counters 1.78x -> 2.38x   oopv_closure 1.81x -> 2.38x   hashint 1.16x -> 1.68x   tsieve 1.42x -> 3.30x
+# Still near 1x (dominated by runtime functions / memory, not by generated code): coro, json, csv, strcat, strfind, tbl, wordfreq, oopv_mega.
+# bintrees (1.19x) behaves the same on x86: with register temporaries the typed element guard of a tree of arrays fails at every leaf (nil)
+# and the function is dropped after 64 exits (x86: 555 ms with, 321 ms without SPRINT_JIT_REGS=0).
+bench           jit_ms  nojit_ms speedup
+mandel             688      5170    7.51x
+tmatmul             90       321    3.56x
+nbody_obj          187       882    4.71x
+blur               145       783    5.40x
+fft                379      1906    5.02x
+counters            83       198    2.38x
+oopv_closure        84       200    2.38x
+hashint            548       922    1.68x
+tsieve              75       248    3.30x
+splay              467       708    1.51x
+gc_long            441      1179    2.67x
+linkedlist         182       391    2.14x
+gc                  82       158    1.92x
+bintrees           792       947    1.19x

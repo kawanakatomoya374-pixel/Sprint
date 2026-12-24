@@ -74,6 +74,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) { (void)p; (void)m
 int find_bytes(const char *h, size_t hl, const char *nd, size_t nl, size_t start);   /* lib.c */
 int sp_parse_int_text(const char *s, size_t n, int64_t *out);                       /* lib.c */
 const IterClass *str_codepoints_class(void);                                         /* lib_str.c */
+const IterClass *enumerate_iter_class(void);                                              /* lib.c */
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
 #endif
@@ -94,7 +95,7 @@ _Static_assert(L_FRAME == sizeof(Frame) && L_FR_FN == offsetof(Frame, fn) && L_F
 _Static_assert(L_VM_SLOTS == offsetof(VM, slots) && L_VM_ILEFT == offsetof(VM, ileft) &&
                L_VM_NFRAMES == offsetof(VM, nframes) && L_VM_STACK_END == offsetof(VM, stack_end) &&
                L_VM_NDR == offsetof(VM, ndr) && L_VM_JCUR == offsetof(VM, jit_cur) &&
-               L_VM_JRSP == offsetof(VM, jit_rsp) && L_VM_JFMAX == offsetof(VM, jit_fmax), "VM layout");
+               L_VM_JRSP == offsetof(VM, jit_rsp) && L_VM_JFMAX == offsetof(VM, jit_fmax) && L_VM_JFLIM == offsetof(VM, jit_flim), "VM layout");
 _Static_assert(L_JU_PROTO == offsetof(JitUnit, proto) && L_PROTO_CODE == offsetof(Proto, code), "JIT layout 2");
 _Static_assert(L_VM_JITWB == offsetof(VM, jit_wb) && L_OBJ_MARKED == offsetof(Obj, marked) && L_VM_REMN == offsetof(VM, rem_n) &&
                L_VM_REMCAP == offsetof(VM, rem_cap) && L_VM_REMBUF == offsetof(VM, rem_buf), "write barrier layout");
@@ -247,6 +248,7 @@ void jit_configure(VM *vm) {
     vm->jit_cur = NULL;
     vm->jit_rsp = NULL;
     vm->jit_fmax = 0;
+    vm->jit_flim = NULL;
     vm->jit_new = jit_new_inst;
 }
 
@@ -404,6 +406,9 @@ typedef struct {
     int ixc_a, ixc_i, ixc_ty;                   /* `a[i] op= v`: the array and index locals whose bounds and element type the read just checked ... */
     uint32_t ixc_end;                    /* ... valid for the SET_INDEX at this pc (0: none) */
     unsigned fixmask;                    /* xmm registers reserved for the active loop's mirrors */
+    int afl;                             /* AArch64 raw layer: kind of the last flag-setting instruction ('I' integer, 'M' imul, 'F' fcmp) */
+    int apk, ape, apr, apb;              /* AArch64 raw layer: an instruction waiting for its immediate */
+    int32_t apd;
     int changed;
     const char *why;
     char whybuf[48];
@@ -653,12 +658,8 @@ static Ent *push(JC *c, int kind, int ty, int idx) {
  * class guards, mov of a local - only use rax rcx rdx). rax rcx rdx xmm0 are scratch here. */
 enum { R_R12 = 12, R_R13 = 13, R_R14 = 14, R_R15 = 15, R_RAX = 0, R_RCX = 1, R_RDX = 2, R_RBP = 5, R_RSI = 6, R_RDI = 7 };
 
+#if SP_JIT_X86
 static int xput(JC *c, const uint8_t *b, size_t n) {
-#if !SP_JIT_X86
-    (void)b; (void)n;
-    if (!c->why) { (void)snprintf(c->whybuf, sizeof c->whybuf, "raw x86 emit at op 0x%02x", c->code[c->cur_pc]); c->why = c->whybuf; }   /* a path that is not yet ported to stencils: the region is not compiled */
-    return 0;
-#else
     if (!cb_room(c, n)) { if (!c->why) c->why = "out of memory"; return 0; }
     memcpy(c->cb + c->cn, b, n);
     c->cn += n;
@@ -668,7 +669,6 @@ static int xput(JC *c, const uint8_t *b, size_t n) {
     c->skip1 = 0;
     c->skipx = 0;
     return 1;
-#endif
 }
 /* [legacy prefix] [REX] opcode [0F-escape second byte] modrm [sib] disp32 : reg field `reg`, memory operand [base+disp] */
 static int x_mem(JC *c, int pfx, int w, int op1, int op2, int reg, int base, int32_t disp) {
@@ -711,11 +711,15 @@ static int x_note_store(JC *c, int rp, int tag, int base, int32_t off) {
     return xput(c, je, 2) && x_mem(c, 0, 0, 0xc6, -1, 0, rp, xo) && xput(c, &imm0, 1);
 }
 static int x_imm32(JC *c, int32_t v) { uint8_t b[4]; memcpy(b, &v, 4); return xput(c, b, 4); }
+#else
+#include "jit/raw_a64.inc"
+#endif
 /* mov r, [base+d] / mov [base+d], r / mov r, r / mov qword [base+d], imm32 / mov r, imm */
 static int x_ld(JC *c, int r, int base, int32_t d) { return x_mem(c, 0, 1, 0x8b, -1, r, base, d); }
 static int x_st(JC *c, int base, int32_t d, int r) { return x_mem(c, 0, 1, 0x89, -1, r, base, d); }
 static int x_mov(JC *c, int dst, int src) { return x_rr(c, 0, 1, 0x8b, -1, dst, src); }
 static int x_sti(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0xc7, -1, 0, base, d) && x_imm32(c, v); }
+#if SP_JIT_X86
 static int x_movi(JC *c, int r, int64_t v) {
     if (v >= INT32_MIN && v <= INT32_MAX) return x_rr(c, 0, 1, 0xc7, -1, 0, r) && x_imm32(c, (int32_t)v);
     uint8_t b[10];
@@ -724,8 +728,10 @@ static int x_movi(JC *c, int r, int64_t v) {
     memcpy(b + 2, &v, 8);
     return xput(c, b, 10);
 }
+#endif
 /* cmp qword [base+d], imm32 */
 static int x_cmpi(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0x81, -1, 7, base, d) && x_imm32(c, v); }
+#if SP_JIT_X86
 /* jcc rel32 to the exit stub `xe` (cc: 0 jo, 3 jae, 5 jne, 6 jbe) */
 static int x_jx(JC *c, int cc, int xe) {
     if (xe < 0) { c->why = "internal: guard without exit"; return 0; }
@@ -753,6 +759,21 @@ static int x_jt(JC *c, int cc) {
     if (!addfix(c, at, c->tk, c->tt, -4)) { c->why = "too many branches"; return 0; }
     return 1;
 }
+/* [rax + rcx*8]: load (store = 0) or store the register `reg` (a GPR, or an xmm register when isx; rr < 8) */
+static int x_idx8(JC *c, int store, int isx, int reg) {
+    if (isx) {
+        const uint8_t sb[5] = {0xf2, 0x0f, (uint8_t)(store ? 0x11 : 0x10), (uint8_t)(((reg & 7) << 3) | 4), 0xc8};
+        return reg < 8 && xput(c, sb, 5);
+    }
+    const uint8_t ib[4] = {(uint8_t)(0x48 | (reg >= 8 ? 4 : 0)), (uint8_t)(store ? 0x89 : 0x8b), (uint8_t)(((reg & 7) << 3) | 4), 0xc8};
+    return xput(c, ib, 4);
+}
+/* setcc al; movzx rr32, al */
+static int x_setcc_movzx(JC *c, int cc, int rr) {
+    uint8_t sb[3] = {0x0f, (uint8_t)(0x90 | cc), 0xc0};
+    return xput(c, sb, 3) && x_rr(c, 0, 0, 0x0f, 0xb6, rr, R_RAX);
+}
+#endif
 /* SSE scalar double: movsd xmm,[m] / movsd [m],xmm / op xmm,xmm / op xmm,[m] / cvtsi2sd xmm,r64 / cvtsi2sd xmm,[m] */
 static int x_sd_ld(JC *c, int x, int base, int32_t d) { return x_mem(c, 0xf2, 0, 0x0f, 0x10, x, base, d); }
 static int x_sd_st(JC *c, int base, int32_t d, int x) { return x_mem(c, 0xf2, 0, 0x0f, 0x11, x, base, d); }
@@ -1215,9 +1236,37 @@ static int do_bitop(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     return 1;
 }
 
+/* the interpreter rewrote the + - * at pc (or the load sequence in front of it) to its integer form: both operands were ints */
+static int saw_int_arith(const JC *c, int op, uint32_t pc) {
+    if (op != OP_ADD && op != OP_SUB && op != OP_MUL) return 0;
+    const uint8_t *q = c->p->code;
+    if (pc >= 6U && q[pc - 6U] == (op == OP_ADD ? OP_Q_LLL_ADD : op == OP_SUB ? OP_Q_LLL_SUB : OP_Q_LLL_MUL)) return 1;
+    return pc >= 3U && q[pc - 3U] == (op == OP_ADD ? OP_Q_ADD_L : op == OP_SUB ? OP_Q_SUB_L : OP_Q_MUL_L);
+}
+
+static const SClass *inst_class(const Ent *e);
+static int do_invoke_inst(JC *c, uint32_t pc, int len, const SClass *k, const SString *name, int argc);
 static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+    /* `a + b` with an instance of a known class that defines the operator hook: the addition always fails for an instance, so it is just the
+     * call a.__add(b), and is compiled as that call */
+    const SClass *hk = c->cur_ic == 0 ? inst_class(&c->st[pa]) : NULL;
+    if (hk) {
+        const char *hn = op == OP_ADD ? "__add" : op == OP_SUB ? "__sub" : op == OP_MUL ? "__mul" : op == OP_DIV ? "__div" :
+                         op == OP_FLOOR_DIV ? "__floordiv" : op == OP_MOD ? "__mod" : NULL;
+        const size_t hl = hn ? strlen(hn) : 0;
+        for (int64_t i = 0; hn && i < hk->methods->nent; i++) {
+            const SpValue key = hk->methods->ents[i].key, m = hk->methods->ents[i].val;
+            if (key.type != T_STRING || AS_STR(key)->len != hl || memcmp(AS_STR(key)->dp, hn, hl) != 0) continue;
+            if (m.type != T_FUNCTION || !AS_FUNC(m)->proto || AS_FUNC(m)->proto->nparams != 2 || AS_FUNC(m)->proto->has_rest ||
+                AS_FUNC(m)->proto->ndefaults != 0) break;
+            return do_invoke_inst(c, pc, len, hk, AS_STR(key), 1);
+        }
+    }
+    /* two values of unknown type (results of calls, table fields): take the interpreter's word for it, under a guard */
+    if (c->st[pa].ty == TY_UNK && c->st[pb].ty == TY_UNK && hint_ty(c->st[pa].hint) == TY_UNK && hint_ty(c->st[pb].hint) == TY_UNK &&
+        saw_int_arith(c, op, pc) && (!need(c, pa, TY_INT) || !need(c, pb, TY_INT))) FAIL("non-numeric operands");
     if (!num_types(c, pa, pb)) FAIL("non-numeric operands");
     Ent *a = &c->st[pa], *b = &c->st[pb];
     int ta = a->ty, tb = b->ty;
@@ -1276,7 +1325,10 @@ static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
         }
     } else if (!fl) {                                   /* int / int -> float */
 #if SP_JIT_X86
-        if (form != 0 || a->kind == EK_K || b->kind == EK_K) FAIL("int division needs registers");
+        if (a->kind == EK_K && b->kind == EK_K) FAIL("int division of two constants");
+        /* the stencil takes two slots: a constant operand is put into the slot its stack position owns */
+        if (a->kind == EK_K) { EM(ST_movk, soff(c, pa), oa, 0, 0, 0, 0); oa = soff(c, pa); c->rax_off = -1; }
+        if (b->kind == EK_K) { EM(ST_movk, soff(c, pb), ob, 0, 0, 0, 0); ob = soff(c, pb); c->rax_off = -1; }
         EM(ST_idiv_rr, dst, oa, ob, 0, 0, 0);
 #else
         if (a->kind == EK_K && b->kind == EK_K) FAIL("int division of two constants");
@@ -1606,7 +1658,11 @@ static int field_slot(const SClass *k, const SString *name) {
     return sv.as.i >= 0 && sv.as.i < 4096 ? (int)sv.as.i : -1;
 }
 
-static int do_get_index_h(JC *c, uint32_t pc);
+static int do_member_dyn(JC *c, uint32_t pc, int set);
+static int dyn_receiver(const Ent *a) {
+    if (a->kind == EK_K || a->kind == EK_MOD || a->ty == TY_ARR || a->ty == TY_MOD) return 0;
+    return !a->hint || (a->hint->type != T_CLASS && a->hint->type != T_INSTANCE && a->hint->type != T_MODULE);
+}
 static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     unsigned kix = rd16(c->code + pc + 1);
     int pa = c->dep - 1;
@@ -1631,15 +1687,10 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
         e->ppc = pc;
         return 1;
     }
-    if (!k && a->hint && a->hint->type == T_TABLE && a->ty != TY_ARR) {
-        /* `table.name` is a lookup of the constant key (nil when absent): the table helper does it and re-checks the type */
-        int ki = kadd(c, c->p->consts[kix]);
-        if (ki < 0) FAIL("too many constants");
-        Ent *e = push(c, EK_K, ty_of(&c->p->consts[kix], 0), ki);
-        if (!e) return 0;
-        e->hint = &c->p->consts[kix];
-        return do_get_index_h(c, pc);
-    }
+    /* `x.name` where x is not known to be an instance of one class (a table, or anything read from a container): the constant key goes
+     * through a helper that handles a table and a plain field of any instance, and leaves everything else to the interpreter */
+    if (!k && dyn_receiver(a))
+        return do_member_dyn(c, pc, 0);
     if (!k) FAIL("member of a non-instance");
     int slot = field_slot(k, name);
     if (slot < 0) FAIL("not a field");
@@ -1682,8 +1733,9 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (!flush_regs(c)) return 0;
     a = &c->st[pa];
     if (hty == TY_ARR) hty = TY_UNK;
-    int dl;
-    if (!fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
+    int dl = -1;
+    /* a field seen to hold an instance goes through the ordinary store (do_store_local), which guards its class: the local then holds a known class */
+    if (!(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, pa);
     if (hty != TY_UNK && !(dl >= 0 && dl == c->pin)) {   /* the field's type is predicted: guard it right here and keep the payload in rax / xmm0 */
         c->xe = gexit(c);
@@ -1740,6 +1792,93 @@ static int emit_wb(JC *c, int objreg, const Ent *ve, int pv) {
     return 1;
 }
 
+static int jh_getmember(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst);
+static int jh_setmember(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v);
+/* an operator done by a helper that never touches VM state: the top nargs slots -> one value; a 0 from the helper leaves to the
+ * interpreter, which redoes the instruction (and reports the error) */
+static int do_helper_op(JC *c, uint32_t pc, int (*fn)(VM *, const SpValue *, const SpValue *, SpValue *), int nargs, int ty) {
+    const int pa = c->dep - nargs;
+    if (pa < c->d0) FAIL("stack underflow");
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q < c->dep; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    const int pb = c->dep - 1;
+    EM(ST_hget, soff(c, pa), roff(c, &c->st[pa], pa), roff(c, &c->st[pb], pb), 0, 0, (uint64_t)(uintptr_t)fn);
+    c->dep -= nargs;
+    Ent *r = push(c, EK_MEM, ty, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+static int jh_not(VM *vm, const SpValue *o, const SpValue *unused, SpValue *dst) {
+    (void)vm; (void)unused;
+    *dst = v_bool(o->type == T_NIL || (o->type == T_BOOL && !o->as.i));
+    return 1;
+}
+/* ** of numbers (overflow, a negative exponent of zero and other types are the interpreter's) */
+static int jh_pow(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) {
+    (void)vm;
+    if (a->type == T_INT && b->type == T_INT) {
+        int64_t x = a->as.i, y = b->as.i, r = 1;
+        if (y < 0) return 0;
+        while (y) {
+            if ((y & 1) && __builtin_mul_overflow(r, x, &r)) return 0;
+            y >>= 1;
+            if (y && __builtin_mul_overflow(x, x, &x)) return 0;
+        }
+        *dst = v_int(r);
+        return 1;
+    }
+    if (!IS_NUM(*a) || !IS_NUM(*b)) return 0;
+    *dst = v_float(pow(a->type == T_INT ? (double)a->as.i : a->as.f, b->type == T_INT ? (double)b->as.i : b->as.f));
+    return 1;
+}
+
+static int do_member_dyn(JC *c, uint32_t pc, int set) {
+    const SpValue key = c->p->consts[rd16(c->code + pc + 1)];
+    const int pa = c->dep - 1 - set, pv = c->dep - 1;
+    const SpValue *rhint = NULL;
+    int64_t he = -1;
+    if (c->st[pa].hint && c->st[pa].hint->type == T_TABLE) {
+        const STable *ht = AS_TABLE(*c->st[pa].hint);
+        he = table_find_sstr(ht, AS_STR(key));
+        if (he >= 0 && !set) rhint = &ht->ents[he].val;
+    }
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q < c->dep; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    const int xe = gexit(c);                /* before the key is pushed: the interpreter redoes the instruction without it */
+    if (xe < 0) FAIL("out of memory");
+    const int ki = kadd(c, key);
+    if (ki < 0) FAIL("too many constants");
+    if (!push(c, EK_K, ty_of(&key, 0), ki) || !materialize(c, c->dep - 1)) return 0;
+    const int pk = c->dep - 1;
+    const Ent *a = &c->st[pa];
+    c->xe = xe;
+    if (!set) {
+        int st = ST_hget;
+#if SP_JIT_X86 || SP_JIT_A64
+        if (he >= 0 && he < (1 << 24)) st = ST_hget_sk;
+#endif
+        EM(st, soff(c, pa), roff(c, a, pa), soff(c, pk), st == ST_hget ? 0 : (int32_t)(he * (int64_t)sizeof(TEntry)), st == ST_hget ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_getmember);
+        c->dep -= 2;
+        Ent *r = push(c, EK_MEM, TY_UNK, 0);
+        if (!r) return 0;
+        r->ppc = pc;
+        r->hint = rhint;
+    } else {
+        int st = ST_hset;
+#if SP_JIT_X86 || SP_JIT_A64
+        if (he >= 0 && he < (1 << 24)) st = ST_hset_sk;
+#endif
+        EM(st, soff(c, c->dep), roff(c, a, pa), soff(c, pk), roff(c, &c->st[pv], pv), st == ST_hset ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_setmember);
+        c->dep -= 3;
+    }
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+
 static int do_set_member(JC *c, uint32_t pc) {
     unsigned kix = rd16(c->code + pc + 1);
     int pv = c->dep - 1, pr = c->dep - 2;
@@ -1747,6 +1886,8 @@ static int do_set_member(JC *c, uint32_t pc) {
     const SString *name = AS_STR(c->p->consts[kix]);
     Ent *r = &c->st[pr], *v = &c->st[pv];
     const SClass *k = inst_class(r);
+    if (!k && dyn_receiver(r) && v->kind != EK_MOD && v->ty != TY_MOD)
+        return do_member_dyn(c, pc, 1);
     if (!k) FAIL("member of a non-instance");
     int slot = field_slot(k, name);
     if (slot < 0) FAIL("not a field");
@@ -1803,7 +1944,12 @@ static int em_ginl(JC *c, int32_t so, int64_t need, const Proto *kp) {
 static int ucall_f_tab(int unit, int n) {
     static const int s[8] = {ST_ucall_s_f1, ST_ucall_s_f2, ST_ucall_s_f3, ST_ucall_s_f4, ST_ucall_s_f5, ST_ucall_s_f6, ST_ucall_s_f7, ST_ucall_s_f8};
     static const int k[8] = {ST_ucall_k_f1, ST_ucall_k_f2, ST_ucall_k_f3, ST_ucall_k_f4, ST_ucall_k_f5, ST_ucall_k_f6, ST_ucall_k_f7, ST_ucall_k_f8};
+#if !SP_JIT_X86
+    (void)n;
+    return unit ? ST_ucall_k : ST_ucall_s;      /* AArch64: the generic stencils (nil-fill loop) */
+#else
     return unit ? k[n - 1] : s[n - 1];
+#endif
 }
 static int inl_candidate(const Proto *kp, const uint8_t *code, int calls);
 static int ictx_add(JC *c, Proto *kp, uint32_t retpc, int base_slots);
@@ -1876,6 +2022,29 @@ static int do_invoke_poly(JC *c, uint32_t pc, int len, const SClass *k, const SS
     return after_call(c, pc + (uint32_t)len);
 }
 
+/* INVOKE on a value whose class is not known when compiling (the result of another method, say): the site's cache starts empty and is filled
+ * from the receivers seen at run time; anything that is not an instance leaves for the interpreter */
+static int do_invoke_any(JC *c, uint32_t pc, int len, const SString *name, int argc) {
+    if (!flush_regs(c)) return 0;
+    int pm = c->dep - 1 - argc;
+    JPic *pic = pic_for(c, pc, name);
+    if (!pic) FAIL("out of memory");
+    int pk = kadd(c, v_int((int64_t)(intptr_t)pic));
+    if (pk < 0) FAIL("too many constants");
+    if (!flush_from(c, c->d0, c->dep)) return 0;
+    int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = (uint64_t)(uintptr_t)jh_pic;
+    EM(ST_pinvoke, soff(c, pm), argc, koff(pk), 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len));
+    c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    r->hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+
 static int do_invoke_inst(JC *c, uint32_t pc, int len, const SClass *k, const SString *name, int argc) {
     if (c->poly && c->cur_ic == 0) return do_invoke_poly(c, pc, len, k, name, argc);
     c->inv_inst = 1;
@@ -1893,6 +2062,17 @@ static int do_invoke_inst(JC *c, uint32_t pc, int len, const SClass *k, const SS
     if (x < 0) FAIL("out of memory");
     c->xe = x;
     const Proto *kp = AS_FUNC(fv)->proto;
+    if (kp->ndefaults > 0 && kp != c->p && kp->junit && kp->defk_state == 1 && !kp->has_rest && argc + 1 >= kp->nrequired && argc + 1 < kp->nparams) {
+        /* literal defaults of a method, stored in the argument slots as do_call does (after the exit above, which re-runs the INVOKE) */
+        for (int i = argc + 1; i < kp->nparams; i++) {
+            int ki = kadd(c, kp->defk[i - kp->nrequired]);
+            if (ki < 0) FAIL("too many constants");
+            Ent *e = push(c, EK_K, ty_of(&kp->defk[i - kp->nrequired], 0), ki);
+            if (!e || !materialize(c, c->dep - 1)) return 0;
+        }
+        c->xe = x;
+        argc = kp->nparams - 1;
+    }
     if (inl_enabled && c->cur_ic == 0 && kp != c->p && argc < 12 && kp->nparams == argc + 1 && kp->nrequired == argc + 1 &&
         !kp->has_rest && kp->ndefaults == 0) {
         const uint8_t *kcode = kp->ocode ? kp->ocode : kp->code;
@@ -1955,6 +2135,8 @@ static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_toint(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2079,6 +2261,11 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             return 1;
         }
+        /* not a built-in method name and nothing says the receiver is some other kind of object: a method of a class seen at run time */
+        if (c->cur_ic == 0 && m->ty == TY_UNK && m->kind != EK_K && m->kind != EK_MOD &&
+            !(name->len == 6 && memcmp(name->dp, "append", 6) == 0) &&
+            !(m->hint && (m->hint->type == T_TABLE || m->hint->type == T_STRING || m->hint->type == T_NATIVE || m->hint->type == T_COROUTINE)))
+            return do_invoke_any(c, pc, len, name, argc);
         if (argc != 1) FAIL("invoke: nonmodule arity");
         if (!flush_regs(c)) return 0;
         m = &c->st[pm];
@@ -2110,7 +2297,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     double (*lf)(double) = is_sqrt ? NULL : libm_fn(nd->name);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
         if (!(math_pure_native(nd) || gfx_pure_native(nd)) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
-#if SP_JIT_X86   /* (the AArch64 stencil header needs `make jit-regen-a64`, which needs zig) */
+#if SP_JIT_X86 || SP_JIT_A64
         {   /* abs / min / max of ints that are known to be ints: three instructions inline instead of a helper call */
             int ist = -1;
             if (argc == 1 && !strcmp(nd->name, "abs")) ist = ST_iabs;
@@ -2473,7 +2660,7 @@ static int do_store_upval(JC *c, uint32_t pc);
 
 /* a callee worth inlining: no branches, calls, allocation or module access, a single RETURN at the very end */
 static int inl_candidate(const Proto *kp, const uint8_t *code, int calls) {
-    if (!code || kp->code_len > INL_MAXCODE || kp->nlocals > INL_MAXLOC || kp->max_stack > 12 || kp->nupvals > 8) return 0;
+    if (!code || kp->code_len > INL_MAXCODE || kp->nlocals > INL_MAXLOC || kp->max_stack > SP_STACK_HEADROOM + 8 || kp->nupvals > 8) return 0;
     uint32_t pc = 0, n = kp->code_len;
     int ret = 0;
     while (pc < n) {
@@ -2668,6 +2855,24 @@ static int inl_body(JC *c, const Proto *kp, const uint8_t *kcode, int argc, int 
             int cargc = kcode[pc + 1], pfc = c->dep - 1 - cargc;
             if (ctor || cargc > 10 || pfc != c->pos0) { c->why = "inline: call"; goto out; }
             const Ent *fe = &c->st[pfc];
+            if (fe->kind == EK_K && fe->hint && fe->hint->type == T_FUNCTION && AS_FUNC(*fe->hint)->proto && c->nest <= 2) {
+                /* super.method(..): the callee is known when compiling, so it is translated in place as well */
+                SFunc *tf = AS_FUNC(*fe->hint);
+                const Proto *tp = tf->proto;
+                const uint8_t *tcode = tp->ocode ? tp->ocode : tp->code;
+                if (tp->nparams != cargc || tp->nrequired != cargc || tp->has_rest || tp->ndefaults != 0 || !inl_candidate(tp, tcode, 1)) {
+                    c->why = "inline: call"; goto out;
+                }
+                if (!flush_regs(c) || !flush_from(c, c->pos0, c->dep)) goto out;
+                const int gx = gexit(c);
+                if (gx < 0) { c->why = "out of memory"; goto out; }
+                c->xe = gx;
+                if (!em_ginl(c, soff(c, pfc), ((int64_t)tp->nlocals + tp->max_stack + 8) * 16, tp)) goto out;
+                const int tic = ictx_add(c, (Proto *)(uintptr_t)tp, pc + (uint32_t)len, soff(c, pfc + 1) / 16);
+                if (tic < 0 || inl_body(c, tp, tcode, cargc, pfc, pc, tic, tf, NULL) != 1) goto out;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                break;
+            }
             if (fe->kind != EK_MEM || !fe->hint || fe->hint->type != T_CLASS) { c->why = "inline: call"; goto out; }
             r = do_construct(c, pc, len, cargc, AS_CLASS(*fe->hint));
             break;
@@ -2726,6 +2931,22 @@ out:
     return ok ? 1 : -1;
 }
 
+/* a unit that needs its callee's compiled code and does not find it: if the callee has not had its attempt yet, the caller may try again */
+static void wait_for_callee(JC *c, const Proto *kp) {
+    if (kp->junit || kp->jcall == 0x3fffffff) return;
+    struct JitProto *jp = jit_proto(c->p);
+    if (jp) jp->wait_callee = 1;
+}
+
+/* A function whose whole body is `return f(...xs)` of its own rest parameter: nothing can look at xs after the call, so a callee that takes
+ * only a rest parameter may receive the array itself instead of a copy. */
+static int forwards_rest(const JC *c, uint32_t pc) {
+    const Proto *p = c->p;
+    if (!p->has_rest || p->nparams != 0 || pc != 6U || c->code[pc + 1] != 0) return 0;
+    return (c->code[0] == OP_LOAD_MODULE || c->code[0] == OP_LOAD_UPVAL) && op_len(c->code[0]) == 3 &&
+           c->code[3] == OP_LOAD_LOCAL && rd16(c->code + 4) == 0U && c->code[pc + 2] == OP_RETURN;
+}
+
 /* CALL_SPREAD: f(x, ..., ...arr) of a function known when compiled; the array length must equal the number of remaining parameters (checked at run
  * time by jh_spread, which leaves for the interpreter otherwise) */
 static int do_call_spread(JC *c, uint32_t pc, int len) {
@@ -2733,15 +2954,18 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
     if (pf < c->d0 || c->cur_ic != 0) FAIL("call_spread");
     Ent *f = &c->st[pf];
     const Proto *kp = (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
-    if (!kp || kp == c->p || !kp->junit || kp->has_rest || kp->ndefaults != 0 || kp->nparams <= nb || kp->nparams > 12 || kp->nlocals - kp->nparams > 8)
+    if (kp && kp != c->p) wait_for_callee(c, kp);
+    if (!kp || kp == c->p || !kp->junit || kp->ndefaults != 0 || kp->nparams > 12 ||
+        (kp->has_rest ? kp->nparams < nb || kp->nlocals <= kp->nparams : kp->nparams <= nb) ||
+        kp->nlocals - kp->nparams - (kp->has_rest ? 1 : 0) > 8)
         FAIL("call_spread callee");
-    int argc = kp->nparams;
+    int argc = kp->nparams + (kp->has_rest ? 1 : 0);   /* the slots the callee receives: a rest parameter takes one, holding a new array */
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
     if (x < 0) FAIL("out of memory");
     c->xe = x;
     c->hq2 = (uint64_t)(uintptr_t)kp;
-    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), argc, (uint64_t)(uintptr_t)jh_spread);
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), nb + 1, soff(c, c->dep), kp->nparams, (uint64_t)(uintptr_t)(!kp->has_rest ? jh_spread : kp->nparams == 0 && forwards_rest(c, pc) ? jh_spread_move : jh_spread_rest));
     c->dep -= 1;                                            /* the array is gone; its elements are the remaining arguments */
     for (int i = nb; i < argc; i++) {
         Ent *e = push(c, EK_MEM, TY_UNK, 0);
@@ -2763,6 +2987,7 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
 /* a call of a function with a rest parameter: the extra arguments are gathered by jh_mkrest, then the call is an ordinary one with nparams + 1 arguments */
 static int do_call_rest(JC *c, uint32_t pc, int len, int argc, int pf, const Proto *kp) {
     int na = kp->nparams + 1;
+    if (kp != c->p) wait_for_callee(c, kp);
     if (kp == c->p || !kp->junit || kp->ndefaults != 0 || argc < kp->nparams || argc > 12 || kp->nlocals - na > 8 || kp->nlocals < na) FAIL("call of a rest function");
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
@@ -2799,7 +3024,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             const Ent *ae = &c->st[c->dep - 1];
             if (ae->kind != EK_K && ae->kind != EK_MOD && (ae->ty == TY_ARR || (ae->ty == TY_UNK && ae->hint && ae->hint->type == T_ARRAY)))
                 return do_call_len(c, pc, len, skip);
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
             if (ae->kind != EK_K && ae->kind != EK_MOD && ae->ty == TY_UNK && ae->hint && ae->hint->type == T_STRING) {   /* a string (guarded): its length field */
                 if (!flush_regs(c)) return 0;
                 for (int q = c->dep - 1; q <= c->dep - 1; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
@@ -2853,7 +3078,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             c->st[c->dep - 1].hint = &g_hint_string;
             return 1;
         }
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
         if (argc == 1 && strcmp(nd->name, "to_int") == 0 && c->st[c->dep - 1].ty == TY_FLT && c->st[c->dep - 1].kind != EK_K) {
             if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
             c->xe = gexit(c);
@@ -2869,6 +3094,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
 #endif
         if (argc == 2 && strcmp(nd->name, "has") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_has);
         if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat_h(c, pc, pf, 1, nd, TY_INT, jh_toint);
+        if (argc == 2 && strcmp(nd->name, "delete") == 0) return emit_nat(c, pc, pf, 2, nd, TY_UNK);   /* runs no user code; a failure exits and is redone */
         if (argc == 1 && strcmp(nd->name, "to_string") == 0) {
             if (!emit_nat_h(c, pc, pf, 1, nd, TY_UNK, jh_tostr)) return 0;
             c->st[c->dep - 1].hint = &g_hint_string;
@@ -2904,12 +3130,14 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     }
     if (kp && kp->ndefaults > 0 && kp != c->p && kp->junit && kp->defk_state == 1 && !kp->has_rest && argc >= kp->nrequired && argc < kp->nparams) {
         /* literal defaults: the call stores them in the callee's argument slots (after the exit above, which still re-runs the CALL as written) */
+        const int xe = c->xe;
         for (int i = argc; i < kp->nparams; i++) {
             int ki = kadd(c, kp->defk[i - kp->nrequired]);
             if (ki < 0) FAIL("too many constants");
             Ent *e = push(c, EK_K, ty_of(&kp->defk[i - kp->nrequired], 0), ki);
             if (!e || !materialize(c, c->dep - 1)) return 0;
         }
+        c->xe = xe;
         argc = kp->nparams;
     }
     if (kp && kp->nparams == argc && (kp->nrequired == argc || kp->defk_state == 1) && !kp->has_rest && (kp->ndefaults == 0 || kp->junit)) {
@@ -2923,7 +3151,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             else EM(ST_ucall_s, soff(c, pf), argc, kp->nlocals, (int32_t)need, 0, retpc);
             goto called;
         }
-        if (inl_enabled && c->cur_ic == 0 && kp != c->p && f->hint && f->hint->type == T_FUNCTION) {
+        if (inl_enabled && c->cur_ic == 0 && kp != c->p && kp->ndefaults == 0 && f->hint && f->hint->type == T_FUNCTION) {   /* (a default prologue at pc 0 would overwrite the given arguments) */
             const uint8_t *kcode = kp->ocode ? kp->ocode : kp->code;
             if (c->vm->jit_dbg) (void)fprintf(stderr, "jit: inline? %s cand=%d\n", kp->name ? kp->name : "?", inl_candidate(kp, kcode, 1));
             if (!inl_candidate(kp, kcode, 1) && argc >= 1 && argc <= 3) {   /* a branchy integer predicate: a direct call of its leaf function */
@@ -3001,6 +3229,20 @@ static int cold_tail(const JC *c, uint32_t pc) {
         if (op == OP_RETURN || op == OP_RETURN_NIL) return 1;
         if (op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP || op == OP_JUMP_IF_TRUE_OR_POP ||
             op == OP_RANGE_NEXT || op == OP_FOR_NEXT) return 0;
+        pc += (uint32_t)len;
+    }
+    return 0;
+}
+
+/* does straight-line code from pc run into a THROW? A call there builds the error value: the throwing path leaves for the interpreter, so a
+ * function (not only a loop) with `throw error(..)` on a rare path can still be compiled */
+static int throw_tail(const JC *c, uint32_t pc) {
+    while (pc < c->p->code_len) {
+        int op = c->code[pc], len = op_len(op);
+        if (len <= 0) return 0;
+        if (op == OP_THROW) return 1;
+        if (op == OP_RETURN || op == OP_RETURN_NIL || op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP ||
+            op == OP_JUMP_IF_TRUE_OR_POP || op == OP_RANGE_NEXT || op == OP_FOR_NEXT) return 0;
         pc += (uint32_t)len;
     }
     return 0;
@@ -3178,6 +3420,112 @@ static int jh_cpnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     return 1;
 }
 
+/* for i, v in enumerate(array): stepped in place; any other source of an enumerate goes back to the interpreter */
+static int jh_enumnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
+    (void)vm;
+    if (st[0].type != T_ITERATOR || n != 2) return 0;
+    SIterator *it = AS_ITER(st[0]);
+    if (it->cls != enumerate_iter_class() || it->held.type != T_ARRAY) return 0;
+    if (it->done) return 2;
+    const SArray *a = AS_ARRAY(it->held);
+    if ((uint64_t)it->a >= (uint64_t)a->len) { it->done = 1; return 2; }
+    dst[0] = v_int(it->b++);
+    dst[1] = array_get(a, it->a++);
+    return 1;
+}
+
+/* ---- defer: only deferred built-in methods (`defer xs.append(v)`). A helper returns 0 without having changed anything for every
+ * other case, and the interpreter runs the instruction. ---- */
+static int jh_dscope(VM *vm, const SpValue *unused, unsigned n, SpValue *dst) {
+    (void)unused; (void)n;
+    *dst = v_int(vm->ndr);
+    return 1;
+}
+static int jh_dinvoke(VM *vm, SpValue *ov, unsigned arg, SpValue *unused) {
+    (void)unused;
+    const int n = (int)(arg >> 16);
+    SString *mname = AS_STR(vm->frames[vm->nframes - 1].fn->proto->consts[arg & 0xffffu]);
+    if (ov->type != T_ARRAY && ov->type != T_STRING) return 0;
+    if (!sp_invoke_method_exists(ov->type, mname->dp, mname->len) || vm->ndr >= vm->drcap || vm->ndv + n + 1 > vm->dvcap) return 0;
+    for (int i = 0; i <= n; i++) vm->dvals[vm->ndv + i] = ov[i];
+    vm->ndv += n + 1;
+    vm->drecs[vm->ndr].nvals = n + 1;
+    vm->drecs[vm->ndr].method = mname;
+    vm->ndr++;
+    return 1;
+}
+/* slot holds the scope's depth mark; scratch is the free operand stack. A method given a function or an object may run Sprint code,
+ * so it is left to the interpreter; the others change nothing when they fail, and the interpreter then runs the record again. */
+static int jh_drun(VM *vm, const SpValue *slot, unsigned unused, SpValue *scratch) {
+    (void)unused;
+    if (slot->type != T_INT) return 0;
+    while (vm->ndr > slot->as.i) {
+        const DeferRec r = vm->drecs[vm->ndr - 1];
+        if (!r.method || scratch + r.nvals + 8 > vm->stack_end) return 0;
+        for (int i = 0; i < r.nvals; i++) {
+            scratch[i] = vm->dvals[vm->ndv - r.nvals + i];
+            if (i > 0 && (scratch[i].type == T_FUNCTION || scratch[i].type == T_CLASS || scratch[i].type == T_INSTANCE)) return 0;
+        }
+        SpValue *const top = vm->sp;
+        const int code = vm->pend_code;
+        const SpValue po = vm->pend_obj;
+        SpValue ret = v_nil();
+        int found = 0;
+        vm->sp = scratch + r.nvals;
+        const int err = lib_invoke_builtin_method_s(vm, scratch[0], r.method, r.nvals, scratch, &ret, &found);
+        vm->sp = top;
+        if (err) {
+            vm->pend_code = code;
+            vm->pend_obj = po;
+            return 0;
+        }
+        vm->ndr--;
+        vm->ndv -= r.nvals;
+    }
+    return 1;
+}
+
+static int do_defer(JC *c, uint32_t pc, int op) {
+    if (c->cur_ic != 0) FAIL("defer inside an inlined call");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    uint64_t h;
+    int32_t dst, src, arg = 0;
+    int pop = 0;
+    if (op == OP_DEFER_INVOKE) {
+        const int argc = c->code[pc + 3];
+        pop = argc + 1;
+        if (c->dep - pop < c->d0) FAIL("stack underflow");
+        /* a receiver not known to be an array or a string would leave the compiled code at every call: the function then stays
+         * with the interpreter. The same for sort, the method usually given a function. */
+        const Ent *re = &c->st[c->dep - pop];
+        const SpValue *rv = re->kind == EK_K ? &c->kt[re->idx] : re->kind == EK_LOC ? &c->base[re->idx] : re->hint;
+        if (re->ty != TY_ARR && !(rv && (rv->type == T_ARRAY || rv->type == T_STRING))) FAIL("defer: receiver");
+        const SString *mn = AS_STR(c->p->consts[rd16(c->code + pc + 1)]);
+        if (argc > 0 && mn->len == 4 && memcmp(mn->dp, "sort", 4) == 0) FAIL("defer: sort");
+        arg = (int32_t)(rd16(c->code + pc + 1) | ((uint32_t)argc << 16));
+        src = dst = soff(c, c->dep - pop);
+        h = (uint64_t)(uintptr_t)jh_dinvoke;
+    } else {
+        const int s = (int)rd16(c->code + pc + 1);
+        if (s >= c->nloc) FAIL("defer scope");
+        src = LOFF(c, s);
+        if (op == OP_DEFER_SCOPE) {
+            dst = src;
+            h = (uint64_t)(uintptr_t)jh_dscope;
+            c->vt[s] = 0x80 | TY_UNK;
+        } else {
+            dst = soff(c, c->dep);
+            h = (uint64_t)(uintptr_t)jh_drun;
+        }
+    }
+    EM(ST_hconcat, dst, src, arg, soff(c, c->dep), 0, h);
+    c->dep -= pop;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+
 static int do_for_next_tab(JC *c, uint32_t pc, uint32_t *skip, int s, int n, int32_t off, LoopHelper helper) {
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int dl = -1;
@@ -3217,6 +3565,8 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
         return do_for_next_tab(c, pc, skip, s, n, off, jh_anext);
     if ((c->vt[s] & 0x7f) == TY_UNK && c->base[s].type == T_ITERATOR && n == 1 && AS_ITER(c->base[s])->cls == str_codepoints_class())
         return do_for_next_tab(c, pc, skip, s, n, off, jh_cpnext);
+    if ((c->vt[s] & 0x7f) == TY_UNK && c->base[s].type == T_ITERATOR && n == 2 && AS_ITER(c->base[s])->cls == enumerate_iter_class())
+        return do_for_next_tab(c, pc, skip, s, n, off, jh_enumnext);
     if ((c->vt[s] & 0x7f) != TY_ARR || (c->vt[s + 1] & 0x7f) != TY_INT) FAIL("for-in over a non-array");
     if (!flush_from(c, c->d0, c->dep)) return 0;
     const SpValue *hint = NULL;
@@ -3224,7 +3574,7 @@ static int do_for_next(JC *c, uint32_t pc, uint32_t *skip) {
     else if (c->lsample[s] && c->lsample[s]->type == T_ARRAY) hint = array_hint_value(AS_ARRAY(*c->lsample[s]));
     int32_t lo = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     int dl = -1;
-    if (n == 1 && !(c->reg_on && c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + 8, c->dep, &dl)) return 0;   /* instances go through the guarded store */
+    if (n == 1 && !(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + 8, c->dep, &dl)) return 0;   /* instances go through the guarded store */
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, c->dep);
     if (!set_target(c, pc + 8 + (uint32_t)off, pc, 0)) return 0;
     c->xe = -1;
@@ -3392,6 +3742,35 @@ static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
     if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
     for (int64_t i = 0; i < a->len; i++) argv[nb + (unsigned)i] = array_get(a, i);
     return 1;
+}
+/* f(x, ...arr) of a function with a rest parameter: the first arguments come from x and arr, what is left of arr becomes the rest array. argv = the
+ * fixed arguments then arr, argv[-1] = callee, want = nparams. Longer arrays than the buffer are left to the interpreter. */
+static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst;
+    enum { REST_MAX = 32 };
+    const Proto *kp = (const Proto *)(uintptr_t)fn;
+    const unsigned nb = argc - 1;
+    if (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != kp || argv[nb].type != T_ARRAY || want < nb) return 0;
+    const SArray *a = AS_ARRAY(argv[nb]);
+    const int64_t take = (int64_t)(want - nb), extra = a->len - take;
+    if (extra < 0 || extra > REST_MAX) return 0;
+    if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    SpValue tmp[REST_MAX];
+    for (int64_t i = 0; i < extra; i++) tmp[i] = array_get(a, take + i);
+    SArray *ra = array_from(vm, tmp, extra);   /* arr is still on the stack here; nothing allocates after this */
+    for (int64_t i = 0; i < take; i++) argv[nb + (unsigned)i] = array_get(a, i);
+    argv[want] = v_obj(T_ARRAY, ra);
+    return 1;
+}
+/* the forwarding case of jh_spread_rest (forwards_rest): the array stays where it is and becomes the callee's rest array */
+static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst; (void)want;
+    const Proto *kp = (const Proto *)(uintptr_t)fn;
+    if (argc != 1 || argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->proto != kp || argv[0].type != T_ARRAY) return 0;
+    if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    return (const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 <= (const char *)vm->stack_end;
 }
 /* f(a, b, x, y, z) of a function with a rest parameter (nparams = 2): build the rest array [x, y, z] in the slot of the first extra argument, after
  * the same pre-checks as jh_spread (the slot is overwritten, so the call that follows must not leave). argv[-1] = callee, fn = its Proto, want = nparams. */
@@ -3568,6 +3947,26 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
     if (o->type == T_NATIVE) return typed_is(*o) && typed_poke(*o, *k, *v);
     return 0;
 }
+/* a member access on a receiver of unknown kind: a table, or a plain field of an instance (methods, hooks and errors are the interpreter's) */
+static int jh_getmember(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
+    if (o->type == T_TABLE) return jh_getidx(vm, o, k, dst);
+    if (o->type != T_INSTANCE) return 0;
+    const SInstance *in = AS_INSTANCE(*o);
+    SpValue sv;
+    if (!table_get_sstr(in->cls->fields, AS_STR(*k), &sv)) return 0;
+    *dst = in->slots[sv.as.i];
+    return 1;
+}
+static int jh_setmember(VM *vm, const SpValue *o, const SpValue *k, const SpValue *v) {
+    if (o->type == T_TABLE) return jh_setidx(vm, o, k, v);
+    if (o->type != T_INSTANCE) return 0;
+    SInstance *in = AS_INSTANCE(*o);
+    SpValue sv;
+    if (!table_get_sstr(in->cls->fields, AS_STR(*k), &sv)) return 0;
+    gc_wb(vm, &in->h, *v);
+    in->slots[sv.as.i] = *v;
+    return 1;
+}
 /* [a, b, ...] / []: the elements sit in the consecutive stack slots ops[0..n-1] (published to the collector by ST_hconcat) */
 static int jh_newarr(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
@@ -3601,6 +4000,12 @@ static int jh_concat(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
 }
 
 /* the container is known (from the value seen at compile time) to be a table or a string, not a typed array */
+/* r[k] where nothing says what r is and k is not an integer (r itself came out of a container: stats[who][kind]): assuming an array would
+ * leave the compiled code every time, so the generic helper takes it */
+static int keyed_index(const Ent *r, const Ent *k) {
+    if (r->ty != TY_UNK || (r->hint && r->hint->type == T_ARRAY)) return 0;
+    return k->ty != TY_INT && k->hint && k->hint->type == T_STRING;
+}
 static int hint_is_container(const Ent *a) {
     return a->ty != TY_ARR && a->hint && (a->hint->type == T_TABLE || a->hint->type == T_STRING || (a->hint->type == T_NATIVE && typed_is(*a->hint)));
 }
@@ -3635,13 +4040,17 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
             if (he >= 0) rhint = &ht->ents[he].val;
         }
+        if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
+            const int tk = typed_kind(*ha->hint);
+            rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
+        }
     }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     Ent *a = &c->st[pa], *b = &c->st[pb];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hget_sk, soff(c, pa), roff(c, a, pa), roff(c, b, pb), (int32_t)(he * (int64_t)sizeof(TEntry)), (int32_t)he, (uint64_t)(uintptr_t)jh_getidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else
@@ -3671,7 +4080,7 @@ static int do_set_index_h(JC *c) {
     Ent *a = &c->st[pa], *i = &c->st[pi], *v = &c->st[pv];
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-#if SP_JIT_X86
+#if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hset_sk, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), (int32_t)he, (uint64_t)(uintptr_t)jh_setidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else
@@ -3693,6 +4102,12 @@ static int jh_try_begin(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
     h->pc = vm->frames[vm->nframes - 1].fn->proto->code + n;
     h->sp = (SpValue *)(uintptr_t)ops;
     h->ddepth = vm->ndr;
+    h->fin = 0;
+    return 1;
+}
+static int jh_finally_begin(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    if (!jh_try_begin(vm, ops, n, dst)) return 0;
+    vm->handlers[vm->nh - 1].fin = 1;
     return 1;
 }
 static int jh_try_end(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
@@ -3705,8 +4120,8 @@ static int do_try(JC *c, uint32_t pc, int op) {
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-    const uint32_t tgt = op == OP_TRY_BEGIN ? pc + 5 + (uint32_t)rd32s(c->code + pc + 1) : 0;
-    EM(ST_hconcat, soff(c, c->dep), soff(c, c->dep), (int32_t)tgt, soff(c, c->dep), 0, (uint64_t)(uintptr_t)(op == OP_TRY_BEGIN ? jh_try_begin : jh_try_end));
+    const uint32_t tgt = op != OP_TRY_END ? pc + 5 + (uint32_t)rd32s(c->code + pc + 1) : 0;
+    EM(ST_hconcat, soff(c, c->dep), soff(c, c->dep), (int32_t)tgt, soff(c, c->dep), 0, (uint64_t)(uintptr_t)(op == OP_TRY_BEGIN ? jh_try_begin : op == OP_FINALLY_BEGIN ? jh_finally_begin : jh_try_end));
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
@@ -3958,11 +4373,15 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (a->kind != EK_K && a->kind != EK_MOD && a->ty != TY_ARR && a->hint && a->hint->type == T_STRING) { (void)len; (void)skip; return do_get_index_s(c, pc); }
     if (a->kind != EK_K && a->kind != EK_MOD && hint_is_container(a)) { (void)len; (void)skip; return do_get_index_h(c, pc); }
     if (a->kind == EK_K || a->kind == EK_MOD) FAIL("index of a constant");
+    if (keyed_index(a, b)) return do_get_index_h(c, pc);
     if (!need(c, pa, TY_ARR) || !need(c, pb, TY_INT)) FAIL("index types");
     int32_t so = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     const SpValue *hint = NULL;
     if (a->hint && a->hint->type == T_ARRAY) hint = array_hint_value(AS_ARRAY(*a->hint));
     int ety = hint ? ty_of(hint, 0) : TY_UNK;
+    /* a row of a matrix (an array of numbers) is a safe thing to guard; an array of arrays that are themselves boxed (a tree: the leaves hold nil)
+     * would leave through the guard at every leaf and the unit would be dropped */
+    if (ety == TY_ARR && !array_packed(AS_ARRAY(*hint))) ety = TY_UNK;
     int64_t kk = b->kind == EK_K ? c->kt[b->idx].as.i : 0;
     if (c->reg_on && (ety == TY_INT || ety == TY_FLT || ety == TY_ARR) && (a->kind == EK_LOC || a->kind == EK_REG) &&
         (b->kind == EK_LOC || b->kind == EK_REG || b->kind == EK_MEM || (b->kind == EK_K && kk >= 0 && kk < (1 << 24)))) {
@@ -4002,13 +4421,11 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
             rr = reg_alloc(c, 1, pa, pb);
             if (rr < 0) FAIL("no register");
             if (scaled) {
-                const uint8_t sb[5] = {0xf2, 0x0f, 0x10, (uint8_t)(((rr & 7) << 3) | 4), 0xc8};   /* movsd xmm_rr, [rax + rcx*8] (rr < 8) */
-                if (rr >= 8 || !xput(c, sb, 5)) return 0;
+                if (!x_idx8(c, 0, 1, rr)) return 0;   /* movsd xmm_rr, [rax + rcx*8] */
             } else if (!x_sd_ld(c, rr, R_RAX, ed + po)) return 0;
             reg_put(c, 0, ra);
         } else if (scaled) {
-            const uint8_t ib[4] = {(uint8_t)(0x48 | (ra >= 8 ? 4 : 0)), 0x8b, (uint8_t)(((ra & 7) << 3) | 4), 0xc8};   /* mov ra, [rax + rcx*8] */
-            if (!xput(c, ib, 4)) return 0;
+            if (!x_idx8(c, 0, 0, ra)) return 0;   /* mov ra, [rax + rcx*8] */
         } else if (!x_ld(c, ra, R_RAX, ed + po)) return 0;
         c->ixc_end = 0U;
         if (packed && be.kind != EK_K && ae.kind == EK_LOC && be.kind == EK_LOC && pa >= 2 && c->st[pa - 1].kind == EK_LOC && c->st[pa - 2].kind == EK_LOC) {
@@ -4038,7 +4455,7 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     a = &c->st[pa]; b = &c->st[pb];
     int dl = -1;
     /* an element seen to be an instance goes through the ordinary store, which guards its class (do_store_local): the local then holds a known class */
-    if (!(c->reg_on && c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
+    if (!(c->unit && hint && hint->type == T_INSTANCE) && !fuse_store(c, pc + (uint32_t)len, pa, &dl)) return 0;
     int32_t dst = dl >= 0 ? LOFF(c, dl) : soff(c, pa);
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
@@ -4067,6 +4484,7 @@ static int do_set_index(JC *c, uint32_t pc) {
     }
     if (a->kind != EK_K && a->kind != EK_MOD && hint_is_container(a) && a->hint->type != T_STRING) return do_set_index_h(c);
     if (a->kind == EK_K || a->kind == EK_MOD) FAIL("index of a constant");
+    if (keyed_index(a, i)) return do_set_index_h(c);
     if (!need(c, pa, TY_ARR) || !need(c, pi, TY_INT)) FAIL("index types");
     int32_t so = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     int64_t kk = i->kind == EK_K ? c->kt[i->idx].as.i : 0;
@@ -4101,11 +4519,9 @@ static int do_set_index(JC *c, uint32_t pc) {
         int ok;
         if (packed_set && sscaled) {
             if (reg_is_x(&ve)) {
-                const uint8_t sb[5] = {0xf2, 0x0f, 0x11, (uint8_t)(((ve.idx & 7) << 3) | 4), 0xc8};   /* movsd [rax + rcx*8], xmm (idx < 8) */
-                ok = ve.idx < 8 && xput(c, sb, 5);
+                ok = x_idx8(c, 1, 1, ve.idx);   /* movsd [rax + rcx*8], xmm */
             } else {
-                const uint8_t ib[4] = {(uint8_t)(0x48 | (ve.idx >= 8 ? 4 : 0)), 0x89, (uint8_t)(((ve.idx & 7) << 3) | 4), 0xc8};   /* mov [rax + rcx*8], reg */
-                ok = xput(c, ib, 4);
+                ok = x_idx8(c, 1, 0, ve.idx);   /* mov [rax + rcx*8], reg */
             }
         } else if (packed_set) {
             ok = reg_is_x(&ve) ? x_sd_st(c, R_RAX, ed, ve.idx) : x_st(c, R_RAX, ed, ve.idx);
@@ -4145,7 +4561,7 @@ static int do_store_local(JC *c, uint32_t pc) {
     int k = (int)rd16(c->code + pc + 1), p = c->dep - 1;
     if (p < c->d0) FAIL("stack underflow");
     if (k >= c->nloc) FAIL("bad local");
-    if (c->reg_on && c->unit) {   /* a function compiled from its entry has no live values: a value taken from a container that held instances of one class (bs[i]) gets its class guarded here, so the local is known to hold one */
+    if (c->unit) {   /* a function compiled from its entry has no live values: a value taken from a container that held instances of one class (bs[i]) gets its class guarded here, so the local is known to hold one */
         const Ent *te = &c->st[p];
         if (te->ty == TY_UNK && te->kind != EK_K && te->kind != EK_MOD && te->hint && te->hint->type == T_INSTANCE) {
             const SClass *ik = AS_INSTANCE(*te->hint)->cls;
@@ -4473,11 +4889,42 @@ static int do_orpop(JC *c, int op, uint32_t pc) {
     return 1;
 }
 
+#if !SP_JIT_X86
+static int cmp_value_slots(JC *c, int stn, int pa, int pb, uint32_t pc) {
+    if (!flush_from(c, c->d0, pa)) return 0;
+    if (!flush_regs(c)) return 0;
+    for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
+    Ent *a = &c->st[pa], *b = &c->st[pb];
+    EM(stn, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, 0);
+    c->dep -= 2;
+    Ent *r = push(c, EK_MEM, TY_BOOL, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+#endif
+
 /* a comparison whose result is used as a value: ints (all six) and floats (< <= > >=) compare in registers and leave the bool in a register */
 static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     (void)pc;
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+#if !SP_JIT_X86
+    if (!c->reg_on && num_types(c, pa, pb)) {   /* AArch64: compare the two slots in a stencil and store the bool */
+        const int ta0 = c->st[pa].ty, tb0 = c->st[pb].ty;
+        int ci0 = cond_index(cop);
+        if (ta0 == TY_INT && tb0 == TY_INT) {
+            if (inv) ci0 = ci0 == 0 ? 3 : ci0 == 1 ? 2 : ci0 == 2 ? 1 : ci0 == 3 ? 0 : ci0 == 4 ? 5 : 4;   /* not (a < b) is a >= b */
+            static const int it[6] = {ST_a64_icmpv_lt, ST_a64_icmpv_le, ST_a64_icmpv_gt, ST_a64_icmpv_ge, ST_a64_icmpv_eq, ST_a64_icmpv_ne};
+            return cmp_value_slots(c, it[ci0], pa, pb, pc);
+        }
+        if (ta0 == TY_FLT && tb0 == TY_FLT && ci0 <= 3) {
+            static const int ft[8] = {ST_a64_fcmpv_lt, ST_a64_fcmpv_le, ST_a64_fcmpv_gt, ST_a64_fcmpv_ge, ST_a64_fcmpv_nlt, ST_a64_fcmpv_nle, ST_a64_fcmpv_ngt, ST_a64_fcmpv_nge};
+            return cmp_value_slots(c, ft[ci0 + (inv ? 4 : 0)], pa, pb, pc);
+        }
+    }
+#endif
     if (!c->reg_on || !num_types(c, pa, pb)) {
         if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("comparison used as a value");
         if (!flush_from(c, c->d0, pa)) return 0;
@@ -4534,8 +4981,7 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     }
     if (!ok) return 0;
     if (inv) cc ^= 1;                                                  /* not (a < b): the opposite condition (also right for NaN) */
-    uint8_t sb[3] = {0x0f, (uint8_t)(0x90 | cc), 0xc0};                /* setcc al */
-    if (!xput(c, sb, 3) || !x_rr(c, 0, 0, 0x0f, 0xb6, rr, R_RAX)) return 0;   /* movzx rr32, al */
+    if (!x_setcc_movzx(c, cc, rr)) return 0;                           /* setcc al; movzx rr32, al */
     if (ea.kind == EK_REG) reg_put(c, ea.ty == TY_FLT, ea.idx);
     if (eb.kind == EK_REG) reg_put(c, eb.ty == TY_FLT, eb.idx);
     c->dep -= 2;
@@ -4640,6 +5086,10 @@ static int do_jump(JC *c, uint32_t pc) {
 
 /* the local worth mirroring in rbp: the most used one that is written in the region and is not a loop-state slot */
 static int pick_pin(const JC *c) {
+#if !SP_JIT_X86
+    (void)c;
+    return -1;                                  /* rbp pinning is an x86-64 optimisation */
+#endif
     int n = c->nloc;
     if (n <= 0) return -1;
     int *sc = calloc((size_t)n * 3, sizeof *sc);        /* loads, stores, excluded */
@@ -4925,6 +5375,7 @@ static int walk(JC *c) {
             break;
         case OP_NEG: ok = do_neg(c, pc, len, &skip); break;
         case OP_BNOT: ok = do_bnot(c, pc, len, &skip); break;
+        case OP_POW: ok = do_helper_op(c, pc, jh_pow, 2, TY_UNK); break;
         case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
             uint32_t npc = pc + 1;
             int inv = 0, jop;
@@ -4949,17 +5400,20 @@ static int walk(JC *c) {
             uint32_t npc = pc + 1;
             int jop;
             uint32_t tpc;
-            if (npc >= c->end || c->lmap[npc - c->hdr] >= 0 || !branch_info(c->code, c->p->code_len, npc, &jop, &tpc))
-                FAIL("not used as a value");
+            if (npc >= c->end || c->lmap[npc - c->hdr] >= 0 || !branch_info(c->code, c->p->code_len, npc, &jop, &tpc)) {
+                ok = do_helper_op(c, pc, jh_not, 1, TY_BOOL);
+                break;
+            }
             jop = jop == OP_JUMP_IF_FALSE ? OP_JUMP_IF_TRUE : OP_JUMP_IF_FALSE;
             ok = jump_if(c, jop, tpc, npc);
             skip = 5;
             break;
         }
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
-        case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
+        case OP_TRY_BEGIN: case OP_TRY_END: case OP_FINALLY_BEGIN: ok = do_try(c, pc, op); break;
         case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE: ok = do_cell(c, pc, op); break;
-        case OP_RAISE_ERR: ok = do_exit_here(c); reach = 0; break;   /* an error path (a constructor's `super` called twice): the interpreter raises it */
+        case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS: ok = do_defer(c, pc, op); break;
+        case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_RETHROW_WITH: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
             uint32_t tpc;
@@ -4985,7 +5439,7 @@ static int walk(JC *c) {
         case OP_FOR_NEXT: ok = do_for_next(c, pc, &skip); break;
         case OP_LOAD_LINK: ok = do_load_link(c, pc); break;
         case OP_CALL:
-            if (!c->unit && c->cur_ic == 0 && cold_tail(c, pc)) { ok = do_exit_here(c); reach = 0; break; }
+            if (c->cur_ic == 0 && ((!c->unit && cold_tail(c, pc)) || throw_tail(c, pc))) { ok = do_exit_here(c); reach = 0; break; }
             ok = do_call(c, pc, len, &skip);
             break;
         case OP_CALL_SPREAD: ok = do_call_spread(c, pc, len); break;
@@ -5022,10 +5476,10 @@ static int op_allowed(int op, int unit) {
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
-    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR:
-    case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
+    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
+    case OP_FINALLY_BEGIN: case OP_RETHROW_WITH: case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
-    case OP_RETURN: case OP_RETURN_NIL:
+    case OP_RETURN: case OP_RETURN_NIL: case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS:
         return 1;
     default:
         return 0;
@@ -5073,7 +5527,8 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     c->nloc = p->nlocals;
     c->pin = -1;
     c->pin_fuse = 0;
-    { const char *er = getenv("SPRINT_JIT_REGS"); c->reg_on = SP_JIT_X86 && !(er && er[0] == '0'); }   /* register temporaries are x86-64 only (they are emitted as raw machine code) */
+    { const char *er = getenv("SPRINT_JIT_REGS"); c->reg_on = !(er && er[0] == '0'); }   /* register temporaries: raw machine code (x86-64) or the AArch64 translation layer (jit/raw_a64.inc) */
+    c->afl = 0; c->apk = 0;
     c->d0 = depth;
     c->base = base;
     int ok = 0, nstub = 0, eok = 1;
@@ -5131,7 +5586,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
         int op = c->code[pc], len = op_len(op);
         if (len <= 0 || pc + (uint32_t)len > end) { c->why = "bad instruction"; goto done; }
         c->isins[pc - c->hdr] = 1;
-        if (op == OP_TRY_BEGIN) c->has_try = 1;
+        if (op == OP_TRY_BEGIN || op == OP_FINALLY_BEGIN) c->has_try = 1;
         if (!op_allowed(op, c->unit)) { (void)snprintf(c->whybuf, sizeof c->whybuf, "unsupported op 0x%02x", (unsigned)op); c->why = c->whybuf; goto done; }
         if (op == OP_LOAD_MODULE || op == OP_STORE_MODULE) {
             int slot = (int)rd16(c->code + pc + 1), f = 0;
@@ -5549,7 +6004,9 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     if (r->state == JS_NEW) {
         if (++r->cnt < vm->jit_thresh) return 0;
         g_jit_defer = 0;
+        jp->wait_callee = 0;
         r->state = compile_region(vm, p, r, vm->frames[vm->nframes - 1].fn, base, (int)(sp - stk)) ? JS_OK : JS_FAIL;
+        if (r->state == JS_FAIL && jp->wait_callee && jp->nwait < 3U) { jp->nwait++; r->state = JS_NEW; r->cnt = 0; return 0; }
         if (r->state == JS_FAIL && g_jit_defer) { r->state = JS_NEW; r->cnt = 0; return 0; }
         if (r->state == JS_OK) jp->nok++;
     }
@@ -5564,6 +6021,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
     /* inlined calls build their frames only when they are left: the room they would need is checked here, once */
     if (r->inl_extent && (vm->nframes >= vm->jit_fmax || (char *)base + r->inl_extent > (char *)vm->stack_end)) return 0;
     uint64_t before = vm->ileft;
@@ -5612,8 +6070,13 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
     if (!r) return NULL;
     r->unit = 1;
     r->hdr = p->ndefaults ? p->default_pcs[p->ndefaults] : 0;
+    jp->wait_callee = 0;
     if (!compile_region(vm, p, r, fn, base, 0)) {
         free(r);
+        if (jp->wait_callee && jp->nwait < 3U) {
+            jp->nwait++;
+            p->jcall = vm->jit_thresh + 1;
+        }
         return NULL;
     }
     jp->unit = r;
@@ -5627,6 +6090,7 @@ void jit_run(VM *vm, JitUnit *u, SpValue *base) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
     int id = u->tramp(vm, base, u->kt, fr);
     if (id < 0) {                       /* returned: the result sits below the base, the frame is gone */
         vm->sp = base;

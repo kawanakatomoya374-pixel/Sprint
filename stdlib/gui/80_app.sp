@@ -66,6 +66,7 @@ export class App:
     let canvas = nil
     let timers = []
     let now = 0
+    let last_ev = 0                    # `now` at the last mouse / key event (idle time = now - last_ev)
     let frames = 0
     let log = []
     let needs_layout = true
@@ -101,6 +102,16 @@ export class App:
         self.root = Widget(0, 0, width, height)
         self.root.app = self
         self.canvas = gfx.canvas(width, height, THEME.bg)
+
+    # the app's drawing surface has another size (the host display was resized): a new canvas, and everything is laid out and drawn again
+    func resize(self, width, height):
+        self.width = width
+        self.height = height
+        self.root.w = width
+        self.root.h = height
+        self.canvas = gfx.canvas(width, height, THEME.bg)
+        self.needs_layout = true
+        self.redraw()
 
     # the whole canvas must be redrawn
     func redraw(self):
@@ -236,6 +247,8 @@ export class App:
     # Dispatch one event now.
     func dispatch(self, ev):
         let t = ev.type
+        if t != "tick":
+            self.last_ev = self.now
         if self.needs_layout:
             self.relayout()
         if self.recording:

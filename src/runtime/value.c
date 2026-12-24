@@ -412,7 +412,7 @@ SArray *array_slice(VM *vm, const SArray *a, int64_t s, int64_t e) {
 
 /* the array of vals[0..n) in the state n pushes would leave it in (layout and element-type note), without the per-element work */
 SArray *array_from(VM *vm, const SpValue *vals, int64_t n) {
-    if (n > 0 && n <= 4) {   /* a small literal: one block, the header zeroed and the elements written once */
+    if (n > 0 && n <= 8) {   /* a small literal or rest array: one block, the header zeroed and the elements written once */
         SArray *sa = new_obj_z(vm, sizeof *sa + (size_t)n * sizeof(SpValue), sizeof *sa, T_ARRAY, 1);
         sa->h.icap = (uint8_t)n;
         sa->data = (void *)(sa + 1);

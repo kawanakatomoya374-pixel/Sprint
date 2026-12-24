@@ -21,6 +21,13 @@ for f in examples/basics/*.sp examples/gfx/*.sp examples/gui/*.sp examples/os/*.
     if [ "$out" = "$(cat "$exp")" ] && [ "$rc" = 0 ]; then pass=$((pass+1))
     else fail=$((fail+1)); echo "FAIL $f (rc=$rc)"; fi
 done
+# templates/: every template runs as-is and matches tests/templates/NAME.out
+for f in templates/*.sp; do
+    b=$(basename "${f%.sp}")
+    out=$("$SPRINT" run --deterministic "$f" 2>/dev/null); rc=$?
+    if [ "$out" = "$(cat "tests/templates/$b.out")" ] && [ "$rc" = 0 ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "FAIL $f (rc=$rc)"; fi
+done
 # SprintSSL: known-answer, X.509 and TLS loopback tests print "true" as their last line when every check passed
 for f in sprintssl/tests/*.sp; do
     out=$("$SPRINT" run --deterministic --allow-read=sprintssl/tests "$f" 2>/dev/null | tail -n 1); rc=$?
@@ -108,6 +115,16 @@ for f in tests/ffi/*.sp; do
     q=$(ASAN_OPTIONS=detect_leaks=0 "$SPRINT" run --allow-ffi --allow-asm --no-quicken "$f" 2>/dev/null)
     if [ "$q" = "$out" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL quicken-diff $f"; fi
 done
+# tools/cxxgen.sp: bind a C++ API (classes, overloads, std::string, exceptions) and run Sprint against the generated module
+if command -v c++ >/dev/null 2>&1; then
+    cg=build/cxxgen; mkdir -p "$cg"
+    if "$SPRINT" run --allow-read=. --allow-write=. tools/cxxgen.sp --module geo --inst "geo::Stack<int, 4>" --inst "Stack<std::string, 2>=Stack_string" --inst "twice<int>" --inst "twice<double>" --lib $cg/libgeo.so --out $cg tests/ffi/cxxgen/shapes.hpp >/dev/null 2>&1 &&
+       c++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -fPIC -Itests/ffi/cxxgen -o $cg/libgeo.so $cg/geo_wrap.cpp tests/ffi/cxxgen/shapes.cpp 2>/dev/null; then
+        cp tests/ffi/cxxgen/use.sp $cg/use.sp
+        out=$(ASAN_OPTIONS=detect_leaks=0 "$SPRINT" run --allow-ffi --allow-read=. $cg/use.sp 2>/dev/null)
+        if [ "$out" = "$(cat tests/ffi/cxxgen/use.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tests/ffi/cxxgen"; fi
+    else fail=$((fail+1)); echo "FAIL tests/ffi/cxxgen (generate / build)"; fi
+fi
 # without --allow-ffi (or with --deterministic) every ffi call is refused
 out=$("$SPRINT" run --deterministic --allow-ffi tests/cases/stdlib/ffi_denied.sp 2>/dev/null)
 if [ "$out" = "$(cat tests/cases/stdlib/ffi_denied.out)" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL ffi deterministic denial"; fi

@@ -991,7 +991,7 @@ export class Fs:
                 continue
             done += take                                       # a hole reads as zeros
         return out
-    # `n` bytes of the file from the block-aligned offset `off`, straight into memory at `va` (a device that has read_run_into / put_va; see drivers/uvblk.sp): the bytes
+    # `n` bytes of the file from the block-aligned offset `off`, straight into memory at `va` (a device that has read_run_into / put_va; see os/drivers/uvblk.sp): the bytes
     # that were read; -1 when this file or device cannot do it that way (the caller reads the usual way)
     func read_data_into(self, i, off, n, va):
         if i.inline != nil or (off % self.bs) != 0 or self.norun:
@@ -1603,21 +1603,26 @@ export class Fs:
         i.ctime = self.now()
         self.iput(ino, i)
         self.end()
+    # set the access and modification times (seconds; nil keeps one as it is)
+    func utime(self, path, atime, mtime):
+        self.begin()
+        let ino = self.resolve(path, true)
+        let i = self.iget(ino)
+        if atime != nil:
+            i.atime = atime
+            i.atime_ns = 0
+        if mtime != nil:
+            i.mtime = mtime
+            i.mtime_ns = 0
+        i.ctime = self.now()
+        self.iput(ino, i)
+        self.end()
     func chown(self, path, uid, gid):
         self.begin()
         let ino = self.resolve(path, true)
         let i = self.iget(ino)
         i.uid = uid
         i.gid = gid
-        i.ctime = self.now()
-        self.iput(ino, i)
-        self.end()
-    func utime(self, path, atime, mtime):
-        self.begin()
-        let ino = self.resolve(path, true)
-        let i = self.iget(ino)
-        i.atime = atime
-        i.mtime = mtime
         i.ctime = self.now()
         self.iput(ino, i)
         self.end()

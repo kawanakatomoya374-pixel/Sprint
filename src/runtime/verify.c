@@ -26,7 +26,7 @@ static int32_t rd32s(const uint8_t *p) {
 }
 
 static int is_terminator(int op) {
-    return op == OP_RETURN || op == OP_RETURN_NIL || op == OP_THROW || op == OP_JUMP || op == OP_PANIC ||
+    return op == OP_RETURN || op == OP_RETURN_NIL || op == OP_THROW || op == OP_RETHROW_WITH || op == OP_JUMP || op == OP_PANIC ||
            op == OP_ASSERT_FAIL || op == OP_MATCH_FAIL || op == OP_RAISE_ERR;
 }
 
@@ -95,7 +95,7 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
         unsigned u = 0;
         switch (op) {
         case OP_LOAD_LOCAL: case OP_STORE_LOCAL: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL:
-        case OP_DEFER_SCOPE: case OP_RUN_DEFERS: case OP_CTOR_CHECK:
+        case OP_DEFER_SCOPE: case OP_RUN_DEFERS: case OP_CTOR_CHECK: case OP_RETHROW_WITH:
             u = rd16(a);
             if ((int)u >= p->nlocals) { (void)verr(e, "%s: local %u out of range at pc %u", nm, u, pc); goto done; }
             break;
@@ -143,13 +143,13 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
             if ((int)rd16(a) >= pg->nclasses) { (void)verr(e, "%s: class out of range at pc %u", nm, pc); goto done; }
             break;
         case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP:
-        case OP_JUMP_IF_TRUE_OR_POP: case OP_TRY_BEGIN: break;
+        case OP_JUMP_IF_TRUE_OR_POP: case OP_TRY_BEGIN: case OP_FINALLY_BEGIN: break;
         default: break;
         }
         {
             int64_t tgt = INT64_MIN;
             if (op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP ||
-                op == OP_JUMP_IF_TRUE_OR_POP || op == OP_TRY_BEGIN)
+                op == OP_JUMP_IF_TRUE_OR_POP || op == OP_TRY_BEGIN || op == OP_FINALLY_BEGIN)
                 tgt = (int64_t)end + rd32s(a);
             else if (op == OP_FOR_NEXT) tgt = (int64_t)end + rd32s(a + 3);
             else if (op == OP_RANGE_NEXT) tgt = (int64_t)end + rd32s(a + 2);
@@ -174,14 +174,14 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
             int pop = 0, push = 0;
             switch (op) {
             case OP_NOP: case OP_MAKE_CELL: case OP_DEFER_SCOPE: case OP_RUN_DEFERS: case OP_CTOR_CHECK:
-            case OP_JUMP: case OP_TRY_BEGIN: case OP_TRY_END: case OP_RAISE_ERR: case OP_RETURN_NIL: break;
+            case OP_JUMP: case OP_TRY_BEGIN: case OP_FINALLY_BEGIN: case OP_TRY_END: case OP_RAISE_ERR: case OP_RETURN_NIL: break;
             case OP_CONST: case OP_NIL: case OP_TRUE: case OP_FALSE: case OP_SMALLINT: case OP_LOAD_LOCAL:
             case OP_LOAD_CELL: case OP_LOAD_UPVAL: case OP_LOAD_MODULE: case OP_LOAD_LINK: case OP_CLOSURE:
                 push = 1; break;
             case OP_DUP: pop = 1; push = 2; break;
             case OP_DUP2: pop = 2; push = 4; break;
             case OP_POP: case OP_STORE_LOCAL: case OP_STORE_CELL: case OP_STORE_UPVAL: case OP_STORE_MODULE:
-            case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_RETURN: case OP_THROW: case OP_PANIC:
+            case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_RETURN: case OP_THROW: case OP_RETHROW_WITH: case OP_PANIC:
             case OP_ASSERT_FAIL: case OP_MATCH_FAIL: case OP_FOR_PREP: case OP_YIELD:
                 pop = 1; break;
             case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD: case OP_POW:
@@ -221,7 +221,7 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
                 if (flow_push(e, p, &fl, (uint32_t)((int64_t)end + rd32s(a)), h, td, "short-circuit")) goto done;
                 if (flow_push(e, p, &fl, end, h - 1, td, "fallthrough")) goto done;
                 break;
-            case OP_TRY_BEGIN:
+            case OP_TRY_BEGIN: case OP_FINALLY_BEGIN:
                 if (flow_push(e, p, &fl, (uint32_t)((int64_t)end + rd32s(a)), h + 1, td, "handler")) goto done;
                 if (flow_push(e, p, &fl, end, h, td + 1, "try body")) goto done;
                 break;

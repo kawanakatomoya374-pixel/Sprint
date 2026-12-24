@@ -3,6 +3,8 @@
 #include "value_int.h"
 #include "vm/internal.h"
 
+const IterClass *str_codepoints_class(void);   /* lib/lib_str.c */
+
 static const ICEnt *ic_fill(VM *vm, ICEnt *e, const SClass *k, const SString *name);
 
 /* ---------------------------------------------------------------- */
@@ -58,6 +60,38 @@ static int ipow(int64_t b, int64_t e, int64_t *out) {
     }
     *out = r;
     return 0;
+}
+
+/* operator hooks of instances: a class may define __index(self, k), __setindex(self, k, v) and the arithmetic operators __add, __sub,
+ * __mul, __div, __floordiv, __mod, __pow (with the reflected __radd ... when only the right operand is an instance). They are only
+ * consulted where the operation would otherwise fail, so the fast paths are untouched. Returns -1 when nothing handled it. */
+static int inst_call(VM *vm, SpValue o, const char *name, int nargs, const SpValue *args, SpValue *out) {
+    if (o.type != T_INSTANCE) return -1;
+    SpValue fn;
+    SString *hs = vm_new_string(vm, name, strlen(name));
+    if (!table_get_sstr(AS_INSTANCE(o)->cls->methods, hs, &fn)) return -1;
+    SpValue av[3] = { o, args[0], nargs > 1 ? args[1] : v_nil() };
+    SpValue r = v_nil();
+    int rc = vm_call(vm, fn, nargs + 1, av, &r);
+    if (!rc && out) *out = r;
+    return rc;
+}
+
+static int inst_binop(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
+    const char *n, *rn;
+    switch (op) {
+    case OP_ADD: n = "__add"; rn = "__radd"; break;
+    case OP_SUB: n = "__sub"; rn = "__rsub"; break;
+    case OP_MUL: n = "__mul"; rn = "__rmul"; break;
+    case OP_DIV: n = "__div"; rn = "__rdiv"; break;
+    case OP_FLOOR_DIV: n = "__floordiv"; rn = "__rfloordiv"; break;
+    case OP_MOD: n = "__mod"; rn = "__rmod"; break;
+    case OP_POW: n = "__pow"; rn = "__rpow"; break;
+    default: return -1;
+    }
+    int rc = inst_call(vm, a, n, 1, &b, out);
+    if (rc >= 0) return rc;
+    return inst_call(vm, b, rn, 1, &a, out);
 }
 
 static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
@@ -122,6 +156,46 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         case OP_POW: *out = v_float(pow(x, y)); return 0;
         default: break;
         }
+    }
+    if (op == OP_ADD && a.type == T_TABLE && b.type == T_TABLE) {   /* s + t: a new table, t's entries win */
+        STable *x = AS_TABLE(a), *y = AS_TABLE(b);
+        STable *r = vm_new_table(vm, x->count + y->count);
+        SpValue k, v;
+        int64_t cur = 0;
+        if (r == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");
+        *out = v_obj(T_TABLE, r);
+        while ((cur = table_next(x, cur, &k, &v)) >= 0)
+            if (table_set(vm, r, k, v)) return 1;
+        cur = 0;
+        while ((cur = table_next(y, cur, &k, &v)) >= 0)
+            if (table_set(vm, r, k, v)) return 1;
+        return 0;
+    }
+    if (op == OP_ADD && a.type == T_ARRAY && b.type == T_ARRAY) {   /* xs + ys: a new array */
+        SArray *x = AS_ARRAY(a), *y = AS_ARRAY(b);
+        SArray *r = vm_new_array(vm, x->len + y->len);
+        if (r == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");
+        *out = v_obj(T_ARRAY, r);
+        for (int64_t k = 0; k < x->len; k++) (void)array_push(vm, r, array_get(x, k));
+        for (int64_t k = 0; k < y->len; k++) (void)array_push(vm, r, array_get(y, k));
+        return 0;
+    }
+    if (op == OP_MUL && ((a.type == T_STRING && b.type == T_INT) || (a.type == T_INT && b.type == T_STRING))) {   /* "ab" * 3: repetition */
+        SString *str = AS_STR(a.type == T_STRING ? a : b);
+        int64_t cnt = a.type == T_INT ? a.as.i : b.as.i;
+        if (cnt < 0) cnt = 0;
+        if ((uint64_t)cnt * (uint64_t)str->len > (uint64_t)1 << 30) return vm_set_error(vm, E_VALUE, "string repeat result too large");
+        size_t n = (size_t)cnt * str->len;
+        char *buf = (char *)malloc(n + 1U);
+        if (buf == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");
+        for (int64_t k = 0; k < cnt; k++) memcpy(buf + (size_t)k * str->len, str->dp, str->len);
+        *out = v_obj(T_STRING, vm_new_string(vm, buf, n));
+        free(buf);
+        return 0;
+    }
+    if (a.type == T_INSTANCE || b.type == T_INSTANCE) {
+        int rc = inst_binop(vm, op, a, b, out);
+        if (rc >= 0) return rc;
     }
     return vm_set_error(vm, E_TYPE, "unsupported operand types for %s: %s and %s", op_sym(op),
                         type_name(a), type_name(b));
@@ -188,6 +262,12 @@ static int get_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
     case T_NATIVE:
         if (typed_is(o)) return typed_get(vm, o, k, out);
         return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
+    case T_INSTANCE: {
+        if (ffi_view_index(vm, AS_INSTANCE(o), k, out)) return 0;
+        int rc = inst_call(vm, o, "__index", 1, &k, out);
+        if (rc >= 0) return rc;
+        return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
+    }
     default: return vm_set_error(vm, E_TYPE, "'%s' object is not subscriptable", type_name(o));
     }
 }
@@ -207,6 +287,13 @@ static int set_index(VM *vm, SpValue o, SpValue k, SpValue v) {
     case T_NATIVE:
         if (typed_is(o)) return typed_set(vm, o, k, v);
         return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
+    case T_INSTANCE: {
+        if (ffi_view_setindex(vm, AS_INSTANCE(o), k, v)) return 0;
+        SpValue kv[2] = { k, v };
+        int rc = inst_call(vm, o, "__setindex", 2, kv, NULL);
+        if (rc >= 0) return rc;
+        return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
+    }
     default: return vm_set_error(vm, E_TYPE, "'%s' object does not support item assignment", type_name(o));
     }
 }
@@ -328,6 +415,7 @@ static int get_member(VM *vm, SpValue o, SString *name, SpValue *out) {
         SInstance *in = AS_INSTANCE(o);
         const ICEnt *ce = ic_find(vm, in->cls, name);
         if (ce) { *out = ce->kind == 1 ? in->slots[ce->slot] : ce->fn; return 0; }
+        if (ffi_view_member(vm, in, name, out)) return 0;
         if (hook_member(vm, in, "__get", 5, o, name, v_nil(), 0, out)) return vm->hook_rc;
         return vm_set_error(vm, E_NAME, "'%s' instance has no field or method '%s'", in->cls->name->dp, name->dp);
     }
@@ -357,6 +445,7 @@ static int set_member(VM *vm, SpValue o, SString *name, SpValue v) {
         if (ce && ce->kind == 1) { gc_wb(vm, &in->h, v); in->slots[ce->slot] = v; return 0; }
         if (ce)
             return vm_set_error(vm, E_TYPE, "cannot assign to method '%s'", name->dp);
+        if (ffi_view_setmember(vm, in, name, v)) return 0;
         if (hook_member(vm, in, "__set", 5, o, name, v, 1, NULL)) return vm->hook_rc;
         return vm_set_error(vm, E_NAME, "'%s' instance has no field '%s'", in->cls->name->dp, name->dp);
     }
@@ -503,7 +592,7 @@ static uint64_t tick_refill(VM *vm) {
     if (vm->interrupted) vm_fatal(vm, RS_INTERRUPT, "interrupted");
     if (vm->deadline_s > 0) {
         struct timespec ts;
-        (void)timespec_get(&ts, TIME_UTC);
+        (void)SP_WALLCLOCK(ts);
         if ((double)ts.tv_sec + (double)ts.tv_nsec / 1e9 > vm->deadline_s)
             vm_fatal(vm, RS_TIMEOUT, "runtime limit exceeded");
     }
@@ -573,7 +662,7 @@ static RunStatus run_loop(VM *vm) {
         es = (te && te[0] && te[0] != '0' ? 1 : 0) | (tj && tj[0] == '0' ? 0 : 2);
         env_state = es;
     }
-    const int trace_jit_enabled = SP_JIT_X86 && vm->jit_on && (es & 2);
+    const int trace_jit_enabled = SP_JIT_TRACE && vm->jit_on && (es & 2);
     const int trace_record_enabled = es & 1;
     VMTraceCapture *trace_cap = NULL; /* created lazily by the variants at the first loop back edge */
     RunCold cold;
@@ -732,13 +821,14 @@ int vm_call(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {
     SpValue *nb = fv + 1;
     if (nb + p->nlocals + p->max_stack + 8 > vm->stack_end) vm_fatal(vm, RS_MEMORY, "operand stack limit exceeded");
     int filled = argc < p->nparams ? argc : p->nparams;
-    for (int i = filled; i < p->nlocals; i++) nb[i] = v_nil();
-    if (p->has_rest) {
+    SArray *ra = NULL;
+    if (p->has_rest) {   /* the extra arguments are collected before the slots they sit in are cleared */
         int extra = argc > p->nparams ? argc - p->nparams : 0;
-        SArray *ra = vm_new_array(vm, extra);
+        ra = vm_new_array(vm, extra);
         for (int i = 0; i < extra; i++) (void)array_push(vm, ra, nb[p->nparams + i]);
-        nb[p->nparams] = v_obj(T_ARRAY, ra);
     }
+    for (int i = filled; i < p->nlocals; i++) nb[i] = v_nil();
+    if (ra != NULL) nb[p->nparams] = v_obj(T_ARRAY, ra);
     Frame *nf = &vm->frames[vm->nframes++];
     nf->fn = f;
     nf->base = nb;

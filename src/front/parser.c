@@ -6,6 +6,7 @@ static Node *block(Parser *P);
 
 static Node *dname(Parser *P, const Token *t, const char *s, size_t n);
 static Node *parse_match_x(Parser *P, const char *res, size_t reslen);
+static Node *parse_pattern(Parser *P);
 
 /* ---------------------------------------------------------------- */
 /* names                                                             */
@@ -31,6 +32,8 @@ const Token *expect_name(Parser *P, const char *what) {
 /* functions                                                         */
 /* ---------------------------------------------------------------- */
 Node *parse_func_rest(Parser *P, const Token *ftok, const Token *name, int lambda) {
+    const int nopipe = P->lam_nopipe;
+    P->lam_nopipe = 0;
     Node *f = mk(P, N_FUNC, ftok);
     if (name) {
         f->str = arena_strndup(P->A, name->s, name->len);
@@ -80,7 +83,7 @@ Node *parse_func_rest(Parser *P, const Token *ftok, const Token *name, int lambd
     if (lambda == 2) {
         expect(P, TK_FATARROW, "'=>' before lambda body");
         f->flag = 1;
-        f->a = expression(P);
+        f->a = nopipe ? expr_nopipe(P) : expression(P);
     } else if (lambda) {
         expect(P, TK_COLON, "':' before lambda body");
         f->flag = 1;
@@ -134,7 +137,7 @@ static int is_assign_op(int k) {
 /* ---------------------------------------------------------------- */
 /* match                                                             */
 /* ---------------------------------------------------------------- */
-static Node *parse_pattern(Parser *P) {
+static Node *parse_pattern1(Parser *P) {
     const Token *t = cur(P);
     enter(P);
     Node *n;
@@ -217,6 +220,47 @@ static Node *parse_pattern(Parser *P) {
     return n;
 }
 
+/* pattern: literal, `lo..hi` (inclusive range) or `a | b | ...` (alternatives of literals/ranges). */
+static Node *parse_pattern(Parser *P) {
+    const Token *t = cur(P);
+    Node *p = parse_pattern1(P);
+    if (p->kind == P_LIT && at(P, TK_DOTDOT)) {
+        advance(P);
+        Node *hi = parse_pattern1(P);
+        if (hi->kind != P_LIT) perr_at(P, t, "the end of a range pattern must be a number or string literal");
+        Node *r = mk(P, P_RANGE, t);
+        r->a = p->a;
+        r->b = hi->a;
+        r->c = dname(P, t, "$inrange", 8);
+        p = r;
+    }
+    if (at(P, TK_PIPE)) {
+        if (p->kind != P_LIT && p->kind != P_RANGE) perr_at(P, t, "'|' alternatives must be literals or ranges");
+        NodeVec v = {0};
+        nv_push(P, &v, p);
+        while (accept(P, TK_PIPE)) {
+            const Token *at_ = cur(P);
+            Node *q = parse_pattern1(P);
+            if (q->kind == P_LIT && at(P, TK_DOTDOT)) {
+                advance(P);
+                Node *hi = parse_pattern1(P);
+                if (hi->kind != P_LIT) perr_at(P, at_, "the end of a range pattern must be a literal");
+                Node *r = mk(P, P_RANGE, at_);
+                r->a = q->a;
+                r->b = hi->a;
+                r->c = dname(P, at_, "$inrange", 8);
+                q = r;
+            }
+            if (q->kind != P_LIT && q->kind != P_RANGE) perr_at(P, at_, "'|' alternatives must be literals or ranges");
+            nv_push(P, &v, q);
+        }
+        Node *o = mk(P, P_OR, t);
+        o->list = v.v;
+        o->n = v.n;
+        p = o;
+    }
+    return p;
+}
 
 static Node *parse_match(Parser *P) { return parse_match_x(P, NULL, 0); }
 
@@ -499,6 +543,10 @@ static Node *parse_loop(Parser *P, const Token *label) {
         }
         if (pat) n->b = block_with_prefix(P, pat, n->b);
     }
+    if (at(P, TK_KW_ELSE)) {   /* for / while ... else: the else block runs when the loop ends without `break` */
+        advance(P);
+        n->c = block(P);
+    }
     if (label) {
         n->str = arena_strndup(P->A, label->s, label->len);
         n->slen = label->len;
@@ -506,18 +554,114 @@ static Node *parse_loop(Parser *P, const Token *label) {
     return n;
 }
 
+static int at_finally(Parser *P) {
+    const Token *t = cur(P);
+    return t->kind == TK_IDENT && t->len == 7 && memcmp(t->s, "finally", 7) == 0 && peek_at(P, 1)->kind == TK_COLON;
+}
+
+/* Can this `finally` block be compiled in place (copied to every way out of the try statement)?  Only when that cannot be told
+ * apart from calling it as a function: nothing that returns, yields, defers, declares a name of its own or makes a closure, and
+ * no break / continue that leaves the block. */
+static int finally_plain(const Node *n, int loops) {
+    if (!n) return 1;
+    switch (n->kind) {
+    case N_FUNC: case N_WALRUS: case S_LET: case S_CONST: case S_RETURN: case S_FUNC: case S_TRY: case S_IMPORT: case S_FROM:
+    case S_MATCH: case S_DEFER: case S_CLASS: case S_YIELD:
+        return 0;
+    case S_BREAK: case S_CONTINUE:
+        return loops > 0 && !n->str;
+    default: break;
+    }
+    if (n->kind == S_WHILE || n->kind == S_FOR) loops++;
+    if (!finally_plain(n->a, loops) || !finally_plain(n->b, loops) || !finally_plain(n->c, loops)) return 0;
+    for (int i = 0; i < n->n; i++)
+        if (!finally_plain(n->list[i], loops)) return 0;
+    return 1;
+}
+
+/* try: ... [catch [e]: ...] [finally: ...]. `finally` is a deferred closure call wrapped around the try
+ * statement, so it also runs on return/break/continue and while an error propagates.  A plain block is also kept as such
+ * (c of the result), for the compiler to copy in place inside a function. */
 static Node *parse_try(Parser *P) {
     const Token *t = advance(P);
     Node *n = mk(P, S_TRY, t);
     n->a = block(P);
-    if (!at(P, TK_KW_CATCH)) perr_at(P, cur(P), "expected 'catch' after try block");
-    advance(P);
-    if (at(P, TK_IDENT)) {
-        const Token *e = advance(P);
-        n->decl = mkdecl(P, e->s, e->len, 0);
+    int has_catch = at(P, TK_KW_CATCH);
+    if (has_catch) {
+        advance(P);
+        if (at(P, TK_IDENT)) {
+            const Token *e = advance(P);
+            n->decl = mkdecl(P, e->s, e->len, 0);
+        }
+        n->b = block(P);
     }
-    n->b = block(P);
+    if (at_finally(P)) {
+        const Token *ft = advance(P);
+        Node *f = mk(P, N_FUNC, ft);
+        f->a = block(P);
+        Node *call = mk(P, N_CALL, ft);
+        call->a = f;
+        Node *d = mk(P, S_DEFER, ft);
+        d->a = call;
+        Node *inner = n;
+        if (!has_catch) {
+            inner = mk(P, S_BLOCK, t);
+            inner->list = n->a->list;
+            inner->n = n->a->n;
+        }
+        Node *blk = mk(P, S_BLOCK, t);
+        blk->list = arena_alloc(P->A, sizeof *blk->list * 2);
+        blk->list[0] = d;
+        blk->list[1] = inner;
+        blk->n = 2;
+        if (!finally_plain(f->a, 0)) return blk;
+        Node *t2 = mk(P, S_TRY, t);
+        if (has_catch) { t2->a = n->a; t2->b = n->b; t2->decl = n->decl; }
+        else t2->a = n->a;
+        t2->c = f->a;
+        t2->list = arena_alloc(P->A, sizeof *t2->list);
+        t2->list[0] = blk;   /* the function form, used at module level */
+        return t2;
+    }
+    if (!has_catch) perr_at(P, cur(P), "expected 'catch' or 'finally' after try block");
     return n;
+}
+
+/* expression `try E else D` (the `else D` is optional, default nil): E's value, or D if E raises. */
+Node *try_expr(Parser *P) {
+    const Token *t = advance(P); /* try */
+    char nm[24];
+    int nl = snprintf(nm, sizeof nm, "$t%d", (*P->ndestr)++);
+    Token rt = *t;
+    rt.s = nm;
+    rt.len = (size_t)nl;
+    Node *e = expression(P);
+    Node *d = NULL;
+    if (accept(P, TK_KW_ELSE)) d = expression(P);
+    Node *tr = mk(P, S_TRY, t);
+    for (int i = 0; i < 2; i++) {
+        Node *val = i == 0 ? e : (d ? d : mk(P, N_NIL, t));
+        Node *st = mk(P, S_ASSIGN, t);
+        st->op = TK_ASSIGN;
+        st->a = make_name(P, &rt);
+        st->b = val;
+        Node *blk = mk(P, S_BLOCK, t);
+        blk->list = arena_alloc(P->A, sizeof *blk->list);
+        blk->list[0] = st;
+        blk->n = 1;
+        if (i == 0) tr->a = blk;
+        else tr->b = blk;
+    }
+    Node *let = dlet(P, t, 0, nm, (size_t)nl, mk(P, N_NIL, t));
+    Node *seq = mk(P, N_SEQ, t);
+    Node *blk = mk(P, S_BLOCK, t);
+    blk->list = arena_alloc(P->A, sizeof *blk->list * 2);
+    blk->list[0] = let;
+    blk->list[1] = tr;
+    blk->n = 2;
+    seq->a = blk;
+    seq->b = make_name(P, &rt);
+    return seq;
 }
 
 /* dotted module path -> arena string; returns the last identifier token */
@@ -585,56 +729,107 @@ Node *dlet(Parser *P, const Token *t, int is_const, const char *name, size_t len
     return d;
 }
 
-typedef struct DItem { const Token *name; const Token *key; int rest; } DItem;
+typedef struct DItem {
+    const Token *name; /* bound variable (NULL for a nested pattern) */
+    const Token *key;
+    const Token *pos; /* for diagnostics / node positions */
+    int rest;
+    Node *def;                 /* default value: `= expr` */
+    struct DItem *sub;         /* nested pattern */
+    int nsub, subarr;
+} DItem;
 
-/* parses [a, b, ...rest] or {x, y: z} (the opening bracket is the current token) */
+static int parse_decl_pattern(Parser *P, DItem *items, int *parr);
+
+/* a binding target: a name, or a nested [..] / {..} pattern */
+static void parse_target(Parser *P, DItem *it) {
+    if (at(P, TK_LBRACK) || at(P, TK_LBRACE)) {
+        DItem tmp[256];
+        it->pos = cur(P);
+        it->nsub = parse_decl_pattern(P, tmp, &it->subarr);
+        it->sub = arena_alloc(P->A, sizeof(DItem) * (size_t)it->nsub);
+        memcpy(it->sub, tmp, sizeof(DItem) * (size_t)it->nsub);
+    } else {
+        it->name = expect(P, TK_IDENT, "variable name");
+        it->pos = it->name;
+    }
+}
+
+/* parses [a, b = 1, [c, d], ...rest] or {x, y: z = 2, w: {q}} (the opening bracket is the current token) */
 static int parse_decl_pattern(Parser *P, DItem *items, int *parr) {
-    int arr = at(P, TK_LBRACK);
-    const Token *open = advance(P);
-    int close = arr ? TK_RBRACK : TK_RBRACE;
+    int bare = !at(P, TK_LBRACK) && !at(P, TK_LBRACE);   /* `let a, b = ...` is `let [a, b] = ...` */
+    int arr = bare || at(P, TK_LBRACK);
+    const Token *open = bare ? cur(P) : advance(P);
+    int close = bare ? TK_ASSIGN : arr ? TK_RBRACK : TK_RBRACE;
     int ni = 0;
     enter(P);
     while (!at(P, close)) {
         if (ni == 256) perr_at(P, cur(P), "too many names in destructuring (limit 256)");
         DItem *it = &items[ni];
         memset(it, 0, sizeof *it);
-        if (arr && at(P, TK_ELLIPSIS)) {
+        if (at(P, TK_ELLIPSIS)) {
             advance(P);
             it->rest = 1;
             it->name = expect(P, TK_IDENT, "name after '...'");
+            it->pos = it->name;
             ni++;
             accept(P, TK_COMMA);
             if (!at(P, close)) perr_at(P, cur(P), "'...' must be the last element");
             break;
         }
         if (arr) {
-            it->name = expect(P, TK_IDENT, "variable name");
+            parse_target(P, it);
         } else {
             const Token *k = cur(P);
             if (!is_name_tok(k->kind)) perr_at(P, k, "expected table key, found %s", tok_name(k->kind));
             advance(P);
             it->key = k;
-            it->name = k;
-            if (accept(P, TK_COLON)) it->name = expect(P, TK_IDENT, "variable name");
+            it->pos = k;
+            if (accept(P, TK_COLON)) parse_target(P, it);
             else if (k->kind != TK_IDENT) perr_at(P, k, "keyword '%.*s' needs a binding name ('key: name')", (int)k->len, k->s);
+            else it->name = k;
         }
+        if (!bare && accept(P, TK_ASSIGN)) it->def = expression(P);
         ni++;
         if (!accept(P, TK_COMMA)) break;
     }
-    expect(P, close, arr ? "']'" : "'}'");
+    if (!bare) expect(P, close, arr ? "']'" : "'}'");
     leave(P);
     if (ni == 0) perr_at(P, open, "empty destructuring pattern");
     *parr = arr;
     return ni;
 }
 
+static Node *mk_call_n(Parser *P, const Token *t, const char *fn, Node *a1, Node *a2) {
+    Node *c = mk(P, N_CALL, t);
+    c->a = dname(P, t, fn, strlen(fn));
+    c->n = a2 ? 2 : 1;
+    c->list = arena_alloc(P->A, sizeof(Node *) * 2);
+    c->list[0] = a1;
+    c->list[1] = a2;
+    return c;
+}
+
 /* declarations binding each name of the pattern from the hidden temporary `tmp` */
 static void emit_pattern(Parser *P, int is_const, const DItem *items, int ni, int arr, const char *tmp,
                          size_t tl, NodeVec *v) {
     for (int i = 0; i < ni; i++) {
-        const Token *nt = items[i].name;
+        const Token *nt = items[i].pos;
         Node *init;
-        if (arr && items[i].rest) {
+        if (!arr && items[i].rest) {
+            Node *c = mk(P, N_CALL, nt);
+            c->a = dname(P, nt, "$tomit", 6);
+            c->n = i + 1;
+            c->list = arena_alloc(P->A, sizeof(Node *) * (size_t)(i + 1));
+            c->list[0] = dname(P, nt, tmp, tl);
+            for (int j = 0; j < i; j++) {
+                Node *ks = mk(P, N_STRING, nt);
+                ks->str = arena_strndup(P->A, items[j].key->s, items[j].key->len);
+                ks->slen = items[j].key->len;
+                c->list[j + 1] = ks;
+            }
+            init = c;
+        } else if (arr && items[i].rest) {
             Node *m = mk(P, N_MEMBER, nt);
             m->a = dname(P, nt, tmp, tl);
             m->str = arena_strndup(P->A, "slice", 5);
@@ -646,18 +841,41 @@ static void emit_pattern(Parser *P, int is_const, const DItem *items, int ni, in
             init->list = arena_alloc(P->A, sizeof(Node *));
             init->list[0] = idx;
             init->n = 1;
-        } else if (arr) {
-            init = mk(P, N_INDEX, nt);
-            init->a = dname(P, nt, tmp, tl);
-            init->b = mk(P, N_INT, nt);
-            init->b->ival = i;
         } else {
-            init = mk(P, N_MEMBER, items[i].key);
-            init->a = dname(P, nt, tmp, tl);
-            init->str = arena_strndup(P->A, items[i].key->s, items[i].key->len);
-            init->slen = items[i].key->len;
+            Node *guard;
+            if (arr) {
+                init = mk(P, N_INDEX, nt);
+                init->a = dname(P, nt, tmp, tl);
+                init->b = mk(P, N_INT, nt);
+                init->b->ival = i;
+                guard = bin(P, nt, TK_LT, mk(P, N_INT, nt), mk_call_n(P, nt, "$len", dname(P, nt, tmp, tl), NULL));
+                guard->a->ival = i;
+            } else {
+                init = mk(P, N_MEMBER, items[i].key);
+                init->a = dname(P, nt, tmp, tl);
+                init->str = arena_strndup(P->A, items[i].key->s, items[i].key->len);
+                init->slen = items[i].key->len;
+                Node *ks = mk(P, N_STRING, nt);
+                ks->str = init->str;
+                ks->slen = init->slen;
+                guard = mk_call_n(P, nt, "$has", dname(P, nt, tmp, tl), ks);
+            }
+            if (items[i].def) {
+                Node *c = mk(P, N_COND, nt);
+                c->a = guard;
+                c->b = init;
+                c->c = items[i].def;
+                init = c;
+            }
         }
-        nv_push(P, v, dlet(P, nt, is_const, nt->s, nt->len, init));
+        if (items[i].sub) {
+            char sub[32];
+            int sl = snprintf(sub, sizeof sub, "$d%d", (*P->ndestr)++);
+            nv_push(P, v, dlet(P, nt, 1, sub, (size_t)sl, init));
+            emit_pattern(P, is_const, items[i].sub, items[i].nsub, items[i].subarr, sub, (size_t)sl, v);
+        } else {
+            nv_push(P, v, dlet(P, nt, is_const, items[i].name->s, items[i].name->len, init));
+        }
     }
 }
 
@@ -820,7 +1038,8 @@ static Node *simple_statement(Parser *P) {
         break;
     case TK_KW_LET:
     case TK_KW_CONST:
-        if (peek_at(P, 1)->kind == TK_LBRACK || peek_at(P, 1)->kind == TK_LBRACE) {
+        if (peek_at(P, 1)->kind == TK_LBRACK || peek_at(P, 1)->kind == TK_LBRACE ||
+            (peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_COMMA)) {
             n = parse_destructure(P);
             break;
         }
@@ -851,7 +1070,18 @@ static Node *simple_statement(Parser *P) {
     case TK_KW_RETURN:
         advance(P);
         n = mk(P, S_RETURN, t);
-        if (!at(P, TK_NEWLINE) && !at(P, TK_EOF)) n->a = expression(P);
+        if (!at(P, TK_NEWLINE) && !at(P, TK_EOF)) {
+            n->a = expression(P);
+            if (at(P, TK_COMMA)) {   /* return a, b  returns [a, b] */
+                NodeVec rv = {0};
+                nv_push(P, &rv, n->a);
+                while (accept(P, TK_COMMA)) nv_push(P, &rv, expression(P));
+                Node *arr = mk(P, N_ARRAY, t);
+                arr->list = rv.v;
+                arr->n = rv.n;
+                n->a = arr;
+            }
+        }
         break;
     case TK_KW_BREAK:
     case TK_KW_CONTINUE:
@@ -915,11 +1145,81 @@ static Node *simple_statement(Parser *P) {
     return n;
 }
 
+/* enum Name:  (contextual keyword)  members one per line, `Name` or `Name = int`; the value is a const table {Member: value} */
+static Node *parse_enum_decl(Parser *P) {
+    advance(P);   /* enum */
+    const Token *nt = advance(P);
+    expect(P, TK_COLON, "':'");
+    expect(P, TK_NEWLINE, "newline after ':'");
+    expect(P, TK_INDENT, "an indented list of enum members");
+    Node *tab = mk(P, N_TABLE, nt);
+    NodeVec v = {0};
+    int64_t next = 0;
+    while (!at(P, TK_DEDENT) && !at(P, TK_EOF)) {
+        const Token *mt = expect(P, TK_IDENT, "enum member name");
+        if (accept(P, TK_ASSIGN)) {
+            int neg = accept(P, TK_MINUS) != 0;
+            const Token *it = expect(P, TK_INT, "an integer literal");
+            if (it->big) perr_at(P, it, "integer literal out of range");
+            next = neg ? -it->ival : it->ival;
+        }
+        Node *key = mk(P, N_STRING, mt);
+        key->str = arena_strndup(P->A, mt->s, mt->len);
+        key->slen = mt->len;
+        Node *val = mk(P, N_INT, mt);
+        val->ival = next++;
+        nv_push(P, &v, key);
+        nv_push(P, &v, val);
+        if (!accept(P, TK_NEWLINE) && !at(P, TK_DEDENT)) perr_at(P, cur(P), "expected a newline after the enum member");
+    }
+    if (!accept(P, TK_DEDENT)) perr_at(P, cur(P), "unexpected end of file in enum");
+    tab->list = v.v;
+    tab->n = v.n;
+    return dlet(P, nt, 1, nt->s, nt->len, tab);
+}
+
+/* `with f = e:` body  ==  let f = e; defer f.close(); body, in a block of its own (SPEC 11.x).
+   The close() call is registered as a `defer`, so it runs when the block ends (H6) and nothing else is hidden. */
+static Node *parse_with(Parser *P) {
+    const Token *t = advance(P); /* with */
+    const Token *bind = expect(P, TK_IDENT, "variable name");
+    expect(P, TK_ASSIGN, "'=' after the name in 'with'");
+    Node *rhs = expression(P);
+    Node *body = block(P);
+    Node *m = mk(P, N_MEMBER, t);
+    m->a = dname(P, t, bind->s, bind->len);
+    m->str = arena_strndup(P->A, "close", 5);
+    m->slen = 5;
+    Node *c = mk(P, N_CALL, t);
+    c->a = m;
+    c->list = arena_alloc(P->A, sizeof *c->list);
+    c->n = 0;
+    Node *d = mk(P, S_DEFER, t);
+    d->a = c;
+    Node *blk = mk(P, S_BLOCK, t);
+    blk->list = arena_alloc(P->A, sizeof *blk->list * (size_t)(body->n + 2));
+    blk->list[0] = dlet(P, bind, 0, bind->s, bind->len, rhs);
+    blk->list[1] = d; /* a direct child of the block, so the compiler opens the defer scope */
+    for (int i = 0; i < body->n; i++) blk->list[i + 2] = body->list[i];
+    blk->n = body->n + 2;
+    return blk;
+}
+
 static Node *statement(Parser *P) {
     const Token *t = cur(P);
     enter(P);
     Node *n;
-    switch (t->kind) {
+    if (t->kind == TK_IDENT && t->len == 4 && memcmp(t->s, "enum", 4) == 0 && peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_COLON) {
+        n = parse_enum_decl(P);
+        leave(P);
+        return n;
+    }
+    if (t->kind == TK_IDENT && t->len == 4 && memcmp(t->s, "with", 4) == 0 && peek_at(P, 1)->kind == TK_IDENT && peek_at(P, 2)->kind == TK_ASSIGN) {
+        n = parse_with(P);
+        leave(P);
+        return n;
+    }
+    switch (t->kind == TK_KW_TRY && peek_at(P, 1)->kind != TK_COLON ? -1 : (int)t->kind) {
     case TK_KW_IF: n = parse_if(P); break;
     case TK_KW_WHILE:
     case TK_KW_FOR: n = parse_loop(P, NULL); break;

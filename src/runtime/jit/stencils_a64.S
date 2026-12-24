@@ -16,6 +16,7 @@
 #define T_FLOAT 3
 #define T_STRING 4
 #define T_ARRAY 5
+#define T_TABLE 6
 #define T_FUNCTION 7
 #define T_INSTANCE 9
 #define T_CELL 15
@@ -66,13 +67,54 @@
 70:
 .endm
 
+// Barrier stencils for code the region emitter writes by hand (the register path): the object is in x0; x0..x3 and d0/d1 are preserved (the
+// callee-saved register pool always is); the flags are not.
+.macro WBX
+    sub sp, sp, #80
+    stp x0, x1, [sp]
+    stp x2, x3, [sp, #16]
+    stp d0, d1, [sp, #32]
+    mov x1, x0
+    mov x0, x19
+    ldr x16, [x19, #L_VM_JITWB]
+    blr x16
+    ldp d0, d1, [sp, #32]
+    ldp x2, x3, [sp, #16]
+    ldp x0, x1, [sp]
+    add sp, sp, #80
+.endm
+ST wbk                                  // the value is known to be a reference
+    ldrb w16, [x0, #L_OBJ_MARKED]
+    and w16, w16, #6
+    cmp w16, #2
+    b.ne 71f
+    WBX
+71:
+
+ST wbm                                  // the value's type word is at frame slot H0
+    ldrb w16, [x0, #L_OBJ_MARKED]
+    and w16, w16, #6
+    cmp w16, #2
+    b.ne 71f
+    ldr x17, [x20, :lo12:H0]
+    sub x17, x17, #T_STRING
+    cmp x17, #(T_CELL - T_STRING)
+    b.hi 71f
+    WBX
+71:
+
 // ---- frame: entry, exit ---------------------------------------------------------------------------------
 ST entry                                // loop region: x0 = VM, x1 = frame base, x2 = constants, x3 = current Frame
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -87,11 +129,16 @@ ST exit                                 // H0 = exit id, HQ = the region that ow
     ldr x1, [x19, #L_VM_JRSP]
     mov sp, x1
     LDU32 0, H0
+    ldp d14, d15, [sp, #144]
+    ldp d12, d13, [sp, #128]
+    ldp d10, d11, [sp, #112]
+    ldp d8, d9, [sp, #96]
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #160
     ret
 
 ST jmp
@@ -824,11 +871,16 @@ ST hset                                 // HQ(vm, slot H1, slot H2, slot H3) sto
 // The callee gets a Frame (x23 advances, the callee's return steps it back), its own frame base in x20 and constants in x21 (the caller's are
 // saved around the call); returns put the result in the callee slot below the base.
 ST utramp                               // function unit, entered from the interpreter: same arguments as entry; JIT_T = ufn
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-160]!
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -837,11 +889,16 @@ ST utramp                               // function unit, entered from the inter
     str x4, [x19, #L_VM_JRSP]
     ldr x22, [x19, #L_VM_SLOTS]
     bl JIT_T
+    ldp d14, d15, [sp, #144]
+    ldp d12, d13, [sp, #128]
+    ldp d10, d11, [sp, #112]
+    ldp d8, d9, [sp, #96]
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]             // the unit returned normally: its frame is popped, the result is below the base
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #160
     movn w0, #0
     ret
 
@@ -1525,6 +1582,36 @@ ST uctor
     UC_EFFECT H1+1, 4, HQ2, x13, x14
 
 // ---- C helpers, continued -----------------------------------------------------------------------------------------------------------------
+// A traced inner loop called from the region (see the x86 htrace): HQ(vm, frame base, H0 = the loop header's pc, H1 = operand stack depth, H2 = the pc the
+// loop leaves at, cell = HQ2) runs jit_trace_site. 0: no trace ran; 1: it ran and left at the loop's exit (JIT_T); 2: it ran and the frame is set (JIT_X).
+ST htrace
+    LDI64 9, HQ2
+    ldr w10, [x9, #16]                  // BridgeCell.gen: armed, the trace left at its own exit last time
+    cbz w10, 1f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x9
+    mov w3, #0
+    ldr x16, [x9, #24]                  // BridgeCell.fast = jit_trace_bridge: 1 = ran and left at the exit, -1 = not run
+    blr x16
+    cmp w0, #1
+    b.eq JIT_T
+    LDI64 9, HQ2
+    cmn w0, #1
+    b.eq 1f
+    str w0, [x9, #20]                   // BridgeCell.pending: jh_trace finishes it
+1:  mov x0, x19
+    mov x1, x20
+    LDU32 2, H0
+    LDU32 3, H1
+    LDU32 4, H2
+    LDI64 5, HQ2
+    LDI64 16, HQ
+    blr x16
+    cmp w0, #1
+    b.eq JIT_T
+    b.hi JIT_X
+
 ST hnat                                 // slot H0 <- HQ2(vm, the H2 args from slot H1) through the helper HQ: a pure native; H3 = stack top, H4 = expected result tag (0xff: any)
     LDI32 6, H3
     add x6, x20, x6
@@ -1692,3 +1779,324 @@ ST ff_rf64
 ST ff_rnil
     str xzr, [x20, :lo12:H0]
     str xzr, [x20, :lo12:H0+8]
+
+// ---- scalar helpers ported from stencils.S ---------------------------------------------------------------------
+ST f2i                                  // slot H0 <- to_int(float slot H1); NaN and out of range leave for the interpreter (fcvtzs saturates, NaN gives 0)
+    ldr d0, [x20, :lo12:H1+8]
+    fcmp d0, d0
+    b.vs JIT_X
+    fcvtzs x0, d0
+    movz x1, #0x8000, lsl #48           // INT64_MIN: also what the x86 stencil leaves for (saturated)
+    cmp x0, x1
+    b.eq JIT_X
+    mvn x1, x1                          // INT64_MAX: positive saturation
+    cmp x0, x1
+    b.eq JIT_X
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST iabs                                 // |INT64_MIN| overflows: left for the interpreter
+    ldr x0, [x20, :lo12:H1+8]
+    negs x1, x0
+    b.vs JIT_X
+    cmp x0, #0
+    csel x0, x1, x0, mi
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST imax
+    ldr x0, [x20, :lo12:H1+8]
+    ldr x1, [x20, :lo12:H2+8]
+    cmp x0, x1
+    csel x0, x1, x0, lt
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST imin
+    ldr x0, [x20, :lo12:H1+8]
+    ldr x1, [x20, :lo12:H2+8]
+    cmp x0, x1
+    csel x0, x1, x0, gt
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+ST slen                                 // slot H0 <- len(string slot H1); anything else leaves for the interpreter; H3 = offsetof(SString, len)
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_STRING
+    b.ne JIT_X
+    ldr x0, [x20, :lo12:H1+8]
+    ldr w0, [x0, :lo12:H3]
+    SETT H0, T_INT
+    str x0, [x20, :lo12:H0+8]
+
+// ---- inline table probes (stencils.S hget_sk / hset_sk / hget_ti / hset_ti): the hot case without a helper call -------------------------------
+.macro HELPER_GET                       // slot H0 <- HQ(vm, slot H1, slot H2, slot H0 as the output)
+    mov x0, x19
+    LDI32 1, H1
+    add x1, x20, x1
+    LDI32 2, H2
+    add x2, x20, x2
+    LDI32 3, H0
+    add x3, x20, x3
+    LDI64 16, HQ
+    blr x16
+    cbz w0, JIT_X
+.endm
+.macro HELPER_SET                       // HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
+    LDI32 4, H0
+    add x4, x20, x4
+    str x4, [x19, #L_VM_SP]
+    mov x0, x19
+    LDI32 1, H1
+    add x1, x20, x1
+    LDI32 2, H2
+    add x2, x20, x2
+    LDI32 3, H3
+    add x3, x20, x3
+    LDI64 16, HQ
+    blr x16
+    cbz w0, JIT_X
+.endm
+.macro HASH_INT                         // x3 = the key; leaves x4 = start slot, x5 = mask, x2 = idx, x6 = entries (table in x1)
+    movz x4, #0x7c15
+    movk x4, #0x7f4a, lsl #16
+    movk x4, #0x79b9, lsl #32
+    movk x4, #0x9e37, lsl #48
+    mul x4, x3, x4
+    eor x4, x4, x4, lsr #32
+    ldr x5, [x1, #L_TAB_IDXCAP]
+    sub x5, x5, #1
+    and x4, x4, x5
+    ldr x6, [x1, #L_TAB_ENTS]
+.endm
+
+ST hget_sk                              // slot H0 <- table(H1)[string(H2)]: the entry H4 (byte offset H3) held the key at compile time; HQ = the helper
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_NENT]
+    LDI32 3, H4
+    cmp x2, x3
+    b.ls 9f
+    ldr x4, [x1, #L_TAB_ENTS]
+    LDI32 5, H3
+    add x4, x4, x5
+    ldr x6, [x4]
+    cmp x6, #T_STRING
+    b.ne 9f
+    ldr x7, [x20, :lo12:H2+8]
+    ldr x8, [x4, #8]
+    cmp x8, x7
+    b.ne 9f
+    ldr x9, [x4, #16]
+    ldr x10, [x4, #24]
+    str x9, [x20, :lo12:H0]
+    str x10, [x20, :lo12:H0+8]
+    b 3f
+9:  HELPER_GET
+3:
+
+ST hset_sk                              // table(H1)["name"] = scalar slot H3 where the entry H4 held the key; others go through HQ
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x0, [x20, :lo12:H3]
+    sub x0, x0, #1
+    cmp x0, #2
+    b.hi 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_NENT]
+    LDI32 3, H4
+    cmp x2, x3
+    b.ls 9f
+    lsl x3, x3, #5
+    ldr x4, [x1, #L_TAB_ENTS]
+    add x4, x4, x3
+    ldr x5, [x4]
+    cmp x5, #T_STRING
+    b.ne 9f
+    ldr x6, [x20, :lo12:H2+8]
+    ldr x7, [x4, #8]
+    cmp x7, x6
+    b.ne 9f
+    ldr x8, [x20, :lo12:H3]
+    ldr x9, [x20, :lo12:H3+8]
+    str x8, [x4, #16]
+    str x9, [x4, #24]
+    b 3f
+9:  HELPER_SET
+3:
+
+ST hget_ti                              // slot H0 <- table(H1)[int(H2)]: the hash probe of table_find_int inline; a hit or a miss records the lookup in vm->lk_*
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x0, [x20, :lo12:H2]
+    cmp x0, #T_INT
+    b.ne 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_IDX]
+    cbz x2, 9f
+    ldr x3, [x20, :lo12:H2+8]
+    HASH_INT
+1:  ldrsw x7, [x2, x4, lsl #2]
+    cmn x7, #1
+    b.eq 4f
+    b.lt 2f
+    add x8, x6, x7, lsl #5
+    ldr x9, [x8]
+    cmp x9, #T_INT
+    b.ne 2f
+    ldr x9, [x8, #8]
+    cmp x9, x3
+    b.ne 2f
+    str x1, [x19, #L_VM_LKT]
+    str x7, [x19, #L_VM_LKE]
+    str x3, [x19, #L_VM_LKK]
+    ldr x10, [x1, #L_TAB_VERSION]
+    str x10, [x19, #L_VM_LKVER]
+    ldr x9, [x8, #16]
+    ldr x10, [x8, #24]
+    str x9, [x20, :lo12:H0]
+    str x10, [x20, :lo12:H0+8]
+    b 3f
+2:  add x4, x4, #1
+    and x4, x4, x5
+    b 1b
+4:  str x1, [x19, #L_VM_LKT]
+    movn x10, #0
+    str x10, [x19, #L_VM_LKE]
+    str x3, [x19, #L_VM_LKK]
+    ldr x10, [x1, #L_TAB_VERSION]
+    str x10, [x19, #L_VM_LKVER]
+    str xzr, [x20, :lo12:H0]            // T_NIL
+    str xzr, [x20, :lo12:H0+8]
+    b 3f
+9:  HELPER_GET
+3:
+
+ST hset_ti                              // table(H1)[int(H2)] = scalar slot H3: an existing key is overwritten in place; a new key goes through HQ
+    ldr x0, [x20, :lo12:H1]
+    cmp x0, #T_TABLE
+    b.ne 9f
+    ldr x0, [x20, :lo12:H2]
+    cmp x0, #T_INT
+    b.ne 9f
+    ldr x0, [x20, :lo12:H3]
+    sub x0, x0, #1
+    cmp x0, #2
+    b.hi 9f
+    ldr x1, [x20, :lo12:H1+8]
+    ldr x2, [x1, #L_TAB_IDX]
+    cbz x2, 9f
+    ldr x3, [x20, :lo12:H2+8]
+    HASH_INT
+1:  ldrsw x7, [x2, x4, lsl #2]
+    cmn x7, #1
+    b.eq 4f
+    b.lt 2f
+    add x8, x6, x7, lsl #5
+    ldr x9, [x8]
+    cmp x9, #T_INT
+    b.ne 2f
+    ldr x9, [x8, #8]
+    cmp x9, x3
+    b.ne 2f
+    ldr x9, [x20, :lo12:H3]
+    ldr x10, [x20, :lo12:H3+8]
+    str x9, [x8, #16]
+    str x10, [x8, #24]
+    b 3f
+2:  add x4, x4, #1
+    and x4, x4, x5
+    b 1b
+4:  str x1, [x19, #L_VM_LKT]            // the chain ended: the key is absent; the helper inserts it without searching again
+    movn x10, #0
+    str x10, [x19, #L_VM_LKE]
+    str x3, [x19, #L_VM_LKK]
+    ldr x10, [x1, #L_TAB_VERSION]
+    str x10, [x19, #L_VM_LKVER]
+9:  HELPER_SET
+3:
+
+// ---- a comparison used as a value: slot H0 <- bool(slot H1 op slot H2); both operands are of the statically known type
+.macro ICMPV nm, cc
+    ST a64_icmpv_\nm
+    ldr x0, [x20, :lo12:H1+8]
+    ldr x1, [x20, :lo12:H2+8]
+    cmp x0, x1
+    cset x2, \cc
+    SETT H0, T_BOOL
+    str x2, [x20, :lo12:H0+8]
+.endm
+ICMPV lt, lt
+ICMPV le, le
+ICMPV gt, gt
+ICMPV ge, ge
+ICMPV eq, eq
+ICMPV ne, ne
+// floats: the conditions mi / ls / gt / ge are false when unordered, and their inverses (pl / hi / le / lt) true, so `not (a < b)` is right for NaN
+.macro FCMPV nm, cc
+    ST a64_fcmpv_\nm
+    ldr d0, [x20, :lo12:H1+8]
+    ldr d1, [x20, :lo12:H2+8]
+    fcmp d0, d1
+    cset x2, \cc
+    SETT H0, T_BOOL
+    str x2, [x20, :lo12:H0+8]
+.endm
+FCMPV lt, mi
+FCMPV le, ls
+FCMPV gt, gt
+FCMPV ge, ge
+FCMPV nlt, pl
+FCMPV nle, hi
+FCMPV ngt, le
+FCMPV nge, lt
+
+// ---- calls of a prepared leaf function (jit_pure_a64.c): slot H0 = callee, its arguments follow; HQ = the Proto, HQ2 = the native entry, H3 = the result tag
+.macro LEAF_HEAD
+    ldr x0, [x20, :lo12:H0]
+    cmp x0, #T_FUNCTION
+    b.ne JIT_X
+    ldr x0, [x20, :lo12:H0+8]
+    ldr x1, [x0, #L_SFUNC_PROTO]
+    LDI64 2, HQ
+    cmp x1, x2
+    b.ne JIT_X
+.endm
+.macro LEAF_ARG k, off
+    ldr x12, [x20, :lo12:H0+\off]
+    cmp x12, #T_INT
+    b.ne JIT_X
+    ldr x\k, [x20, :lo12:H0+\off+8]
+.endm
+.macro LEAF_TAIL
+    LDI64 16, HQ2
+    blr x16
+    cbnz x1, JIT_X
+    LDI32 9, H3
+    str x9, [x20, :lo12:H0]
+    str x0, [x20, :lo12:H0+8]
+.endm
+ST leaf1
+    LEAF_HEAD
+    LEAF_ARG 0, 16
+    LEAF_TAIL
+ST leaf2
+    LEAF_HEAD
+    LEAF_ARG 9, 16
+    LEAF_ARG 10, 32
+    mov x0, x9
+    mov x1, x10
+    LEAF_TAIL
+ST leaf3
+    LEAF_HEAD
+    LEAF_ARG 9, 16
+    LEAF_ARG 10, 32
+    LEAF_ARG 11, 48
+    mov x0, x9
+    mov x1, x10
+    mov x2, x11
+    LEAF_TAIL

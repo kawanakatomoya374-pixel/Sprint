@@ -474,7 +474,8 @@ static inline __attribute__((always_inline)) void fsub_n(const curve *c, uint64_
     u128_t cy = 0;
     _Pragma("GCC unroll 9") for (size_t i = 0; i < N; i++) { cy += (u128_t)s[i] + (c->p[i] & mask); r[i] = (uint64_t)cy; cy >>= 64; }
 }
-#if defined(__x86_64__) && defined(__GNUC__) && !defined(SSL_NO_ADX)
+/* the ADX cores name almost every register: without optimisation, or with AddressSanitizer keeping the frame pointer, the compiler cannot place their operands */
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(SSL_NO_ADX) && !defined(__SANITIZE_ADDRESS__) && !defined(__NO_INLINE__)
 #include "bn_adx.inc"
 static int adx_state = -1;                                    /* 1: MULX + ADCX/ADOX available (BMI2, ADX) */
 static inline int have_adx(void) {

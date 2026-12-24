@@ -1,0 +1,17 @@
+3000 3000
+inner returned fell 2002 outer outer
+[0, 0, 1, -1, -2, 3, -3, 4, -4, -5]
+1
+2 ["a", "b"]
+r
+["finally"]
+["catch body", "finally"]
+["catch array index 5 out of range (length 1)", "finally", "outer from catch"]
+ArithmeticError division by zero nil
+ValueError first division by zero
+ArithmeticError division by zero nil
+ArithmeticError division by zero nil
+x ["inner defer", "finally", "defer"]
+1 []
+["closed"]
+finally before the panic ends

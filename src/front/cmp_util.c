@@ -375,6 +375,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
         m->modname = modname;
         m->user_mod = -1;
         m->alias_slot = -1;
+        m->fndecl = NULL;
         return prior;
     }
     if (c->nmv >= 65535) cerr(c, where, "ParseError", E_PARSE, "too many module-level names");
@@ -388,6 +389,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
     c->mv[c->nmv].modname = modname;
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
+    c->mv[c->nmv].fndecl = NULL;
     int index = c->nmv++;
     mv_index_insert(c, index);
     return index;
@@ -406,6 +408,7 @@ int declare_hidden_mvar(Comp *c, const Node *where) {
     c->mv[c->nmv].modname = NULL;
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
+    c->mv[c->nmv].fndecl = NULL;
     return c->nmv++;
 }
 
@@ -451,6 +454,11 @@ static SP_NORETURN void undefined_name(Comp *c, const Node *n) {
     if (best)
         cerr(c, n, "NameError", E_NAME, "undefined name '%s' (did you mean '%.*s'?)", n->str, (int)best_len, best);
     cerr(c, n, "NameError", E_NAME, "undefined name '%s'", n->str);
+}
+
+/* does `n` (a name) already refer to a variable of this function, an enclosing one or the module? */
+int name_is_visible(Comp *c, const Node *n) {
+    return find_local(c->fs, n->str, n->slen) >= 0 || resolve_up(c, n, c->fs, n->str, n->slen) >= 0 || find_mvar(c, n->str, n->slen) >= 0;
 }
 
 Res resolve_name(Comp *c, const Node *n) {

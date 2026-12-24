@@ -97,7 +97,51 @@ func hex_val(s):
 
 # a GET request on an open connection; reads the whole answer (Content-Length, chunked or until the server closes)
 export func http_get(conn, host, path, timeout = 10000):
-    conn.write(sslcore.from_str("GET " .. path .. " HTTP/1.1\r\nHost: " .. host .. "\r\nUser-Agent: SprintSSL\r\nAccept: */*\r\nConnection: close\r\n\r\n"))
+    return http_request(conn, host, "GET", path, [], nil, timeout)
+
+# like http_request, but returns after the header: {status, headers, rest} with the first bytes of the body (read the rest from conn); for big downloads. Any request: extra_headers is a list of "Name: value" lines, body a string or nil (Content-Length is added)
+export func http_start(conn, host, method, path, extra_headers, body, timeout = 10000):
+    let req = method .. " " .. path .. " HTTP/1.1\r\nHost: " .. host .. "\r\nUser-Agent: SprintSSL\r\nAccept: */*\r\nConnection: close\r\n"
+    for h in extra_headers:
+        req = req .. h .. "\r\n"
+    if body != nil:
+        req = req .. "Content-Length: " .. to_string(len(body)) .. "\r\n"
+    req = req .. "\r\n"
+    if body == nil:
+        conn.write(sslcore.from_str(req))
+    else:
+        conn.write(sslcore.concat([sslcore.from_str(req), sslcore.from_str(body) if type(body) == "string" else body]))     # (bytes are sent as they are)
+    let buf = sslcore.concat([[]])
+    let sep = -1
+    while sep < 0:
+        let p = conn.read(16384, timeout)
+        if p == nil or len(p) == 0:
+            break
+        buf = sslcore.concat([buf, p])
+        sep = find_bytes(buf, [13, 10, 13, 10], 0)
+    if sep < 0:
+        throw error("EHTTP", "no complete response header")
+    let head = sslcore.to_str(buf.slice(0, sep)).split("\r\n")
+    let status = to_int(head[0].split(" ")[1])
+    let headers = {}
+    for i in range(1, len(head)):
+        let k = head[i].find(":", 0)
+        if k > 0:
+            headers[head[i].slice(0, k).lower()] = head[i].slice(k + 1).trim()
+    return {status: status, headers: headers, rest: buf.slice(sep + 4)}
+
+# any request: extra_headers is a list of "Name: value" lines, body a string or nil (Content-Length is added)
+export func http_request(conn, host, method, path, extra_headers, body, timeout = 10000):
+    let req = method .. " " .. path .. " HTTP/1.1\r\nHost: " .. host .. "\r\nUser-Agent: SprintSSL\r\nAccept: */*\r\nConnection: close\r\n"
+    for h in extra_headers:
+        req = req .. h .. "\r\n"
+    if body != nil:
+        req = req .. "Content-Length: " .. to_string(len(body)) .. "\r\n"
+    req = req .. "\r\n"
+    if body == nil:
+        conn.write(sslcore.from_str(req))
+    else:
+        conn.write(sslcore.concat([sslcore.from_str(req), sslcore.from_str(body) if type(body) == "string" else body]))     # (bytes are sent as they are)
     let buf = sslcore.concat([[]])
     let sep = -1
     while sep < 0:

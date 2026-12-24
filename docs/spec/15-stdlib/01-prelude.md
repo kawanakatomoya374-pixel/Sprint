@@ -9,6 +9,7 @@
 | `to_int(v)` | — | intはそのまま。floatは0方向へ切り捨て（NaN/inf/範囲外はValueError）。stringは前後空白なしの`[+-]`付き整数literal構文（`_`, `0x`等を含む）。boolなどはTypeError |
 | `to_float(v)` | — | int→float、floatはそのまま、stringは数値literal構文または`inf` / `-inf` / `nan` |
 | `range(...)` | A | §11.2。`for`ヘッダでは割り当てない |
+| `enumerate(xs, start = 0)` | A | `xs`（array・tableのキー・`range`）の要素に`start`から数えた番号を付けて返すイテレータ。`for i, x in enumerate(xs):`と2変数で使う（`for [i, x] in ...`は不可）。arrayの途中の変更は反復に反映され、配列は複製しない |
 | `error(kind, message, cause = nil, data = nil)` | A | error値を生成（§12）。`kind`は識別子構文のstring。§12.2の実行時kind名ならそのcode、それ以外の名前は100。診断・致命的のkind名（ParseError, MemoryError等）はValueError |
 | `error_trace(e)` | A | traceを§12.8形式の文字列で返す |
 | `has(t, k)` | — | tableにkeyが存在すればtrue |

@@ -1,0 +1,12 @@
+Hi Ann, you have 3 items
+  a
+- b
+  c
+  d
++ e
+["the quick", "brown fox", "jumps over", "the lazy dog"]
+KeyError
+0 11017 [2022, 1, 8]
+3 [2024, 3, 1] [2024, 2, 29]
+366 2024-03-05 [1999, 12, 31]
+false true false

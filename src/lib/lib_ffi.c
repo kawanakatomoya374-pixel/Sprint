@@ -38,7 +38,15 @@ static int asm_unsupported(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 int ffi_jit_safe(const NativeDesc *d) { (void)d; return 0; }
 int ffi_jit_info(const NativeDesc *d, FfiJit *out) { (void)d; (void)out; return 0; }
+int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out) { (void)vm; (void)in; (void)k; (void)out; return 0; }
+int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v) { (void)vm; (void)in; (void)k; (void)v; return 0; }
+int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out) { (void)vm; (void)in; (void)name; (void)out; return 0; }
+int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) { (void)vm; (void)in; (void)name; (void)v; return 0; }
+int ffi_view_info(const SInstance *in, FfiViewInfo *out) { (void)in; (void)out; return 0; }
+int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc) { (void)fi; (void)name; (void)off; (void)tc; return 0; }
+static int f_noop(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (void)argc; (void)argv; *ret = v_nil(); return 0; }
 const NativeDesc lib_ffi_fns[] = {
+    {"register_views", 4, 4, f_noop}, {"tcode", 1, 1, f_noop},
     {"open", 1, 1, ffi_unsupported}, {"sym", 2, 2, ffi_unsupported}, {"call", 3, 3, ffi_unsupported},
     {"alloc", 1, 1, ffi_unsupported}, {"peek", 2, 2, ffi_unsupported}, {"poke", 3, 3, ffi_unsupported},
     {"string_at", 1, 2, ffi_unsupported}, {"copy_in", 2, 2, ffi_unsupported}, {"callback", 2, 2, ffi_unsupported},
@@ -46,11 +54,7 @@ const NativeDesc lib_ffi_fns[] = {
     {"asm", 2, 2, asm_unsupported}, {"gc_guard", 2, 2, ffi_unsupported}, {"gc_pending", 0, 0, ffi_unsupported}, {"copy", 3, 3, ffi_unsupported}, {"fill", 3, 3, ffi_unsupported}, {"errno", 0, 0, ffi_unsupported}, {"set_errno", 1, 1, ffi_unsupported}, {NULL, 0, 0, NULL}};
 #else
 
-#if defined(__x86_64__)
 #define FFI_STRUCT_BY_VALUE 1
-#else
-#define FFI_STRUCT_BY_VALUE 0
-#endif
 #if defined(__x86_64__) || defined(__aarch64__)
 #define FFI_SUPPORTED 1
 #else
@@ -78,8 +82,13 @@ static int is_fp(CType t) { return t == C_F32 || t == C_F64; }
  * Sprint floats are doubles, so values are rounded to double on the way in and out. */
 #if defined(__x86_64__)
 #define FFI_F80 1
+#define FFI_LDSZ 10   /* the significant bytes of the x87 extended value */
+#elif defined(__aarch64__)
+#define FFI_F80 1     /* AAPCS64 long double is IEEE binary128: 16 bytes, one q register */
+#define FFI_LDSZ 16
 #else
 #define FFI_F80 0
+#define FFI_LDSZ 16
 #endif
 
 static size_t type_size(CType t) {
@@ -99,6 +108,8 @@ typedef struct SInfo {
     int ncls;
     int mem;    /* MEMORY class (larger than 16 bytes): passed on the stack, the whole struct */
     char cls[2];
+    int hfa;    /* AAPCS64 homogeneous floating-point aggregate ("S<size>H<n><f|d>"): n members (1..4), each in its own vector register */
+    int hd;     /* ... of doubles (else floats) */
 } SInfo;
 
 typedef struct Sig {
@@ -119,7 +130,19 @@ static int parse_struct_type(const char *s, size_t n, SInfo *out) {
     out->size = size;
     out->ncls = 0;
     out->mem = 0;
+    out->hfa = 0;
+    out->hd = 0;
     if (s[i] == 'M' && i + 1 == n) { out->mem = 1; return 1; }
+    if (s[i] == 'H') {
+#if !defined(__aarch64__)
+        return 0;
+#endif
+        /* AArch64 HFA: "H<n><f|d>" */
+        if (i + 3 != n || s[i + 1] < '1' || s[i + 1] > '4' || (s[i + 2] != 'f' && s[i + 2] != 'd')) return 0;
+        out->hfa = s[i + 1] - '0';
+        out->hd = s[i + 2] == 'd';
+        return size == out->hfa * (out->hd ? 8 : 4);
+    }
     if (size > 16) return 0;
     for (; i < n; i++) {
         if ((s[i] != 'I' && s[i] != 'D') || out->ncls == 2) return 0;
@@ -209,7 +232,7 @@ static SpValue load_scalar(CType t, const void *p) {
     case C_F32: { float x; memcpy(&x, p, 4); return v_float((double)x); }
     case C_F64: { double x; memcpy(&x, p, 8); return v_float(x); }
 #if FFI_F80
-    case C_F80: { long double x; memcpy(&x, p, 10); return v_float((double)x); }
+    case C_F80: { long double x = 0; memcpy(&x, p, FFI_LDSZ); return v_float((double)x); }
 #endif
     default: { int64_t x; memcpy(&x, p, 8); return v_int(x); }
     }
@@ -223,7 +246,7 @@ static int store_scalar(VM *vm, CType t, void *p, SpValue v) {
         else if (v.type == T_INT) x = (long double)v.as.i;
         else return vm_set_error(vm, E_TYPE, "expected a number, not %s", type_name(v));
         memset(p, 0, 16);
-        memcpy(p, &x, 10);
+        memcpy(p, &x, FFI_LDSZ);
         return 0;
 #else
         return vm_set_error(vm, E_RUNTIME, "long double needs x86-64");
@@ -428,6 +451,8 @@ static int g_cb_npages;
 static volatile uint32_t g_cb_cur;   /* set by the stub just before it jumps to the entry, read first thing there */
 static int g_cb_failed;  /* a callback raised: the error stays pending in the VM until the outer call returns */
 
+static CbSlot *cb_slot_of(uint32_t k) { return &g_cb_pages[k / CB_PER_PAGE]->slots[k % CB_PER_PAGE]; }
+#if !defined(__aarch64__)
 static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int64_t *stk, SpValue *out, int *nout) {
     int ni = s->sret ? 1 : 0, nd = 0, ns = 0, n = 0;
     for (int i = 0; i < s->sig.nargs && n < MAX_ARGS; i++) {
@@ -457,7 +482,7 @@ static void cb_collect(CbSlot *s, const int64_t *ia, const double *da, const int
 #if FFI_F80
             if (ns & 1) ns++;
             long double x = 0;
-            if (stk) memcpy(&x, &stk[ns], 10);
+            if (stk) memcpy(&x, &stk[ns], FFI_LDSZ);
             ns += 2;
             out[n++] = v_float((double)x);
 #endif
@@ -553,7 +578,6 @@ static double cb_run_d(CbSlot *s, const int64_t *ia, const double *da, const int
 #else
 #define CB_STACK_ARGS() ((const int64_t *)NULL)
 #endif
-static CbSlot *cb_slot_of(uint32_t k) { return &g_cb_pages[k / CB_PER_PAGE]->slots[k % CB_PER_PAGE]; }
 static int64_t cb_entry_i(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, double d0, double d1, double d2, double d3, double d4, double d5, double d6, double d7) {
     CbSlot *sl = cb_slot_of(g_cb_cur);
     const int64_t ia[6] = {a0, a1, a2, a3, a4, a5}; const double da[8] = {d0, d1, d2, d3, d4, d5, d6, d7};
@@ -600,6 +624,231 @@ CB_ENTRY2(cb_entry_dd, CbDD)
 CB_ENTRY2(cb_entry_id, CbID)
 CB_ENTRY2(cb_entry_di, CbDI)
 
+#endif /* !__aarch64__ */
+
+#if defined(__aarch64__)
+/* ---- AAPCS64 call and callback trampolines ------------------------------------------------------------------------
+ * One frame describes every register the procedure call standard uses: x0..x7 and x8 (the struct-return pointer), the low halves
+ * of v0..v7, then the results (x0, x1, v0..v3) and the stack words of a call. sp_ffi_call_a64 loads the frame into the registers,
+ * copies the stack words and calls; sp_cb_tramp_a64 is the common entry of every callback stub: it saves the registers into a frame,
+ * runs cb_dispatch_a64 and returns what the dispatcher left in the result slots. Both are plain assembly so that structs,
+ * homogeneous float aggregates and stack arguments behave exactly as the standard says, whatever the C compiler would do. */
+typedef struct A64Frame {
+    uint64_t x[9];          /*   0 */
+    uint64_t d[8];          /*  72 */
+    uint64_t rx[2];         /* 136 */
+    uint64_t rd[4];         /* 152 */
+    const uint64_t *stk;    /* 184 */
+    uint64_t nstk;          /* 192 */
+    uint64_t dh[8];         /* 200: the upper halves of v0..v7 (a long double fills a whole q register) */
+    uint64_t rdh[4];        /* 264 */
+} A64Frame;                 /* 296 bytes */
+_Static_assert(offsetof(A64Frame, d) == 72 && offsetof(A64Frame, rx) == 136 && offsetof(A64Frame, rd) == 152 &&
+               offsetof(A64Frame, stk) == 184 && offsetof(A64Frame, nstk) == 192 && offsetof(A64Frame, dh) == 200 && offsetof(A64Frame, rdh) == 264, "A64Frame layout is known to the assembly below");
+void sp_ffi_call_a64(void *fn, A64Frame *f);
+void sp_cb_tramp_a64(void);
+void sp_cb_dispatch_a64(A64Frame *fr, const uint64_t *stk);
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl sp_ffi_call_a64\n"
+    ".hidden sp_ffi_call_a64\n"
+    ".type sp_ffi_call_a64, %function\n"
+    "sp_ffi_call_a64:\n"
+    "    stp x29, x30, [sp, #-32]!\n"
+    "    mov x29, sp\n"
+    "    stp x19, x20, [sp, #16]\n"
+    "    mov x19, x1\n"
+    "    mov x16, x0\n"
+    "    ldr x2, [x19, #192]\n"
+    "    ldr x3, [x19, #184]\n"
+    "    add x4, x2, #1\n"
+    "    and x4, x4, #-2\n"
+    "    sub sp, sp, x4, lsl #3\n"
+    "    mov x5, sp\n"
+    "    cbz x2, 2f\n"
+    "1:  ldr x6, [x3], #8\n"
+    "    str x6, [x5], #8\n"
+    "    subs x2, x2, #1\n"
+    "    b.ne 1b\n"
+    "2:  ldp d0, d1, [x19, #72]\n"
+    "    ldp d2, d3, [x19, #88]\n"
+    "    ldp d4, d5, [x19, #104]\n"
+    "    ldp d6, d7, [x19, #120]\n"
+    "    add x9, x19, #200\n"
+    "    ld1 {v0.d}[1], [x9], #8\n"
+    "    ld1 {v1.d}[1], [x9], #8\n"
+    "    ld1 {v2.d}[1], [x9], #8\n"
+    "    ld1 {v3.d}[1], [x9], #8\n"
+    "    ld1 {v4.d}[1], [x9], #8\n"
+    "    ld1 {v5.d}[1], [x9], #8\n"
+    "    ld1 {v6.d}[1], [x9], #8\n"
+    "    ld1 {v7.d}[1], [x9], #8\n"
+    "    ldp x0, x1, [x19, #0]\n"
+    "    ldp x2, x3, [x19, #16]\n"
+    "    ldp x4, x5, [x19, #32]\n"
+    "    ldp x6, x7, [x19, #48]\n"
+    "    ldr x8, [x19, #64]\n"
+    "    blr x16\n"
+    "    stp x0, x1, [x19, #136]\n"
+    "    stp d0, d1, [x19, #152]\n"
+    "    stp d2, d3, [x19, #168]\n"
+    "    add x9, x19, #264\n"
+    "    st1 {v0.d}[1], [x9], #8\n"
+    "    st1 {v1.d}[1], [x9], #8\n"
+    "    st1 {v2.d}[1], [x9], #8\n"
+    "    st1 {v3.d}[1], [x9], #8\n"
+    "    mov sp, x29\n"
+    "    ldp x19, x20, [sp, #16]\n"
+    "    ldp x29, x30, [sp], #32\n"
+    "    ret\n"
+    ".size sp_ffi_call_a64, .-sp_ffi_call_a64\n"
+    ".p2align 4\n"
+    ".globl sp_cb_tramp_a64\n"
+    ".hidden sp_cb_tramp_a64\n"
+    ".type sp_cb_tramp_a64, %function\n"
+    "sp_cb_tramp_a64:\n"
+    "    stp x29, x30, [sp, #-16]!\n"
+    "    mov x29, sp\n"
+    "    sub sp, sp, #304\n"
+    "    stp x0, x1, [sp, #0]\n"
+    "    stp x2, x3, [sp, #16]\n"
+    "    stp x4, x5, [sp, #32]\n"
+    "    stp x6, x7, [sp, #48]\n"
+    "    str x8, [sp, #64]\n"
+    "    stp d0, d1, [sp, #72]\n"
+    "    stp d2, d3, [sp, #88]\n"
+    "    stp d4, d5, [sp, #104]\n"
+    "    stp d6, d7, [sp, #120]\n"
+    "    stp xzr, xzr, [sp, #136]\n"
+    "    stp xzr, xzr, [sp, #152]\n"
+    "    stp xzr, xzr, [sp, #168]\n"
+    "    add x9, sp, #200\n"
+    "    st1 {v0.d}[1], [x9], #8\n"
+    "    st1 {v1.d}[1], [x9], #8\n"
+    "    st1 {v2.d}[1], [x9], #8\n"
+    "    st1 {v3.d}[1], [x9], #8\n"
+    "    st1 {v4.d}[1], [x9], #8\n"
+    "    st1 {v5.d}[1], [x9], #8\n"
+    "    st1 {v6.d}[1], [x9], #8\n"
+    "    st1 {v7.d}[1], [x9], #8\n"
+    "    stp xzr, xzr, [sp, #264]\n"
+    "    stp xzr, xzr, [sp, #280]\n"
+    "    mov x0, sp\n"
+    "    add x1, x29, #16\n"
+    "    bl sp_cb_dispatch_a64\n"
+    "    ldp x0, x1, [sp, #136]\n"
+    "    ldp d0, d1, [sp, #152]\n"
+    "    ldp d2, d3, [sp, #168]\n"
+    "    add x9, sp, #264\n"
+    "    ld1 {v0.d}[1], [x9], #8\n"
+    "    ld1 {v1.d}[1], [x9], #8\n"
+    "    ld1 {v2.d}[1], [x9], #8\n"
+    "    ld1 {v3.d}[1], [x9], #8\n"
+    "    mov sp, x29\n"
+    "    ldp x29, x30, [sp], #16\n"
+    "    ret\n"
+    ".size sp_cb_tramp_a64, .-sp_cb_tramp_a64\n");
+
+enum { A64_MAX_STACK = 64, A64_MAX_CBSTRUCT = 1024 };
+
+/* the bytes of a struct argument arrive as a string; place the result of a callback into the frame */
+void sp_cb_dispatch_a64(A64Frame *fr, const uint64_t *stk) {
+    CbSlot *s = cb_slot_of(g_cb_cur);
+    if (!s->used || g_cb_failed) return;
+    SpValue args[MAX_ARGS], r = v_nil();
+    int n = 0, ng = 0, nv = 0, ns = 0;
+    for (int i = 0; i < s->sig.nargs && n < MAX_ARGS; i++) {
+        CType t = s->sig.args[i];
+        if (t == C_STRUCT) {
+            const SInfo *si = &s->sig.ainfo[i];
+            unsigned char buf[A64_MAX_CBSTRUCT];
+            memset(buf, 0, sizeof buf);
+            if (si->hfa) {
+                int esz = si->hd ? 8 : 4;
+                if (nv + si->hfa <= 8) { for (int k = 0; k < si->hfa; k++) memcpy(buf + k * esz, &fr->d[nv++], (size_t)esz); }
+                else { nv = 8; memcpy(buf, &stk[ns], (size_t)si->size); ns += (si->size + 7) / 8; }
+            } else if (si->mem) {
+                const unsigned char *p = (const unsigned char *)(uintptr_t)(ng < 8 ? fr->x[ng++] : stk[ns++]);
+                if (p) memcpy(buf, p, (size_t)si->size);
+            } else {
+                int words = (si->size + 7) / 8;
+                if (ng + words <= 8) { for (int k = 0; k < words; k++) memcpy(buf + 8 * k, &fr->x[ng++], 8); }
+                else { ng = 8; memcpy(buf, &stk[ns], (size_t)si->size); ns += words; }
+            }
+            args[n++] = v_obj(T_STRING, vm_new_string(s->vm, (const char *)buf, (size_t)si->size));
+            continue;
+        }
+        if (t == C_F80) {
+            long double x = 0;
+            uint64_t w[2] = {0, 0};
+            if (nv < 8) { w[0] = fr->d[nv]; w[1] = fr->dh[nv]; nv++; }
+            else { if (ns & 1) ns++; w[0] = stk[ns]; w[1] = stk[ns + 1]; ns += 2; }
+            memcpy(&x, w, 16);
+            args[n++] = v_float((double)x);
+            continue;
+        }
+        if (is_fp(t)) {
+            uint64_t bits = nv < 8 ? fr->d[nv] : stk[ns++];
+            nv++;
+            if (t == C_F32) { float f; memcpy(&f, &bits, 4); args[n++] = v_float((double)f); }
+            else { double d; memcpy(&d, &bits, 8); args[n++] = v_float(d); }
+        } else {
+            int64_t x = ng < 8 ? (int64_t)fr->x[ng] : (int64_t)stk[ns++];
+            ng++;
+            switch (t) {
+            case C_I8: args[n++] = v_int((int8_t)x); break;
+            case C_U8: args[n++] = v_int((uint8_t)x); break;
+            case C_I16: args[n++] = v_int((int16_t)x); break;
+            case C_U16: args[n++] = v_int((uint16_t)x); break;
+            case C_I32: args[n++] = v_int((int32_t)x); break;
+            case C_U32: args[n++] = v_int((uint32_t)x); break;
+            case C_STR: args[n++] = x ? v_obj(T_STRING, vm_new_string(s->vm, (const char *)(uintptr_t)x, strlen((const char *)(uintptr_t)x))) : v_nil(); break;
+            default: args[n++] = v_int(x); break;
+            }
+        }
+    }
+    if (vm_call(s->vm, s->fn, n, args, &r)) { g_cb_failed = 1; return; }
+    if (s->sig.ret == C_STRUCT) {
+        const SInfo *ri = &s->sig.rinfo;
+        if (r.type != T_STRING || (int)AS_STR(r)->len < ri->size) {
+            (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return the %d bytes of its struct", ri->size);
+            g_cb_failed = 1;
+            return;
+        }
+        const unsigned char *b = (const unsigned char *)AS_STR(r)->dp;
+        if (ri->hfa) { int esz = ri->hd ? 8 : 4; for (int k = 0; k < ri->hfa; k++) memcpy(&fr->rd[k], b + k * esz, (size_t)esz); }
+        else if (ri->mem) { memcpy((void *)(uintptr_t)fr->x[8], b, (size_t)ri->size); fr->rx[0] = fr->x[8]; }
+        else memcpy(fr->rx, b, (size_t)ri->size);
+        return;
+    }
+    if (s->sig.ret == C_VOID) return;
+    if (s->sig.ret == C_F80) {
+        long double x = 0;
+        uint64_t w[2];
+        if (r.type == T_FLOAT) x = (long double)r.as.f;
+        else if (r.type == T_INT) x = (long double)r.as.i;
+        else { (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return a number, not %s", type_name(r)); g_cb_failed = 1; return; }
+        memcpy(w, &x, 16);
+        fr->rd[0] = w[0];
+        fr->rdh[0] = w[1];
+        return;
+    }
+    if (is_fp(s->sig.ret)) {
+        double d = 0;
+        if (r.type == T_FLOAT) d = r.as.f;
+        else if (r.type == T_INT) d = (double)r.as.i;
+        else { (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return a number, not %s", type_name(r)); g_cb_failed = 1; return; }
+        if (s->sig.ret == C_F32) { float f = (float)d; uint64_t bits = 0; memcpy(&bits, &f, 4); fr->rd[0] = bits; }
+        else memcpy(&fr->rd[0], &d, 8);
+        return;
+    }
+    if (r.type == T_INT) fr->rx[0] = (uint64_t)r.as.i;
+    else if (r.type == T_BOOL) fr->rx[0] = r.as.b ? 1 : 0;
+    else if (r.type != T_NIL) { (void)vm_set_error(s->vm, E_TYPE, "ffi callback must return an int, not %s", type_name(r)); g_cb_failed = 1; }
+}
+#endif /* __aarch64__ */
+
 static void cb_emit_stub(uint8_t *at, uint32_t idx, uintptr_t cur, uintptr_t entry) {
 #if defined(__x86_64__)
     static const uint8_t endbr[4] = {0xf3, 0x0f, 0x1e, 0xfa};
@@ -629,6 +878,10 @@ static CbPage *cb_new_page(int fp) {
     void *mem = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) { free(pg); return NULL; }
     uintptr_t entry;
+#if defined(__aarch64__)
+    entry = (uintptr_t)(void (*)(void))sp_cb_tramp_a64;
+    (void)fp;
+#else
 #define CB_ENTRY_ADDR(R, FN) { R (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, double, double, double, double, double, double, double, double) = FN; memcpy(&entry, &f, sizeof entry); }
     switch (fp) {
     case CB_D: CB_ENTRY_ADDR(double, cb_entry_d) break;
@@ -642,6 +895,7 @@ static CbPage *cb_new_page(int fp) {
     default: CB_ENTRY_ADDR(int64_t, cb_entry_i) break;
     }
 #undef CB_ENTRY_ADDR
+#endif
     uintptr_t cur = (uintptr_t)&g_cb_cur;
     uint8_t *code = (uint8_t *)mem;
     for (int i = 0; i < CB_PER_PAGE; i++) cb_emit_stub(code + (size_t)i * CB_STUB, (uint32_t)(g_cb_npages * CB_PER_PAGE + i), cur, entry);
@@ -664,6 +918,16 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     Sig sig;
     if (parse_sig(vm, AS_STR(argv[1]), &sig)) return 1;
     int ni = 0, nd = 0, kind = CB_I, sret = 0, nx = 0;
+#if defined(__aarch64__)
+    /* the AAPCS64 trampoline handles every signature: registers, stack arguments, structs and homogeneous float aggregates */
+    if (sig.variadic) return vm_set_error(vm, E_VALUE, "callbacks cannot be variadic");
+    if (sig.ret == C_STRUCT && sig.rinfo.size > A64_MAX_CBSTRUCT) return vm_set_error(vm, E_VALUE, "callback struct too large");
+    for (int i = 0; i < sig.nargs; i++) {
+        if (sig.args[i] == C_STRUCT && sig.ainfo[i].size > A64_MAX_CBSTRUCT) return vm_set_error(vm, E_VALUE, "callback struct too large");
+    }
+    (void)ni; (void)nd; (void)nx; (void)sret; (void)kind;
+    kind = CB_I;
+#else
     if (sig.ret == C_STRUCT) {
         const SInfo *ri = &sig.rinfo;
         if (!FFI_STRUCT_BY_VALUE) return vm_set_error(vm, E_VALUE, "callbacks with structs by value need the System V x86-64 ABI");
@@ -687,11 +951,10 @@ static int f_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         }
         if (is_fp(sig.args[i])) nd++; else ni++;
     }
+#endif
 #if defined(__x86_64__)
     /* System V: what does not fit the registers is read from the caller's stack (see CB_STACK_ARGS) */
     if (sig.variadic || (ni > MAX_INT_ARGS ? ni - MAX_INT_ARGS : 0) + (nd > MAX_FP_ARGS ? nd - MAX_FP_ARGS : 0) + nx > MAX_STACK_WORDS) return vm_set_error(vm, E_VALUE, "callback signature too large (more than %d stack parameters, no varargs)", MAX_STACK_WORDS);
-#else
-    if (sig.variadic || ni > MAX_INT_ARGS || nd > MAX_FP_ARGS) return vm_set_error(vm, E_VALUE, "callback signature too large (max 6 integer and 8 floating-point parameters, no varargs)");
 #endif
     int fp = kind;
     for (int round = 0; round < 2; round++) {
@@ -726,6 +989,136 @@ static int f_release_callback(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return vm_set_error(vm, E_VALUE, "not an ffi callback address");
 }
 
+
+/* ---- fast paths for ffi views --------------------------------------------------------------------------------------------
+ * a[i], a[i] = v on Arr / Ptr and s.x, s.x = v on Struct run here, in the interpreter's slow path for instances, instead of calling the
+ * Sprint methods (__index -> get -> at -> peek). The classes register themselves (register_views) and are recognised by pointer; the
+ * slot numbers come from their field tables. Only plain numeric elements and fields are handled; anything else (bit-fields, strings,
+ * arrays and structs inside structs, type errors, range errors) returns 0 and takes the ordinary Sprint path, which also reports errors. */
+static const SClass *g_vc_arr, *g_vc_st, *g_vc_ptr;
+static int vs_arr_base, vs_arr_tc, vs_arr_esize, vs_arr_n;
+static int vs_ptr_base, vs_ptr_tc, vs_ptr_esize;
+static int vs_st_base, vs_st_fast;
+
+static int view_slot(VM *vm, const SClass *k, const char *name, int *out) {
+    SpValue v;
+    if (!table_get_sstr(k->fields, vm_new_string(vm, name, strlen(name)), &v) || v.type != T_INT) return 1;
+    *out = (int)v.as.i;
+    return 0;
+}
+static int f_register_views(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    *ret = v_nil();
+    for (int i = 0; i < 4; i++) if (argv[i].type != T_CLASS) return vm_set_error(vm, E_TYPE, "register_views takes classes");
+    const SClass *a = AS_CLASS(argv[0]), *st = AS_CLASS(argv[1]), *pt = AS_CLASS(argv[2]);
+    g_vc_arr = g_vc_st = g_vc_ptr = NULL;
+    if (view_slot(vm, a, "base", &vs_arr_base) || view_slot(vm, a, "tc", &vs_arr_tc) || view_slot(vm, a, "esize", &vs_arr_esize) || view_slot(vm, a, "n", &vs_arr_n) ||
+        view_slot(vm, pt, "base", &vs_ptr_base) || view_slot(vm, pt, "tc", &vs_ptr_tc) || view_slot(vm, pt, "esize", &vs_ptr_esize) ||
+        view_slot(vm, st, "base", &vs_st_base) || view_slot(vm, st, "fast", &vs_st_fast)) return 0;
+    g_vc_arr = a; g_vc_st = st; g_vc_ptr = pt;
+    return 0;
+}
+static int f_tcode(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)vm; (void)argc;
+    *ret = v_int(argv[0].type == T_STRING ? (int64_t)parse_type(AS_STR(argv[0])->dp, AS_STR(argv[0])->len) : (int64_t)C_BAD);
+    return 0;
+}
+static int view_ok(const VM *vm) { return (vm->caps & CAP_FFI) && !vm->deterministic; }
+static int view_numeric(int64_t t) { return t >= C_I8 && t <= C_PTR; }
+static int view_get(int64_t t, const unsigned char *p, SpValue *out) { if (!view_numeric(t)) return 0; *out = load_scalar((CType)t, p); return 1; }
+static int view_set(int64_t t, unsigned char *p, SpValue v) {
+    if (!view_numeric(t)) return 0;
+    if (t == C_F32) { float f; if (v.type == T_FLOAT) f = (float)v.as.f; else if (v.type == T_INT) f = (float)v.as.i; else return 0; memcpy(p, &f, 4); return 1; }
+    if (t == C_F64) { double d; if (v.type == T_FLOAT) d = v.as.f; else if (v.type == T_INT) d = (double)v.as.i; else return 0; memcpy(p, &d, 8); return 1; }
+    int64_t x;
+    if (v.type == T_INT) x = v.as.i;
+    else if (v.type == T_NIL && t == C_PTR) x = 0;
+    else return 0;
+    switch (t) {
+    case C_I8: case C_U8: memcpy(p, &x, 1); break;
+    case C_I16: case C_U16: memcpy(p, &x, 2); break;
+    case C_I32: case C_U32: memcpy(p, &x, 4); break;
+    default: memcpy(p, &x, 8); break;
+    }
+    return 1;
+}
+int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out) {
+    if (k.type != T_INT || !view_ok(vm)) return 0;
+    if (in->cls == g_vc_arr) {
+        int64_t i = k.as.i, n = in->slots[vs_arr_n].as.i;
+        if (i < 0 || i >= n || in->slots[vs_arr_base].type != T_INT) return 0;
+        return view_get(in->slots[vs_arr_tc].as.i, (const unsigned char *)(uintptr_t)(in->slots[vs_arr_base].as.i + i * in->slots[vs_arr_esize].as.i), out);
+    }
+    if (in->cls == g_vc_ptr) {
+        int64_t base = in->slots[vs_ptr_base].as.i;
+        if (base == 0 || in->slots[vs_ptr_tc].type != T_INT) return 0;
+        return view_get(in->slots[vs_ptr_tc].as.i, (const unsigned char *)(uintptr_t)(base + k.as.i * in->slots[vs_ptr_esize].as.i), out);
+    }
+    return 0;
+}
+int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v) {
+    if (k.type != T_INT || !view_ok(vm)) return 0;
+    if (in->cls == g_vc_arr) {
+        int64_t i = k.as.i, n = in->slots[vs_arr_n].as.i;
+        if (i < 0 || i >= n || in->slots[vs_arr_base].type != T_INT) return 0;
+        return view_set(in->slots[vs_arr_tc].as.i, (unsigned char *)(uintptr_t)(in->slots[vs_arr_base].as.i + i * in->slots[vs_arr_esize].as.i), v);
+    }
+    if (in->cls == g_vc_ptr) {
+        int64_t base = in->slots[vs_ptr_base].as.i;
+        if (base == 0 || in->slots[vs_ptr_tc].type != T_INT) return 0;
+        return view_set(in->slots[vs_ptr_tc].as.i, (unsigned char *)(uintptr_t)(base + k.as.i * in->slots[vs_ptr_esize].as.i), v);
+    }
+    return 0;
+}
+static int struct_field(const SInstance *in, const SString *name, int64_t *addr, int64_t *tc) {
+    if (in->cls != g_vc_st || in->slots[vs_st_fast].type != T_TABLE || in->slots[vs_st_base].type != T_INT) return 0;
+    SpValue f;
+    if (!table_get_sstr(AS_TABLE(in->slots[vs_st_fast]), name, &f) || f.type != T_INT) return 0;
+    *addr = in->slots[vs_st_base].as.i + (f.as.i & 0xffffffff);
+    *tc = f.as.i >> 32;
+    return 1;
+}
+int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out) {
+    int64_t a, t;
+    if (!view_ok(vm) || !struct_field(in, name, &a, &t)) return 0;
+    return view_get(t, (const unsigned char *)(uintptr_t)a, out);
+}
+int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) {
+    int64_t a, t;
+    if (!view_ok(vm) || !struct_field(in, name, &a, &t)) return 0;
+    return view_set(t, (unsigned char *)(uintptr_t)a, v);
+}
+#define SLOT_OFF(i) ((uint32_t)(offsetof(SInstance, slots) + (size_t)(i) * sizeof(SpValue)))
+int ffi_view_info(const SInstance *in, FfiViewInfo *out) {
+    memset(out, 0, sizeof *out);
+    if (in->cls == g_vc_arr && in->slots[vs_arr_base].type == T_INT && in->slots[vs_arr_tc].type == T_INT && in->slots[vs_arr_esize].type == T_INT && in->slots[vs_arr_n].type == T_INT) {
+        out->kind = 1;
+        out->base_off = SLOT_OFF(vs_arr_base); out->n_off = SLOT_OFF(vs_arr_n); out->esize_off = SLOT_OFF(vs_arr_esize); out->tc_off = SLOT_OFF(vs_arr_tc);
+        out->tc = in->slots[vs_arr_tc].as.i; out->esize = in->slots[vs_arr_esize].as.i;
+        return view_numeric(out->tc);
+    }
+    if (in->cls == g_vc_ptr && in->slots[vs_ptr_base].type == T_INT && in->slots[vs_ptr_tc].type == T_INT && in->slots[vs_ptr_esize].type == T_INT) {
+        out->kind = 2;
+        out->base_off = SLOT_OFF(vs_ptr_base); out->esize_off = SLOT_OFF(vs_ptr_esize); out->tc_off = SLOT_OFF(vs_ptr_tc);
+        out->tc = in->slots[vs_ptr_tc].as.i; out->esize = in->slots[vs_ptr_esize].as.i;
+        return view_numeric(out->tc);
+    }
+    if (in->cls == g_vc_st && in->slots[vs_st_base].type == T_INT && in->slots[vs_st_fast].type == T_TABLE) {
+        out->kind = 3;
+        out->base_off = SLOT_OFF(vs_st_base); out->fast_off = SLOT_OFF(vs_st_fast);
+        out->fast = AS_TABLE(in->slots[vs_st_fast]);
+        return 1;
+    }
+    return 0;
+}
+int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc) {
+    SpValue f;
+    if (fi->kind != 3 || !table_get_sstr((const STable *)fi->fast, name, &f) || f.type != T_INT) return 0;
+    *off = f.as.i & 0xffffffff;
+    *tc = f.as.i >> 32;
+    return view_numeric(*tc);
+}
+
 /* ---- calls ----------------------------------------------------------------------- */
 typedef int64_t (*FnI)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
 typedef double (*FnD)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, ...);
@@ -752,6 +1145,7 @@ static int f_call(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 /* The call itself, shared by f_call (signature parsed per call) and prepared functions (parsed once, see prep). */
+#if defined(__x86_64__)
 static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, int64_t nargs, SpValue *ret) {
     if (nargs < psig->nargs || (!psig->variadic && nargs > psig->nargs))
         return vm_set_error(vm, E_TYPE, "ffi call expects %s%d argument%s, got %lld", psig->variadic ? "at least " : "", psig->nargs, psig->nargs == 1 ? "" : "s", (long long)nargs);
@@ -900,6 +1294,157 @@ static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, 
     }
     return 0;
 }
+#else /* __aarch64__ */
+/* AAPCS64: x0..x7 / v0..v7 (floats and doubles in the low bits), then 8-byte stack slots. A struct of up to 16 bytes goes in
+ * consecutive x registers (or entirely onto the stack once they run out); a homogeneous float aggregate takes one vector register per
+ * member; a larger struct is copied and its address passed. A struct result comes back in x0:x1, v0..v3, or through x8. */
+static int do_call(VM *vm, int64_t addr, const Sig *psig, const SpValue *items, int64_t nargs, SpValue *ret) {
+    if (nargs < psig->nargs || (!psig->variadic && nargs > psig->nargs))
+        return vm_set_error(vm, E_TYPE, "ffi call expects %s%d argument%s, got %lld", psig->variadic ? "at least " : "", psig->nargs, psig->nargs == 1 ? "" : "s", (long long)nargs);
+    if (nargs > MAX_ARGS) return vm_set_error(vm, E_VALUE, "too many ffi arguments");
+    A64Frame fr;
+    memset(&fr, 0, sizeof fr);
+    uint64_t sw[A64_MAX_STACK] = {0};
+    void *tmp[MAX_ARGS + 1];
+    int nt = 0, ng = 0, nv = 0, ns = 0, rc = 0;
+#define A64_ERR(...) do { rc = vm_set_error(vm, __VA_ARGS__); goto done; } while (0)
+    for (int i = 0; i < (int)nargs; i++) {
+        SpValue v = items[i];
+        CType t;
+        if (i < psig->nargs) t = psig->args[i];
+        else t = v.type == T_FLOAT ? C_F64 : v.type == T_STRING ? C_STR : C_I64; /* variadic extras: default promotions */
+        if (t == C_STRUCT) {
+            const SInfo *si = &psig->ainfo[i];
+            if (v.type != T_INT || v.as.i == 0) A64_ERR(E_TYPE, "argument %d: a struct by value needs the address of the struct", i + 1);
+            const unsigned char *src = (const unsigned char *)(uintptr_t)v.as.i;
+            int words = (si->size + 7) / 8;
+            if (si->hfa) {
+                int esz = si->hd ? 8 : 4;
+                if (nv + si->hfa <= 8) {
+                    for (int k = 0; k < si->hfa; k++) { uint64_t w = 0; memcpy(&w, src + k * esz, (size_t)esz); fr.d[nv++] = w; }
+                    continue;
+                }
+                nv = 8;
+            } else if (si->mem) {
+                void *cp = malloc((size_t)si->size);
+                if (!cp) A64_ERR(E_RUNTIME, "out of memory");
+                tmp[nt++] = cp;
+                memcpy(cp, src, (size_t)si->size);
+                if (ng < 8) fr.x[ng++] = (uint64_t)(uintptr_t)cp;
+                else {
+                    if (ns + 1 > A64_MAX_STACK) A64_ERR(E_VALUE, "ffi arguments do not fit (more than %d stack words)", A64_MAX_STACK);
+                    sw[ns++] = (uint64_t)(uintptr_t)cp;
+                }
+                continue;
+            } else if (ng + words <= 8) {
+                for (int k = 0; k < words; k++) {
+                    size_t chunk = (size_t)(si->size - 8 * k) < 8 ? (size_t)(si->size - 8 * k) : 8;
+                    uint64_t w = 0;
+                    memcpy(&w, src + 8 * k, chunk);
+                    fr.x[ng++] = w;
+                }
+                continue;
+            } else ng = 8;
+            /* no registers left for it: the whole struct on the stack */
+            if (ns + words > A64_MAX_STACK) A64_ERR(E_VALUE, "ffi arguments do not fit (more than %d stack words)", A64_MAX_STACK);
+            memcpy(&sw[ns], src, (size_t)si->size);
+            ns += words;
+            continue;
+        }
+        if (t == C_F80) {
+            long double x;
+            uint64_t w[2];
+            if (v.type == T_FLOAT) x = (long double)v.as.f;
+            else if (v.type == T_INT) x = (long double)v.as.i;
+            else A64_ERR(E_TYPE, "expected a number, not %s", type_name(v));
+            memcpy(w, &x, 16);
+            if (nv < 8) { fr.d[nv] = w[0]; fr.dh[nv] = w[1]; nv++; }
+            else {
+                if (ns & 1) ns++;
+                if (ns + 2 > A64_MAX_STACK) A64_ERR(E_VALUE, "ffi arguments do not fit (more than %d stack words)", A64_MAX_STACK);
+                sw[ns++] = w[0];
+                sw[ns++] = w[1];
+            }
+            continue;
+        }
+        if (is_fp(t)) {
+            uint64_t bits = 0;
+            if (store_scalar(vm, t, &bits, v)) { rc = 1; goto done; }
+            if (nv < 8) fr.d[nv++] = bits;
+            else {
+                if (ns == A64_MAX_STACK) A64_ERR(E_VALUE, "too many ffi arguments");
+                sw[ns++] = bits;
+            }
+            continue;
+        }
+        int64_t x = 0;
+        if (t == C_STR || t == C_PTR) {
+            if (v.type == T_STRING) { const char *zp = str_z(vm, AS_STR(v)); x = (int64_t)(uintptr_t)zp; }
+            else if (v.type == T_NATIVE && AS_NATIVE(v)->cls == &cbuf_class) x = (int64_t)(uintptr_t)((CBuf *)AS_NATIVE(v)->data)->b;
+            else if (v.type == T_NIL) x = 0;
+            else if (v.type == T_INT) x = v.as.i;
+            else A64_ERR(E_TYPE, "argument %d: expected a pointer (int, string, buffer or nil), not %s", i + 1, type_name(v));
+        } else {
+            uint64_t bits = 0;
+            if (store_scalar(vm, C_I64, &bits, v)) { rc = 1; goto done; }
+            x = (int64_t)bits;
+        }
+        if (ng < 8) fr.x[ng++] = (uint64_t)x;
+        else {
+            if (ns == A64_MAX_STACK) A64_ERR(E_VALUE, "too many ffi arguments");
+            sw[ns++] = (uint64_t)x;
+        }
+    }
+    fr.stk = sw;
+    fr.nstk = (uint64_t)ns;
+    void *sbuf = NULL;
+    if (psig->ret == C_STRUCT && !psig->rinfo.hfa && psig->rinfo.mem) {
+        sbuf = malloc((size_t)psig->rinfo.size);
+        if (!sbuf) A64_ERR(E_RUNTIME, "out of memory");
+        tmp[nt++] = sbuf;
+        fr.x[8] = (uint64_t)(uintptr_t)sbuf;
+    }
+    int saved = g_cb_failed;
+    g_cb_failed = 0;
+    sp_ffi_call_a64((void *)(uintptr_t)addr, &fr);
+    int failed = g_cb_failed;
+    g_cb_failed = saved;
+    if (failed) { rc = 1; goto done; } /* the callback's error is already pending */
+    {
+        int64_t ri = (int64_t)fr.rx[0];
+        double rd;
+        memcpy(&rd, &fr.rd[0], 8);
+        switch (psig->ret) {
+        case C_STRUCT: {
+            const SInfo *si = &psig->rinfo;
+            unsigned char out[32];
+            memset(out, 0, sizeof out);
+            if (si->hfa) { int esz = si->hd ? 8 : 4; for (int k = 0; k < si->hfa; k++) memcpy(out + k * esz, &fr.rd[k], (size_t)esz); }
+            else if (si->mem) { *ret = v_obj(T_STRING, vm_new_string(vm, (const char *)sbuf, (size_t)si->size)); goto done; }
+            else memcpy(out, fr.rx, (size_t)si->size);
+            *ret = v_obj(T_STRING, vm_new_string(vm, (const char *)out, (size_t)si->size));
+            break;
+        }
+        case C_VOID: *ret = v_nil(); break;
+        case C_F32: { uint32_t lo = (uint32_t)fr.rd[0]; float f; memcpy(&f, &lo, 4); *ret = v_float((double)f); break; }
+        case C_F64: *ret = v_float(rd); break;
+        case C_F80: { long double x = 0; uint64_t w[2] = {fr.rd[0], fr.rdh[0]}; memcpy(&x, w, 16); *ret = v_float((double)x); break; }
+        case C_I8: *ret = v_int((int8_t)ri); break;
+        case C_U8: *ret = v_int((uint8_t)ri); break;
+        case C_I16: *ret = v_int((int16_t)ri); break;
+        case C_U16: *ret = v_int((uint16_t)ri); break;
+        case C_I32: *ret = v_int((int32_t)ri); break;
+        case C_U32: *ret = v_int((uint32_t)ri); break;
+        case C_STR: *ret = ri ? v_obj(T_STRING, vm_new_string(vm, (const char *)(uintptr_t)ri, strlen((const char *)(uintptr_t)ri))) : v_nil(); break;
+        default: *ret = v_int(ri); break;
+        }
+    }
+done:
+    for (int k = 0; k < nt; k++) free(tmp[k]);
+#undef A64_ERR
+    return rc;
+}
+#endif /* __x86_64__ / __aarch64__ */
 
 /* ---- ffi.gc: finalizers --------------------------------------------------------------------------------------
  * gc_guard(id, address) makes a small native object that the Sprint side stores in the guarded view. When the GC frees it (the view
@@ -1071,14 +1616,18 @@ int ffi_jit_safe(const NativeDesc *d) {
     return d->fn == prep_invoke && ((const PrepFn *)(const void *)d)->jit_ok;
 }
 
-int ffi_jit_info(const NativeDesc *d, FfiJit *out) {
+int ffi_jit_info(const NativeDesc *d, FfiJit *out) { return ffi_jit_info_f(d, out, 0); }
+/* f32 != 0: float arguments are described too (class 'f'); a caller that cannot convert them leaves it 0 */
+int ffi_jit_info_f(const NativeDesc *d, FfiJit *out, int f32) {
     if (!ffi_jit_safe(d)) return 0;
     const PrepFn *p = (const PrepFn *)(const void *)d;
     int ni = 0, nd = 0;
     for (int i = 0; i < p->sig.nargs; i++) {
         switch (p->sig.args[i]) {
         case C_F64: out->cls[i] = 'd'; nd++; break;
+        case C_F32: if (!f32) return 0; out->cls[i] = 'f'; nd++; break;
         case C_I64: case C_U64: out->cls[i] = 'i'; ni++; break;
+        case C_I32: case C_U32: out->cls[i] = 'i'; ni++; break;   /* the callee reads the low 32 bits only (SysV): the 64-bit register passes as is */
         default: return 0;
         }
     }
@@ -1184,6 +1733,7 @@ static int f_asm(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 
 const NativeDesc lib_ffi_fns[] = {
+    {"register_views", 4, 4, f_register_views}, {"tcode", 1, 1, f_tcode},
     {"open", 1, 1, f_open}, {"sym", 2, 2, f_sym}, {"call", 3, 3, f_call}, {"alloc", 1, 1, cb_alloc},
     {"peek", 2, 2, f_peek}, {"poke", 3, 3, f_poke}, {"string_at", 1, 2, f_string_at}, {"copy_in", 2, 2, f_copy_in},
     {"callback", 2, 2, f_callback}, {"release_callback", 1, 1, f_release_callback}, {"abi", 0, 0, f_abi},

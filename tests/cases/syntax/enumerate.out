@@ -1,0 +1,14 @@
+0 a
+1 b
+2 c
+1 a
+2 b
+0 p
+1 q
+100 10
+101 11
+102 12
+empty
+20
+enumerate() needs an array, a table or a range, not int
+6

@@ -23,7 +23,7 @@ static int ctor_const(const uint8_t *c, uint32_t n, uint32_t *pc, const Proto *p
 /* Recognise the constructor's shape. On success fills d[] (initial slot values), *has_init and *init. */
 static int ctor_shape(const SClass *cls, SpValue *d, int *any, SFunc **init) {
     const Proto *p = cls->ctor->proto;
-    const uint8_t *c = p->code;
+    const uint8_t *c = p->ocode ? p->ocode : p->code;   /* the pristine bytecode: quickening replaces the first byte of fused sequences */
     uint32_t n = p->code_len, pc = 7;
     if (n < 11 || c[0] != OP_LOAD_MODULE || c[3] != OP_NEW_INSTANCE || c[4] != OP_STORE_LOCAL) return 0;
     unsigned self = rd16(c + 5);
@@ -41,7 +41,7 @@ static int ctor_shape(const SClass *cls, SpValue *d, int *any, SFunc **init) {
     *init = NULL;
     if (pc + 3 <= n && c[pc] == OP_LOAD_MODULE) {
         /* LOAD_MODULE ik; GET_MEMBER init; LOAD_LOCAL self; LOAD_LOCAL rest; CALL_SPREAD 1; POP */
-        if (pc + 15 > n || c[pc + 3] != OP_GET_MEMBER || c[pc + 6] != OP_LOAD_LOCAL || rd16(c + pc + 7) != self ||
+        if (pc + 15 > n || c[pc + 3] != OP_GET_MEMBER || (c[pc + 6] != OP_LOAD_LOCAL && c[pc + 6] != OP_Q_LOAD2) || rd16(c + pc + 7) != self ||
             c[pc + 9] != OP_LOAD_LOCAL || c[pc + 12] != OP_CALL_SPREAD || c[pc + 13] != 1 || c[pc + 14] != OP_POP)
             return 0;
         pc += 15;

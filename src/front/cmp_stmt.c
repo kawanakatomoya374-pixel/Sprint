@@ -8,7 +8,7 @@ static void stmt(Comp *c, Node *n);
 int at_module_top(const Comp *c) { return c->fs->is_module && c->fs->scope_depth == 0; }
 
 /* declare a variable whose initial value is on top of the stack, and store it */
-static void bind_new_var(Comp *c, Node *where, Decl *d) {
+void bind_new_var(Comp *c, Node *where, Decl *d) {
     if (at_module_top(c)) {
         int idx = declare_mvar(c, where, d->name, d->len, d->is_const, NULL);
         op_u16(c, OP_STORE_MODULE, (unsigned)idx, -1);
@@ -48,6 +48,19 @@ static void pop_loop(Comp *c) {
     free(l->breaks);
 }
 
+/* the loop ended normally (no break): run its else block, then let the breaks land after it. `break` / `continue` inside the else block
+ * belong to the enclosing loop. */
+static void loop_else_pop(Comp *c, Node *n) {
+    FS *fs = c->fs;
+    if (n->c == NULL) { pop_loop(c); return; }
+    Loop saved = fs->loops[--fs->nloops];
+    begin_scope(c);
+    block_stmts(c, n->c);
+    end_scope(c);
+    for (int i = 0; i < saved.nbreaks; i++) patch_here(c, saved.breaks[i]);
+    free(saved.breaks);
+}
+
 static Loop *find_loop(Comp *c, const Node *n) {
     FS *fs = c->fs;
     if (fs->nloops == 0) cerr(c, n, "ParseError", E_PARSE, "'%s' outside of a loop", n->kind == S_BREAK ? "break" : "continue");
@@ -66,21 +79,50 @@ static void exit_push(Comp *c, int is_defer, int slot) {
     }
     fs->exits[fs->nexits].is_defer = is_defer;
     fs->exits[fs->nexits].slot = slot;
+    fs->exits[fs->nexits].fin = NULL;
     fs->nexits++;
+}
+
+static void compile_scoped(Comp *c, Node *block);
+
+/* The block of a `finally` copied to a way out from inside its try statement: the names declared inside the statement are
+ * hidden, so that the block means what it means after the statement. */
+static void compile_finally_at_exit(Comp *c, int ei) {
+    FS *fs = c->fs;
+    const ExitEnt x = fs->exits[ei];
+    const int nl = fs->nloc, ne = fs->nexits;
+    size_t *lens = xrealloc(NULL, sizeof *lens * (size_t)(nl - x.slot + 1));
+    for (int i = x.slot; i < nl; i++) { lens[i - x.slot] = fs->loc[i].len; fs->loc[i].len = 0; }
+    front_push(c->F, front_free_ptr, lens);
+    ExitEnt *inner = xrealloc(NULL, sizeof *inner * (size_t)(ne - ei));
+    memcpy(inner, fs->exits + ei, sizeof *inner * (size_t)(ne - ei));
+    front_push(c->F, front_free_ptr, inner);
+    fs->nexits = ei;
+    compile_scoped(c, x.fin);
+    memcpy(fs->exits + ei, inner, sizeof *inner * (size_t)(ne - ei));
+    fs->nexits = ne;
+    for (int i = x.slot; i < nl; i++) fs->loc[i].len = lens[i - x.slot];
+    front_pop(c->F);
+    free(inner);
+    front_pop(c->F);
+    free(lens);
 }
 
 /* Leave every try/defer scope above index `lo`, innermost first (SPEC 17.5). */
 static void emit_exits(Comp *c, int lo) {
     FS *fs = c->fs;
     for (int i = fs->nexits - 1; i >= lo; i--) {
-        if (fs->exits[i].is_defer) op_u16(c, OP_RUN_DEFERS, (unsigned)fs->exits[i].slot, 0);
-        else op0(c, OP_TRY_END, 0);
+        if (fs->exits[i].is_defer == 1) op_u16(c, OP_RUN_DEFERS, (unsigned)fs->exits[i].slot, 0);
+        else {
+            op0(c, OP_TRY_END, 0);
+            if (fs->exits[i].is_defer == 2) compile_finally_at_exit(c, i);
+        }
     }
 }
 
 static int exits_have_defer(const FS *fs) {
     for (int i = 0; i < fs->nexits; i++)
-        if (fs->exits[i].is_defer) return 1;
+        if (fs->exits[i].is_defer) return 1;   /* a finally block runs after the value is computed, too */
     return 0;
 }
 
@@ -122,7 +164,7 @@ static void compile_while(Comp *c, Node *n) {
     setpos(c, n);
     jump_back(c, OP_JUMP, start, 0);
     patch_here(c, jf);
-    pop_loop(c);
+    loop_else_pop(c, n);
 }
 
 static void store_loop_vars(Comp *c, Node *n) {
@@ -195,7 +237,7 @@ static void compile_for(Comp *c, Node *n) {
     setpos(c, n);
     jump_back(c, OP_JUMP, start, 0);
     patch_here(c, jend);
-    pop_loop(c);
+    loop_else_pop(c, n);
     end_scope(c);
 }
 
@@ -232,6 +274,33 @@ static void compile_pattern(Comp *c, Node *p, int vs, FailList *fail) {
         op0(c, OP_EQ, -1);
         fail_push(fail, jump_fwd(c, OP_JUMP_IF_FALSE, -1));
         break;
+    case P_RANGE:
+        expr(c, p->c);
+        op_u16(c, OP_LOAD_LOCAL, (unsigned)vs, 1);
+        expr(c, p->a);
+        expr(c, p->b);
+        op_u8(c, OP_CALL, 3, -3);
+        fail_push(fail, jump_fwd(c, OP_JUMP_IF_FALSE, -1));
+        break;
+    case P_OR: {
+        FailList ok = {0, 0, 0};
+        front_push(c->F, faillist_free, &ok);
+        for (int i = 0; i < p->n; i++) {
+            FailList next = {0, 0, 0};
+            front_push(c->F, faillist_free, &next);
+            compile_pattern(c, p->list[i], vs, i == p->n - 1 ? fail : &next);
+            if (i < p->n - 1) {
+                fail_push(&ok, jump_fwd(c, OP_JUMP, 0));
+                for (int k = 0; k < next.n; k++) patch_here(c, next.at[k]);
+            }
+            front_pop(c->F);
+            free(next.at);
+        }
+        for (int k = 0; k < ok.n; k++) patch_here(c, ok.at[k]);
+        front_pop(c->F);
+        free(ok.at);
+        break;
+    }
     case P_ARRAY:
         op_u16(c, OP_LOAD_LOCAL, (unsigned)vs, 1);
         op_u16(c, OP_TEST_ARRAY, (unsigned)p->n, 0);
@@ -305,7 +374,56 @@ static void compile_match(Comp *c, Node *n) {
 }
 
 
+static void compile_scoped(Comp *c, Node *block) {
+    begin_scope(c);
+    block_stmts(c, block);
+    end_scope(c);
+}
+
+static void compile_try_catch(Comp *c, Node *n);
+
+/* try ... finally with the block copied in place:
+ *     FINALLY_BEGIN H; <try [catch]>; TRY_END; <block>; JUMP E
+ *  H: err = pop; TRY_BEGIN H2; <block>; TRY_END; THROW err
+ * H2: RETHROW_WITH err          (the block failed: its error is noted as suppressed by err)
+ *  E: */
 static void compile_try(Comp *c, Node *n) {
+    FS *fs = c->fs;
+    if (!n->c) { compile_try_catch(c, n); return; }
+    if (fs->is_module) { stmt(c, n->list[0]); return; }
+    int d0 = fs->depth;
+    setpos(c, n);
+    uint32_t hf = jump_fwd(c, OP_FINALLY_BEGIN, 0);
+    exit_push(c, 2, fs->nloc);
+    fs->exits[fs->nexits - 1].fin = n->c;
+    if (n->b) compile_try_catch(c, n);
+    else compile_scoped(c, n->a);
+    fs->nexits--;
+    op0(c, OP_TRY_END, 0);
+    compile_scoped(c, n->c);
+    uint32_t je = jump_fwd(c, OP_JUMP, 0);
+    patch_here(c, hf);
+    fs->depth = d0 + 1; /* the VM pushes the error */
+    if (fs->max_depth < fs->depth) fs->max_depth = fs->depth;
+    begin_scope(c);
+    int slot = fs->loc[declare_hidden(c, n)].slot;
+    op_u16(c, OP_STORE_LOCAL, (unsigned)slot, -1);
+    uint32_t h2 = jump_fwd(c, OP_TRY_BEGIN, 0);
+    exit_push(c, 0, 0);
+    compile_scoped(c, n->c);
+    fs->nexits--;
+    op0(c, OP_TRY_END, 0);
+    op_u16(c, OP_LOAD_LOCAL, (unsigned)slot, 1);
+    op0(c, OP_THROW, -1);
+    patch_here(c, h2);
+    fs->depth = d0 + 1;
+    op_u16(c, OP_RETHROW_WITH, (unsigned)slot, -1);
+    end_scope(c);
+    fs->depth = d0;
+    patch_here(c, je);
+}
+
+static void compile_try_catch(Comp *c, Node *n) {
     FS *fs = c->fs;
     int d0 = fs->depth;
     setpos(c, n);

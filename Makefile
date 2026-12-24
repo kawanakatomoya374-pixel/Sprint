@@ -4,7 +4,7 @@
 #   make debug      strict build with ASan + UBSan, no optimisation
 #   make analyze    GCC static analyzer (-fanalyzer), also -Werror
 #   make test       run regression tests against the release binary
-#   make check-deps stand-alone parts (drivers/) import nothing but uio, typed, str
+#   make check-deps stand-alone parts (os/drivers/, when the Sprint-OS checkout is in os/) import nothing but uio, typed, str
 #   make test-san   run regression tests against the sanitizer binary
 #   make clean
 #
@@ -67,7 +67,7 @@ WARN     := $(WERROR) $(OPT_WARN) -Wall -Wextra \
             -Wno-unknown-warning-option
 
 # ---- hardening ---------------------------------------------------------------
-HARDEN   := -fstack-protector-strong -D_FORTIFY_SOURCE=3 -fno-common -fno-strict-overflow \
+HARDEN   := -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fno-common -fno-strict-overflow \
             -fno-delete-null-pointer-checks $(OPT_HARD) -fPIE
 # Fail closed on unresolved symbols or linker diagnostics, and keep executable
 # code in a separate segment in addition to PIE/RELRO/NX hardening.
@@ -94,7 +94,7 @@ RUNTIME_SRC := src/runtime/value.c src/runtime/table.c src/runtime/format.c \
                src/runtime/sha256.c src/runtime/verify.c src/runtime/embed.c \
                src/runtime/trace_ir.c src/runtime/jit/regalloc.c src/runtime/jit/snapshot.c \
                src/runtime/jit.c src/runtime/jit_trace.c src/runtime/jit_pure.c src/runtime/jit_pure_a64.c
-LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c)
+LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c) lpcc/c/lpcc_mod.c lpcc/cc/lpcc.c
 LIBSRC := $(FRONT_SRC) $(RUNTIME_SRC) $(LIB_SRC) $(GEN)/bundled.c
 CLISRC := cli/main.c cli/tool_fmt.c cli/tool_lint.c cli/repl.c
 ALLSRC := $(LIBSRC) $(CLISRC)
@@ -154,6 +154,17 @@ $(BUILD)/sprint-san: $(DBG_OBJ)
 VMEXTRA ?= -fcf-protection=none
 $(BUILD)/rel/src/runtime/vm.o: CFLAGS_REL += -fstrict-overflow $(VMEXTRA)
 
+# the native C compiler is a self-contained file with its own style: the strict interpreter warnings do not apply to it
+$(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
+$(BUILD)/dbg/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
+$(BUILD)/rel/lpcc/cc/lpcc.o: CFLAGS_REL += -w
+$(BUILD)/dbg/lpcc/cc/lpcc.o: CFLAGS_DBG += -w
+# the same for the Sprint OS kernel and user builds (os/os.mk)
+OSLPCC = $(BUILD)/os/k/lpcc/cc/lpcc.o $(BUILD)/os/u/lpcc/cc/lpcc.o
+$(OSLPCC): lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
+$(OSLPCC): OSKFLAGS += -w
+$(OSLPCC): OSUFLAGS += -w
+
 $(BUILD)/rel/%.o: %.c src/sp.h src/sprint.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_REL) -MMD -c -o $@ $<
@@ -205,7 +216,33 @@ $(BUILD)/libcxxtest.so: tests/ffi/cxxtest.cpp
 	c++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
 
 check-deps:
-	python3 tools/check_deps.py drivers uio typed str math
+	@if [ -d os/drivers ]; then python3 tools/check_deps.py os/drivers uio typed str math; fi
+
+# LPCC, the C compiler (lpcc/cc/lpcc.c, as fast as TCC): the command line build/lpcc, and the Sprint module `lpcc` (lpcc/c/lpcc_mod.c)
+# the built-in headers and libc are plain C text (libc_head.h, libc_lib.c); prelude.inc is those two turned into string constants
+lpcc/cc/prelude.inc: lpcc/cc/libc_head.h lpcc/cc/immintrin_head.h lpcc/cc/libc_lib.c
+	{ echo '/* generated from libc_head.h and libc_lib.c by make; do not edit */'; \
+	  echo 'static const char PRELUDE_HEAD[] ='; cat lpcc/cc/libc_head.h lpcc/cc/immintrin_head.h | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/'; echo ';'; \
+	  echo 'static const char PRELUDE_LIB[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' lpcc/cc/libc_lib.c; echo ';'; } > $@
+$(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+	@mkdir -p $(BUILD)
+	$(CC) -O2 -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
+
+# LPCC as a static-PIE Linux program: the form SprintOS's Linux layer (linuxd) can load (a fixed-address ET_EXEC below 512 GiB cannot be)
+$(BUILD)/lpcc-pie: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+	@mkdir -p $(BUILD)
+	$(CC) -O2 -static-pie -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
+
+# LPCC as a program for Sprint OS (the Shell runs it through the Linux layer): static-PIE, and what it writes is PIE by default
+$(BUILD)/os/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+	@mkdir -p $(BUILD)/os
+	musl-gcc -static-pie -O2 -w -DLPCC_DEFAULT_PIE -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
+
+# compile the C programs of lpcc/tests (with build/lpcc and through the Sprint module) and compare them with gcc
+.PHONY: lpcc-test
+lpcc-test: $(BUILD)/sprint $(BUILD)/lpcc
+	sh lpcc/tests/run.sh
+	LPCC_NATIVE=$(BUILD)/lpcc sh lpcc/tests/run.sh
 
 test: check-deps $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-gc-stress test-gc-stack-growth test-gc-stats
 	@SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
@@ -293,7 +330,8 @@ clean:
 	rm -rf $(BUILD)
 
 -include $(REL_OBJ:.o=.d) $(DBG_OBJ:.o=.d)
-include os/os.mk
+# Sprint OS lives in its own repository: check it out as os/ (git clone <SprintOS> os) to get the os-* targets; Sprint-Doom goes to examples/doom
+-include os/os.mk
 
 # Deliberately not enabled:
 #  -Wunsuffixed-float-constants, -Wdeclaration-after-statement, -Wtraditional-conversion   style checks, not defects
@@ -419,11 +457,24 @@ $(BUILD)/sprint.exe: $(ALLSRC)
 
 # ---- AArch64 Linux (cross build, run under qemu-user) ------------------------------------------------------------------
 # apt install qemu-user libc6-arm64-cross;  make test-arm64 ZIG="python3 -m ziglang"
-# The AArch64 build has the interpreter plus the pure-function JIT (jit_pure_a64.c); the region and trace JITs are x86-64 only.
-.PHONY: arm64 test-arm64
+# The AArch64 build has the interpreter, the pure-function/leaf JIT, the region JIT and the TraceJIT (see docs/design/perf-policy.md).
+# `make arm64-static` builds a static musl binary that runs on Android (adb shell) and any aarch64 Linux: see docs/design/arm64-bench.md
+.PHONY: arm64 test-arm64 arm64-static
 arm64: $(BUILD)/sprint-a64
-$(BUILD)/sprint-a64: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h
-	$(ZIG) cc -target aarch64-linux-gnu -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION -o $@ $(filter %.c,$^) -lm -ldl
+A64TRACE ?= -DSP_A64_TRACE
+$(BUILD)/sprint-a64: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h src/runtime/jit/trace_a64.inc src/runtime/jit/trace_a64_stubs.inc src/runtime/jit/raw_a64.inc
+	$(ZIG) cc -target aarch64-linux-gnu -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm -ldl
+
+# build on an aarch64 machine itself (Termux on Android, a Raspberry Pi ...): make arm64-native CC=clang
+arm64-native: $(BUILD)/sprint-a64-native
+$(BUILD)/sprint-a64-native: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h src/runtime/jit/trace_a64.inc src/runtime/jit/trace_a64_stubs.inc src/runtime/jit/raw_a64.inc
+	$(CC) $(A64OPT) -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm
+A64OPT ?= -O2
+.PHONY: arm64-native
+
+arm64-static: $(BUILD)/sprint-a64-static
+$(BUILD)/sprint-a64-static: $(ALLSRC) src/runtime/jit/stencils_a64.h src/runtime/jit/layout_a64.h src/runtime/jit/trace_a64.inc src/runtime/jit/trace_a64_stubs.inc src/runtime/jit/raw_a64.inc
+	$(ZIG) cc -target aarch64-linux-musl -static -O2 -std=gnu11 -Isrc -DNDEBUG_SP -DSP_A64_REGION $(A64TRACE) -o $@ $(filter %.c,$^) -lm
 
 # regenerate the AArch64 stencil header (needs zig and qemu-user): layout_a64.h from a target build of tools/jitlayout.c, stencils_a64.h from
 # stencils_a64.S (the stencil list and order come from the x86-64 stencils.h; stencils not yet ported are empty)
@@ -441,6 +492,11 @@ test-arm64: $(BUILD)/sprint-a64
 asm-check: $(BUILD)/sprint
 	python3 tools/asm/check.py
 .PHONY: asm-check
+
+# the Sprint AArch64 assembler against llvm-mc (needs llvm-mc)
+asm-a64-check: $(BUILD)/sprint
+	python3 tools/asm/check_a64.py
+.PHONY: asm-a64-check
 
 # boots the bootloader that examples/boot/boot.sp assembles (all in Sprint) under QEMU, up to 64-bit long mode
 boot-test: $(BUILD)/sprint

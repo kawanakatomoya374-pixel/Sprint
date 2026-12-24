@@ -1,0 +1,5 @@
+#include <stdio.h>
+#define N 256
+static double a[N];static double b[N];static double c[N];static double d[N];static double e[N];static double f[N];static double g[N];static double h[N];static double p[N];static double q[N];static double r[N];static double s[N];static double t[N];static double u[N];static double v[N];static double w[N];static double x[N];static double y[N];static double z[N];static double o[N];
+void k(int n) { for (int i = 0; i < n; i++) { double t0=a[i];double t1=b[i];double t2=c[i];double t3=d[i];double t4=e[i];double t5=f[i];double t6=g[i];double t7=h[i];double t8=p[i];double t9=q[i];double t10=r[i];double t11=s[i];double t12=t[i];double t13=u[i];double t14=v[i];double t15=w[i];double t16=x[i];double t17=y[i];double t18=z[i]; o[i] = t0*t1+t1*t2+t2*t3+t3*t4+t4*t5+t5*t6+t6*t7+t7*t8+t8*t9+t9*t10+t10*t11+t11*t12+t12*t13+t13*t14+t14*t15+t15*t16+t16*t17+t17*t18+t18*t0; } }
+int main(void) { for (int i = 0; i < N; i++) { a[i]=1;b[i]=2;c[i]=3;d[i]=4;e[i]=5;f[i]=1;g[i]=2;h[i]=3;p[i]=4;q[i]=5;r[i]=1;s[i]=2;t[i]=3;u[i]=4;v[i]=5;w[i]=1;x[i]=2;y[i]=3;z[i]=4; } k(N); double s = 0; for (int i = 0; i < N; i++) s += o[i]; printf("%f\n", s); return 0; }
