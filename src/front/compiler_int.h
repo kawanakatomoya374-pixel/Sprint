@@ -26,8 +26,9 @@ typedef struct Up {
 } Up;
 
 typedef struct ExitEnt {
-    int is_defer; /* 0 = try handler, 1 = defer scope, 2 = the handler of a `finally` copied in place */
-    int slot;     /* defer: the scope's local; finally: the number of locals in scope at the try statement */
+    int is_defer; /* 0 = try handler, 1 = defer scope, 2 = the handler of a `finally` copied in place, 3 = that of a `defer` compiled in place */
+    int slot;     /* defer: the scope's local; finally: the number of locals in scope at the try statement; 3: the first of the locals that hold the call */
+    int argc, name; /* 3: arguments, and the method's name constant (-1: a plain function) */
     Node *fin;    /* finally: its block */
 } ExitEnt;
 
@@ -47,6 +48,7 @@ typedef struct MVar {
     const char *modname; /* non-NULL for `import m` bindings of builtin modules */
     int user_mod;        /* >= 0: `import m` binding of a user module */
     int alias_slot;      /* >= 0: `from m import x` alias of another module's slot */
+    int link;            /* > 0: `from m import x` of a builtin module: 1 + the link of the function, which uses of the name load directly */
     const Node *lit;     /* Decl.lit of a top-level constant that is initialised before any code can read it (see mark_literals) */
     const Node *fndecl;  /* a top-level `func` of the module being compiled (the name is constant) */
 } MVar;

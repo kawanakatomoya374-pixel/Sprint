@@ -1007,7 +1007,7 @@ ST ucall
     UC_EFFECT H1, 0, HQ
 
 // method call on an instance: slot H0 = receiver, H1 more arguments, the method value is constant H2 (kt)
-ST uinvoke
+.macro UINVOKE kind
     ldr x0, [x21, :lo12:H2+8]
     ldr x1, [x0, #L_SFUNC_PROTO]
     cbz x1, JIT_X
@@ -1025,7 +1025,12 @@ ST uinvoke
     ldr x9, [x21, :lo12:H2]
     str x9, [x20, :lo12:H0]
     str x0, [x20, :lo12:H0+8]
-    UC_EFFECT H1+1, 0, HQ
+    UC_EFFECT H1+1, \kind, HQ
+.endm
+ST uinvoke
+    UINVOKE 0
+ST uinvoke_d                            // __setindex: frame kind 5, the interpreter drops the result if it finishes the call
+    UINVOKE 5
 
 // calls whose callee proto the compiler knew when it compiled: everything about the callee is an immediate. H0 = callee slot, H1 = arguments,
 // H2 = callee locals, H3 = bytes of stack the callee needs, HQ = pc to resume the caller at, HQ2 = the callee's JitUnit (ucall_k) / Proto (ucall_s)

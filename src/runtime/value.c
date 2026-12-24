@@ -577,6 +577,7 @@ SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t slots) {
     int64_t nf = slots / 8 > 16 ? slots / 8 : 16;
     int64_t nh = slots / 16 > 16 ? slots / 16 : 16;
     int64_t nd = slots / 16 > 8 ? slots / 16 : 8;
+    nh += nd;   /* a `defer` in a function has a handler, too */
     int64_t nv = slots / 4 > 32 ? slots / 4 : 32;
     size_t sz = (size_t)slots * sizeof(SpValue) + (size_t)nf * sizeof(Frame) + (size_t)nh * sizeof(Handler) +
                 (size_t)nd * sizeof(DeferRec) + (size_t)nv * sizeof(SpValue);

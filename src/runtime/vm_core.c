@@ -46,7 +46,7 @@ VM *vm_new(const Limits *lim, int caps) {
     vm->h_pop = str_hash_calc("pop", 3);
     vm->stack = malloc(sizeof(SpValue) * (size_t)vm->lim.max_operand_stack);
     vm->frames = malloc(sizeof(Frame) * (size_t)vm->lim.max_call_depth);
-    vm->handlers = malloc(sizeof(Handler) * (size_t)vm->lim.max_handlers);
+    vm->handlers = malloc(sizeof(Handler) * ((size_t)vm->lim.max_handlers + (size_t)vm->lim.max_defer_records));   /* a `defer` in a function has one, too */
     vm->drecs = malloc(sizeof(DeferRec) * (size_t)vm->lim.max_defer_records);
     vm->dvals = malloc(sizeof(SpValue) * (size_t)vm->lim.max_defer_values);
     vm->outcap = vm->lim.stdout_buffer_bytes < 256 ? 256 : vm->lim.stdout_buffer_bytes;
@@ -59,7 +59,7 @@ VM *vm_new(const Limits *lim, int caps) {
     vm->stack_end = vm->stack + vm->lim.max_operand_stack;
     vm->sp = vm->stack;
     vm->max_frames = (int)vm->lim.max_call_depth;
-    vm->hcap = (int)vm->lim.max_handlers;
+    vm->hcap = (int)(vm->lim.max_handlers + vm->lim.max_defer_records);
     vm->drcap = (int)vm->lim.max_defer_records;
     vm->dvcap = (int)vm->lim.max_defer_values;
     exec_save(vm, &vm->main_exec);

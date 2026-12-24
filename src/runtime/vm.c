@@ -3,7 +3,6 @@
 #include "value_int.h"
 #include "vm/internal.h"
 
-const IterClass *str_codepoints_class(void);   /* lib/lib_str.c */
 
 static const ICEnt *ic_fill(VM *vm, ICEnt *e, const SClass *k, const SString *name);
 
@@ -77,10 +76,10 @@ static int inst_call(VM *vm, SpValue o, const char *name, int nargs, const SpVal
     return rc;
 }
 
-/* the method that `x op y` calls for an instance x of class k (a Sprint function), or NULL */
+/* the method that `x op y` (x[y], x[y] = z) calls for an instance x of class k (a Sprint function), or NULL */
 SFunc *class_op_hook(const SClass *k, int op) {
     const char *n = op == OP_ADD ? "__add" : op == OP_SUB ? "__sub" : op == OP_MUL ? "__mul" : op == OP_DIV ? "__div" :
-                    op == OP_FLOOR_DIV ? "__floordiv" : op == OP_MOD ? "__mod" : op == OP_POW ? "__pow" : NULL;
+                    op == OP_FLOOR_DIV ? "__floordiv" : op == OP_MOD ? "__mod" : op == OP_POW ? "__pow" : op == OP_GET_INDEX ? "__index" : op == OP_SET_INDEX ? "__setindex" : NULL;
     const size_t l = n ? strlen(n) : 0;
     for (int64_t i = 0; n && i < k->methods->nent; i++) {
         const SpValue key = k->methods->ents[i].key, m = k->methods->ents[i].val;
@@ -833,6 +832,7 @@ static int vm_call_lua(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpVal
     return rc;
 }
 int vm_call(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {
+    if (__builtin_expect(vm->in_pure, 0)) return 1;   /* a native called by compiled code (jh_nat): refused, the interpreter makes the call again */
     return vm->lua ? vm_call_lua(vm, fnv, argc, argv, ret) : vm_call_exact(vm, fnv, argc, argv, ret);
 }
 static int vm_call_exact(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpValue *ret) {

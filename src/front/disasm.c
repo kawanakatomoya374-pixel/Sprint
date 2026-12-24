@@ -12,11 +12,11 @@ int op_len(int op) {
     case OP_RANGE_PREP: case OP_RETHROW_WITH: case OP_TEST_ARRAY: case OP_TEST_HAS: case OP_DEFER_SCOPE: case OP_RUN_DEFERS:
     case OP_CLASS: case OP_SET_SLOT: case OP_CTOR_CHECK:
         return 3;
-    case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: return 2;
+    case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: case OP_DEFER_CHECK: return 2;
     case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP:
     case OP_JUMP_IF_TRUE_OR_POP: case OP_CLOSURE: case OP_TRY_BEGIN: case OP_FINALLY_BEGIN:
         return 5;
-    case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_RAISE_ERR:
+    case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_DEFER_MEMBER: case OP_RAISE_ERR:
     case OP_Q_INVOKE_STR_SLICE: case OP_Q_INVOKE_STR_FIND: case OP_Q_INVOKE_STR_CONTAINS:
     case OP_Q_INVOKE_STR_STARTS_WITH: case OP_Q_INVOKE_STR_ENDS_WITH: case OP_Q_INVOKE_STR_COUNT:
     case OP_Q_INVOKE_STR_SPLIT: case OP_Q_INVOKE_STR_SPLIT_LINES: case OP_Q_INVOKE_STR_TRIM:
@@ -93,6 +93,7 @@ static const char *op_name(int op) {
     case OP_TEST_ARRAY: return "TEST_ARRAY"; case OP_TEST_HAS: return "TEST_HAS"; case OP_MATCH_FAIL: return "MATCH_FAIL";
     case OP_DEFER_SCOPE: return "DEFER_SCOPE"; case OP_RUN_DEFERS: return "RUN_DEFERS";
     case OP_DEFER: return "DEFER"; case OP_DEFER_INVOKE: return "DEFER_INVOKE";
+    case OP_DEFER_CHECK: return "DEFER_CHECK"; case OP_DEFER_MEMBER: return "DEFER_MEMBER";
     case OP_NEW_INSTANCE: return "NEW_INSTANCE"; case OP_CLASS: return "CLASS"; case OP_SET_SLOT: return "SET_SLOT";
     case OP_CTOR_CHECK: return "CTOR_CHECK"; case OP_RAISE_ERR: return "RAISE_ERR"; case OP_YIELD: return "YIELD";
     default: return "???";
@@ -112,8 +113,8 @@ void proto_disasm(const Proto *p, FILE *out) {
         const uint8_t *a = p->code + pc + 1;
         switch (op) {
         case OP_SMALLINT: (void)fprintf(out, "%d", (int)(int16_t)(a[0] | (a[1] << 8))); break;
-        case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: (void)fprintf(out, "%u", (unsigned)a[0]); break;
-        case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_INVOKE_NAMED: (void)fprintf(out, "k%u argc=%u", (unsigned)(a[0] | (a[1] << 8)), (unsigned)a[2]); break;
+        case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: case OP_DEFER_CHECK: (void)fprintf(out, "%u", (unsigned)a[0]); break;
+        case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_DEFER_MEMBER: case OP_INVOKE_NAMED: (void)fprintf(out, "k%u argc=%u", (unsigned)(a[0] | (a[1] << 8)), (unsigned)a[2]); break;
         case OP_CLOSURE: (void)fprintf(out, "proto %u", (unsigned)a[0] | ((unsigned)a[1] << 8) | ((unsigned)a[2] << 16) | ((unsigned)a[3] << 24)); break;
         case OP_FOR_NEXT: (void)fprintf(out, "s=%u n=%u", (unsigned)(a[0] | (a[1] << 8)), (unsigned)a[2]); break;
         case OP_RANGE_NEXT: (void)fprintf(out, "s=%u", (unsigned)(a[0] | (a[1] << 8))); break;

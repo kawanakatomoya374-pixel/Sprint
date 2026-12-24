@@ -1,0 +1,19 @@
+18000
+init() takes at most 2 arguments but 4 were given
+13
+init() takes at most 2 arguments but 4 were given
+2
+init() takes at most 2 arguments but 4 were given
+13
+init() takes at most 2 arguments but 4 were given
+3
+init() takes at most 2 arguments but 4 were given
+13
+init() takes at most 2 arguments but 4 were given
+4
+TypeError two() called with wrong number of arguments (1)
+TypeError two() called with wrong number of arguments (1)
+TypeError two() called with wrong number of arguments (1)
+TypeError two() called with wrong number of arguments (1)
+TypeError two() called with wrong number of arguments (1)
+TypeError two() called with wrong number of arguments (1)

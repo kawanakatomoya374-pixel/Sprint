@@ -79,5 +79,6 @@ void compile_from(Comp *c, Node *n) {
         op_u16(c, OP_LOAD_LINK, (unsigned)idx, 1);
         int mv = declare_mvar(c, it, it->decl->name, it->decl->len, 1, NULL);
         op_u16(c, OP_STORE_MODULE, (unsigned)mv, -1);
+        if (!c->repl) c->mv[mv].link = idx + 1;   /* in the REPL a later input may declare the name again */
     }
 }

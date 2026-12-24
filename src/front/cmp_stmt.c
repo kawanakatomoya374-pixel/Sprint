@@ -72,6 +72,11 @@ static Loop *find_loop(Comp *c, const Node *n) {
     cerr(c, n, "NameError", E_NAME, "unknown loop label '%s'", n->str);
 }
 
+static int hidden_slot(Comp *c, const Node *where) {
+    const int li = declare_hidden(c, where);   /* may move fs->loc */
+    return c->fs->loc[li].slot;
+}
+
 static void exit_push(Comp *c, int is_defer, int slot) {
     FS *fs = c->fs;
     if (fs->nexits == fs->capexits) {
@@ -109,6 +114,32 @@ static void compile_finally_at_exit(Comp *c, int ei) {
     free(lens);
 }
 
+/* The call of a `defer` compiled in place. Its operands wait in locals: the function (nil: the method is looked up by name), the receiver, the arguments. */
+static void emit_deferred_call(Comp *c, ExitEnt x) {
+    const unsigned s = (unsigned)x.slot;
+    uint32_t jm = 0, je = 0;
+    if (x.name >= 0) {
+        op_u16(c, OP_LOAD_LOCAL, s, 1);
+        jm = jump_fwd(c, OP_JUMP_IF_FALSE, -1);
+    }
+    op_u16(c, OP_LOAD_LOCAL, s, 1);
+    for (int i = 0; i < x.argc; i++) op_u16(c, OP_LOAD_LOCAL, s + 2U + (unsigned)i, 1);
+    op_u8(c, OP_CALL, (unsigned)x.argc, -x.argc);
+    op0(c, OP_NOP, 0);   /* a return address at a NOP: a deferred call (OP_YIELD) */
+    op0(c, OP_POP, -1);
+    if (x.name < 0) return;
+    je = jump_fwd(c, OP_JUMP, 0);
+    patch_here(c, jm);
+    op_u16(c, OP_LOAD_LOCAL, s + 1U, 1);
+    for (int i = 0; i < x.argc; i++) op_u16(c, OP_LOAD_LOCAL, s + 2U + (unsigned)i, 1);
+    emit_op(c, OP_INVOKE, -x.argc);
+    e16(c, (unsigned)x.name);
+    e8(c, (unsigned)x.argc);
+    op0(c, OP_NOP, 0);
+    op0(c, OP_POP, -1);
+    patch_here(c, je);
+}
+
 /* Leave every try/defer scope above index `lo`, innermost first (SPEC 17.5). */
 static void emit_exits(Comp *c, int lo) {
     FS *fs = c->fs;
@@ -117,6 +148,7 @@ static void emit_exits(Comp *c, int lo) {
         else {
             op0(c, OP_TRY_END, 0);
             if (fs->exits[i].is_defer == 2) compile_finally_at_exit(c, i);
+            else if (fs->exits[i].is_defer == 3) emit_deferred_call(c, fs->exits[i]);
         }
     }
 }
@@ -190,7 +222,7 @@ static int is_range_call(Comp *c, Node *it) {
     if (it->a->slen != 5 || memcmp(it->a->str, "range", 5) != 0) return 0;
     if (it->n < 1 || it->n > 3) return 0;
     Res r = resolve_name(c, it->a);
-    return r.kind == R_LINK;
+    return r.kind == R_LINK && c->prog->links[r.idx].kind == LINK_PRELUDE;
 }
 
 static void compile_for(Comp *c, Node *n) {
@@ -407,7 +439,7 @@ static void compile_try(Comp *c, Node *n) {
     fs->depth = d0 + 1; /* the VM pushes the error */
     if (fs->max_depth < fs->depth) fs->max_depth = fs->depth;
     begin_scope(c);
-    int slot = fs->loc[declare_hidden(c, n)].slot;
+    const int slot = hidden_slot(c, n);
     op_u16(c, OP_STORE_LOCAL, (unsigned)slot, -1);
     uint32_t h2 = jump_fwd(c, OP_TRY_BEGIN, 0);
     exit_push(c, 0, 0);
@@ -562,13 +594,12 @@ static void stmt(Comp *c, Node *n) {
             emit_exits(c, 0);
             op_u16(c, OP_LOAD_LOCAL, (unsigned)rs, 1);
             op0(c, OP_RETURN, -1);
-        } else if (n->a) {
-            expr(c, n->a);
+        } else {   /* only `try` blocks to leave: their handlers go first, so that the function stays simple for the compiled code */
+            if (n->a) expr(c, n->a);
             setpos(c, n);
-            op0(c, OP_RETURN, -1);
-        } else {
-            setpos(c, n);
-            op0(c, OP_RETURN_NIL, 0);
+            emit_exits(c, 0);
+            if (n->a) op0(c, OP_RETURN, -1);
+            else op0(c, OP_RETURN_NIL, 0);
         }
         break;
     case S_THROW:
@@ -658,21 +689,113 @@ static void stmt(Comp *c, Node *n) {
     }
 }
 
-void stmt_list(Comp *c, Node **list, int n) {
-    int has_defer = 0;
-    for (int i = 0; i < n; i++)
-        if (list[i]->kind == S_DEFER) has_defer = 1;
-    int slot = 0;
-    if (has_defer) {
-        int li = declare_hidden(c, list[0]);
-        slot = c->fs->loc[li].slot;
-        op_u16(c, OP_DEFER_SCOPE, (unsigned)slot, 0);
-        exit_push(c, 1, slot);
+/* May the deferred call be compiled in place at the ways out of its block, as a `finally` is? In a function, not too deep (every way out has a copy),
+ * and not for the functions that switch coroutines, which a deferred call may not do. */
+static int defer_in_place(Comp *c, const Node *n) {
+    const Node *callee = n->a->a;
+    if (c->fs->is_module || n->a->n > 200 || c->fs->nexits >= 8) return 0;
+    if (callee->kind == N_MEMBER && callee->a->kind == N_NAME) {
+        const Res r = resolve_name(c, callee->a);
+        return !(r.kind == R_MODULE && r.modname && r.user_mod < 0);
     }
-    for (int i = 0; i < n; i++) stmt(c, list[i]);
-    if (has_defer) {
-        c->fs->nexits--;
+    if (callee->kind == N_NAME) {
+        const Res r = resolve_name(c, callee);
+        return !(r.kind == R_LINK && c->prog->links[r.idx].kind != LINK_PRELUDE);
+    }
+    return 1;
+}
+
+static void inline_defers(Comp *c, Node **list, int n);
+
+/*     <operands>; DEFER_CHECK / DEFER_MEMBER; store them; FINALLY_BEGIN H; <the rest of the block>; TRY_END; <call>; JUMP E
+ *  H: err = pop; TRY_BEGIN H2; <call>; TRY_END; THROW err
+ * H2: RETHROW_WITH err
+ *  E: */
+static void compile_defer_in_place(Comp *c, Node *n, Node **rest, int nrest) {
+    FS *fs = c->fs;
+    Node *call = n->a, *callee = call->a;
+    ExitEnt x;
+    const int fixed = call->n;
+    memset(&x, 0, sizeof x);
+    x.is_defer = 3;
+    x.argc = fixed;
+    x.name = -1;
+    x.slot = hidden_slot(c, n);
+    for (int i = 0; i <= fixed; i++) (void)declare_hidden(c, n);
+    if (callee->kind == N_MEMBER && member_user_slot(c, callee->a, callee) < 0) {
+        check_member(c, callee->a, callee);
+        expr(c, callee->a);
+        for (int i = 0; i < fixed; i++) expr(c, call->list[i]);
+        setpos(c, n);
+        x.name = str_const(c, callee->str, callee->slen);
+        emit_op(c, OP_DEFER_MEMBER, 1);
+        e16(c, (unsigned)x.name);
+        e8(c, (unsigned)fixed);
+        op_u16(c, OP_STORE_LOCAL, (unsigned)x.slot, -1);
+        for (int i = fixed; i >= 0; i--) op_u16(c, OP_STORE_LOCAL, (unsigned)(x.slot + 1 + i), -1);
+    } else {
+        expr(c, callee);
+        for (int i = 0; i < fixed; i++) expr(c, call->list[i]);
+        setpos(c, n);
+        op_u8(c, OP_DEFER_CHECK, (unsigned)fixed, 0);
+        for (int i = fixed; i > 0; i--) op_u16(c, OP_STORE_LOCAL, (unsigned)(x.slot + 1 + i), -1);
+        op_u16(c, OP_STORE_LOCAL, (unsigned)x.slot, -1);
+    }
+    const int d0 = fs->depth;
+    uint32_t hf = jump_fwd(c, OP_FINALLY_BEGIN, 0);
+    exit_push(c, 3, x.slot);
+    fs->exits[fs->nexits - 1] = x;
+    inline_defers(c, rest, nrest);
+    fs->nexits--;
+    op0(c, OP_TRY_END, 0);
+    emit_deferred_call(c, x);
+    uint32_t je = jump_fwd(c, OP_JUMP, 0);
+    patch_here(c, hf);
+    fs->depth = d0 + 1;   /* the VM pushes the error */
+    if (fs->max_depth < fs->depth) fs->max_depth = fs->depth;
+    setpos(c, n);
+    begin_scope(c);
+    const int slot = hidden_slot(c, n);
+    op_u16(c, OP_STORE_LOCAL, (unsigned)slot, -1);
+    uint32_t h2 = jump_fwd(c, OP_TRY_BEGIN, 0);
+    emit_deferred_call(c, x);
+    op0(c, OP_TRY_END, 0);
+    op_u16(c, OP_LOAD_LOCAL, (unsigned)slot, 1);
+    op0(c, OP_THROW, -1);
+    patch_here(c, h2);
+    fs->depth = d0 + 1;
+    op_u16(c, OP_RETHROW_WITH, (unsigned)slot, -1);
+    end_scope(c);
+    fs->depth = d0;
+    patch_here(c, je);
+}
+/* The statements from a block's first `defer` on. A defer that is not compiled in place opens a scope for the records the run time keeps; the ones
+ * right after it share that scope. */
+static void inline_defers(Comp *c, Node **list, int n) {
+    FS *fs = c->fs;
+    int slot = -1;
+    for (int i = 0; i < n; i++) {
+        if (list[i]->kind == S_DEFER && defer_in_place(c, list[i])) {
+            compile_defer_in_place(c, list[i], list + i + 1, n - i - 1);
+            break;
+        }
+        if (list[i]->kind == S_DEFER && slot < 0) {
+            slot = hidden_slot(c, list[i]);
+            op_u16(c, OP_DEFER_SCOPE, (unsigned)slot, 0);
+            exit_push(c, 1, slot);
+        }
+        stmt(c, list[i]);
+    }
+    if (slot >= 0) {
         op_u16(c, OP_RUN_DEFERS, (unsigned)slot, 0);
+        fs->nexits--;
+    }
+}
+
+void stmt_list(Comp *c, Node **list, int n) {
+    for (int i = 0; i < n; i++) {
+        if (list[i]->kind == S_DEFER) { inline_defers(c, list + i, n - i); return; }
+        stmt(c, list[i]);
     }
 }
 

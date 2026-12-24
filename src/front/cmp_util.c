@@ -375,6 +375,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
         m->modname = modname;
         m->user_mod = -1;
         m->alias_slot = -1;
+        m->link = 0;
         m->fndecl = NULL;
         m->lit = NULL;
         return prior;
@@ -390,6 +391,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
     c->mv[c->nmv].modname = modname;
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
+    c->mv[c->nmv].link = 0;
     c->mv[c->nmv].fndecl = NULL;
     c->mv[c->nmv].lit = NULL;
     int index = c->nmv++;
@@ -410,6 +412,7 @@ int declare_hidden_mvar(Comp *c, const Node *where) {
     c->mv[c->nmv].modname = NULL;
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
+    c->mv[c->nmv].link = 0;
     c->mv[c->nmv].fndecl = NULL;
     c->mv[c->nmv].lit = NULL;
     return c->nmv++;
@@ -493,6 +496,12 @@ Res resolve_name(Comp *c, const Node *n) {
         return r;
     }
     int mi = find_mvar(c, n->str, n->slen);
+    if (mi >= 0 && c->mv[mi].link > 0) {   /* the name cannot be assigned: the function itself, not the variable */
+        r.kind = R_LINK;
+        r.idx = c->mv[mi].link - 1;
+        r.is_const = 1;
+        return r;
+    }
     if (mi >= 0) {
         r.kind = R_MODULE;
         r.idx = c->mv[mi].alias_slot >= 0 ? c->mv[mi].alias_slot : mi;

@@ -5,7 +5,7 @@
 #include "../../sp.h"
 
 enum {
-    VM_TRACE_RECORD_MAX = 256,
+    VM_TRACE_RECORD_MAX = 512,
     VM_TRACE_PRINT_MAX = 128,
     VM_TRACE_NEST_MAX = 8,
     VM_TRACE_SEEN_MAX = 128
@@ -23,7 +23,9 @@ struct VMTraceCapture {
     unsigned count, nseen;
     int active, overflow, print_records;
     uint8_t is_side, parent_slot;
+    int gc_runs;        /* vm->gc_runs when the first step was recorded: the values in the steps are looked at only if nothing was collected since */
     uint8_t restarts;   /* recordings of this loop begun again because the iteration left the loop */
+    unsigned foreign;   /* back edges of other loops seen while recording */
     VMTraceSeen seen[VM_TRACE_SEEN_MAX];
     TraceStep steps[VM_TRACE_RECORD_MAX];
 };

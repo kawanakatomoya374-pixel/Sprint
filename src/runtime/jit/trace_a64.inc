@@ -252,6 +252,11 @@ static int ta_reg_setcc(TraceAsm *a, uint8_t dst, uint8_t cc) {
     if (c < 0) { a->failed = 1; return 0; }
     return ta64_e(a, 0x9A9F07E0u | (((unsigned)c ^ 1U) << 12) | R64(dst));
 }
+static int ta_cmov10(TraceAsm *a, uint8_t src, uint8_t cc) {   /* csel r10, src, r10, cc */
+    const int c = ta64_cc(a, cc & 15U);
+    if (c < 0) { a->failed = 1; return 0; }
+    return ta64_e(a, 0x9A800000u | (R64(10U) << 16) | ((unsigned)c << 12) | (R64(src) << 5) | R64(10U));
+}
 static int ta_cmp_mem_imm(TraceAsm *a, uint32_t slot, int32_t imm) {
     return ta64_mem(a, 0, S0, TA64_FR, (int64_t)slot * 16 + 8) && ta64_movi(a, S1, (uint64_t)(int64_t)imm) && ta64_alu(a, 0x39U, 31U, S0, S1);
 }
@@ -550,7 +555,7 @@ static void ta64_patch(TraceAsm *a, size_t at, size_t target) {   /* b / b.cond 
 }
 /* The hash probe of table_find_int on a table (ra) and an integer key (rb). Leaves the chain's verdict in the flags: EQ = a hit whose value is an
  * integer (x13 = the entry), NE = absent / other value type. A table without an index jumps to *slow (patched by the caller). */
-static int ta64_tprobe(TraceAsm *a, uint8_t ra, uint8_t rb, size_t *slow, int store, uint8_t val) {
+static int ta64_tprobe(TraceAsm *a, uint8_t ra, uint8_t rb, size_t *slow, int store, uint8_t val, uint8_t vt) {
     size_t p_absent, p_next, p_t, p_k, p_v, p_ok, loop, next, fail;
     const unsigned t = R64(ra), k = R64(rb);
     if (!ta64_e(a, 0xF9400000u | ((L_TAB_IDX / 8U) << 10) | (t << 5) | S0)) return 0;                      /* ldr x16, [t, #idx] */
@@ -568,7 +573,7 @@ static int ta64_tprobe(TraceAsm *a, uint8_t ra, uint8_t rb, size_t *slow, int st
     p_t = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
     if (!ta64_e(a, 0xF9400000u | (1U << 10) | (13U << 5) | 10U) || !ta64_e(a, 0xEB00001Fu | (k << 16) | (10U << 5))) return 0;   /* ldr x10, [x13, #8] ; cmp x10, key */
     p_k = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
-    if (!ta64_e(a, 0xF9400000u | (2U << 10) | (13U << 5) | 10U) || !ta64_e(a, 0xF100001Fu | (2U << 10) | (10U << 5))) return 0;   /* ldr x10, [x13, #16] ; cmp x10, #T_INT */
+    if (!ta64_e(a, 0xF9400000u | (2U << 10) | (13U << 5) | 10U) || !ta64_e(a, 0xF100001Fu | ((unsigned)vt << 10) | (10U << 5))) return 0;   /* ldr x10, [x13, #16] ; cmp x10, #type */
     p_v = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
     if (store) { if (!ta64_e(a, 0xF9000000u | (3U << 10) | (13U << 5) | R64(val))) return 0; }                 /* str val, [x13, #24] */
     else if (!ta64_e(a, 0xF9400000u | (3U << 10) | (13U << 5) | R64(val))) return 0;                          /* ldr dst, [x13, #24] */
@@ -583,9 +588,9 @@ static int ta64_tprobe(TraceAsm *a, uint8_t ra, uint8_t rb, size_t *slow, int st
     ta64_patch(a, p_ok, a->len);
     return ta64_e(a, 0xF100001Fu | (10U << 5));                                                               /* cmp x10, #0 */
 }
-static int ta_tget_i(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64_t helper) {
+static int ta_tget_i(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64_t helper, uint8_t vt) {
     size_t slow, over;
-    if (!ta64_tprobe(a, ra, rb, &slow, 0, dst) || !ta_jcc(a, 0x85U, TA_DEOPT)) return 0;
+    if (!ta64_tprobe(a, ra, rb, &slow, 0, dst, vt) || !ta_jcc(a, 0x85U, TA_DEOPT)) return 0;
     over = a->len; if (!ta64_e(a, 0x14000000u)) return 0;
     ta64_patch(a, slow, a->len);
     if (!ta_leaf_call(a, dst, ra, rb, helper)) return 0;
@@ -594,7 +599,7 @@ static int ta_tget_i(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64_t 
 }
 /* table[key] = val when the key already holds an integer: written in place and *skip is set to the cbz that jumps over the long way */
 static int ta_tset_i(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t rv, size_t *slow, size_t *skip) {
-    if (!ta64_tprobe(a, ra, rb, slow, 1, rv)) return 0;
+    if (!ta64_tprobe(a, ra, rb, slow, 1, rv, (uint8_t)T_INT)) return 0;
     *skip = a->len;
     if (!ta64_e(a, 0xB4000000u | 10U)) return 0;                                                              /* cbz x10, done */
     return 1;
@@ -618,6 +623,17 @@ static int ta_append_inline(TraceAsm *a, uint8_t ra, uint8_t tag, uint8_t src, s
     ta64_patch(a, p_full, a->len); ta64_patch(a, p_xt, a->len);
     return 1;
 }
+static void trace_wb_slow(VM *vm, SpValue *argv, unsigned tag) { (void)tag; gc_remember(vm, argv[0].as.o); }
+static int ta_wb(TraceAsm *a, uint8_t ra, uint32_t scratch) {   /* the object in ra got a reference: the write barrier (the old, unremembered ones are rare) */
+    size_t over;
+    if (!ta64_e(a, 0x39400000u | ((uint32_t)L_OBJ_MARKED << 10) | (R64(ra) << 5) | 10U) ||      /* ldrb w10, [ra, #marked] */
+        !ta64_e(a, 0x121F0400u | (10U << 5) | 10U) || !ta64_e(a, 0x7100081Fu | (10U << 5))) return 0;   /* and w10, w10, #6; cmp w10, #2 */
+    over = a->len; if (!ta64_e(a, 0x54000000u | C_NE)) return 0;
+    if (!ta_local_store_reg(a, scratch, ra) || !ta_ccall(a, (uint64_t)(uintptr_t)&trace_wb_slow, scratch, 0U)) return 0;
+    ta64_patch(a, over, a->len);
+    return 1;
+}
+#define TA64_HAVE_ta_wb 1
 #define TA64_HAVE_ta_tget_i 1
 #define TA64_HAVE_ta_tset_i 1
 #define TA64_HAVE_ta_append_inline 1

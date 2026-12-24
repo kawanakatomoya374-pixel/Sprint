@@ -49,10 +49,20 @@ int vm_trace_capture_edge(VMTraceCapture *t, const Proto *p, const uint8_t *code
         t->restarts = 0U;
         t->count = 0;
         t->overflow = 0;
+        t->is_side = 0U;
+        t->parent_slot = 0U;
+        t->foreign = 0U;
         t->active = 1;
         return 0;
     }
-    if (t->root != p || t->header != h) return 0;
+    if (t->root != p || t->header != h) {
+        if (++t->foreign > 512U) {   /* the loop does not come round again (its function runs compiled now): give the recording up, as at the step limit */
+            t->active = 0;
+            t->overflow = 1;
+            if (!t->is_side) proto_trace_reject((Proto *)(uintptr_t)t->root, t->header);
+        }
+        return 0;
+    }
     if (t->stack_depth != (uint32_t)depth) {
         t->active = 0;
         t->overflow = 1;
@@ -112,6 +122,7 @@ void vm_trace_capture_start_side(VMTraceCapture *t, const Proto *p,
     t->restarts = 0U;
     t->count = 0U;
     t->overflow = 0;
+    t->foreign = 0U;
     t->active = 1;
     t->is_side = 1U;
     t->parent_slot = parent_slot;

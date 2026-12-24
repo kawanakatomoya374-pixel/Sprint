@@ -94,6 +94,8 @@ stack列は「実行前 → 実行後」（右がtop）。「A」は割り当て
 | 0x68 | THROW | — | e → | errorでなければTypeError |
 | 0x69 | TRY_BEGIN | i32 off | → | handlerを登録（handler pc = 次のpc + off）。handlerはerror値を1個積んだ状態で始まる |
 | 0x6A | TRY_END | — | → | 最内handlerを除去 |
+| 0x6B | FINALLY_BEGIN | i32 off | → | TRY_BEGINと同じ形。handlerはpanicとcoroutineの打ち切りも受け取り、後始末のあと必ず送出し直す（その場に展開した`finally`と`defer`用） |
+| 0x6C | RETHROW_WITH | u16 n | e → | 後始末の中で起きたerror `e`を、local nのerrorの`suppressed`に加えて送出し直す（§12.4.3） |
 | 0x70 | PANIC | — | v → | §12.5 |
 | 0x71 | ASSERT_FAIL | — | msg → | msgがnilなら既定メッセージ |
 | 0x72 | MATCH_FAIL | — | v → | MatchError |
@@ -103,6 +105,8 @@ stack列は「実行前 → 実行後」（右がtop）。「A」は割り当て
 | 0x77 | DEFER_INVOKE | u16 c, u8 n | o a1..an → | メソッド検索を登録時に行って登録 |
 | 0x78 | RAISE_ERR | u8 code, u16 c | → | 定数c（string）を本文にcodeのerrorを送出（コンパイラが静的に分かる実行時エラー用） |
 | 0x79 | YIELD | — | v → | coroutineを中断し`v`を渡す。再開値は捨てる（statementである） |
+| 0x7A | DEFER_CHECK | u8 n | f a1..an → 同じ | その場に展開する`defer f(...)`の登録時の検査: `f`が呼べてn個の引数を受け取れること。classはコンストラクタに置き換える |
+| 0x7B | DEFER_MEMBER | u16 c, u8 n | o a1..an → o a1..an f | その場に展開する`defer o.m(...)`の登録時の検索と検査。`f`は見つけた関数、出口で同じ名前を引けば同じ関数になるときはnil |
 
 - **実行時専用opcode（quickening）**: 処理系は実行時に命令列を融合した`OP_Q_*`へ書き換えてよい。これらはメモリ上の複製にだけ現れ、`.spc`イメージには決して書き出されず、イメージ中に現れればLoadErrorである。観測可能な挙動は元の命令列と同一でなければならない（`--no-quicken`との差分テストで検証する）。
 - 上表にない番号（0xE0–0xEF・0xF0–0xFE・0xFFを含む）はLoadError。未実装opcodeをNOPとして扱ってはならない。
@@ -122,7 +126,8 @@ stack列は「実行前 → 実行後」（右がtop）。「A」は割り当て
 | `a .. b .. c` | `a; b; c; CONCAT 3` |
 | `for x in range(...)` | `RANGE_PREP` / `RANGE_NEXT`（§11.2） |
 | `assert c, m` | `c; JUMP_IF_TRUE L; m（またはNIL）; ASSERT_FAIL; L:` |
-| deferを直接含むブロック | 入口で`DEFER_SCOPE s`、すべての出口（末尾・break・continue・return）の前に`RUN_DEFERS s` |
+| deferを直接含むブロック（モジュール直下など、展開しない形） | 入口で`DEFER_SCOPE s`、すべての出口（末尾・break・continue・return）の前に`RUN_DEFERS s` |
+| 関数内の`defer f(a)`・`with` | `f; a; DEFER_CHECK n`で検査して隠しlocalに保存し、`FINALLY_BEGIN H; 残りの文; TRY_END; 呼出し; NOP; JUMP L; H: …`。すべての出口（break・continue・return）の前にも`TRY_END`と保存した呼出しを置く。error・panicは`H`が受け取り、呼出しのあと送出し直す |
 | `return e`（deferを持つブロック内） | `e; STORE_LOCAL r; RUN_DEFERS s_outermost; LOAD_LOCAL r; RETURN` |
 | `match` | caseを上から順に条件jump。各パターンはTEST_ARRAY / TEST_HAS / GET_INDEX / GET_MEMBER / EQで照合し、束縛は隠しlocalに保存する。失敗時はstackを空にして次のcaseへjump |
 
@@ -141,6 +146,10 @@ stack列は「実行前 → 実行後」（右がtop）。「A」は割り当て
 **defer領域**: 各coroutineはdefer record stackとdefer値stackを持つ。DEFER/DEFER_INVOKEはcalleeと引数をdefer値stackへ移し、recordを積む。
 
 **RUN_DEFERS s**（再実行可能な命令）: local sに記録された深さより上にrecordがあれば、最上位のrecordを1つ取り出してその呼出しを開始し、呼出しの完了後に**同じRUN_DEFERS命令を再実行**する。深さが記録値に戻ったらpcを進める。deferred callの戻り値は捨てる。
+
+**その場に展開したdefer**: 関数内の`defer`と`with`は、登録情報をdefer領域に置かず、隠しlocalと`FINALLY_BEGIN`のhandlerで同じ意味を実現する（登録1つにつきhandlerを1個使うので`max_handlers`に数える）。この呼出しの直後には`NOP`を置く。VMは`CALL` / `INVOKE`の次が`NOP`ならdeferred callとして扱い、その実行中（呼ばれた関数内を含む）の`yield`をRuntimeErrorにする（§12.4.2）。
+
+**演算子・添字のhook**: classの`__add`や`__index` / `__setindex`は、nativeからの再入ではなく通常のframeとして呼ぶ（戻り値を捨てるものは`FK_DROP`のframe）。そのため再帰の深さは`max_call_depth`だけで決まり、hookの中で`yield`もできる。
 
 **throwの処理**: errorが送出されたら:
 

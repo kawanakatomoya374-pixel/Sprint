@@ -13,7 +13,7 @@
 |---:|---:|---|---|
 | 0 | 4 | magic | `53 50 52 43`（"SPRC"） |
 | 4 | 2 | format_major | `2` |
-| 6 | 2 | format_minor | `0` |
+| 6 | 2 | format_minor | `1`（`0`: 命令0x54・0x6B・0x6C・0x7A・0x7Bを使わない版。読み込みは引き続きできる） |
 | 8 | 4 | flags | bit0: debug info あり。他は0 |
 | 12 | 4 | required_features | MAY機能bit集合（§16.6）。2.0では0 |
 | 16 | 4 | header_size | `64` |

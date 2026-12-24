@@ -93,7 +93,7 @@ with f = open_resource(path):
 #### 12.4.1 登録
 
 - `defer CALL`は、`CALL`のcallee（メソッド呼出しならreceiverとメソッド検索結果）と全引数を**登録時に**左から右へ評価し、呼出しは行わない。
-- 登録情報はVMのdefer領域（VM生成時に確保、A4）に置く。登録は割り当てをしない。上限`max_defer_records`/`max_defer_values`超過はMemoryError。
+- 登録情報はVMのdefer領域（VM生成時に確保、A4）に置く。登録は割り当てをしない。上限`max_defer_records`/`max_defer_values`超過はMemoryError。関数内の`defer`と`with`は、同じ意味のままその場に展開され、defer領域の代わりにhandlerを1個使う（上限は`max_handlers`。§17.7）。
 - 登録した呼出しは、`defer`文を直接含む**ブロック**に属する。
 
 #### 12.4.2 実行

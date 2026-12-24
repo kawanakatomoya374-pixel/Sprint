@@ -35,7 +35,7 @@
 | `max_module_count` | 1024 | 不可 | ImportError（診断） |
 | `max_call_depth` | 1024 | 不可 | MemoryError |
 | `max_operand_stack` | 65536 | 不可 | MemoryError（verifierは`max_stack`超過をLoadError） |
-| `max_handlers` | 1024 | 不可 | MemoryError（実行中のtryの入れ子総数） |
+| `max_handlers` | 1024 | 不可 | MemoryError（実行中のtryと、関数内で登録済みの`defer`・`with`の総数） |
 | `max_defer_records` | 1024 | 不可 | MemoryError |
 | `max_defer_values` | 8192 | 不可 | MemoryError |
 | `max_heap_bytes` | 268435456 | 無制限 | MemoryError |

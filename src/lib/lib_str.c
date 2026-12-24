@@ -8,15 +8,7 @@ static int cp_next(VM *vm, SIterator *it, SpValue out[2]) {
     (void)vm;
     const SString *s = AS_STR(it->held);
     if ((uint64_t)it->a >= s->len) return 1;
-    const unsigned char *p = (const unsigned char *)s->dp + it->a;
-    int64_t cp;
-    int n;
-    if (p[0] < 0x80) { cp = p[0]; n = 1; }
-    else if (p[0] < 0xE0) { cp = ((int64_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); n = 2; }
-    else if (p[0] < 0xF0) { cp = ((int64_t)(p[0] & 0x0F) << 12) | ((int64_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); n = 3; }
-    else { cp = ((int64_t)(p[0] & 0x07) << 18) | ((int64_t)(p[1] & 0x3F) << 12) | ((int64_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); n = 4; }
-    it->a += n;
-    out[0] = v_int(cp);
+    out[0] = v_int(sp_cp_next(s, &it->a));
     return 0;
 }
 static const IterClass cp_class = {"codepoints", 1, cp_next};

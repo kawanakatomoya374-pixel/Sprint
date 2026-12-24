@@ -342,6 +342,21 @@ int64_t table_find_any(VM *vm, STable *t, SpValue key) {
     if (key.type == T_STRING) return table_find_sstr(t, AS_STR(key));
     return t_find(t, key, hash_value(key), NULL);
 }
+/* the entry of a key that is a float without an integer value, a bool or an object (compared by identity), or -1. `hint`: the entry to try first. */
+int64_t table_find_other(const STable *t, SpValue k, int64_t hint) {
+    if ((uint64_t)hint < (uint64_t)t->nent && t->ents[hint].key.type == k.type && t->ents[hint].key.as.i == k.as.i) return hint;
+    if (!t->idx) {
+        if (t_run(t)) return -1;
+        for (int64_t e = 0; e < t->nent; e++) if (t->ents[e].key.type == k.type && t->ents[e].key.as.i == k.as.i) return e;
+        return -1;
+    }
+    const uint64_t mask = (uint64_t)t->idxcap - 1;
+    for (uint64_t i = hash_value(k) & mask;; i = (i + 1) & mask) {
+        const int32_t e = t->idx[i];
+        if (e == -1) return -1;
+        if (e >= 0 && t->ents[e].key.type == k.type && t->ents[e].key.as.i == k.as.i) return e;
+    }
+}
 int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     int64_t slot = -1;
     uint64_t h;

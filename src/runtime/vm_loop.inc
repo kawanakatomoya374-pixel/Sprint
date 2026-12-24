@@ -87,7 +87,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
             if (trace_done_ && trace_jit_enabled && trace_cap && !trace_cap->overflow) { \
                 (void)jit_trace_compile(vm, proto, (uint32_t)((HDR) - proto->code), trace_cap->steps, \
                                         trace_cap->count, trace_cap->stack_depth, \
-                                        trace_cap->is_side != 0U, trace_cap->parent_slot); \
+                                        trace_cap->is_side != 0U, trace_cap->parent_slot, trace_cap->gc_runs == vm->gc_runs); \
                 /* compiled or rejected, the root recording of this loop is over: never record it again */ \
                 if (!trace_cap->is_side) proto_trace_reject(proto, (uint32_t)((HDR) - proto->code)); \
                 vm_trace_capture_clear_side(trace_cap); \
@@ -256,6 +256,8 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
         if (__builtin_expect(trace_cap->active, 0)) { \
             if (trace_cap->count < VM_TRACE_RECORD_MAX) { \
                 TraceStep *ts = &trace_cap->steps[trace_cap->count++]; \
+                if (trace_cap->count == 1U) trace_cap->gc_runs = vm->gc_runs; \
+                ts->top = sp[-1]; \
                 ts->proto = proto; \
                 ts->pc = (uint32_t)((IP) - proto->code); \
                 ts->op = *(IP); \
@@ -573,6 +575,16 @@ extern void opstat_note(unsigned op);
                 NEXT();
             }
             vm->sp = sp;
+            if (sp[-2].type == T_INSTANCE) {   /* o[k] of a class with __index: a method call like any other */
+                if (ffi_view_index(vm, AS_INSTANCE(sp[-2]), sp[-1], &r)) { sp--; sp[-1] = r; NEXT(); }
+                SFunc *hf = class_op_hook(AS_INSTANCE(sp[-2])->cls, OP_GET_INDEX);
+                if (hf) {
+                    if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); }
+                    sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = v_obj(T_FUNCTION, hf); sp++;
+                    nargs = 2;
+                    goto do_call;
+                }
+            }
             if (get_index(vm, sp[-2], sp[-1], &r)) RAISE();
             sp--;
             sp[-1] = r;
@@ -609,6 +621,17 @@ extern void opstat_note(unsigned op);
             }
             GCP();
             vm->sp = sp;
+            if (sp[-3].type == T_INSTANCE) {
+                if (ffi_view_setindex(vm, AS_INSTANCE(sp[-3]), sp[-2], sp[-1])) { sp -= 3; NEXT(); }
+                SFunc *hf = class_op_hook(AS_INSTANCE(sp[-3])->cls, OP_SET_INDEX);
+                if (hf) {
+                    if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); }
+                    sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = v_obj(T_FUNCTION, hf); sp++;
+                    nargs = 3;
+                    call_kind = FK_DROP;
+                    goto do_call;
+                }
+            }
             if (set_index(vm, sp[-3], sp[-2], sp[-1])) RAISE();
             sp -= 3;
             NEXT();
@@ -1000,12 +1023,7 @@ extern void opstat_note(unsigned op);
         case OP_FOR_PREP: {
             unsigned s = U16();
             SpValue it = *--sp;
-            if (it.type == T_STRING) {   /* for c in "text": the code points, as codepoints() */
-                base[s] = it;   /* keeps the string reachable across the allocation */
-                SYNC();
-                it = v_obj(T_ITERATOR, vm_new_iterator(vm, str_codepoints_class(), it, 0, 0, 0));
-            }
-            if (it.type != T_ARRAY && !typed_is(it) && it.type != T_TABLE && it.type != T_COROUTINE && it.type != T_ITERATOR) {
+            if (it.type != T_ARRAY && it.type != T_STRING && !typed_is(it) && it.type != T_TABLE && it.type != T_COROUTINE && it.type != T_ITERATOR) {
                 (void)vm_set_error(vm, E_TYPE, "'%s' object is not iterable", type_name(it));
                 RAISE();
             }
@@ -1040,6 +1058,18 @@ extern void opstat_note(unsigned op);
                 base[s + 1] = v_int(cur + 1);
                 if (n == 2) PUSH(v_int(cur));
                 PUSH(tv);
+            } else if (it.type == T_STRING) {   /* for c in "text": the code points, as codepoints() */
+                int64_t cur = base[s + 1].as.i;
+                if (base[s + 1].type != T_INT || cur < 0) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: bad loop state"); RAISE(); }
+                if (n != 1) {
+                    SYNC();
+                    (void)vm_set_error(vm, E_TYPE, "iterator 'codepoints' yields 1 value(s) per step, but the loop has %u variable(s)", n);
+                    RAISE();
+                }
+                if (cur >= (int64_t)AS_STR(it)->len) { pc += off; break; }
+                const int64_t cp = sp_cp_next(AS_STR(it), &cur);
+                base[s + 1] = v_int(cur);
+                PUSH(v_int(cp));
             } else if (it.type == T_ITERATOR) {
                 SIterator *iter = AS_ITER(it);
                 if ((int)n != iter->cls->arity) {
@@ -1231,6 +1261,41 @@ extern void opstat_note(unsigned op);
             break;
         }
 
+        case OP_DEFER_CHECK: {
+            const int n = (int)U8();
+            SpValue *fv = sp - n - 1;
+            SYNC();
+            if (fv->type == T_CLASS) *fv = v_obj(T_FUNCTION, AS_CLASS(*fv)->ctor);
+            if (check_callable(vm, fv, n)) RAISE();
+            break;
+        }
+        case OP_DEFER_MEMBER: {
+            SString *mname = AS_STR(proto->consts[U16()]);
+            const int n = (int)U8();
+            const SpValue o = sp[-n - 1];
+            SpValue fv = v_nil();
+            SYNC();
+            if (o.type == T_ARRAY || o.type == T_STRING) {
+                if (!sp_invoke_method_exists(o.type, mname->dp, mname->len)) {
+                    (void)vm_set_error(vm, E_NAME, "'%s' has no method '%s'", type_name(o), mname->dp);
+                    RAISE();
+                }
+            } else {
+                int same;   /* the call on the way out finds the same function: methods and the exports of a module do not change */
+                if (o.type != T_TABLE && o.type != T_MODULE && o.type != T_INSTANCE && o.type != T_CLASS) {
+                    (void)vm_set_error(vm, E_TYPE, "'%s' object has no method '%s'", type_name(o), mname->dp);
+                    RAISE();
+                }
+                if (get_member(vm, o, mname, &fv)) RAISE();
+                same = o.type == T_INSTANCE && fv.type == T_FUNCTION && table_get_sstr(AS_INSTANCE(o)->cls->methods, mname, &(SpValue){0});
+                if (fv.type == T_CLASS) fv = v_obj(T_FUNCTION, AS_CLASS(fv)->ctor);
+                if (check_callable(vm, &fv, same ? n + 1 : n)) RAISE();
+                if (same || o.type == T_MODULE) fv = v_nil();
+            }
+            PUSH(fv);
+            break;
+        }
+
         case OP_NEW_INSTANCE: {
             if (sp[-1].type != T_CLASS) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: NEW_INSTANCE needs a class"); RAISE(); }
             GCP();
@@ -1301,7 +1366,8 @@ extern void opstat_note(unsigned op);
                 RAISE();
             }
             for (int i = 0; i < vm->nframes; i++)
-                if (vm->frames[i].kind != FK_NORMAL && vm->frames[i].kind != FK_CTOR) {
+                if ((vm->frames[i].kind != FK_NORMAL && vm->frames[i].kind != FK_CTOR && vm->frames[i].kind != FK_DROP) ||
+                    (i + 1 < vm->nframes && *vm->frames[i].pc == OP_NOP)) {   /* it returns to a NOP: the call of a defer compiled in place */
                     SYNC();
                     (void)vm_set_error(vm, E_RUNTIME, "cannot yield from a deferred call or a native callback");
                     RAISE();
@@ -2079,7 +2145,7 @@ extern void opstat_note(unsigned op);
             nf->pc = p->code + entry;
             sp = nb + p->nlocals;
 #if SP_JIT && !RUN_LOOP_RECORDING
-            if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR) &&
+            if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR || nf->kind == FK_DROP) &&
                 (p->has_rest ? (p->ndefaults == 0 && nargs >= p->nparams)    /* the rest array is built above, as the unit expects */
                              : ((nargs == p->nparams && p->ndefaults == 0) || (p->ndefaults > 0 && (lit_defaults || (nargs == p->nparams && p->defk_state == 1)))))) {
                 JitUnit *ju = p->junit;     /* methods and constructors reach compiled code here */
@@ -2088,10 +2154,12 @@ extern void opstat_note(unsigned op);
                     else ju = jit_call_hot(vm, f, nb);
                 }
                 if (ju) {
+                    const int nfr = vm->nframes, drop = nf->kind == FK_DROP;
                     SYNC();
                     jit_run(vm, ju, nb);
                     left = vm->ileft;
                     sp = vm->sp;
+                    if (drop && vm->nframes < nfr) sp--;
                 }
             }
 #endif
@@ -2192,8 +2260,10 @@ extern void opstat_note(unsigned op);
         SYNC();
         fr->pc = ipc;
         ev = take_pending(vm);
-        /* A constructor call that failed before its frame existed (wrong arity...) leaves its new instance in call_uev, which is
-         * not a GC root: the stale pointer would end up in the next frame's uev after the instance had been collected. */
+        /* A call that failed before its frame existed (wrong arity...) still holds its frame's kind and uev: the next call must not get them
+         * (a constructor's would return the instance instead of its result). A deferred call run by an error gives that error back. */
+        if (call_kind == FK_DEFER_UNWIND) ev = combine_errors(vm, call_uev, ev);
+        call_kind = FK_NORMAL;
         call_uev = v_nil();
     unwind:
         for (;;) {

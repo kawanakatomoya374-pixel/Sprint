@@ -1,0 +1,16 @@
+RuntimeError cannot yield from a deferred call or a native callback
+TypeError 'int' object is not callable
+r 0
+r 1
+r 2
+end
+900
+body
+K 3
+TypeError len() called with wrong number of arguments (3)
+NameError 'string' has no method 'nothing'
+A first <B2: from defer>
+B0 from defer none
+-1 2
+93333
+[2]

@@ -537,6 +537,9 @@ enum Op {
     OP_PANIC = 0x70, OP_ASSERT_FAIL = 0x71, OP_MATCH_FAIL = 0x72,
     OP_DEFER_SCOPE = 0x74, OP_RUN_DEFERS = 0x75, OP_DEFER = 0x76, OP_DEFER_INVOKE = 0x77,
     OP_RAISE_ERR = 0x78, OP_YIELD = 0x79,
+    /* a `defer f(args)` / `defer o.m(args)` whose call is compiled in place at every way out of the block: what registering it checks. The
+     * operands stay; DEFER_MEMBER pushes the function to call, or nil when o.m(args) on the way out calls the same one */
+    OP_DEFER_CHECK = 0x7A, OP_DEFER_MEMBER = 0x7B,
     /* Run-time-only fused opcodes (0x80..0xA0). Never present in sources or
      * images; prog_quicken() overwrites only the FIRST byte of a sequence, so
      * lengths, offsets, line tables and the following original instructions
@@ -600,7 +603,8 @@ typedef struct Limits {
 enum { CAP_STDIO_READ = 1, CAP_STDIO_WRITE = 2, CAP_FS_READ = 4, CAP_FS_WRITE = 8,
        CAP_CLOCK = 16, CAP_RANDOM = 32, CAP_FFI = 64, CAP_ASM = 128, CAP_WINDOW = 256 };
 
-enum { FK_NORMAL = 0, FK_DEFER_RUN = 1, FK_DEFER_UNWIND = 2, FK_BOUNDARY = 3, FK_CTOR = 4 /* init run by the construction fast path; uev holds the new instance */ };
+enum { FK_NORMAL = 0, FK_DEFER_RUN = 1, FK_DEFER_UNWIND = 2, FK_BOUNDARY = 3, FK_CTOR = 4 /* init run by the construction fast path; uev holds the new instance */,
+       FK_DROP = 5 /* __setindex called by `o[k] = v`: the result is dropped */ };
 
 typedef struct Frame {
     SFunc *fn;
@@ -852,6 +856,7 @@ struct VM {
     int hof_slot[7];            /* module slots of the __hof_* functions */
     SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
     SICEnt sic[SIC_SIZE];        /* per-site member cache (interpreter): appended last so offsets consumed by native stencils do not move */
+    int64_t ohint;               /* the entry after the last one compiled code found under a float, bool or object key (jit.c other_find) */
     int64_t ihint;               /* entry index of the last integer-key table read (interpreter): SET_INDEX tries it first; the key is re-checked, so any table or a rebuild is safe */
     /* a trace entered from compiled code wants one more path recorded: the interpreter, to which that code returns, starts the recording at once */
     const Proto *side_req_p;
@@ -1014,6 +1019,7 @@ typedef struct FfiViewInfo {
     const void *fast;
 } FfiViewInfo;
 int ffi_view_info(const SInstance *in, FfiViewInfo *out);
+int ffi_view_class(const SClass *k);   /* Arr / Struct / Ptr of the ffi module: indexed without calling their hooks */
 int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc);
 int ffi_jit_safe(const NativeDesc *d); /* prepared numeric-only ffi function: compiled code may call it (lib_ffi.c) */
 /* A prepared ffi function that compiled code can call directly (stencils ff_*): at most 6 integer and 8 floating-point
@@ -1030,6 +1036,7 @@ int math_pure_native(const NativeDesc *d);
 int gfx_pure_native(const NativeDesc *d);
 int table_get_sstr(const STable *t, const SString *key, SpValue *out);
 int64_t table_find_int(const STable *t, int64_t k);   /* entry index of an integer key, or -1 */
+int64_t table_find_other(const STable *t, SpValue k, int64_t hint);   /* ... of a key that is neither an integer nor a string */
 int64_t table_find_sstr(const STable *t, const SString *key); /* entry index or -1 */
 void table_set_str(VM *vm, STable *t, const char *s, size_t len, SpValue v);
 int table_reserve(VM *vm, STable *t, int64_t n);
@@ -1155,9 +1162,9 @@ typedef struct JitUnit {
  * vm->ileft), 0 = nothing happened. */
 int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp);
 /* Recorded bytecode path used by the TraceJIT; PCs are offsets in the quickened Proto. */
-typedef struct TraceStep { const Proto *proto; uint32_t pc; uint8_t op; } TraceStep;
+typedef struct TraceStep { const Proto *proto; uint32_t pc; uint8_t op; SpValue top; } TraceStep;   /* top: the operand stack's top before the instruction */
 int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps, unsigned count,
-                      uint32_t stack_depth, int is_side, uint8_t parent_slot);
+                      uint32_t stack_depth, int is_side, uint8_t parent_slot, int tops);
 /* 0 = not run, 1 = trace ran, 2 = MISS restored and side recording requested. */
 uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here);
 int jit_trace_has(const Proto *p, uint32_t header);
@@ -1267,6 +1274,20 @@ SpValue lib_module_export(VM *vm, const char *module, const char *member, int *f
 int lib_invoke_builtin_method(VM *vm, SpValue recv, const char *name, size_t len, uint32_t hash, int argc,
                               SpValue *argv, SpValue *ret, int *found);
 int sp_invoke_method_exists(int type, const char *name, size_t len);
+/* the code point at byte *pos of a string; *pos moves past it */
+static inline int64_t sp_cp_next(const SString *s, int64_t *pos) {
+    const unsigned char *p = (const unsigned char *)s->dp + *pos;
+    if (p[0] < 0x80) { *pos += 1; return p[0]; }
+    if (p[0] < 0xE0) { *pos += 2; return ((int64_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); }
+    if (p[0] < 0xF0) { *pos += 3; return ((int64_t)(p[0] & 0x0F) << 12) | ((int64_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); }
+    *pos += 4;
+    return ((int64_t)(p[0] & 0x07) << 18) | ((int64_t)(p[1] & 0x3F) << 12) | ((int64_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+}
+/* may a call of f have n arguments? */
+static inline int sp_callable_ok(const SFunc *f, int n) {
+    if (f->nat) return n >= f->nat->min_args && (f->nat->max_args < 0 || n <= f->nat->max_args);
+    return f->proto && n >= f->proto->nrequired && (f->proto->has_rest || n <= f->proto->nparams);
+}
 /* same as lib_invoke_builtin_method, but the method name is a constant string and the lookup is cached */
 int lib_invoke_builtin_method_s(VM *vm, SpValue recv, const SString *name, int argc, SpValue *argv, SpValue *ret, int *found);
 /* Lookup helpers for immutable built-in string methods. */

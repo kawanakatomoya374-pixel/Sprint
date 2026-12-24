@@ -23,6 +23,11 @@ struct JitProto {
     struct TraceIndexSlot *trace_index;
     TraceRegion *trace_slots[64];
     uint8_t *rfb;            /* type feedback: rfb[pc] = type (T_INT / T_FLOAT / T_BOOL) of the value a call left on the stack when compiled code left at pc */
+    uint8_t *sfb;            /* the same for the topmost operands wherever compiled code left (jit.c: feedback_note) */
+    uint8_t *cfb;            /* cfb[pc] = how often compiled code left at the CALL / INVOKE at pc (jit.c: call_feedback) */
+    uint8_t *efb;            /* per parameter: how often the function's compiled code refused it on entry; ety / ecls = the type and the class it wanted */
+    uint8_t *ety;
+    const SClass **ecls;
 };
 
 /* one per traced inner loop a region JIT code entered through htrace: once the trace has been run through the full path and left

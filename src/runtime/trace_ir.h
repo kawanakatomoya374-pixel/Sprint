@@ -14,7 +14,7 @@ typedef enum {
 enum { SP_TIR_RUNTIME_TYPE_MAX = 16U };
 
 typedef enum {
-    SP_TIR_PARAM = 1, SP_TIR_CONST_I64, SP_TIR_CONST_F64, SP_TIR_CONST_BOOL,
+    SP_TIR_PARAM = 1, SP_TIR_CONST_I64, SP_TIR_CONST_F64, SP_TIR_CONST_BOOL, SP_TIR_CONST_REF,
     SP_TIR_PHI, SP_TIR_IADD, SP_TIR_ISUB, SP_TIR_IMUL, SP_TIR_IDIV,
     SP_TIR_IMOD, SP_TIR_INEG, SP_TIR_FADD, SP_TIR_FSUB, SP_TIR_FMUL,
     SP_TIR_FDIV, SP_TIR_FNEG, SP_TIR_ICMP_EQ, SP_TIR_ICMP_NE,
@@ -75,6 +75,7 @@ int sp_tir_emit_param_ex(SpTraceIR *ir, SpTIRType type, uint32_t index,
                          uint8_t runtime_type, SpTIRValue *out);
 int sp_tir_emit_const_i64(SpTraceIR *ir, int64_t value, SpTIRValue *out);
 int sp_tir_emit_const_f64(SpTraceIR *ir, double value, SpTIRValue *out);
+int sp_tir_emit_const_ref(SpTraceIR *ir, uint8_t tag, uint64_t payload, SpTIRValue *out);
 int sp_tir_emit_const_bool(SpTraceIR *ir, int value, SpTIRValue *out);
 int sp_tir_emit_phi(SpTraceIR *ir, SpTIRType type, SpTIRValue entry, SpTIRValue *out);
 int sp_tir_set_phi_backedge(SpTraceIR *ir, SpTIRValue phi, SpTIRValue backedge);
@@ -107,10 +108,20 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
+int sp_tir_elide_store_checks(SpTraceIR *ir);
+/* a store that needs no check, no write barrier and no call: it can stand at the end of the iteration */
+int sp_tir_store_plain(const SpTraceIR *ir, const SpTIRInst *in);
 int sp_tir_elide_bounds(SpTraceIR *ir);
 int sp_tir_narrow(SpTraceIR *ir);   /* 32-bit rotates and redundant masks from bit-width analysis (ISHR with aux == 1 is ror32); entry guards for the loop-carried assumptions */
 int sp_tir_elide_tags(SpTraceIR *ir);
 int sp_tir_emit_sload(SpTraceIR *ir, SpTIRValue string, SpTIRValue index, SpTIRValue *out);
+/* SP_TIR_FFCALL's aux: min / max of two values of one type, which is no call but a few instructions */
+#define SP_TIR_FF_MIN 0x1000U
+#define SP_TIR_FF_MAX 0x2000U
+#define SP_TIR_FF_RANGE 0x4000U   /* 1 when lo <= a <= lo + span, else 0; imm = lo (32 bits, signed) << 32 | span */
+#define SP_TIR_FF_REF 0x8000U     /* the arguments are objects */
+#define SP_TIR_FF_STREQ 0x10000U  /* string equality: pointers, lengths and cached hashes are compared in place, the call decides the rest */
+#define SP_TIR_FF_INLINE(in) (((in)->aux & (SP_TIR_FF_MIN | SP_TIR_FF_MAX | SP_TIR_FF_RANGE)) != 0U)
 int sp_tir_emit_ffcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, unsigned aux, SpTIRValue a, SpTIRValue b, SpTIRValue *out);
 int sp_tir_emit_leafcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, SpTIRValue a, SpTIRValue b, unsigned argc, SpTIRValue *out);
 int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *out);

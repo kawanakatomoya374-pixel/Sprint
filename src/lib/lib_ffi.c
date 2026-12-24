@@ -61,6 +61,7 @@ int ffi_view_setindex(VM *vm, SInstance *in, SpValue k, SpValue v) { (void)vm; (
 int ffi_view_member(VM *vm, SInstance *in, SString *name, SpValue *out) { (void)vm; (void)in; (void)name; (void)out; return 0; }
 int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) { (void)vm; (void)in; (void)name; (void)v; return 0; }
 int ffi_view_info(const SInstance *in, FfiViewInfo *out) { (void)in; (void)out; return 0; }
+int ffi_view_class(const SClass *k) { (void)k; return 0; }
 int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc) { (void)fi; (void)name; (void)off; (void)tc; return 0; }
 static int f_noop(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (void)argc; (void)argv; *ret = v_nil(); return 0; }
 /* the ffi and asm modules ask when they are imported; an assembler that only produces bytes works everywhere */
@@ -1049,6 +1050,7 @@ static int view_set(int64_t t, unsigned char *p, SpValue v) {
     }
     return 1;
 }
+int ffi_view_class(const SClass *k) { return k == g_vc_arr || k == g_vc_st || k == g_vc_ptr; }
 int ffi_view_index(VM *vm, SInstance *in, SpValue k, SpValue *out) {
     if (k.type != T_INT || !view_ok(vm)) return 0;
     if (in->cls == g_vc_arr) {

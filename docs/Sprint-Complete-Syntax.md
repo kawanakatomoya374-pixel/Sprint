@@ -575,7 +575,8 @@ work()
 
 - `defer 呼出し` は、書いた文と同じブロックの終了時に、登録の逆順で実行されます。
 - `defer` の式は呼出しで終わる必要があります。spread や `super` 呼出しは使えません。
-- 引数は登録の時点で評価されます。
+- 引数は登録の時点で評価されます。呼べない値や引数の数の誤りも、登録の時点でエラーになります。
+- 関数の中の `defer` と `with` は、関数呼出しも割り当ても増やさず、出口ごとにその場へ展開されます（意味は変わりません）。
 
 ### with（2.5）
 
@@ -660,7 +661,7 @@ export class Foo: ...
 | `if let x = e: B` | `let $t = e; if $t != nil: let x = $t; B` |
 | `while let x = e: B` | `while true: let $t = e; if $t == nil: break; let x = $t; B` |
 | `for x in E if C: B` | `for x in E: if C: B` |
-| `with f = e: B` | `{ let f = e; defer f.close(); B }`（ブロックで包む） |
+| `with f = e: B` | `{ let f = e; defer f.close(); B }`（ブロックで包む。関数内ではその場に展開） |
 | `a < b < c` | `a < b and b < c`（`b` は 1 回評価） |
 | `a, b = b, a` | 右辺をすべて評価してから左から代入 |
 | `x ??= e` | `x` が `nil` のときだけ `x = e` |

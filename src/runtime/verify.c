@@ -122,7 +122,7 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
             if (!const_is_str(p, rd16(a + 3)) || AS_STR(p->consts[rd16(a + 3)])->len < a[2]) { (void)verr(e, "%s: bad argument layout at pc %u", nm, pc); goto done; }
             if (!const_is_str(p, rd16(a))) { (void)verr(e, "%s: method name at pc %u is not a string", nm, pc); goto done; }
             break;
-        case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE:
+        case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_DEFER_MEMBER:
             if (!const_is_str(p, rd16(a))) { (void)verr(e, "%s: method name at pc %u is not a string", nm, pc); goto done; }
             break;
         case OP_RAISE_ERR:
@@ -206,6 +206,8 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
             case OP_INVOKE_SPREAD: pop = a[2] + 2; push = 1; break;
             case OP_DEFER: pop = a[0] + 1; break;
             case OP_DEFER_INVOKE: pop = a[2] + 1; break;
+            case OP_DEFER_CHECK: pop = push = a[0] + 1; break;
+            case OP_DEFER_MEMBER: pop = a[2] + 1; push = pop + 1; break;
             case OP_RANGE_PREP: pop = 3; break;
             case OP_FOR_NEXT: case OP_RANGE_NEXT: break; /* handled below */
             case OP_CLASS: pop = pg->classes[rd16(a)].nmethods + 1; push = 1; break;

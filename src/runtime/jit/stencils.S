@@ -622,7 +622,7 @@ ST ucall
 
 # method call on an instance: slot H0 = receiver, H1 more arguments, the method value is constant H2 (kt). Moves the
 # receiver and arguments up one slot and puts the method below them, exactly like the interpreter does.
-ST uinvoke
+.macro UINVOKE kind
     mov H2+8(%r13),%rax
     mov L_SFUNC_PROTO(%rax),%rcx
     test %rcx,%rcx
@@ -643,7 +643,12 @@ ST uinvoke
     mov H2(%r13),%r9
     mov %r9,H0(%r12)
     mov %rax,H0+8(%r12)
-    UC_EFFECT H1+1, 0, $0, $0, HQ
+    UC_EFFECT H1+1, \kind, $0, $0, HQ
+.endm
+ST uinvoke
+    UINVOKE 0
+ST uinvoke_d                    # __setindex: frame kind 5, the interpreter drops the result if it finishes the call
+    UINVOKE 5
 
 # polymorphic method call on an instance: slot H0 = receiver, H1 more arguments, constant H2 (kt, an int) = the site's cache
 # {cls[4], fn[4]}, HQ = pc to resume the caller at, HQ2 = jh_pic(vm, cache, cls) -> SFunc* or 0 (resolves and remembers the
@@ -2013,6 +2018,61 @@ ST hget                         # slot H0 <- HQ(vm, slot H1, slot H2): table / s
     test %eax,%eax
     jz JIT_X
 
+# the pattern tests of `match`: slot H0 <- is slot H1 an array of H2 elements (H3 = offset of the length)
+ST tarr
+    xor %eax,%eax
+    cmpq $T_ARRAY,H1(%r12)
+    jne 1f
+    mov H1+8(%r12),%rcx
+    cmpq $H2,H3(%rcx)
+    sete %al
+1:  movq $T_BOOL,H0(%r12)
+    mov %rax,H0+8(%r12)
+
+# ... slot H0 <- has slot H1 the key / field named by constant H2; a table without an index is searched here, HQ = the helper for the rest
+ST thas
+    mov H1(%r12),%rcx
+    cmp $T_TABLE,%rcx
+    je 1f
+    xor %eax,%eax
+    cmp $T_INSTANCE,%rcx
+    jne 6f
+    jmp 9f
+1:  mov H1+8(%r12),%rdi
+    mov H2+8(%r13),%rdx
+    cmpb $1,L_OBJ_XT(%rdx)
+    jne 9f
+    cmpq $L_TAB_SMALL,L_TAB_CAP(%rdi)
+    ja 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov L_TAB_NENT(%rdi),%r8
+    shl $5,%r8
+    add %rcx,%r8
+    jmp 3f
+2:  cmpq $T_STRING,(%rcx)
+    jne 4f
+    mov 8(%rcx),%rax
+    cmp %rdx,%rax
+    je 5f
+    cmpb $1,L_OBJ_XT(%rax)
+    jne 9f
+4:  add $32,%rcx
+3:  cmp %r8,%rcx
+    jne 2b
+    xor %eax,%eax
+    jmp 6f
+5:  mov $1,%eax
+6:  movq $T_BOOL,H0(%r12)
+    mov %rax,H0+8(%r12)
+    jmp 8f
+9:  mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r13),%rdx
+    lea H0(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+8:
+
 # table["name"] where the container was seen to be a table and the key a string: the entry that held the key when the code was compiled
 # (H4 = its index, H3 = its byte offset) is checked to still hold this very string object; any other case goes through the helper.
 ST hget_sk                      # slot H0 <- table(H1)[string(H2)]; HQ = the helper
@@ -2907,6 +2967,20 @@ ST tr_append_fast
     xor %r10d,%r10d
 8:
 
+# r10 = an object that a reference was stored into: the write barrier. H0 = -offsetof(VM, ileft). Every register but r10 and the flags is kept.
+ST tr_wb
+    push %rax
+    movzbl L_OBJ_MARKED(%r10),%eax
+    and $6,%eax
+    cmp $2,%eax
+    jne 71f
+    push %rbx
+    mov %r10,%rax
+    lea H0(%r13),%rbx
+    call *L_VM_JITWB(%rbx)
+    pop %rbx
+71: pop %rax
+
 ST tr_f64_binop
     .byte 0xf2, 0x0f, HB0, 0xc1
 
@@ -3152,7 +3226,7 @@ ST tr_leaf_call
 # table[int] read inside a trace, the probe inline (the caller pushed the table, then the key; r10 = the helper used for a table without an
 # index). The payload of an integer value lands in dst (HB0/HB1 as in tr_leaf_call); flags: non-zero when the key is absent or its value is not an
 # integer (the trace deoptimises). Pool registers are preserved.
-ST tr_tget_i
+ST tr_tget_i                    # HB2 = the type the value must have
     push %rax
     push %rcx
     push %rdx
@@ -3203,7 +3277,7 @@ ST tr_tget_i
     jne 2f
     cmp %rdx,8(%rcx)
     jne 2f
-4:  cmpq $T_INT,16(%rcx)
+4:  .byte 0x48, 0x83, 0x79, 0x10, HB2   # cmpq $type, 16(%rcx)
     jne 8f
     mov 24(%rcx),%rax
     xor %r10d,%r10d
@@ -3228,6 +3302,85 @@ ST tr_tget_i
     mov 56(%rsp),%rcx
     mov 64(%rsp),%rax
     .byte HB0, 0x8b, HB1, 0x24  # mov dst, (%rsp)
+    add $88,%rsp
+    test %r10,%r10
+
+ST tr_tget_x                    # the same for a float: the value goes to xmm0
+    push %rax
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %r8
+    push %r9
+    push %r11
+    sub $8,%rsp
+    mov 80(%rsp),%rdi
+    mov 72(%rsp),%rdx
+    mov L_TAB_IDX(%rdi),%rsi
+    test %rsi,%rsi
+    jnz 5f
+    mov L_TAB_NENT(%rdi),%r9        # no index: see hget_ti
+    test %r9,%r9
+    jz 6f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov %rdx,%r8
+    sub 8(%rcx),%r8
+    cmp %r9,%r8
+    jae 6f
+    shl $5,%r8
+    add %r8,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 6f
+    cmp %rdx,8(%rcx)
+    jne 6f
+    jmp 4f
+5:
+    movabs $0x9e3779b97f4a7c15,%rax
+    imul %rdx,%rax
+    mov %rax,%rcx
+    shr $32,%rcx
+    xor %rcx,%rax
+    mov L_TAB_IDXCAP(%rdi),%r9
+    dec %r9
+    and %r9,%rax
+    mov L_TAB_ENTS(%rdi),%r11
+1:  movslq (%rsi,%rax,4),%r8
+    cmp $-1,%r8
+    je 8f
+    jl 2f
+    mov %r8,%rcx
+    shl $5,%rcx
+    add %r11,%rcx
+    cmpq $T_INT,(%rcx)
+    jne 2f
+    cmp %rdx,8(%rcx)
+    jne 2f
+4:  .byte 0x48, 0x83, 0x79, 0x10, HB2   # cmpq $type, 16(%rcx)
+    jne 8f
+    mov 24(%rcx),%rax
+    xor %r10d,%r10d
+    jmp 7f
+2:  inc %rax
+    and %r9,%rax
+    jmp 1b
+6:  mov %r10,%rax
+    mov %rdx,%rsi
+    call *%rax
+    mov %rdx,%r10
+    jmp 7f
+8:  xor %eax,%eax
+    mov $1,%r10d
+7:  mov %rax,(%rsp)
+    mov 8(%rsp),%r11
+    mov 16(%rsp),%r9
+    mov 24(%rsp),%r8
+    mov 32(%rsp),%rdi
+    mov 40(%rsp),%rsi
+    mov 48(%rsp),%rdx
+    mov 56(%rsp),%rcx
+    mov 64(%rsp),%rax
+    movsd (%rsp),%xmm0
     add $88,%rsp
     test %r10,%r10
 

@@ -30,6 +30,7 @@
 #define L_SARRAY_ITEMS 32
 #define L_SSTR_LEN 16
 #define L_SSTR_DP 24
+#define L_SSTR_HASH 20
 #define L_CELL_V 16
 #define L_PROTO_JUNIT 136
 #define L_JU_ENTRY 0
@@ -44,6 +45,10 @@
 #define L_CLS_ID 88
 #define L_TAB_ENTS 40
 #define L_TAB_NENT 24
+#define L_TAB_COUNT 16
+#define L_TAB_CAP 32
+#define L_TAB_META 72
+#define L_TAB_SMALL 8
 #define L_TAB_IDX 48
 #define L_TAB_IDXCAP 56
 #define L_TAB_VERSION 64

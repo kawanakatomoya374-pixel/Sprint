@@ -59,7 +59,7 @@ static uint32_t st_cstr(StrTab *t, const char *s) { return st_intern(t, s, strle
 
 #define NOSTR 0xFFFFFFFFu
 #define IMG_MAJOR 2u
-#define IMG_MINOR 0u
+#define IMG_MINOR 1u   /* 1: FINALLY_BEGIN, RETHROW_WITH, INVOKE_NAMED, DEFER_CHECK, DEFER_MEMBER (§16.6) */
 
 static void section(Buf *out, unsigned tag, const Buf *body) {
     b_u8(out, tag);
