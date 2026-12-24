@@ -3434,6 +3434,98 @@ static int jh_enumnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     return 1;
 }
 
+/* ---- defer: only deferred built-in methods (`defer xs.append(v)`). A helper returns 0 without having changed anything for every
+ * other case, and the interpreter runs the instruction. ---- */
+static int jh_dscope(VM *vm, const SpValue *unused, unsigned n, SpValue *dst) {
+    (void)unused; (void)n;
+    *dst = v_int(vm->ndr);
+    return 1;
+}
+static int jh_dinvoke(VM *vm, SpValue *ov, unsigned arg, SpValue *unused) {
+    (void)unused;
+    const int n = (int)(arg >> 16);
+    SString *mname = AS_STR(vm->frames[vm->nframes - 1].fn->proto->consts[arg & 0xffffu]);
+    if (ov->type != T_ARRAY && ov->type != T_STRING) return 0;
+    if (!sp_invoke_method_exists(ov->type, mname->dp, mname->len) || vm->ndr >= vm->drcap || vm->ndv + n + 1 > vm->dvcap) return 0;
+    for (int i = 0; i <= n; i++) vm->dvals[vm->ndv + i] = ov[i];
+    vm->ndv += n + 1;
+    vm->drecs[vm->ndr].nvals = n + 1;
+    vm->drecs[vm->ndr].method = mname;
+    vm->ndr++;
+    return 1;
+}
+/* slot holds the scope's depth mark; scratch is the free operand stack. A method given a function or an object may run Sprint code,
+ * so it is left to the interpreter; the others change nothing when they fail, and the interpreter then runs the record again. */
+static int jh_drun(VM *vm, const SpValue *slot, unsigned unused, SpValue *scratch) {
+    (void)unused;
+    if (slot->type != T_INT) return 0;
+    while (vm->ndr > slot->as.i) {
+        const DeferRec r = vm->drecs[vm->ndr - 1];
+        if (!r.method || scratch + r.nvals + 8 > vm->stack_end) return 0;
+        for (int i = 0; i < r.nvals; i++) {
+            scratch[i] = vm->dvals[vm->ndv - r.nvals + i];
+            if (i > 0 && (scratch[i].type == T_FUNCTION || scratch[i].type == T_CLASS || scratch[i].type == T_INSTANCE)) return 0;
+        }
+        SpValue *const top = vm->sp;
+        const int code = vm->pend_code;
+        const SpValue po = vm->pend_obj;
+        SpValue ret = v_nil();
+        int found = 0;
+        vm->sp = scratch + r.nvals;
+        const int err = lib_invoke_builtin_method_s(vm, scratch[0], r.method, r.nvals, scratch, &ret, &found);
+        vm->sp = top;
+        if (err) {
+            vm->pend_code = code;
+            vm->pend_obj = po;
+            return 0;
+        }
+        vm->ndr--;
+        vm->ndv -= r.nvals;
+    }
+    return 1;
+}
+
+static int do_defer(JC *c, uint32_t pc, int op) {
+    if (c->cur_ic != 0) FAIL("defer inside an inlined call");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    uint64_t h;
+    int32_t dst, src, arg = 0;
+    int pop = 0;
+    if (op == OP_DEFER_INVOKE) {
+        const int argc = c->code[pc + 3];
+        pop = argc + 1;
+        if (c->dep - pop < c->d0) FAIL("stack underflow");
+        /* a receiver not known to be an array or a string would leave the compiled code at every call: the function then stays
+         * with the interpreter. The same for sort, the method usually given a function. */
+        const Ent *re = &c->st[c->dep - pop];
+        const SpValue *rv = re->kind == EK_K ? &c->kt[re->idx] : re->kind == EK_LOC ? &c->base[re->idx] : re->hint;
+        if (re->ty != TY_ARR && !(rv && (rv->type == T_ARRAY || rv->type == T_STRING))) FAIL("defer: receiver");
+        const SString *mn = AS_STR(c->p->consts[rd16(c->code + pc + 1)]);
+        if (argc > 0 && mn->len == 4 && memcmp(mn->dp, "sort", 4) == 0) FAIL("defer: sort");
+        arg = (int32_t)(rd16(c->code + pc + 1) | ((uint32_t)argc << 16));
+        src = dst = soff(c, c->dep - pop);
+        h = (uint64_t)(uintptr_t)jh_dinvoke;
+    } else {
+        const int s = (int)rd16(c->code + pc + 1);
+        if (s >= c->nloc) FAIL("defer scope");
+        src = LOFF(c, s);
+        if (op == OP_DEFER_SCOPE) {
+            dst = src;
+            h = (uint64_t)(uintptr_t)jh_dscope;
+            c->vt[s] = 0x80 | TY_UNK;
+        } else {
+            dst = soff(c, c->dep);
+            h = (uint64_t)(uintptr_t)jh_drun;
+        }
+    }
+    EM(ST_hconcat, dst, src, arg, soff(c, c->dep), 0, h);
+    c->dep -= pop;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+
 static int do_for_next_tab(JC *c, uint32_t pc, uint32_t *skip, int s, int n, int32_t off, LoopHelper helper) {
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     int dl = -1;
@@ -5314,6 +5406,7 @@ static int walk(JC *c) {
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
         case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
         case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE: ok = do_cell(c, pc, op); break;
+        case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS: ok = do_defer(c, pc, op); break;
         case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
@@ -5380,7 +5473,7 @@ static int op_allowed(int op, int unit) {
     case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
     case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
-    case OP_RETURN: case OP_RETURN_NIL:
+    case OP_RETURN: case OP_RETURN_NIL: case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS:
         return 1;
     default:
         return 0;
