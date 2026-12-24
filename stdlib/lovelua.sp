@@ -52,7 +52,7 @@ func setup():
     lua.set_reader(read_source)
     for name, part in {"graphics": love.graphics, "audio": love.audio, "sound": love.sound, "system": love.system, "keyboard": love.keyboard,
         "mouse": love.mouse, "window": love.window, "timer": love.timer, "math": love.math, "image": love.image, "filesystem": love.filesystem,
-        "event": love.event, "data": love.data, "joystick": love.joystick, "touch": love.touch, "physics": love.physics}:
+        "event": love.event, "data": love.data, "joystick": love.joystick, "font": love.font, "touch": love.touch, "physics": love.physics}:
         let t = {}
         for k, v in part:
             t[k] = v

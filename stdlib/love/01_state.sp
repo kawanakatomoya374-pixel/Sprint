@@ -7,14 +7,36 @@ let back = [0.0, 0.0, 0.0, 1.0]
 let mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
 let stack = []
 let scissor = nil
-let font = nil
+let pen_font = nil
 let line_width = 1.0
 let line_style = "smooth"
 let line_join = "miter"
 let point_size = 1.0
 let blend = ["alpha", "alphamultiply"]
+let blend_name = "alpha"
 let color_mask = [true, true, true, true]
 let pending_shots = []
+# what only the renderer of lib_gl.c can do; while any of it is in use, it draws instead of the canvas (`target`)
+let shader = nil
+let stencil_cmp = "always"
+let stencil_ref = 0
+let stencil_act = 0                  # > 0: inside love.graphics.stencil
+let stencil_val = 0
+let depth_cmp = "always"
+let depth_write = false
+let cull = "none"
+let winding = "ccw"
+let wire = false
+let rend = nil                       # the renderer
+let rich = false                     # is it what `target` is?
+let plain_target = nil               # the canvas drawn on when nothing of the above is needed; nil: only the renderer can
+let rts = []                         # the active canvases: [[Texture, layer, level], ...]; empty: the screen
+let rts_ds = nil                     # [Texture, layer, level] of the depth/stencil canvas
+let rts_flags = 0                    # setCanvas {depth = true (1), stencil = true (2)}
+let depth_buffers = {}               # those made on demand, by size
+let calls = {"drawcalls": 0, "canvasswitches": 0, "shaderswitches": 0, "images": 0, "canvases": 0, "fonts": 0, "texturememory": 0}
+let default_mip = "linear"
+let default_sharp = 0.0
 
 # ---- the rest of the program's state: clock, input, window, events ----------
 let clock = 0.0          # seconds since the start, as the frame loop sees it

@@ -1,9 +1,31 @@
 # ---- love.image, love.filesystem, love.timer, love.audio, ... ----------------
 func i_newImageData(a, h = nil, format = nil, data = nil):
-    if type(a) == "string" or is_instance(a, FileData):
-        return ImageData(pixels_of(a))
-    return ImageData(gfx.canvas(to_int(a), to_int(h)))
-export const image = {newImageData: i_newImageData, isCompressed: f => false}
+    if type(a) != "int" and type(a) != "float":
+        let d = image_data(a)
+        if is_instance(d, CompressedImageData):
+            fail("Could not decode data to ImageData: unsupported encoded format")
+        return d
+    let w = to_int(a)
+    h = to_int(h)
+    if w <= 0 or h <= 0:
+        fail("Invalid image size.")
+    format ??= "rgba8"
+    if format not in COLOR_FORMATS and format not in DEPTH_FORMATS:
+        fail(f"Invalid pixel format: {format}")
+    if format not in DATA_FORMATS:
+        fail("ImageData does not support the " .. format .. " pixel format.")
+    let d = ImageData(pixel_store(format, w, h), format)
+    if data != nil:
+        let b = _ldata.bytes(data if type(data) == "string" else data.bytes_())
+        if len(b) != d.getSize():
+            fail("The size of the raw byte string must match the ImageData's actual size in bytes.")
+        _gl.fill(d.px, 0, 0, format, b)
+    return d
+func i_isCompressed(f):
+    return is_compressed_file(files.bytes(f) if type(f) == "string" else files.bytes(f.getFilename()) if is_instance(f, File) else _ldata.bytes(f.bytes_()))
+func i_newCompressedData(f):
+    return CompressedImageData(files.bytes(f) if type(f) == "string" else files.bytes(f.getFilename()) if is_instance(f, File) else _ldata.bytes(f.bytes_()))
+export const image = {newImageData: i_newImageData, isCompressed: i_isCompressed, newCompressedData: i_newCompressedData, newCubeFaces: cube_faces}
 
 func now():
     return time.monotonic() - started if real else clock
@@ -286,15 +308,12 @@ func w_setMode(w, h, f = nil):
     if f != nil:
         flags = f
     if ww != screen.width() or hh != screen.height():
-        let on_screen = canvas_of == nil
         screen = gfx.canvas(ww, hh)
-        if on_screen:
-            target = screen
         if win != nil:
             win.resize(ww, hh)
     mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     scissor = nil
-    sync()
+    retarget()
     return true
 func w_title(s):
     caption = s
@@ -406,13 +425,13 @@ func frame():
     if screen == nil:
         return
     g_origin()
-    if canvas_of != nil:
+    if len(rts) > 0 or rts_ds != nil:
         g_setCanvas(nil)
-    target.clear_rgba(back[0], back[1], back[2], back[3])
+    clear_all(back, nil, 0, 1.0)
     call("draw", [])
     if len(stack) > 0:
         stack.clear()
-    if canvas_of != nil:
+    if len(rts) > 0 or rts_ds != nil:
         g_setCanvas(nil)
     for how in pending_shots:
         shoot(how)
@@ -438,9 +457,7 @@ export func open(options = nil):
     caption = o["title"] ?? caption
     let backend = o["backend"] ?? "native"
     screen = gfx.canvas(o["width"] ?? 800, o["height"] ?? 600)
-    if canvas_of == nil:
-        target = screen
-    sync()
+    retarget()
     win = winlib.open(screen.width(), screen.height(), caption, backend)
     win.set_raw(true)
     if not mouse_visible:

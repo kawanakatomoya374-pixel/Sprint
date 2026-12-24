@@ -986,6 +986,8 @@ int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v);   /* th
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
 extern const NativeDesc lib_lua_fns[];
 extern const NativeDesc lib_phys_fns[]; /* love.physics (lib_phys.c) */
+extern const NativeDesc lib_gl_fns[]; /* the software graphics pipeline (lib_gl.c) */
+extern const NativeDesc lib_ttf_fns[]; /* glyphs of TrueType and OpenType fonts (lib_ttf.c) */
 extern const NativeDesc lib_love_fns[], lib_ldata_fns[]; /* helpers of the love module (lib_love.c) */
 const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h); /* host access to a canvas (the OS kernel) */
 extern const NativeDesc lib_ffi_fns[];

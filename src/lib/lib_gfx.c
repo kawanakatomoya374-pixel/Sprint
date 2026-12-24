@@ -14,16 +14,7 @@
 #include <emmintrin.h>
 #endif
 
-typedef struct Canvas {
-    int w, h;
-    int alpha; /* 0..255, applies to every drawing call */
-    int cx0, cy0, cx1, cy1; /* clip box [cx0,cx1) x [cy0,cy1), initially the whole canvas */
-    /* state of the calls in gfx2d.inc */
-    int blend, join, smooth, linear;
-    uint32_t col;       /* 0xAARRGGBB */
-    double lw, m[6];    /* line width; x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5 */
-    uint32_t px[];
-} Canvas;
+#include "canvas.h"
 
 static const NativeClass canvas_class;
 
@@ -62,6 +53,7 @@ static Canvas *self_canvas(VM *vm, SpValue v) {
     }
     return (Canvas *)AS_NATIVE(v)->data;
 }
+Canvas *canvas_peek(SpValue v) { return v.type == T_NATIVE && AS_NATIVE(v)->cls == &canvas_class ? (Canvas *)AS_NATIVE(v)->data : NULL; }
 
 /* ---------------------------------------------------------------- */
 /* pixel primitives                                                  */
@@ -745,7 +737,6 @@ static int save_as(VM *vm, SpValue *argv, int fmt) {
 
 /* ---------------------------------------------------------------- */
 /* canvas methods                                                    */
-/* ---------------------------------------------------------------- */
 #define SELF() Canvas *c = self_canvas(vm, argv[0]); if (!c) return 1
 #define COORD(i, name, var) int var; if (a_coord(vm, argv[i], name, &var)) return 1
 #define COLOR(i, var) uint32_t var; if (a_color(vm, argv[i], &var)) return 1
@@ -1027,8 +1018,8 @@ static const NativeDesc canvas_methods[] = {
     {"hash", 1, 1, cm_hash}, {"diff", 2, 2, cm_diff},
     {"text", 5, 6, cm_text}, {"text_width", 2, 3, cm_text_width}, {"blit", 4, 4, cm_blit},
     {"set_color", 5, 5, cm_set_color}, {"clear_rgba", 5, 5, cm_clear_rgba}, {"set_matrix", 7, 7, cm_set_matrix}, {"set_blend", 2, 2, cm_set_blend},
-    {"set_line", 4, 4, cm_set_line}, {"set_linear", 2, 2, cm_set_linear}, {"poly", 4, 4, cm_poly}, {"shape", 9, 9, cm_shape}, {"points", 3, 3, cm_points},
-    {"image", 15, 15, cm_image}, {"images", 4, 4, cm_images}, {"mesh", 4, 4, cm_mesh}, {"argb", 3, 4, cm_argb}, {"rgba", 1, 1, cm_rgba},
+    {"set_line", 4, 4, cm_set_line}, {"set_linear", 2, 2, cm_set_linear}, {"set_sampler", 9, 9, cm_set_sampler}, {"poly", 4, 4, cm_poly}, {"shape", 9, 9, cm_shape}, {"points", 3, 3, cm_points},
+    {"image", 15, 15, cm_image}, {"images", 4, 6, cm_images}, {"mesh", 4, 4, cm_mesh}, {"argb", 3, 4, cm_argb}, {"rgba", 1, 1, cm_rgba},
     {"outline", 9, 9, cm_outline}, {"fill_path", 2, 2, cm_fill_path}, {"stamp", 5, 5, cm_stamp},
     {"save_png", 2, 2, cm_save_png}, {"save_ppm", 2, 2, cm_save_ppm}, {"save_bmp", 2, 2, cm_save_bmp},
     {NULL, 0, 0, NULL}};

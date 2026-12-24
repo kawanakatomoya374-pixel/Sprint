@@ -1,127 +1,323 @@
 # ---- objects ----------------------------------------------------------------
 
+const COLOR_FORMATS = ["r8", "rg8", "rgba8", "srgba8", "r16", "rg16", "rgba16", "r16f", "rg16f", "rgba16f", "r32f", "rg32f", "rgba32f", "la8", "rgba4", "rgb5a1", "rgb565", "rgb10a2", "rg11b10f"]
+const DATA_FORMATS = ["r8", "rg8", "rgba8", "r16", "rg16", "rgba16", "r16f", "rg16f", "rgba16f", "r32f", "rg32f", "rgba32f", "rgba4", "rgb5a1", "rgb565", "rgb10a2", "rg11b10f"]
+const DEPTH_FORMATS = ["stencil8", "depth16", "depth24", "depth32f", "depth24stencil8", "depth32fstencil8"]
+func pixel_store(fmt, w, h):
+    return gfx.canvas(w, h) if fmt == "rgba8" else _gl.tex(0, fmt, w, h, 1, 1)
+
 # pixels in memory: love.image.newImageData
 export class ImageData extends Base:
-    let px = nil
-    func init(self, px):
+    let px = nil         # a gfx canvas, or for other formats than rgba8 a texture of _gl
+    let fmt = "rgba8"
+    let plain = true
+    func init(self, px, fmt = "rgba8"):
         self.px = px
+        self.fmt = fmt
+        self.plain = fmt == "rgba8"
     func getWidth(self):
         return self.px.width()
     func getHeight(self):
         return self.px.height()
     func getDimensions(self):
         return [self.px.width(), self.px.height()]
+    func spot(self, x, y):
+        if x < 0 or y < 0 or x >= self.px.width() or y >= self.px.height():
+            fail("Attempt to get out-of-range pixel!")
     func getPixel(self, x, y):
+        self.spot(x, y)
+        if not self.plain:
+            return self.px.get(to_int(x), to_int(y))
         let v = self.px.argb(to_int(x), to_int(y))
         return [(v >> 16 & 255) / 255.0, (v >> 8 & 255) / 255.0, (v & 255) / 255.0, (v >> 24) / 255.0]
     func setPixel(self, x, y, r, g = nil, b = nil, a = 1.0):
-        if g == nil:
+        if x < 0 or y < 0 or x >= self.px.width() or y >= self.px.height():
+            fail("Attempt to set out-of-range pixel!")
+        if type(r) != "int" and type(r) != "float":
             r = _love.list(r)
-            self.px.argb(to_int(x), to_int(y), pack(r[0], r[1], r[2], r[3] if len(r) > 3 else 1.0))
+            a = r[3] if len(r) > 3 else 1.0
+            b = r[2] if len(r) > 2 else 0.0
+            g = r[1] if len(r) > 1 else 0.0
+            r = r[0]
+        if self.plain:
+            self.px.argb(to_int(x), to_int(y), pack(r, g ?? 0.0, b ?? 0.0, a ?? 1.0))
         else:
-            self.px.argb(to_int(x), to_int(y), pack(r, g, b, a ?? 1.0))
+            self.px.set(to_int(x), to_int(y), r, g ?? 0.0, b ?? 0.0, a ?? 1.0)
     # f(x, y, r, g, b, a) returns [r, g, b, a] for every pixel
     func mapPixel(self, f, x = 0, y = 0, w = nil, h = nil):
         for yy in range(y, y + (h ?? self.px.height())):
             for xx in range(x, x + (w ?? self.px.width())):
                 let [r, g, b, a] = self.getPixel(xx, yy)
-                self.setPixel(xx, yy, f(xx, yy, r, g, b, a))
+                let v = f(xx, yy, r, g, b, a)
+                if type(v) != "array":
+                    v = [v]
+                self.setPixel(xx, yy, v[0], v[1] if len(v) > 1 else 0.0, v[2] if len(v) > 2 else 0.0, v[3] if len(v) > 3 else 1.0)
     func paste(self, src, dx, dy, sx = 0, sy = 0, sw = nil, sh = nil):
-        for y in range(sh ?? src.px.height()):
-            for x in range(sw ?? src.px.width()):
-                let tx = dx + x
-                let ty = dy + y
-                if tx >= 0 and ty >= 0 and tx < self.px.width() and ty < self.px.height():
-                    self.px.argb(tx, ty, src.px.argb(sx + x, sy + y))
+        _gl.copy(self.px, 0, 0, to_int(dx), to_int(dy), src.px, 0, 0, to_int(sx ?? 0), to_int(sy ?? 0), to_int(sw ?? src.px.width()), to_int(sh ?? src.px.height()))
     func clone(self):
-        return ImageData(gfx.from_rgba(self.px.rgba(), self.px.width(), self.px.height()))
+        let d = ImageData(pixel_store(self.fmt, self.px.width(), self.px.height()), self.fmt)
+        d.paste(self, 0, 0)
+        return d
+    func bytes_(self):
+        return _gl.pixels(self.px, 0, 0)
     func getString(self):
-        return text_of(self.px.rgba())
+        return _ldata.text(self.bytes_()) if lua_mode else text_of(self.bytes_())
     func getSize(self):
-        return self.px.width() * self.px.height() * 4
+        return len(self.bytes_())
     func getFormat(self):
-        return "rgba8"
+        return self.fmt
+    func getPointer(self):
+        return self
+    func getFFIPointer(self):
+        return nil
     func encode(self, format = "png", name = nil):
-        unsupported("ImageData:encode")
+        one_of("encoded image format", format, ["tga", "png"])
+        let w = self.px.width()
+        let h = self.px.height()
+        let d = nil
+        if format == "png":
+            let deep = self.fmt in ["rgba16", "rgba16f", "rgba32f", "r16", "rg16"]
+            d = png_file(_gl.pixels(self.px, 0, 0, "rgba16" if deep else "rgba8"), w, h, deep)
+        else:
+            d = tga_file(_gl.pixels(self.px, 0, 0, "rgba8"), w, h)
+        let f = FileData(d, name ?? f"Image.{format}")
+        if name != nil:
+            files.write(name, f)
+        return f
     override func kinds(self):
         return ["ImageData", "Data", "Object"]
+
+func png_part(name, body):
+    let b = _gl.join([name, body])
+    let n = len(body)
+    let c = compress.crc32(b)
+    return [typed.u8([n >> 24, n >> 16 & 255, n >> 8 & 255, n & 255]), b, typed.u8([c >> 24 & 255, c >> 16 & 255, c >> 8 & 255, c & 255])]
+func png_file(p, w, h, deep):
+    let head = typed.u8([w >> 24, w >> 16 & 255, w >> 8 & 255, w & 255, h >> 24, h >> 16 & 255, h >> 8 & 255, h & 255, 16 if deep else 8, 6, 0, 0, 0])
+    return _gl.join([typed.u8([137, 80, 78, 71, 13, 10, 26, 10])] + png_part("IHDR", head) + png_part("IDAT", archive.zlib_pack(_gl.png_rows(p, w * (8 if deep else 4), deep))) + png_part("IEND", ""))
+func tga_file(p, w, h):
+    let out = typed.u8(18 + w * h * 4)
+    let head = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, w & 255, w >> 8, h & 255, h >> 8, 32, 0x20]
+    for i in range(18):
+        out[i] = head[i]
+    for i in range(w * h):
+        let k = 18 + i * 4
+        out[k] = p[i * 4 + 2]
+        out[k + 1] = p[i * 4 + 1]
+        out[k + 2] = p[i * 4]
+        out[k + 3] = p[i * 4 + 3]
+    return out
 
 func unit(v):
     return 0 if v <= 0 else 255 if v >= 1 else to_int(v * 255.0 + 0.5)
 func pack(r, g, b, a):
     return unit(a) << 24 | unit(r) << 16 | unit(g) << 8 | unit(b)
 
+const COMPARES = ["less", "lequal", "equal", "gequal", "greater", "notequal", "always", "never"]
+const WRAPS = ["clamp", "clampzero", "repeat", "mirroredrepeat"]
+const WRAP_NO = {"clamp": 0, "repeat": 1, "mirroredrepeat": 2, "clampzero": 3}
+const DIMS = ["2d", "volume", "array", "cube"]
+const DIM_NO = {"2d": 0, "array": 1, "cube": 2, "volume": 3}
+func option(t, k, other = nil):
+    return t[k] ?? other if t != nil else other
+func need_type(v, what, i, fn):
+    if v == nil or type(v) != what:
+        fail(f"bad argument #{i} to '{fn}' ({what} expected, got {got(v)})")
+
 # an Image or a Canvas
-export class Texture:
-    let px = nil
+export class Texture extends Base:
+    let px = nil                # a gfx canvas, or a texture of _gl for everything but a 2d rgba8 picture without mipmaps
     let kind = "Image"
-    let w = 0
+    let w = 0                   # in units of the program; pw, ph: in pixels
     let h = 0
+    let pw = 0
+    let ph = 0
+    let layers = 1
+    let depth = 1
+    let mips = 1
+    let mipmode = "none"        # none; Canvas: manual, auto; Image: generated, data
+    let fmt = "rgba8"
+    let dim = "2d"
+    let readable = true
     let min = "linear"
     let mag = "linear"
-    let wrap = ["clamp", "clamp"]
-    func init(self, px, kind):
+    let mip = nil
+    let sharp = 0.0
+    let aniso = 1.0
+    let wrap = ["clamp", "clamp", "clamp"]
+    let cmp = nil
+    let fancy = false           # cannot be drawn by a plain canvas
+    let samples = 0
+    func init(self, px, kind, dim = "2d", fmt = "rgba8", scale = 1.0, depth = 1, mipmode = "none"):
         self.px = px
         self.kind = kind
-        self.w = px.width()
-        self.h = px.height()
-        self.wrap = ["clamp", "clamp"]
-        self.setFilter(default_min, default_mag)
-    func getWidth(self):
-        return self.w
-    func getHeight(self):
-        return self.h
-    func getDimensions(self):
-        return [self.w, self.h]
-    func getPixelWidth(self):
-        return self.w
-    func getPixelHeight(self):
-        return self.h
-    func getPixelDimensions(self):
-        return [self.w, self.h]
+        self.pw = px.width()
+        self.ph = px.height()
+        self.w = to_int(self.pw / scale + 0.5) if scale != 1.0 else self.pw
+        self.h = to_int(self.ph / scale + 0.5) if scale != 1.0 else self.ph
+        self.fmt = fmt
+        self.dim = dim
+        self.layers = depth if dim == "array" else 1
+        self.depth = depth if dim == "volume" else 1
+        self.mips = px.levels() if self.px_is_tex() else 1
+        self.mipmode = mipmode
+        self.wrap = ["clamp", "clamp", "clamp"]
+        self.min = default_min
+        self.mag = default_mag
+        if self.mips > 1:
+            self.mip = default_mip
+            self.sharp = default_sharp
+        self.sample()
+    func px_is_tex(self):
+        return _gl.is_tex(self.px)
+    func sample(self):
+        let w = self.wrap
+        self.px.set_sampler(0 if self.min == "linear" else 1, 0 if self.mag == "linear" else 1, 0 if self.mip == nil else 1 if self.mip == "nearest" else 2,
+            WRAP_NO[w[0]], WRAP_NO[w[1]], WRAP_NO[w[2]], 0 if self.cmp == nil else COMPARES.index_of(self.cmp) + 1, -self.sharp)
+        self.fancy = self.px_is_tex() or self.min != self.mag or w[0] != "clamp" or w[1] != "clamp" or self.w != self.pw or self.h != self.ph
+    func level(self, m):
+        if m == nil:
+            return 0
+        if m < 1 or m > self.mips:
+            fail(f"Invalid mipmap level: {m}")
+        return m - 1
+    func getTextureType(self):
+        return self.dim
+    func getWidth(self, m = nil):
+        return max2(self.w >> self.level(m), 1)
+    func getHeight(self, m = nil):
+        return max2(self.h >> self.level(m), 1)
+    func getDimensions(self, m = nil):
+        return [self.getWidth(m), self.getHeight(m)]
+    func getDepth(self, m = nil):
+        return max2(self.depth >> self.level(m), 1)
+    func getLayerCount(self):
+        return self.layers
+    func getPixelWidth(self, m = nil):
+        return max2(self.pw >> self.level(m), 1)
+    func getPixelHeight(self, m = nil):
+        return max2(self.ph >> self.level(m), 1)
+    func getPixelDimensions(self, m = nil):
+        return [self.getPixelWidth(m), self.getPixelHeight(m)]
     func getDPIScale(self):
-        return 1.0
+        return self.ph / to_float(self.h)
     func setFilter(self, min, mag = nil, aniso = 1):
-        self.min = min
-        self.mag = mag ?? min
-        if self.min not in ["linear", "nearest"] or self.mag not in ["linear", "nearest"]:
-            fail("Invalid filter mode: " .. to_string(min))
-        self.px.set_linear(self.mag == "linear")
+        self.min = one_of("filter mode", min, ["none", "linear", "nearest"])
+        self.mag = one_of("filter mode", mag ?? min, ["none", "linear", "nearest"])
+        if self.min == "none" or self.mag == "none":
+            fail("Invalid texture filter.")
+        self.aniso = aniso ?? 1
+        self.sample()
     func getFilter(self):
-        return [self.min, self.mag, 1]
-    func setWrap(self, h, v = nil):
-        self.wrap = [h, v ?? h]
+        return [self.min, self.mag, self.aniso]
+    func setMipmapFilter(self, mode = nil, sharpness = 0.0):
+        if mode != nil:
+            one_of("filter mode", mode, ["none", "linear", "nearest"])
+            if mode != "none" and self.mips == 1:
+                fail("Non-mipmapped texture cannot have mipmap filtering.")
+        self.mip = nil if mode == "none" else mode
+        self.sharp = sharpness ?? 0.0
+        self.sample()
+    func getMipmapFilter(self):
+        return [self.mip ?? "none", self.sharp]
+    func setWrap(self, h, v = nil, d = nil):
+        self.wrap = [one_of("wrap mode", h, WRAPS), one_of("wrap mode", v ?? h, WRAPS), one_of("wrap mode", d ?? h, WRAPS)]
+        self.sample()
+        return true
     func getWrap(self):
         return self.wrap
-    func newImageData(self, slice = nil, mip = nil, x = 0, y = 0, w = nil, h = nil):
-        let ww = w ?? self.w
-        let hh = h ?? self.h
-        let d = ImageData(gfx.canvas(ww, hh))
-        for yy in range(hh):
-            for xx in range(ww):
-                d.px.argb(xx, yy, self.px.argb(x + xx, y + yy))
+    func setDepthSampleMode(self, m = nil):
+        if m != nil:
+            one_of("compare mode", m, COMPARES)
+            if not self.readable or self.fmt not in DEPTH_FORMATS:
+                fail("Only readable depth textures can have a depth sample compare mode.")
+        self.cmp = m
+        self.sample()
+    func getDepthSampleMode(self):
+        return self.cmp
+    func slice_ok(self, s):
+        return s >= 0 and s < (6 if self.dim == "cube" else self.depth if self.dim == "volume" else self.layers)
+    func newImageData(self, slice = nil, mip = nil, x = nil, y = nil, w = nil, h = nil):
+        if self.kind != "Canvas":
+            fail("newImageData is a function of Canvases")
+        if not self.readable:
+            fail("Canvas:newImageData cannot be called on non-readable Canvases.")
+        if self.fmt in DEPTH_FORMATS:
+            fail("Canvas:newImageData cannot be called on Canvases with depth/stencil pixel formats.")
+        let z = slice - 1 if self.dim != "2d" else 0
+        let m = (mip ?? 1) - 1
+        let ww = w ?? self.pw
+        let hh = h ?? self.ph
+        x ??= 0
+        y ??= 0
+        if m < 0 or m >= self.mips or x < 0 or y < 0 or ww <= 0 or hh <= 0 or x + ww > max2(self.pw >> m, 1) or y + hh > max2(self.ph >> m, 1):
+            fail("Invalid rectangle dimensions.")
+        if not self.slice_ok(z):
+            fail("Invalid slice index.")
+        if is_active(self, nil):
+            fail("Canvas:newImageData cannot be called while that Canvas is currently active.")
+        let f = "rgba8" if self.fmt == "srgba8" else self.fmt
+        if f not in DATA_FORMATS:
+            fail(f"ImageData with the '{f}' pixel format is not supported.")
+        let d = ImageData(pixel_store(f, ww, hh), f)
+        _gl.copy(d.px, 0, 0, 0, 0, self.px, z, m, x, y, ww, hh)
         return d
-    func replacePixels(self, d, slice = nil, mip = nil, x = 0, y = 0):
-        ImageData(self.px).paste(d, x ?? 0, y ?? 0)
-    func renderTo(self, f):
-        let old = canvas_of
-        g_setCanvas(self)
-        f()
-        g_setCanvas(old)
+    func replacePixels(self, d, slice = nil, mip = nil, x = nil, y = nil, reload = true):
+        let z = slice - 1 if self.dim != "2d" else 0
+        let m = (mip ?? 1) - 1
+        let compressed = is_instance(d, CompressedImageData)
+        if self.is_compressed != compressed or not compressed and d.fmt != self.fmt and not (self.fmt == "srgba8" and d.fmt == "rgba8"):
+            fail("Pixel formats must match.")
+        if m < 0 or self.mipmode != "data" and m > 0 or m >= self.mips:
+            fail(f"Invalid image mipmap index {m + 1}.")
+        if not self.slice_ok(z):
+            fail(f"Invalid image slice index {z + 1}.")
+        x = to_int(x ?? 0)
+        y = to_int(y ?? 0)
+        let [w, h] = d.getDimensions()
+        let mw = max2(self.pw >> m, 1)
+        let mh = max2(self.ph >> m, 1)
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > mw or y + h > mh:
+            fail(f"Invalid rectangle dimensions (x={x}, y={y}, w={w}, h={h}) for {mw}x{mh} Image.")
+        _gl.copy(self.px, z, m, x, y, d.px if not compressed else d.levels[0], 0, 0, 0, 0, w, h)
+        if self.mipmode == "generated" and m == 0 and (reload ?? true):
+            self.px.mipmaps()
+    func generateMipmaps(self):
+        if self.mips == 1 or self.mipmode == "none":
+            fail("generateMipmaps can only be called on a Canvas which was created with mipmaps enabled.")
+        if self.fmt in DEPTH_FORMATS:
+            fail("generateMipmaps cannot be called on a depth/stencil Canvas.")
+        self.px.mipmaps()
+    func getMipmapMode(self):
+        return self.mipmode
+    let is_compressed = false
+    let given_format = nil
+    func isCompressed(self):
+        return self.is_compressed
+    func isFormatLinear(self):
+        return false
+    func renderTo(self, a, ...more):
+        let old = [rts, rts_ds, rts_flags]
+        let f = a
+        let spec = self
+        if self.dim != "2d":
+            spec = [[self, a, 1]]
+            f = more[0]
+            more = more[1:]
+        set_targets([[self, a - 1 if self.dim != "2d" else 0, 0]], nil, 0)
+        defer set_targets(old[0], old[1], old[2])
+        f(...more)
     func getFormat(self):
-        return "rgba8"
+        return self.given_format ?? self.fmt
     func getMSAA(self):
-        return 0
+        return self.samples
     func getMipmapCount(self):
-        return 1
+        return self.mips
     func isReadable(self):
-        return true
-    func type(self):
-        return self.kind
-    func typeOf(self, n):
-        return n == self.kind or n in ["Texture", "Drawable", "Object"]
-    func release(self):
-        return true
+        return self.readable
+    override func kinds(self):
+        return [self.kind, "Texture", "Drawable", "Object"]
+
 
 export class Quad extends Base:
     let x = 0.0
@@ -130,6 +326,7 @@ export class Quad extends Base:
     let h = 0.0
     let sw = 0
     let sh = 0
+    let layer = 0
     func init(self, x, y, w, h, sw, sh):
         self.x = x
         self.y = y
@@ -148,419 +345,9 @@ export class Quad extends Base:
         self.sh = sh ?? self.sh
     func getTextureDimensions(self):
         return [self.sw, self.sh]
+    func setLayer(self, i):
+        self.layer = to_int(i) - 1
+    func getLayer(self):
+        return self.layer + 1
     override func kinds(self):
         return ["Quad", "Object"]
-
-# ---- fonts ------------------------------------------------------------------
-# one glyph: the page (a canvas) that holds its picture, where on it, how far from the pen to the picture, and the advance
-class Glyph:
-    let page = nil
-    let x = 0
-    let y = 0
-    let w = 0
-    let h = 0
-    let dx = 0
-    let dy = 0
-    let adv = 0
-    let id = 0
-    func init(self, id, adv):
-        self.id = id
-        self.adv = adv
-
-# text ready to be drawn: for every page the flat element array canvas.images takes
-class Run:
-    let pages = []
-    let width = 0
-    func init(self):
-        self.pages = []
-    func add(self, g, x, y, r, gg, b, a):
-        if g.page == nil:
-            return
-        let e = nil
-        for p in self.pages:
-            if p[0] == g.page:
-                e = p
-        if e == nil:
-            e = [g.page, [], 0]
-            self.pages.append(e)
-        e[1].extend([x + g.dx, y + g.dy, 0, 1, 1, 0, 0, 0, 0, g.x, g.y, g.w, g.h, r, gg, b, a])
-        e[2] += 1
-    func draw(self, c):
-        for p in self.pages:
-            c.images(p[0], p[1], p[2])
-
-export class Font extends Base:
-    let face = nil
-    let size = 12
-    let scale = 0.0
-    let height = 14
-    let ascent = 12
-    let descent = -3
-    let baseline = 11
-    let spacing = 1.0
-    let min = "linear"
-    let mag = "linear"
-    let glyphs = {}
-    let page = nil
-    let px = 0
-    let py = 0
-    let row = 0
-    let cache = {}
-    let cached = 0
-    let kerns = nil
-    let fallbacks = []
-    func init(self, face, size):
-        self.face = face
-        self.size = size
-        self.glyphs = {}
-        self.cache = {}
-        self.fallbacks = []
-        self.min = default_min
-        self.mag = default_mag
-        if face != nil:
-            self.scale = size / face.units
-            self.ascent = mth.ceil(face.ascent * self.scale)
-            self.descent = mth.floor(face.descent * self.scale)
-            self.height = to_int((face.ascent - face.descent + face.gap) * self.scale + 0.5)
-            self.baseline = to_int(self.height / 1.25 + 0.5)
-    # room for a picture of w x h pixels on the current page
-    func place(self, g, w, h):
-        let need = max2(w, h) + 2
-        if self.page != nil and self.px + w + 1 > self.page.width():
-            self.px = 1
-            self.py += self.row + 1
-            self.row = 0
-        if self.page == nil or self.py + h + 1 > self.page.height() or w + 2 > self.page.width():
-            let side = 128
-            while side < need or side < self.size * 8 and side < 1024:
-                side *= 2
-            self.page = gfx.canvas(side, side)
-            self.page.set_linear(self.mag == "linear")
-            self.px = 1
-            self.py = 1
-            self.row = 0
-        g.page = self.page
-        g.x = self.px
-        g.y = self.py
-        g.w = w
-        g.h = h
-        self.px += w + 1
-        if h > self.row:
-            self.row = h
-    func glyph(self, cp):
-        let g = self.glyphs[cp]
-        if g != nil:
-            return g
-        let face = self.face
-        let id = face.glyph(cp) if face != nil else 0
-        if id == 0 and face != nil and cp > 32:
-            for f in self.fallbacks:
-                if f.face != nil and f.face.glyph(cp) != 0:
-                    g = f.glyph(cp)
-                    self.glyphs[cp] = g
-                    return g
-            let ch = str.from_codepoint(cp)
-            let k = max2(1, to_int((self.size + 4) / 12))
-            if gfx.text_advance(ch) == 12:      # the built-in Japanese glyphs: 12 x 12 cells
-                g = Glyph(0, 12 * k + max2(0, k // 2))
-                self.place(g, 12 * k, 12 * k)
-                g.page.stamp(g.x, g.y + 3 * k, ch, k)
-                g.dy = self.baseline - 10 * k
-                self.glyphs[cp] = g
-                return g
-        if face == nil:
-            g = Glyph(0, 0)
-        else:
-            g = Glyph(id, to_int(face.advance(id) * self.scale + 0.5))
-            let box = face.box(id)
-            if box != nil and cp != 32:
-                let s = self.scale
-                let x0 = mth.floor(box[0] * s)
-                let y0 = mth.floor(-box[3] * s)
-                self.place(g, mth.ceil(box[2] * s) - x0 + 1, mth.ceil(-box[1] * s) - y0 + 1)
-                face.draw(g.page, id, self.size, g.x - x0, g.y - y0)
-                g.dx = x0
-                g.dy = self.baseline + y0
-            if cp == 9:
-                g.adv = self.glyph(32).adv * 4
-                g.page = nil
-        self.glyphs[cp] = g
-        return g
-    func kern(self, a, b):
-        if self.face == nil:
-            return self.kerns[a.id << 21 | b.id] ?? 0 if self.kerns != nil else 0
-        if self.face.kern_n == 0 or a.id == 0 or b.id == 0:
-            return 0
-        let k = self.face.kern(a.id, b.id)
-        return 0 if k == 0 else mth.floor(k * self.scale + 0.5)
-    # one line of text, its pen starting at (x, y); extra: added to every space (justified text). Returns where the pen ends
-    func lay(self, run, s, x, y, extra, r, g, b, a):
-        let prev = nil
-        for cp in s.codepoints():
-            if cp == 13:
-                continue
-            let gl = self.glyph(cp)
-            if prev != nil:
-                x += self.kern(prev, gl)
-            run.add(gl, x, y, r, g, b, a)
-            x += gl.adv
-            if cp == 32:
-                x += extra
-            prev = gl
-        return x
-    func measure(self, s):
-        let x = 0
-        let prev = nil
-        for cp in s.codepoints():
-            if cp == 13:
-                continue
-            let gl = self.glyph(cp)
-            if prev != nil:
-                x += self.kern(prev, gl)
-            x += gl.adv
-            prev = gl
-        return x
-    # the laid-out form of a text (several lines), remembered
-    func run_of(self, s):
-        let run = self.cache[s]
-        if run != nil:
-            return run
-        run = Run()
-        let y = 0
-        if "\n" in s:
-            for line in s.split("\n"):
-                run.width = max2(run.width, self.lay(run, line, 0, y, 0, 1, 1, 1, 1))
-                y += to_int(self.height * self.spacing + 0.5)
-        else:
-            run.width = self.lay(run, s, 0, 0, 0, 1, 1, 1, 1)
-        if self.cached >= 512:
-            self.cache = {}
-            self.cached = 0
-        self.cache[s] = run
-        self.cached += 1
-        return run
-    func getWidth(self, s):
-        let w = 0
-        for line in to_string(s).split("\n"):
-            w = max2(w, self.measure(line))
-        return w
-    # lines no wider than limit, broken at spaces (inside a word only when it does not fit alone): [width, lines]
-    func getWrap(self, s, limit):
-        let r = self.wrap(s, limit)
-        return [r[0], listed(r[1])]
-    func wrap(self, s, limit):
-        let out = []
-        let widest = 0
-        for part in to_string(plain(s)).split("\n"):
-            let line = ""
-            let w = 0
-            for word in chunks(part):
-                let ww = self.measure(word)
-                let bare = word.trim_end()
-                if line != "" and w + self.measure(bare) > limit:
-                    out.append(line)
-                    line = ""
-                    w = 0
-                if self.measure(bare) > limit:
-                    for cp in word.codepoints():
-                        let ch = str.from_codepoint(cp)
-                        let cw = self.glyph(cp).adv
-                        if line != "" and w + cw > limit and ch != " ":
-                            out.append(line)
-                            line = ""
-                            w = 0
-                        line ..= ch
-                        w += cw
-                else:
-                    line ..= word
-                    w += ww
-            out.append(line)
-        for l in out:
-            widest = max2(widest, self.measure(l.trim_end()))
-        return [widest, out]
-    func getHeight(self):
-        return self.height
-    func getAscent(self):
-        return self.ascent
-    func getDescent(self):
-        return self.descent
-    func getBaseline(self):
-        return self.baseline
-    func setLineHeight(self, v):
-        self.spacing = v
-        self.cache = {}
-    func getLineHeight(self):
-        return self.spacing
-    func setFilter(self, min, mag = nil, aniso = 1):
-        self.min = min
-        self.mag = mag ?? min
-        for cp, g in self.glyphs:
-            if g.page != nil:
-                g.page.set_linear(self.mag == "linear")
-    func getFilter(self):
-        return [self.min, self.mag, 1]
-    func hasGlyphs(self, ...what):
-        for s in what:
-            for cp in [s] if type(s) == "int" else s.codepoints():
-                if self.face != nil and self.face.glyph(cp) == 0 and gfx.text_advance(str.from_codepoint(cp)) != 12 or self.face == nil and cp not in self.glyphs:
-                    return false
-        return true
-    func getKerning(self, a, b):
-        return self.kern(self.glyph(a if type(a) == "int" else first_cp(a)), self.glyph(b if type(b) == "int" else first_cp(b)))
-    func setFallbacks(self, ...fonts):
-        self.fallbacks = fonts
-        self.glyphs = {}
-        self.cache = {}
-    func getDPIScale(self):
-        return 1.0
-    override func kinds(self):
-        return ["Font", "Object"]
-
-func first_cp(s):
-    for cp in s.codepoints():
-        return cp
-    return 32
-func max2(a, b):
-    return a if a > b else b
-func min2(a, b):
-    return a if a < b else b
-# a word with the spaces that follow it, again and again
-func chunks(s):
-    let out = []
-    let at = 0
-    let n = len(s)
-    let i = 0
-    while i < n:
-        while i < n and s[i] != 32:
-            i += 1
-        while i < n and s[i] == 32:
-            i += 1
-        out.append(s[at:i])
-        at = i
-    return out
-# the characters of coloured text ([colour, string, colour, string, ...])
-func plain(s):
-    if type(s) == "table":
-        s = _love.list(s)
-    if type(s) != "array":
-        return to_string(s)
-    let out = ""
-    for v in s:
-        if type(v) != "array":
-            out ..= to_string(v)
-    return out
-
-let default_face = nil
-func builtin_face():
-    if default_face == nil:
-        default_face = ttf.parse(unbase64(lovefont.DATA))
-    return default_face
-func unbase64(rows):
-    let n = 0
-    for r in rows:
-        n += len(r)
-    let out = typed.u8(n // 4 * 3)
-    let k = 0
-    let bits = 0
-    let have = 0
-    for r in rows:
-        for i in range(len(r)):
-            let c = r[i]
-            let v = -1
-            if c >= 65 and c <= 90:
-                v = c - 65
-            elif c >= 97 and c <= 122:
-                v = c - 71
-            elif c >= 48 and c <= 57:
-                v = c + 4
-            elif c == 43 or c == 45:
-                v = 62
-            elif c == 47 or c == 95:
-                v = 63
-            if v < 0:
-                continue
-            bits = bits << 6 | v
-            have += 6
-            if have >= 8:
-                have -= 8
-                out[k] = bits >> have
-                bits = bits & (1 << have) - 1
-                k += 1
-    return out.slice(0, k)
-
-# a picture whose glyphs stand side by side, separated by columns of the colour of its first pixel
-func image_font(px, chars, extra):
-    let f = Font(nil, px.height())
-    f.height = px.height()
-    f.baseline = 0
-    f.ascent = px.height()
-    f.descent = 0
-    px.set_linear(f.mag == "linear")
-    let sep = px.argb(0, 0)
-    let x = 0
-    let w = px.width()
-    for cp in chars.codepoints():
-        while x < w and px.argb(x, 0) == sep:
-            x += 1
-        let at = x
-        while x < w and px.argb(x, 0) != sep:
-            x += 1
-        if at >= w:
-            break
-        let g = Glyph(cp, x - at + extra)
-        g.page = px
-        g.x = at
-        g.w = x - at
-        g.h = px.height()
-        f.glyphs[cp] = g
-    return f
-
-# AngelCode BMFont, text form
-func bitmap_font(text, page_of):
-    let f = Font(nil, 12)
-    let pages = {}
-    f.kerns = {}
-    f.baseline = 0
-    for line in text.split_lines():
-        let v = {}
-        let words = line.trim().split(" ")
-        for w in words:
-            let at = w.find("=")
-            if at > 0:
-                v[w[:at]] = w[at + 1:]
-        let num = k => parse_int(v[k] ?? "0")
-        match words[0]:
-            case "common":
-                f.height = num("lineHeight")
-                f.ascent = num("base")
-                f.size = f.height
-            case "page":
-                let px = page_of(v["file"].replace("\"", ""))
-                px.set_linear(f.mag == "linear")
-                pages[num("id")] = px
-            case "char":
-                let g = Glyph(num("id"), num("xadvance"))
-                g.page = pages[num("page")] if num("width") > 0 else nil
-                g.x = num("x")
-                g.y = num("y")
-                g.w = num("width")
-                g.h = num("height")
-                g.dx = num("xoffset")
-                g.dy = num("yoffset")
-                f.glyphs[g.id] = g
-            case "kerning":
-                f.kerns[num("first") << 21 | num("second")] = num("amount")
-            case _:
-                pass
-    return f
-func parse_int(s):
-    let v = 0
-    let neg = false
-    for i in range(len(s)):
-        if s[i] == 45:
-            neg = true
-        elif s[i] >= 48 and s[i] <= 57:
-            v = v * 10 + s[i] - 48
-        elif s[i] == 46:
-            break
-    return -v if neg else v

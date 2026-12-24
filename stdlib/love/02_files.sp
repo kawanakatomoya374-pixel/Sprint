@@ -23,12 +23,18 @@ func text_of(b):
         for v in b:
             out.append(str.from_codepoint(v))
         return out.join("")
-func bad_enum(what, got, names):
-    fail(f"Invalid {what} '{got}', expected one of: " .. ["'" .. n .. "'" for n in names].join(", "))
-func one_of(what, got, names):
-    if got not in names:
-        bad_enum(what, got, names)
-    return got
+# how Lua names what was given
+func got(v):
+    if is_instance(v, Base):
+        return v.type()
+    let t = type(v)
+    return "no value" if v == nil else "boolean" if t == "bool" else "number" if t == "int" or t == "float" else "table" if t == "array" else "userdata" if t == "native" or t == "instance" else t
+func bad_enum(what, given, names):
+    fail(f"Invalid {what} '{given}', expected one of: " .. ["'" .. n .. "'" for n in names].join(", "))
+func one_of(what, given, names):
+    if given not in names:
+        bad_enum(what, given, names)
+    return given
 
 # everything that holds bytes. bytes_() gives them as a typed.u8 (or a string), not to be changed
 class Data extends Base:
@@ -111,7 +117,7 @@ func octets(v, n = nil):
     if type(b) == "int" or type(b) == "float":
         b = to_string(b)
     if type(b) != "string" and not is_instance(v, Data) and type(b) in ["nil", "table", "bool", "function", "array"]:
-        fail(f"bad argument (string or Data expected, got {type(b)})")
+        fail(f"bad argument (string or Data expected, got {got(b)})")
     if n != nil and to_int(n) < len(b):
         b = _ldata.bytes(b).slice(0, max2(0, to_int(n)))
     return b

@@ -4,7 +4,7 @@ pixel [1000, 0, 502, 1000] [8, 8] ImageData
 [2, 2, 4, 4]
 batch 12
 [33, 28] 14 29 [60, ["one two ", "three four ", "five"]]
-frame 1 4075430005050540856
+frame 1 892955872585259748
 down left false
 text x
 move 30 40 30 40
@@ -12,10 +12,10 @@ press 31 41 1 true
 release 31 41 1
 wheel -1
 press 1 1 2 false
-frame 5 4053883492788010799
+frame 5 4576167501095227860
 up left
 focus false
-frame 19 4188181245486071835
+frame 19 1018828585337811136
 down escape false
 quit?
 state [200, 900, 400, 800] nil 0
@@ -31,5 +31,5 @@ true
 ["one\ntwo\nthree", 13] ["one", "two", "three"] {"type": "file", "size": 13, "modtime": 0} nil ["save"] ["a.txt"]
 true nil [nil, "Could not open file ../etc. Does not exist."]
 true 1.0 1
-love.graphics.newShader is not supported by Sprint's love module
+bad argument #1 to 'newShader' (missing 'position' or 'effect' function?)
 LoveError Invalid draw mode: filled

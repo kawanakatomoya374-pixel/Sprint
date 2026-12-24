@@ -22,7 +22,7 @@ import str
 import sys as sysm
 import table
 import time
-import ttf
+import _ttf
 import typed
 import wav
 import window as winlib
@@ -30,6 +30,7 @@ import lovefont
 import _love
 import _phys
 import _ldata
+import _gl
 import archive
 
 func fail(msg):

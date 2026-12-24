@@ -10,7 +10,6 @@
 /* ---------------------------------------------------------------- */
 /* blending                                                          */
 /* ---------------------------------------------------------------- */
-enum { BL_ALPHA, BL_ALPHA_PM, BL_ADD, BL_ADD_PM, BL_SUB, BL_SUB_PM, BL_MUL, BL_REPLACE, BL_REPLACE_PM, BL_SCREEN, BL_LIGHTEN, BL_DARKEN, BL_COUNT };
 
 static inline uint32_t lane3(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return a << 24 | r << 16 | g << 8 | b; }
 static inline uint32_t sat255(uint32_t v) { return v > 255 ? 255 : v; }
@@ -35,6 +34,7 @@ static uint32_t blend2(uint32_t d, uint32_t s, int mode) {
     case BL_REPLACE: for (int i = 0; i < 3; i++) dc[i] = div255r(sc[i] * sa); oa = sa; break;
     case BL_REPLACE_PM: return s;
     case BL_SCREEN: for (int i = 0; i < 3; i++) dc[i] = sat255(sc[i] + div255r(dc[i] * (255 - sc[i]))); oa = sat255(sa + div255r(da * (255 - sa))); break;
+    case BL_SCREEN_AM: for (int i = 0; i < 3; i++) dc[i] = sat255(div255r(sc[i] * sa) + div255r(dc[i] * (255 - sc[i]))); oa = sat255(sa + div255r(da * (255 - sa))); break;
     case BL_LIGHTEN: for (int i = 0; i < 3; i++) dc[i] = dc[i] > sc[i] ? dc[i] : sc[i]; oa = da > sa ? da : sa; break;
     case BL_DARKEN: for (int i = 0; i < 3; i++) dc[i] = dc[i] < sc[i] ? dc[i] : sc[i]; oa = da < sa ? da : sa; break;
     default: break;
@@ -501,12 +501,12 @@ static int cm_set_matrix(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     memcpy(c->m, m, sizeof m);
     return 0;
 }
+const char *const blend_names[BL_COUNT] = {"alpha", "alpha_pm", "add", "add_pm", "subtract", "subtract_pm", "multiply", "replace", "replace_pm", "screen", "lighten", "darken", "screen_am"};
 static int cm_set_blend(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
     SELF();
-    static const char *const names[BL_COUNT] = {"alpha", "alpha_pm", "add", "add_pm", "subtract", "subtract_pm", "multiply", "replace", "replace_pm", "screen", "lighten", "darken"};
     if (argv[1].type == T_STRING)
-        for (int i = 0; i < BL_COUNT; i++) if (strcmp(AS_STR(argv[1])->dp, names[i]) == 0) { c->blend = i; return 0; }
+        for (int i = 0; i < BL_COUNT; i++) if (strcmp(AS_STR(argv[1])->dp, blend_names[i]) == 0) { c->blend = i; return 0; }
     return vm_set_error(vm, E_VALUE, "unknown blend mode");
 }
 /* set_line(width, join: 0 none, 1 bevel, 2 miter, smooth) */
@@ -522,6 +522,22 @@ static int cm_set_line(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 static int cm_set_linear(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; (void)ret; SELF(); c->linear = sp_truthy(argv[1]); return 0; }
+int sampler_args(VM *vm, SpValue *argv, Sampler *out) {
+    int64_t v[7] = {0};
+    double bias = 0.0;
+    for (int i = 0; i < 7; i++) if (a_int(vm, argv[i], "sampler setting", &v[i])) return 1;
+    if (a_num(vm, argv[7], "bias", &bias)) return 1;
+    *out = (Sampler){(uint8_t)(v[0] & 1), (uint8_t)(v[1] & 1), (uint8_t)(v[2] & 3), {(uint8_t)(v[3] & 3), (uint8_t)(v[4] & 3), (uint8_t)(v[5] & 3)}, (uint8_t)(v[6] & 15), (float)bias};
+    return 0;
+}
+/* set_sampler(min, mag, mip, wrap x, wrap y, wrap z, compare, bias): how this canvas is read as a texture (image() looks at the filter only) */
+static int cm_set_sampler(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    SELF();
+    if (sampler_args(vm, argv + 1, &c->samp)) return 1;
+    c->linear = c->samp.mag == 0;
+    return 0;
+}
 
 static void points_done(Canvas *c, int fill, int closed) {
     Path2 *P = &g_path;
@@ -649,10 +665,13 @@ static int cm_image(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     image2(c, s, t, v[9], v[10], v[11], v[12], c->col, s->linear);
     return oom2(vm);
 }
-/* images(src, data, n): n images from a flat array of 17 numbers each: the 13 of image() and a colour (0..1) that multiplies the current one */
+/* images(src, data, n): n images from a flat array of 17 numbers each: the 13 of image() and a colour (0..1) that multiplies the current one.
+ * images(src, data, n, nil, true): with a border of one pixel of src around each, as text is drawn (its edges are smooth when it is turned) */
+static int is_zero2(double v) { return fpclassify(v) == FP_ZERO; }
 static int cm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
-    (void)argc; (void)ret;
+    (void)ret;
     SELF();
+    const int border = argc > 5 && sp_truthy(argv[5]);
     const Canvas *s = self_canvas(vm, argv[1]);
     const SArray *a;
     int64_t n = 0;
@@ -667,6 +686,10 @@ static int cm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         for (int i = 0; i < 17; i++) if (a_num(vm, array_get(a, k * 17 + i), "element", &v[i])) return 1;
         q = lane3(unit255(v[13]), unit255(v[14]), unit255(v[15]), unit255(v[16]));
         place2(c->m, v, t);
+        if (border && !(is_zero2(t[0] - 1) && is_zero2(t[3] - 1) && is_zero2(t[1]) && is_zero2(t[2]) && is_zero2(t[4] - floor(t[4])) && is_zero2(t[5] - floor(t[5])))) {
+            t[4] -= t[0] + t[2]; t[5] -= t[1] + t[3];
+            v[9] -= 1; v[10] -= 1; v[11] += 2; v[12] += 2;
+        }
         image2(c, s, t, v[9], v[10], v[11], v[12], q == 0xFFFFFFFFu ? c->col : tint2(q, c->col), s->linear);
     }
     return oom2(vm);

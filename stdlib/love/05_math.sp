@@ -85,19 +85,72 @@ export class Transform extends Base:
         return through(self.m, x, y)
     func inverseTransformPoint(self, x, y):
         return through(inverted(self.m), x, y)
+    func setMatrix(self, a, ...v):
+        let columns = false
+        if type(a) == "string":
+            columns = one_of("matrix layout", a, ["row", "column"]) == "column"
+        else:
+            v.insert(0, a)
+        if len(v) == 1:
+            v = _love.list(v[0])
+        if type(v[0]) == "array" or type(v[0]) == "table":
+            v = flat([_love.list(r) for r in v])
+        let m = [numf(x) for x in v]
+        self.m = narrow(m if columns else turned(m))
+        return self
+    func isAffine2DTransform(self):
+        return len(self.m) == 6
     func getMatrix(self):
         let m = self.m
+        if len(m) != 6:
+            return turned(m)
         return [m[0], m[2], 0.0, m[4], m[1], m[3], 0.0, m[5], 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     override func kinds(self):
         return ["Transform", "Object"]
+# a matrix with a third dimension is kept as all 16 numbers, column by column
+func wide(m):
+    return m if len(m) == 16 else [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0]
+func narrow(m):
+    if mth.abs(m[2]) + mth.abs(m[3]) + mth.abs(m[6]) + mth.abs(m[7]) + mth.abs(m[8]) + mth.abs(m[9]) + mth.abs(m[11]) + mth.abs(m[14]) + mth.abs(m[10] - 1.0) + mth.abs(m[15] - 1.0) > 0.00001:
+        return m
+    return [m[0], m[1], m[4], m[5], m[12], m[13]]
+func turned(m):
+    return [m[i % 4 * 4 + i // 4] for i in range(16)]
 func product(p, q):
+    if len(p) != 6 or len(q) != 6:
+        let a = wide(p)
+        let b = wide(q)
+        return narrow([a[i % 4] * b[i // 4 * 4] + a[4 + i % 4] * b[i // 4 * 4 + 1] + a[8 + i % 4] * b[i // 4 * 4 + 2] + a[12 + i % 4] * b[i // 4 * 4 + 3] for i in range(16)])
     return [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3], p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]]
 func inverted(m):
+    if len(m) != 6:
+        return inverted4(m)
     let d = m[0] * m[3] - m[1] * m[2]
     if d == 0:
         return m
     return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]
+func inverted4(m):
+    let a = [[m[c * 4 + r] for c in range(4)] + [1.0 if c == r else 0.0 for c in range(4)] for r in range(4)]
+    for c in range(4):
+        let best = c
+        for r in range(c + 1, 4):
+            if mth.abs(a[r][c]) > mth.abs(a[best][c]):
+                best = r
+        if a[best][c] == 0.0:
+            return m
+        let t = a[c]
+        a[c] = a[best]
+        a[best] = t
+        let k = a[c][c]
+        a[c] = [v / k for v in a[c]]
+        for r in range(4):
+            if r != c:
+                let f = a[r][c]
+                a[r] = [a[r][i] - a[c][i] * f for i in range(8)]
+    return narrow([a[i % 4][4 + i // 4] for i in range(16)])
 func through(m, x, y):
+    if len(m) != 6:
+        return [m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13]]
     return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
 func placed(m, x, y, r, sx, sy, ox, oy, kx, ky):
     let c = mth.cos(r)

@@ -2,247 +2,439 @@
 func default_quad(t):
     return [0, 0, t.w, t.h]
 
+# draw(f): with the renderer as the target, even when nothing in the state asks for it
+func put_back(old):
+    target = old
+    rich = false
+func with_rich(f):
+    if rich:
+        f()
+        return
+    let old = target
+    go_rich()
+    defer put_back(old)
+    f()
+# the checks of LÖVE before a texture is drawn, and the picture that goes with it
+func paintable(t):
+    if not t.readable:
+        fail("Textures with non-readable formats cannot be drawn." if shader == nil else "Textures with non-readable formats cannot be sampled from in a shader.")
+    if t.kind == "Canvas" and (len(rts) > 0 or rts_ds != nil) and is_active(t, nil):
+        fail("Cannot render a Canvas to itself!")
+    let want = "array" if t.dim == "array" and shader == nil else "2d"
+    let compares = false
+    if shader != nil:
+        if shader.main == nil:
+            return t.px
+        want = shader.main[0]
+        compares = shader.main[1]
+    if want != t.dim:
+        fail(f"Texture's type ({t.dim}) must match the type of the shader's main texture type ({want}).")
+    if compares != (t.cmp != nil):
+        fail("Depth comparison samplers in shaders can only be used with depth textures which have depth comparison set." if compares else "Depth textures which have depth comparison set can only be used with depth/shadow samplers in shaders.")
+    return t.px
+
 export class SpriteBatch extends Base:
     let tex = nil
     let data = []
+    let extra = nil          # for each sprite: the size its quad refers to, and the layer; nil: all as the texture is
     let n = 0
-    let color = [1, 1, 1, 1]
-    func init(self, tex):
+    let size = 1000
+    let color = nil
+    let first = nil
+    let count = nil
+    let attached = nil
+    func init(self, tex, size = 1000):
         self.tex = tex
+        self.size = max2(size ?? 1000, 1)
         self.data = []
-        self.color = [1, 1, 1, 1]
-    func fill(self, at, a):
+    func fill(self, at, a, layer = nil):
         let q = nil
         if len(a) > 0 and is_instance(a[0], Quad):
             q = a[0]
             a = a[1:]
+        elif len(a) > 1 and a[0] == nil and a[1] != nil:
+            fail("bad argument #1 to 'add' (Quad expected, got nil)")
         let v = [0, 0, 0, 1, nil, 0, 0, 0, 0]
-        for i in range(min2(len(a), 9)):
-            if a[i] != nil:
-                v[i] = a[i]
+        if len(a) > 0 and is_instance(a[0], Transform):
+            v = decomposed(a[0].m)
+        else:
+            for i in range(min2(len(a), 9)):
+                if a[i] != nil:
+                    v[i] = a[i]
         v[4] ??= v[3]
         let r = [q.x, q.y, q.w, q.h] if q != nil else default_quad(self.tex)
-        let e = v + r + self.color
+        let e = v + r + (self.color ?? [1, 1, 1, 1])
         if at * 17 >= len(self.data):
             self.data.extend(e)
         else:
             for i in range(17):
                 self.data[at * 17 + i] = e[i]
+        let sw = q.sw if q != nil else self.tex.w
+        let sh = q.sh if q != nil else self.tex.h
+        let z = layer ?? (q.layer if q != nil else 0)
+        if self.extra == nil and (z != 0 or sw != self.tex.pw or sh != self.tex.ph):
+            self.extra = []
+            for i in range(self.n):
+                self.extra.extend([self.tex.w, self.tex.h, 0])
+        if self.extra != nil:
+            if at * 3 >= len(self.extra):
+                self.extra.extend([sw, sh, z])
+            else:
+                self.extra[at * 3] = sw
+                self.extra[at * 3 + 1] = sh
+                self.extra[at * 3 + 2] = z
+    func check_layer(self, i):
+        if self.tex.dim != "array":
+            fail("addLayer can only be called on a SpriteBatch that uses an Array Texture!")
+        if i < 1 or i > self.tex.layers:
+            fail(f"Invalid layer: {i} (Texture has {self.tex.layers} layers)")
+        return i - 1
     func add(self, ...a):
         self.fill(self.n, a)
         self.n += 1
+        self.size = max2(self.size, self.n)
         return self.n
-    func set(self, id, ...a):
+    func addLayer(self, layer, ...a):
+        self.fill(self.n, a, self.check_layer(layer))
+        self.n += 1
+        self.size = max2(self.size, self.n)
+        return self.n
+    func check_id(self, id):
         if id < 1 or id > self.n:
             fail("Invalid sprite index: " .. id)
+    func set(self, id, ...a):
+        self.check_id(id)
+        if len(a) == 0:
+            a = [0, 0, 0, 0, 0]
         self.fill(id - 1, a)
+    func setLayer(self, id, layer, ...a):
+        self.check_id(id)
+        self.fill(id - 1, a, self.check_layer(layer))
     func clear(self):
         self.data.clear()
+        self.extra = nil
         self.n = 0
     func flush(self):
         return nil
     func setColor(self, r = nil, g = nil, b = nil, a = nil):
-        self.color = [1, 1, 1, 1] if r == nil else color4(r, g, b, a)
+        self.color = nil if r == nil else [clamp1(v) for v in color4(r, g, b, a)]
     func getColor(self):
         return self.color
     func getCount(self):
         return self.n
     func getBufferSize(self):
-        return max2(self.n, 1000)
+        return self.size
     func setTexture(self, t):
+        if t.dim != self.tex.dim:
+            fail("Texture must have the same texture type as the SpriteBatch's previous texture.")
         self.tex = t
     func getTexture(self):
         return self.tex
+    func setDrawRange(self, start = nil, count = nil):
+        if start != nil and (start < 1 or count <= 0):
+            fail("Invalid draw range.")
+        self.first = start
+        self.count = count
+    func getDrawRange(self):
+        return [self.first, self.count] if self.first != nil else nil
+    func attachAttribute(self, name, mesh):
+        if mesh.attribute(name) == nil:
+            fail(f"The specified mesh does not have a vertex attribute named '{name}'")
+        if mesh.n < self.n * 4:
+            fail(f"Mesh has too few vertices to be attached to this SpriteBatch (at least {self.n * 4} vertices are required)")
+        self.attached ??= {}
+        self.attached[name] = mesh
     func paint(self, c):
-        c.images(self.tex.px, self.data, self.n)
+        let px = paintable(self.tex)
+        if self.n == 0:
+            return
+        if not rich and (self.tex.fancy or self.extra != nil or self.attached != nil):
+            with_rich(() => self.paint(target))
+            return
+        let data = self.data
+        let extra = self.extra
+        let n = self.n
+        let from_ = 0
+        if self.first != nil:
+            from_ = min2(self.first - 1, n - 1)
+            n = min2(self.count, n - from_)
+            data = data[from_ * 17:(from_ + n) * 17]
+            extra = extra[from_ * 3:(from_ + n) * 3] if extra != nil else nil
+        if self.attached == nil:
+            if extra != nil or self.tex.w != self.tex.pw:
+                c.images(px, data, n, extra ?? [[self.tex.w, self.tex.h, 0][i % 3] for i in range(n * 3)])
+            else:
+                c.images(px, data, n)
+            return
+        # the corners of the sprites as vertices, with the attributes of other meshes
+        let v = []
+        let index = []
+        for i in range(n):
+            let d = data[i * 17:i * 17 + 17]
+            let m = placed([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8])
+            let e = extra[i * 3:i * 3 + 3] if extra != nil else [self.tex.w, self.tex.h, 0]
+            for k in range(4):
+                let x = d[11] if k >= 2 else 0.0
+                let y = d[12] if k % 2 == 1 else 0.0
+                let [px_, py_] = through(m, x, y)
+                v.extend([px_, py_, (d[9] + x) / e[0], (d[10] + y) / e[1], e[2], d[13], d[14], d[15], d[16]])
+            index.extend([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3])
+        let at = [["VertexPosition", v, 0, 9, 2, false], ["VertexTexCoord", v, 2, 9, 3, false], ["VertexColor", v, 5, 9, 4, false]]
+        for name, mesh in self.attached:
+            let [off, comps] = mesh.attribute(name)
+            at.append([name, mesh.verts[from_ * 4 * mesh.stride:], off, mesh.stride, comps, false])
+        c.verts(px, false, at, n * 4, index, 1, 1)
     override func kinds(self):
         return ["SpriteBatch", "Drawable", "Object"]
+func clamp1(v):
+    return 0.0 if v < 0.0 else 1.0 if v > 1.0 else v
+# x, y, r, sx, sy, ox, oy, kx, ky that place like the matrix m
+func decomposed(m):
+    if len(m) != 6:
+        m = [m[0], m[1], m[4], m[5], m[12], m[13]]
+    let sx = mth.sqrt(m[0] * m[0] + m[1] * m[1])
+    if sx == 0.0:
+        return [m[4], m[5], 0, 0, mth.sqrt(m[2] * m[2] + m[3] * m[3]), 0, 0, 0, 0]
+    let r = mth.atan2(m[1], m[0])
+    let c = m[0] / sx
+    let s = m[1] / sx
+    return [m[4], m[5], r, sx, -s * m[2] + c * m[3], 0, 0, (c * m[2] + s * m[3]) / sx, 0]
 
-# lines of (possibly coloured) text laid out as print / printf do
-func layout(font, s, limit, align):
-    if type(s) == "table":
-        s = _love.list(s)
-    if limit == nil and type(s) != "array":
-        return font.run_of(to_string(s))
-    let run = Run()
-    let step = to_int(font.height * font.spacing + 0.5)
-    let y = 0
-    if type(s) != "array":
-        let key = to_string(s) .. "\u{1}" .. to_string(limit) .. "\u{1}" .. align
-        let known = font.cache[key]
-        if known != nil:
-            return known
-        let lines = font.wrap(s, limit)[1]
-        for i in range(len(lines)):
-            let line = lines[i].trim_end()
-            let w = font.measure(line)
-            let x = 0
-            let extra = 0
-            if align == "center":
-                x = mth.floor((limit - w) / 2.0)
-            elif align == "right":
-                x = mth.floor(limit - w)
-            elif align == "justify" and i < len(lines) - 1 and " " in line:
-                extra = mth.floor((limit - w) / line.count(" "))
-            run.width = max2(run.width, font.lay(run, line, x, y, extra, 1, 1, 1, 1))
-            y += step
-        font.cache[key] = run
-        return run
-    # coloured: the colours follow the characters through the line breaks
-    let marks = []
-    let cur = [1, 1, 1, 1]
-    for v in s:
-        if type(v) == "array":
-            cur = color4(v[0], v[1], v[2], v[3] if len(v) > 3 else nil)
-        else:
-            for cp in to_string(v).codepoints():
-                marks.append([cp, cur])
-    let lines = font.wrap(s, limit)[1] if limit != nil else plain(s).split("\n")
-    let at = 0
-    for line in lines:
-        let w = font.measure(line.trim_end())
-        let x = 0
-        if align == "center":
-            x = mth.floor((limit - w) / 2.0)
-        elif align == "right":
-            x = mth.floor(limit - w)
-        let prev = nil
-        for cp in line.codepoints():
-            while at < len(marks) and marks[at][0] != cp:
-                at += 1
-            let k = marks[at][1] if at < len(marks) else cur
-            at += 1
-            let gl = font.glyph(cp)
-            if prev != nil:
-                x += font.kern(prev, gl)
-            run.add(gl, x, y, k[0], k[1], k[2], k[3])
-            x += gl.adv
-            prev = gl
-        run.width = max2(run.width, x)
-        y += step
-    return run
-
-export class Text extends Base:
-    let font = nil
-    let parts = []
-    let lines = 1
-    func init(self, font, s):
-        self.font = font
-        self.parts = []
-        if s != nil:
-            self.set(s)
-    func set(self, s):
-        self.parts = [[layout(self.font, s, nil, "left"), 0, 0, 0, 1, 1, 0, 0, 0, 0]]
-        self.lines = plain(s).count("\n") + 1
-    func setf(self, s, limit, align = "left"):
-        self.parts = [[layout(self.font, s, limit, align), 0, 0, 0, 1, 1, 0, 0, 0, 0]]
-        self.lines = len(self.font.wrap(s, limit)[1])
-    func add(self, s, x = 0, y = 0, r = 0, sx = 1, sy = nil, ox = 0, oy = 0, kx = 0, ky = 0):
-        self.parts.append([layout(self.font, s, nil, "left"), x ?? 0, y ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0])
-        return len(self.parts)
-    func addf(self, s, limit, align = "left", x = 0, y = 0, r = 0, sx = 1, sy = nil, ox = 0, oy = 0, kx = 0, ky = 0):
-        self.parts.append([layout(self.font, s, limit, align), x ?? 0, y ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0])
-        return len(self.parts)
-    func clear(self):
-        self.parts = []
-    func getWidth(self, i = nil):
-        let w = 0
-        for p in self.parts:
-            w = max2(w, p[0].width)
-        return w
-    func getHeight(self, i = nil):
-        return self.lines * self.font.height if len(self.parts) > 0 else 0
-    func getDimensions(self, i = nil):
-        return [self.getWidth(), self.getHeight()]
-    func getFont(self):
-        return self.font
-    func setFont(self, f):
-        self.font = f
-    func paint(self, c):
-        for p in self.parts:
-            with_place(p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], () => p[0].draw(c))
-    override func kinds(self):
-        return ["Text", "Drawable", "Object"]
-
-# triangles; a vertex is [x, y, u, v, r, g, b, a] (the later ones optional), as LÖVE's default vertex format
+const MESH_MODES = ["fan", "strip", "triangles", "points"]
+const PLAIN_FORMAT = [["VertexPosition", "float", 2], ["VertexTexCoord", "float", 2], ["VertexColor", "byte", 4]]
+# vertices of any format; in the usual one a vertex is [x, y, u, v, r, g, b, a], the later ones optional
 export class Mesh extends Base:
+    let fmt = PLAIN_FORMAT
+    let plain = true
+    let stride = 8
+    let scales = []               # for each number: 0 = as it is, else the largest whole number of its type
     let verts = []
+    let n = 0
     let mode = "fan"
     let map = nil
     let tex = nil
     let index = nil
-    let first = 0
+    let first = nil
     let count = nil
-    func init(self, v, mode):
-        self.mode = mode
-        self.verts = []
-        if type(v) == "int":
-            for i in range(v * 8):
-                self.verts.append(1.0 if i % 8 >= 4 else 0.0)
-        else:
+    let atts = nil                # attributes that are switched off or come from_ other meshes: name -> [mesh, name there, per instance, on]
+    func init(self, v, mode, fmt = nil):
+        self.mode = one_of("mesh draw mode", mode, MESH_MODES)
+        self.fmt = fmt ?? PLAIN_FORMAT
+        self.plain = fmt == nil
+        self.stride = 0
+        self.scales = []
+        let seen = {}
+        for f in self.fmt:
+            let bytes = {"byte": 1, "unorm16": 2, "float": 4}[f[1]] ?? bad_enum("Mesh vertex data type name", f[1], ["byte", "unorm16", "float"])
+            if f[2] <= 0 or f[2] > 4:
+                fail(f"Number of vertex attribute components must be between 1 and 4 (got {f[2]})")
+            if bytes * f[2] % 4 != 0:
+                fail("Vertex attributes must have enough components to be a multiple of 32 bits.")
+            if f[0] in seen:
+                fail(f"Duplicate vertex attribute name: {f[0]}")
+            seen[f[0]] = true
+            for i in range(f[2]):
+                self.scales.append(0.0 if bytes == 4 else 255.0 if bytes == 1 else 65535.0)
+            self.stride += f[2]
+        if is_instance(v, Data) or is_instance(v, ImageData):
+            self.verts = self.unpacked(v)
+            self.n = len(self.verts) // self.stride
+            if self.n == 0:
+                fail("Data size is too small for specified vertex attribute formats.")
+            return
+        self.n = to_int(v) if type(v) in ["int", "float"] else len(v)
+        if self.n <= 0:
+            fail(f"Invalid number of vertices ({self.n}).")
+        self.verts = [0.0 for i in range(self.n * self.stride)]
+        if type(v) not in ["int", "float"]:
             self.setVertices(v)
-        if mode not in ["fan", "strip", "triangles", "points"]:
-            fail("Invalid mesh draw mode: " .. to_string(mode))
-    func one(self, v):
-        let out = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
-        for i in range(min2(8, len(v))):
-            if v[i] != nil:
-                out[i] = v[i]
-        return out
-    func setVertices(self, v, start = 1, count = nil):
-        v = _love.list(v)
-        start ??= 1
-        for i in range(count ?? len(v)):
-            let e = self.one(v[i])
-            let at = (start - 1 + i) * 8
-            if at >= len(self.verts):
-                self.verts.extend(e)
+        elif self.plain:
+            for i in range(self.n):
+                for k in range(4, 8):
+                    self.verts[i * 8 + k] = 1.0
+    func unpacked(self, d):
+        return _gl.unpack(_ldata.bytes(d.bytes_()), self.scales)
+    # the numbers of a vertex as they are kept
+    func one(self, v, at, from_, till):
+        for i in range(from_, till):
+            let k = self.scales[i]
+            let x = v[i - from_] if i - from_ < len(v) else nil
+            if k == 0.0:
+                self.verts[at + i] = x ?? 0.0
             else:
-                for k in range(8):
-                    self.verts[at + k] = e[k]
+                self.verts[at + i] = to_int((clamp1(x) if x != nil else 1.0) * k) / k
+    func setVertices(self, v, start = nil, count = nil):
+        let from_ = to_int(start ?? 1) - 1
+        if count != nil and count <= 0:
+            fail("Vertex count must be greater than 0.")
+        if from_ >= self.n or from_ < 0:
+            fail(f"Invalid vertex start index (must be between 1 and {self.n})")
         self.index = nil
+        if is_instance(v, Data) or is_instance(v, ImageData):
+            count ??= self.n - from_
+            if from_ + count > self.n:
+                fail(f"Too many vertices (expected at most {self.n - from_}, got {count})")
+            let u = self.unpacked(v)
+            for i in range(min2(len(u), count * self.stride)):
+                self.verts[from_ * self.stride + i] = u[i]
+            return
+        v = _love.list(v)
+        let many = min2(to_int(count ?? len(v)), len(v))
+        if from_ + many > self.n:
+            fail(f"Too many vertices (expected at most {self.n - from_}, got {many})")
+        for i in range(many):
+            self.one(_love.list(v[i]), (from_ + i) * self.stride, 0, self.stride)
+    func at(self, i):
+        if i < 1 or i > self.n:
+            fail(f"Invalid vertex index: {to_int(i)}")
+        return (to_int(i) - 1) * self.stride
     func setVertex(self, i, ...v):
-        let e = self.one(flat(v))
-        for k in range(8):
-            self.verts[(i - 1) * 8 + k] = e[k]
+        self.one(flat(v), self.at(i), 0, self.stride)
     func getVertex(self, i):
-        return self.verts[(i - 1) * 8:i * 8]
+        let at = self.at(i)
+        return self.verts[at:at + self.stride]
+    func offset(self, k):
+        if k < 1 or k > len(self.fmt):
+            fail(f"Invalid vertex attribute index: {to_int(k)}")
+        let off = 0
+        for i in range(k - 1):
+            off += self.fmt[i][2]
+        return off
+    func setVertexAttribute(self, i, k, ...v):
+        let off = self.offset(k)
+        self.one(flat(v), self.at(i), off, off + self.fmt[k - 1][2])
+    func getVertexAttribute(self, i, k):
+        let at = self.at(i) + self.offset(k)
+        return self.verts[at:at + self.fmt[k - 1][2]]
+    func attribute(self, name):          # its place in a vertex and its components
+        let off = 0
+        for f in self.fmt:
+            if f[0] == name:
+                return [off, f[2]]
+            off += f[2]
+        return nil
+    func getVertexFormat(self):
+        return listed([listed([f[0], f[1], f[2]]) for f in self.fmt])
+    func own(self, name):
+        let a = self.atts[name] if self.atts != nil else nil
+        return a ?? ([self, name, false, true] if self.attribute(name) != nil else nil)
+    func setAttributeEnabled(self, name, on):
+        let a = self.own(name) ?? fail(f"Mesh does not have an attached vertex attribute named '{name}'")
+        self.atts ??= {}
+        self.atts[name] = [a[0], a[1], a[2], on]
+    func isAttributeEnabled(self, name):
+        return (self.own(name) ?? fail(f"Mesh does not have an attached vertex attribute named '{name}'"))[3]
+    func attachAttribute(self, name, mesh, step = nil, as_name = nil):
+        one_of("vertex attribute step", step ?? "pervertex", ["pervertex", "perinstance"])
+        if mesh != self and mesh.atts != nil:
+            for k, a in mesh.atts:
+                if a[0] != mesh:
+                    fail("Cannot attach a Mesh which has attached Meshes of its own.")
+        if mesh.attribute(as_name ?? name) == nil:
+            fail(f"The specified mesh does not have a vertex attribute named '{as_name ?? name}'")
+        let old = self.own(name)
+        self.atts ??= {}
+        self.atts[name] = [mesh, as_name ?? name, step == "perinstance", old[3] if old != nil else true]
+    func detachAttribute(self, name):
+        let a = self.atts[name] if self.atts != nil else nil
+        if a == nil or a[0] == self:
+            return false
+        delete(self.atts, name)
+        return true
+    func flush(self):
+        return nil
     func getVertexCount(self):
-        return len(self.verts) // 8
+        return self.n
     func setVertexMap(self, ...m):
-        self.map = flat(m) if len(m) > 0 and m[0] != nil else nil
         self.index = nil
+        if len(m) == 0 or m[0] == nil:
+            self.map = nil
+            return
+        if is_instance(m[0], Data):
+            let wide_ = one_of("index data type", m[1], ["uint16", "uint32"]) == "uint32"
+            let b = _ldata.bytes(m[0].bytes_())
+            let k = 4 if wide_ else 2
+            let c = m[2] if len(m) > 2 and m[2] != nil else len(b) // k
+            if c < 1 or c * k > len(b):
+                fail(f"Invalid index count: {c}")
+            self.map = [b[i * k] + (b[i * k + 1] << 8) + ((b[i * k + 2] << 16) + (b[i * k + 3] << 24) if wide_ else 0) + 1 for i in range(c)]
+            return
+        let v = flat(m)
+        for i in v:
+            if i < 1 or i > self.n:
+                fail(f"Invalid vertex map value: {i}")
+        self.map = v
     func getVertexMap(self):
-        return listed(self.map)
+        return listed(self.map) if self.map != nil else nil
     func setTexture(self, t = nil):
         self.tex = t
     func getTexture(self):
         return self.tex
     func setDrawMode(self, m):
-        self.mode = m
+        self.mode = one_of("mesh draw mode", m, MESH_MODES)
         self.index = nil
     func getDrawMode(self):
         return self.mode
     func setDrawRange(self, start = nil, count = nil):
-        self.first = 0 if start == nil else start - 1
+        if start != nil and (start < 1 or count <= 0):
+            fail("Invalid draw range.")
+        self.first = start
         self.count = count
         self.index = nil
+    func getDrawRange(self):
+        return [self.first, self.count] if self.first != nil else nil
     func indices(self):
-        let order = [i - 1 for i in self.map] if self.map != nil else [i for i in range(len(self.verts) // 8)]
-        order = order[self.first:min2(len(order), self.first + (self.count ?? len(order)))]
+        let order = [to_int(i) - 1 for i in self.map] if self.map != nil and len(self.map) > 0 else [i for i in range(self.n)]
+        if self.first != nil:
+            let from_ = min2(self.first - 1, len(order) - 1)
+            order = order[from_:min2(len(order), from_ + self.count)]
         let out = []
-        if self.mode == "triangles":
+        if self.mode == "triangles" or self.mode == "points":
             return order
         for i in range(2, len(order)):
-            out.extend([order[0], order[i - 1], order[i]] if self.mode == "fan" else [order[i - 2], order[i - 1], order[i]])
+            if self.mode == "fan":
+                out.append(order[0])
+                out.append(order[i - 1])
+                out.append(order[i])
+            elif i % 2 == 0:
+                out.append(order[i - 2])
+                out.append(order[i - 1])
+                out.append(order[i])
+            else:
+                out.append(order[i - 1])
+                out.append(order[i - 2])
+                out.append(order[i])
         return out
-    func paint(self, c):
-        if self.mode == "points":
-            for i in range(len(self.verts) // 8):
-                c.points([self.verts[i * 8], self.verts[i * 8 + 1]], point_size)
+    func paint(self, c, instances = 1):
+        if instances <= 0:
             return
+        let px = paintable(self.tex) if self.tex != nil else nil
         self.index ??= self.indices()
-        c.mesh(self.tex.px if self.tex != nil else nil, self.verts, self.index)
+        if not rich:
+            if self.plain and self.atts == nil and self.mode != "points" and cull == "none" and instances == 1 and (self.tex == nil or not self.tex.fancy):
+                c.mesh(px, self.verts, self.index)
+            else:
+                with_rich(() => self.paint(target, instances))
+            return
+        let at = []
+        let placed_ = false
+        for f in self.fmt:
+            if self.atts == nil or f[0] not in self.atts:
+                let [off, comps] = self.attribute(f[0])
+                at.append([f[0], self.verts, off, self.stride, comps, false])
+                placed_ = placed_ or f[0] == "VertexPosition"
+        for name, a in self.atts ?? {}:
+            if a[3]:
+                let [off, comps] = a[0].attribute(a[1])
+                at.append([name, a[0].verts, off, a[0].stride, comps, a[2]])
+                placed_ = placed_ or name == "VertexPosition"
+        if not placed_:
+            fail("Mesh must have an enabled VertexPosition attribute to be drawn.")
+        if cull != "none":
+            raster_state(cull)
+        c.verts(px, self.mode == "points", at, self.n, self.index, instances, point_size)
+        if cull != "none":
+            raster_state("none")
     override func kinds(self):
         return ["Mesh", "Drawable", "Object"]
 
@@ -410,7 +602,14 @@ export class ParticleSystem extends Base:
                 if self.left < 0:
                     self.stop()
     func paint(self, c):
+        let px = paintable(self.tex)
+        if len(self.list) == 0:
+            return
+        if not rich and (self.tex.fancy or len(self.quads) > 0 and (self.quads[0].sw != self.tex.pw or self.quads[0].sh != self.tex.ph)):
+            with_rich(() => self.paint(target))
+            return
         let data = []
+        let extra = [] if rich else nil
         let ox = self.off[0] if self.off != nil else self.tex.w / 2.0
         let oy = self.off[1] if self.off != nil else self.tex.h / 2.0
         let ns = len(self.sizes)
@@ -434,11 +633,18 @@ export class ParticleSystem extends Base:
                 col = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f]
             let r = p.rot + (mth.atan2(p.vy, p.vx) if self.relative else 0.0)
             let q = [0, 0, self.tex.w, self.tex.h]
+            let ref = [self.tex.w, self.tex.h, 0]
             if len(self.quads) > 0:
                 let u = self.quads[min2(to_int(t * len(self.quads)), len(self.quads) - 1)]
                 q = [u.x, u.y, u.w, u.h]
+                ref = [u.sw, u.sh, u.layer]
+            if extra != nil:
+                extra.extend(ref)
             data.extend([p.x, p.y, r, s, s, ox, oy, 0, 0, q[0], q[1], q[2], q[3], col[0], col[1], col[2], col[3]])
-        c.images(self.tex.px, data, len(self.list))
+        if extra != nil:
+            c.images(px, data, len(self.list), extra)
+        else:
+            c.images(px, data, len(self.list))
     func start(self):
         self.active = true
         self.left = self.emitter
@@ -520,6 +726,8 @@ export class ParticleSystem extends Base:
         self.area = [kind ?? "none", numf(dx ?? 0), numf(dy ?? 0), numf(angle ?? 0), relative ?? false]
     func getEmissionArea(self):
         return self.area
+    func getAreaSpread(self):
+        return self.area[0:3]
     func setAreaSpread(self, kind = "none", dx = 0, dy = 0):
         self.setEmissionArea(kind, dx, dy)
     func setDirection(self, d):
@@ -540,6 +748,12 @@ export class ParticleSystem extends Base:
         return self.lin
     func setRadialAcceleration(self, a, b = nil):
         self.radial = [numf(a), numf(b ?? a)]
+    func getRadialAcceleration(self):
+        return self.radial
+    func getTangentialAcceleration(self):
+        return self.tangent
+    func getLinearDamping(self):
+        return self.damping
     func setTangentialAcceleration(self, a, b = nil):
         self.tangent = [numf(a), numf(b ?? a)]
     func setLinearDamping(self, a, b = nil):
