@@ -198,6 +198,8 @@ func imin(a, b):
     return a if a < b else b
 
 const TIP_DELAY = 500
+let LAYGEN = 0  # > 0 while App.relayout runs a pass (a new number each pass): preferred sizes are kept for that long
+let LAYPASS = 0
 let STAMP = 0   # changes whenever a frame starts or ends, so cached absolute positions never outlive the draw
 
 func call0(f, w):
@@ -236,6 +238,8 @@ export class Widget:
     let shape = nil
     let pointer = nil
     let through = false
+    let std_pick = 0      # 1: neither pick nor contains is overridden, so a point outside the rectangle cannot hit it; 2: one of them is; 0: not looked at yet
+    let quiet = false     # nothing below overrides on_tick: the clock need not visit this subtree (reset by attach)
 
     func init(self, x, y, w, h):
         self.x = x
@@ -278,6 +282,10 @@ export class Widget:
 
     func attach(self, child, app):
         child.app = app
+        let p = self
+        while p != nil and p.quiet:
+            p.quiet = false
+            p = p.parent
         for c in child.children:
             child.attach(c, app)
 
@@ -329,12 +337,21 @@ export class Widget:
     func pick(self, px, py):
         if not self.visible or not self.contains(px, py):
             return nil
-        let i = len(self.children) - 1
-        while i >= 0:
-            let hit = self.children[i].pick(px, py)
-            if hit != nil:
-                return hit
-            i -= 1
+        let kids = self.children
+        let i = len(kids) - 1
+        if i >= 0:
+            let rx = px - self.abs_x()
+            let ry = py - self.abs_y()
+            while i >= 0:
+                let ch = kids[i]
+                i -= 1
+                if ch.std_pick == 1 and (rx < ch.x or ry < ch.y or rx >= ch.x + ch.w or ry >= ch.y + ch.h):
+                    continue
+                if ch.std_pick == 0:
+                    ch.std_pick = 1 if ch.pick == Widget.pick and ch.contains == Widget.contains else 2
+                let hit = ch.pick(px, py)
+                if hit != nil:
+                    return hit
         return nil if self.through else self
 
     func find(self, name):
@@ -451,9 +468,16 @@ export class Widget:
             ch.draw(c)
 
     func tick_all(self, ms):
-        self.on_tick(ms)
+        if self.quiet:
+            return nil
+        if self.on_tick == Widget.on_tick:
+            self.quiet = true
+        else:
+            self.on_tick(ms)
         for c in self.children:
             c.tick_all(ms)
+            if not c.quiet:
+                self.quiet = false
 
     func focus_chain(self, out):
         if self.visible and self.enabled:

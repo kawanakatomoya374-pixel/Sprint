@@ -12,6 +12,8 @@ export class Box extends Widget:
     let justify = "start"
     let auto = true
     let framed = false
+    let pgen = 0         # the layout pass (LAYGEN) that `pval`, the preferred size, belongs to
+    let pval = nil
     override func init(self, vertical, children = [], gap = 6, pad = 6):
         super(0, 0, 0, 0)
         self.vertical = vertical
@@ -39,6 +41,8 @@ export class Box extends Widget:
     override func pref(self):
         if not self.auto:
             return [self.w, self.h]
+        if LAYGEN > 0 and self.pgen == LAYGEN:
+            return self.pval
         let main = 0
         let cross = 0
         let vis = self.visible_children()
@@ -54,9 +58,10 @@ export class Box extends Widget:
             main += self.gap * (len(vis) - 1)
         main += 2 * self.pad
         cross += 2 * self.pad
-        if self.vertical:
-            return [cross, main]
-        return [main, cross]
+        let size = [cross, main] if self.vertical else [main, cross]
+        self.pgen = LAYGEN
+        self.pval = size
+        return size
 
     override func layout(self):
         if self.auto and (self.parent == nil or not self.parent.is_box):
@@ -126,6 +131,7 @@ export class Box extends Widget:
                 ch.h = cs
             pos += sizes[i] + self.gap + extra
             ch.layout()
+        self.pgen = 0        # the children have their final widths now: a Flow among them may want another height
 
 export class Grid extends Widget:
     let cols = 1
@@ -427,13 +433,18 @@ export class ScrollView extends Widget:
             y0 = imax(y0, top[1])
             x1 = imin(x1, top[2])
             y1 = imin(y1, top[3])
-        CLIPS.append([x0, y0, x1, y1])
+        let view = [x0, y0, x1, y1]
+        CLIPS.append(view)
         c.set_clip(x0, y0, imax(0, x1 - x0), imax(0, y1 - y0))
+        if self.app != nil:
+            self.app.dclip = view      # what lies outside the viewport is not walked at all
         let ct = self.content
         ct.cax = ax + ct.x
         ct.cay = ay + ct.y
         ct.cs = STAMP
         ct.draw(c)
+        if self.app != nil:
+            self.app.dclip = k
         CLIPS.pop()
         if len(CLIPS) > 0:
             let t = CLIPS[len(CLIPS) - 1]

@@ -44,6 +44,9 @@ export func dialog(app, title, message, labels, on_choice = nil):
     app.open_modal(box, w => choose(-1))
     return box
 
+func end_pass():
+    LAYGEN = 0
+
 # ---- application ---------------------------------------------------------------
 export class App:
     let width = 0
@@ -59,6 +62,8 @@ export class App:
     # part (nil with needs_draw set means a full redraw, e.g. when a program sets needs_draw itself)
     let full = true
     let damage = nil
+    let rects = []                     # the same area as up to 4 separate rectangles (damage is their bounding box)
+    let last_rects = nil               # what the last draw() changed: a list of rectangles, or nil for the whole canvas
     let dclip = nil
     let last_rect = [0, 0, 0, 0]
     let ov_prev = false
@@ -118,6 +123,8 @@ export class App:
         self.needs_draw = true
         self.full = true
         self.damage = nil
+        if len(self.rects) > 0:
+            self.rects = []
 
     # only the rectangle [x0, x1) x [y0, y1) is stale
     func add_damage(self, x0, y0, x1, y1):
@@ -137,7 +144,45 @@ export class App:
             d[1] = imin(d[1], y0)
             d[2] = imax(d[2], x1)
             d[3] = imax(d[3], y1)
+        self.add_rect(x0, y0, x1, y1)
         self.needs_draw = true
+
+    # keep the stale area as a few rectangles: two that are far apart (the widget the pointer left and the one it entered) are not
+    # joined, so what lies between them is neither drawn nor sent to the display again
+    func add_rect(self, x0, y0, x1, y1):
+        let rs = self.rects
+        let i = 0
+        while i < len(rs):
+            let r = rs[i]
+            let ux0 = imin(r[0], x0)
+            let uy0 = imin(r[1], y0)
+            let ux1 = imax(r[2], x1)
+            let uy1 = imax(r[3], y1)
+            let both = (r[2] - r[0]) * (r[3] - r[1]) + (x1 - x0) * (y1 - y0)
+            if len(rs) >= 4 or (ux1 - ux0) * (uy1 - uy0) <= both + both // 4 + 1024:
+                rs.remove_at(i)
+                x0 = ux0
+                y0 = uy0
+                x1 = ux1
+                y1 = uy1
+                i = 0
+            else:
+                i += 1
+        rs.append([x0, y0, x1, y1])
+
+    # milliseconds until something here wants a tick: 0 while an animation runs, -1 when only an event can change anything
+    func next_wake(self):
+        if len(self.tweens) > 0 or len(self.toasts) > 0 or not self.root.quiet:
+            return 0
+        let w = -1
+        let h = self.hover
+        if h != nil and h.tip != "" and self.hover_ms < TIP_DELAY:
+            w = TIP_DELAY - self.hover_ms
+        for tm in self.timers:
+            let d = imax(0, tm.at - self.now)
+            if w < 0 or d < w:
+                w = d
+        return w
 
     # anything drawn above the widget tree that moves on its own (these force full redraws)
     func overlay_on(self):
@@ -457,8 +502,11 @@ export class App:
 
     func relayout(self):
         # a container may ask for another pass while laying out (a Flow whose height changed)
+        defer end_pass()
         for pass_no in range(4):
             self.needs_layout = false
+            LAYPASS += 1
+            LAYGEN = LAYPASS
             self.root.layout()
             if self.modal != nil:
                 self.modal.layout()
@@ -477,14 +525,18 @@ export class App:
         self.ov_prev = ov
         if part:
             let d = self.damage
-            c.set_clip(d[0], d[1], d[2] - d[0], d[3] - d[1])
-            c.fill_rect(d[0], d[1], d[2] - d[0], d[3] - d[1], THEME.bg)
-            self.dclip = d
-            CLIPS.append(d)
-            self.draw_root(c)
-            CLIPS.pop()
+            let rs = self.rects if len(self.rects) > 0 else [d]
+            for r in rs:
+                c.set_clip(r[0], r[1], r[2] - r[0], r[3] - r[1])
+                c.fill_rect(r[0], r[1], r[2] - r[0], r[3] - r[1], THEME.bg)
+                self.dclip = r
+                CLIPS.append(r)
+                self.draw_root(c)
+                CLIPS.pop()
             self.dclip = nil
             c.clear_clip()
+            self.last_rects = rs
+            self.rects = []
             self.last_rect = [d[0], d[1], d[2] - d[0], d[3] - d[1]]
             self.needs_draw = false
             self.damage = nil
@@ -494,6 +546,8 @@ export class App:
         c.clear(THEME.bg)
         self.draw_root(c)
         self.last_rect = [0, 0, self.width, self.height]
+        self.last_rects = nil
+        self.rects = []
         if self.modal != nil:
             c.set_alpha(110)
             c.fill_rect(0, 0, self.width, self.height, THEME.shadow)
@@ -543,6 +597,8 @@ export class App:
         self.needs_draw = false
         self.full = false
         self.damage = nil
+        self.rects = []
+        self.last_rects = nil
         self.frames += 1
     func draw_root(self, c):
         STAMP += 1

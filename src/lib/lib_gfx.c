@@ -151,6 +151,46 @@ static void hline(Canvas *c, int x0, int x1, int y, uint32_t col) {
     }
 }
 
+/* n source pixels over n destination pixels with alpha a (0..255); the two ranges do not overlap */
+static void span_px(uint32_t *d, const uint32_t *s, size_t n, uint32_t a) {
+    size_t i = 0;
+    if (a == 255) { memcpy(d, s, n * sizeof *d); return; }
+#if defined(__SSE2__)
+    {   /* the same rounding as blend_px (see hline) */
+        const __m128i zero = _mm_setzero_si128(), va = _mm_set1_epi16((short)a), ia = _mm_set1_epi16((short)(255 - a));
+        const __m128i bias = _mm_set1_epi16(127), m24 = _mm_set1_epi32(0x00FFFFFF), mul = _mm_set1_epi16((short)0x8081);
+        for (; i + 4 <= n; i += 4) {
+            const __m128i vd = _mm_loadu_si128((const __m128i *)(const void *)&d[i]), vs = _mm_loadu_si128((const __m128i *)(const void *)&s[i]);
+            __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(vs, zero), va), _mm_mullo_epi16(_mm_unpacklo_epi8(vd, zero), ia));
+            __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(vs, zero), va), _mm_mullo_epi16(_mm_unpackhi_epi8(vd, zero), ia));
+            lo = _mm_srli_epi16(_mm_mulhi_epu16(_mm_add_epi16(lo, bias), mul), 7);
+            hi = _mm_srli_epi16(_mm_mulhi_epu16(_mm_add_epi16(hi, bias), mul), 7);
+            _mm_storeu_si128((__m128i *)(void *)&d[i], _mm_and_si128(_mm_packus_epi16(lo, hi), m24));
+        }
+    }
+#endif
+    for (; i < n; i++) d[i] = blend_px(s[i], d[i], a);
+}
+/* the part [sx, sx + w) x [sy, sy + h) of s at (x, y) of c, clipped to both */
+static void blit_px(Canvas *c, const Canvas *s, int64_t sx, int64_t sy, int64_t w, int64_t h, int64_t x, int64_t y) {
+    int64_t t;
+    if (sx < 0) { w += sx; x -= sx; sx = 0; }
+    if (sy < 0) { h += sy; y -= sy; sy = 0; }
+    if (w > s->w - sx) w = s->w - sx;
+    if (h > s->h - sy) h = s->h - sy;
+    t = c->cx0 - x; if (t > 0) { w -= t; sx += t; x += t; }
+    t = c->cy0 - y; if (t > 0) { h -= t; sy += t; y += t; }
+    if (w > c->cx1 - x) w = c->cx1 - x;
+    if (h > c->cy1 - y) h = c->cy1 - y;
+    if (w <= 0 || h <= 0) return;
+    for (int64_t j = 0; j < h; j++) {
+        uint32_t *d = &c->px[(size_t)(y + j) * (size_t)c->w + (size_t)x];
+        const uint32_t *q = &s->px[(size_t)(sy + j) * (size_t)s->w + (size_t)sx];
+        if (s != c) span_px(d, q, (size_t)w, (uint32_t)c->alpha);
+        else for (int64_t i = 0; i < w; i++) d[i] = c->alpha == 255 ? q[i] : blend_px(q[i], d[i], (uint32_t)c->alpha);   /* onto itself: pixel by pixel, a later one may read an earlier one */
+    }
+}
+
 /* blend `col` with coverage cov (0..255) on top of the canvas alpha */
 static void put_cov(Canvas *c, int x, int y, uint32_t col, int cov) {
     if (cov <= 0) return;
@@ -214,7 +254,8 @@ static void round_rect_px(Canvas *c, int x, int y, int w, int h, int r, uint32_t
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (r < 0) r = 0;
-    for (int i = 0; i < h; i++) {
+    const int64_t i1 = (int64_t)c->cy1 - y < h ? (int64_t)c->cy1 - y : h;
+    for (int i = y < c->cy0 ? (int)((int64_t)c->cy0 - y < h ? (int64_t)c->cy0 - y : h) : 0; i < i1; i++) {
         int k = i < r ? i : (i >= h - r ? h - 1 - i : r);
         int ins = k < r ? rr_inset(r, k) : 0;
         if (fill || i == 0 || i == h - 1) {
@@ -275,14 +316,24 @@ static void tri_px(Canvas *c, int x0, int y0, int x1, int y1, int x2, int y2, ui
     if (maxy >= c->h) maxy = c->h - 1;
     int64_t area = (int64_t)(x1 - x0) * (y2 - y0) - (int64_t)(y1 - y0) * (x2 - x0);
     if (area == 0) return;
-    for (int y = miny; y <= maxy; y++)
-        for (int x = minx; x <= maxx; x++) {
-            int64_t w0 = (int64_t)(x1 - x0) * (y - y0) - (int64_t)(y1 - y0) * (x - x0);
-            int64_t w1 = (int64_t)(x2 - x1) * (y - y1) - (int64_t)(y2 - y1) * (x - x1);
-            int64_t w2 = (int64_t)(x0 - x2) * (y - y2) - (int64_t)(y0 - y2) * (x - x2);
-            int in = area > 0 ? (w0 >= 0 && w1 >= 0 && w2 >= 0) : (w0 <= 0 && w1 <= 0 && w2 <= 0);
-            if (in) put_px(c, x, y, col);
+    /* the three edge tests are linear in x, so a row is one span: each edge gives a bound on it */
+    {
+        const int64_t sg = area > 0 ? 1 : -1;
+        const int64_t ex[3] = {x0, x1, x2}, ey[3] = {y0, y1, y2};
+        if (miny < c->cy0) miny = c->cy0;
+        if (maxy >= c->cy1) maxy = c->cy1 - 1;
+        for (int y = miny; y <= maxy; y++) {
+            int64_t lo = minx, hi = maxx;
+            for (int e = 0; e < 3; e++) {   /* k - m * x >= 0 */
+                const int64_t ax = ex[e], ay = ey[e], bx = ex[(e + 1) % 3], by = ey[(e + 1) % 3];
+                const int64_t m = (by - ay) * sg, k = ((bx - ax) * (y - ay) + (by - ay) * ax) * sg;
+                if (m > 0) { int64_t q = k / m; if (k % m != 0 && k < 0) q--; if (q < hi) hi = q; }                         /* x <= floor(k / m) */
+                else if (m < 0) { const int64_t n = -m, j = -k; int64_t q = j / n; if (j % n != 0 && j > 0) q++; if (q > lo) lo = q; }   /* x >= ceil(-k / -m) */
+                else if (k < 0) { hi = -1; lo = 0; break; }
+            }
+            if (lo <= hi) hline(c, (int)lo, (int)hi, y, col);
         }
+    }
 }
 
 /* ---------------------------------------------------------------- */
@@ -332,7 +383,19 @@ static uint32_t next_cp(const unsigned char *s, size_t n, size_t *i) {
 /* 12x12 glyph of a Japanese code point (kana, punctuation, full-width forms, JIS X 0208 kanji), or NULL */
 static const uint8_t *ja_glyph(uint32_t cp) {
     if (cp < 0x80 || cp > 0xFFFF) return NULL;
-    int lo = 0, hi = font_ja_count - 1;
+    /* the codes are sorted: a table of where each high byte starts (filled on first use) leaves at most 256 to search */
+    static uint16_t page[257];
+    int lo, hi;
+    if (page[256] == 0) {
+        int k = 0;
+        for (unsigned h = 0; h < 256; h++) {
+            while (k < font_ja_count && (font_ja_code[k] >> 8) < h) k++;
+            page[h] = (uint16_t)k;
+        }
+        page[256] = (uint16_t)font_ja_count;
+    }
+    lo = page[cp >> 8];
+    hi = page[(cp >> 8) + 1] - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
         uint32_t m = font_ja_code[mid];
@@ -356,14 +419,21 @@ static void draw_text(Canvas *c, int x, int y, const SString *s, uint32_t col, i
         const uint8_t *j = ja_glyph(cp);
         if (j) {
             /* the glyph cell is 12 rows; its ink is centred on the 8-row line of the Latin font */
-            for (int gy = 0; gy < 12; gy++)
-                for (int gx = 0; gx < 12; gx++) {
-                    unsigned b = (unsigned)(gy * 12 + gx);
-                    if (j[b >> 3] & (1u << (b & 7)))
-                        for (int sy = 0; sy < scale; sy++)
-                            for (int sx = 0; sx < scale; sx++)
-                                put_px(c, cx + gx * scale + sx, y + (gy - 3) * scale + sy, col);
+            if (cx + 12 * scale <= c->cx0 || cx >= c->cx1 || y + 9 * scale <= c->cy0 || y - 3 * scale >= c->cy1) { cx += 12 * scale; continue; }
+            const int inside = cx >= c->cx0 && cx + 12 * scale <= c->cx1 && y - 3 * scale >= c->cy0 && y + 9 * scale <= c->cy1;
+            for (int gy = 0; gy < 12; gy++) {
+                const unsigned b = (unsigned)gy * 12;
+                unsigned row = ((unsigned)j[b >> 3] | ((unsigned)j[(b >> 3) + 1] << 8)) >> (b & 7) & 0xFFFu;
+                for (; row != 0; row &= row - 1) {
+                    const int gx = __builtin_ctz(row);
+                    if (inside && scale == 1) {
+                        uint32_t *p = &c->px[(size_t)(y + gy - 3) * (size_t)c->w + (size_t)(cx + gx)];
+                        *p = c->alpha == 255 ? col : blend_px(col, *p, (uint32_t)c->alpha);
+                    } else {
+                        for (int sy = 0; sy < scale; sy++) hline(c, cx + gx * scale, cx + gx * scale + scale - 1, y + (gy - 3) * scale + sy, col);
+                    }
                 }
+            }
             cx += 12 * scale;
             continue;
         }
@@ -724,11 +794,13 @@ static int rect_impl(VM *vm, SpValue *argv, int fill) {
     SELF(); COORD(1, "x", x); COORD(2, "y", y); COORD(3, "w", w); COORD(4, "h", h); COLOR(5, col);
     if (w <= 0 || h <= 0) return 0;
     if (fill) {
-        for (int yy = y; yy < y + h; yy++) hline(c, x, x + w - 1, yy, col);
+        const int y0 = y < c->cy0 ? c->cy0 : y, y1 = y + h > c->cy1 ? c->cy1 : y + h;
+        for (int yy = y0; yy < y1; yy++) hline(c, x, x + w - 1, yy, col);
     } else {
         hline(c, x, x + w - 1, y, col);
         if (h > 1) hline(c, x, x + w - 1, y + h - 1, col);
-        for (int yy = y + 1; yy < y + h - 1; yy++) { put_px(c, x, yy, col); if (w > 1) put_px(c, x + w - 1, yy, col); }
+        const int y0 = y + 1 < c->cy0 ? c->cy0 : y + 1, y1 = y + h - 1 > c->cy1 ? c->cy1 : y + h - 1;
+        for (int yy = y0; yy < y1; yy++) { put_px(c, x, yy, col); if (w > 1) put_px(c, x + w - 1, yy, col); }
     }
     return 0;
 }
@@ -784,8 +856,7 @@ static int cm_blit(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     Canvas *s = self_canvas(vm, argv[1]);
     if (!s) return 1;
     COORD(2, "x", x); COORD(3, "y", y);
-    for (int sy = 0; sy < s->h; sy++)
-        for (int sx = 0; sx < s->w; sx++) put_px(c, x + sx, y + sy, s->px[(size_t)sy * (size_t)s->w + (size_t)sx]);
+    blit_px(c, s, 0, 0, s->w, s->h, x, y);
     return 0;
 }
 static int cm_set_clip(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -825,6 +896,7 @@ static int cm_gradient_rect(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argc > 7) vertical = sp_truthy(argv[7]);
     if (w <= 0 || h <= 0) return 0;
     int n = vertical ? h : w;
+    const int y0 = y < c->cy0 ? c->cy0 : y, y1 = y + h > c->cy1 ? c->cy1 : y + h;
     for (int i = 0; i < n; i++) {
         uint32_t col = 0;
         for (int sh = 0; sh <= 16; sh += 8) {
@@ -833,7 +905,17 @@ static int cm_gradient_rect(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             col |= (uint32_t)v << sh;
         }
         if (vertical) hline(c, x, x + w - 1, y + i, col);
-        else for (int yy = 0; yy < h; yy++) put_px(c, x + i, y + yy, col);
+        else if (x + i >= c->cx0 && x + i < c->cx1 && y0 < y1) {
+            uint32_t *p = &c->px[(size_t)y0 * (size_t)c->w + (size_t)(x + i)];
+            if (c->alpha == 255) *p = col;   /* the first row; copied below */
+            else for (int yy = y0; yy < y1; yy++, p += c->w) *p = blend_px(col, *p, (uint32_t)c->alpha);
+        }
+    }
+    if (!vertical && c->alpha == 255) {
+        const int x0 = x < c->cx0 ? c->cx0 : x, x1 = x + w > c->cx1 ? c->cx1 : x + w;
+        if (x0 < x1)
+            for (int yy = y0 + 1; yy < y1; yy++)
+                memcpy(&c->px[(size_t)yy * (size_t)c->w + (size_t)x0], &c->px[(size_t)y0 * (size_t)c->w + (size_t)x0], (size_t)(x1 - x0) * sizeof *c->px);
     }
     return 0;
 }
@@ -843,12 +925,7 @@ static int cm_blit_part(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     Canvas *s = self_canvas(vm, argv[1]);
     if (!s) return 1;
     COORD(2, "sx", sx0); COORD(3, "sy", sy0); COORD(4, "w", w); COORD(5, "h", h); COORD(6, "x", x); COORD(7, "y", y);
-    for (int j = 0; j < h; j++)
-        for (int i = 0; i < w; i++) {
-            int sx = sx0 + i, sy = sy0 + j;
-            if (sx < 0 || sy < 0 || sx >= s->w || sy >= s->h) continue;
-            put_px(c, x + i, y + j, s->px[(size_t)sy * (size_t)s->w + (size_t)sx]);
-        }
+    blit_px(c, s, sx0, sy0, w, h, x, y);
     return 0;
 }
 static int cm_blit_scaled(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -859,6 +936,33 @@ static int cm_blit_scaled(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     COORD(2, "x", x); COORD(3, "y", y);
     int sc;
     if (text_scale(vm, argc, argv, 4, &sc)) return 1;
+    if (sc == 1) { blit_px(c, s, 0, 0, s->w, s->h, x, y); return 0; }
+    if (c->alpha == 255 && s != c) {   /* the visible pixels of the first row of a block, copied to its other rows */
+        const int64_t dx0 = x > c->cx0 ? x : c->cx0, dx1 = (int64_t)x + (int64_t)s->w * sc < c->cx1 ? (int64_t)x + (int64_t)s->w * sc : c->cx1;
+        const int64_t dy0 = y > c->cy0 ? y : c->cy0, dy1 = (int64_t)y + (int64_t)s->h * sc < c->cy1 ? (int64_t)y + (int64_t)s->h * sc : c->cy1;
+        const uint32_t *done = NULL;
+        int64_t last = -1;
+        if (dx0 >= dx1) return 0;
+        for (int64_t yy = dy0; yy < dy1; yy++) {
+            const int64_t sy = (yy - y) / sc;
+            uint32_t *d = &c->px[(size_t)yy * (size_t)c->w + (size_t)dx0];
+            if (sy == last) { memcpy(d, done, (size_t)(dx1 - dx0) * sizeof *d); continue; }
+            {
+                const uint32_t *q = &s->px[(size_t)sy * (size_t)s->w];
+                int64_t sx = (dx0 - x) / sc, n = sc - (dx0 - x) % sc, i = 0;   /* n: how often the current source pixel is still repeated */
+                const int64_t w = dx1 - dx0;
+                while (i < w) {
+                    const uint32_t v = q[sx++];
+                    const int64_t e = i + n < w ? i + n : w;
+                    while (i < e) d[i++] = v;
+                    n = sc;
+                }
+            }
+            last = sy;
+            done = d;
+        }
+        return 0;
+    }
     for (int sy = 0; sy < s->h; sy++)
         for (int sx = 0; sx < s->w; sx++) {
             uint32_t col = s->px[(size_t)sy * (size_t)s->w + (size_t)sx];
@@ -937,7 +1041,7 @@ static int g_canvas(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     c->alpha = 255;
     c->cx1 = c->w;
     c->cy1 = c->h;
-    for (int64_t i = 0; i < w * h; i++) c->px[i] = bg;
+    if (bg != 0) fill32(c->px, bg, (size_t)(w * h));   /* a new object's payload is zero */
     *ret = v_obj(T_NATIVE, o);
     return 0;
 }

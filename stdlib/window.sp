@@ -37,6 +37,12 @@ export class Backend:
     # show a finished frame (a gfx canvas of the window size)
     func present(self, canvas):
         return nil
+    # show a frame of which only `rects` ([[x0, y0, x1, y1], ...]; nil: everything) changed since the last one
+    func present_rects(self, canvas, rects):
+        self.present(canvas)
+    # how long poll() may wait for input: milliseconds until the app wants its next tick, or -1 for as long as it likes
+    func set_wait(self, ms):
+        return nil
     # the host pointer shape: "arrow", "ibeam", "hand", ... or "none" when the app draws its own
     func set_cursor(self, name):
         return nil
@@ -93,7 +99,10 @@ export class Native extends Backend:
     let win = nil
     let wait_ms = 16
     let tick_ms = 16
+    let max_wait = 1000      # the longest sleep when nothing on screen moves
+    let next_ms = 0
     let last = 0.0
+    let shape = ""
     override func init(self):
         self.name = "native"
         self.live = true
@@ -109,17 +118,22 @@ export class Native extends Backend:
     override func poll(self):
         if self.closed:
             return []
-        let evs = self.win.poll(self.wait_ms)
+        let evs = self.win.poll(self.next_ms if self.next_ms > self.wait_ms else self.wait_ms)
         let now = time.monotonic()
-        let dt = (now - self.last) * 1000.0
-        if dt >= self.tick_ms:
-            self.last = now
-            evs.append(gui.tick(to_int(dt)))
+        let ms = to_int((now - self.last) * 1000.0)
+        if ms >= self.tick_ms:
+            # the clock moves on before the events that arrived now are handled: what they start begins at the right time
+            self.last += ms / 1000.0
+            return [gui.tick(ms)] + evs if len(evs) > 0 else [gui.tick(ms)]
         return evs
+    override func set_wait(self, ms):
+        self.next_ms = self.max_wait if ms < 0 or ms > self.max_wait else ms
     override func present(self, canvas):
         self.win.present(canvas)
     override func set_cursor(self, name):
-        self.win.set_cursor(name)
+        if name != self.shape:
+            self.shape = name
+            self.win.set_cursor(name)
     override func get_clipboard(self):
         return self.win.get_clipboard()
     override func set_clipboard(self, s):
@@ -139,6 +153,12 @@ export class X11 extends Native:
         self.live = true
     override func host_open(self, w, h, title):
         return _x11.open(w, h, title)
+    override func present_rects(self, canvas, rects):
+        if rects == nil:
+            self.win.present(canvas)
+        else:
+            for r in rects:
+                self.win.present(canvas, r[0], r[1], r[2] - r[0], r[3] - r[1])
 
 # Win32 window (Windows).
 export class Win32 extends Native:
@@ -184,6 +204,7 @@ export func run(app, win, max_frames = -1, idle = nil):
     let shown = 0
     app.show_cursor = win.name == "headless" or app.show_cursor
     while app.running and not win.closed:
+        win.set_wait(0 if app.needs_draw else app.next_wake())
         let evs = win.poll()
         if len(evs) == 0 and not win.live:
             if idle == nil or not idle(app, win):
@@ -196,7 +217,7 @@ export func run(app, win, max_frames = -1, idle = nil):
             app.pump()
         if app.needs_draw:
             app.draw()
-            win.present(app.canvas)
+            win.present_rects(app.canvas, app.last_rects)
             win.set_cursor("none" if app.show_cursor else app.cursor_name())
             shown += 1
             if max_frames >= 0 and shown >= max_frames:
