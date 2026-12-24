@@ -444,14 +444,16 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
             init = ph->a;
         } else if (ph->op == SP_TIR_UCELL) {   /* an upvalue cell of a loop-invariant closure that the loop identity-guards */
             const SpTIRInst *cl = NULL;
+            uint32_t by_proto = 0U;   /* the guard is on the closure's function */
             for (size_t i = 0U; i < n; i++) if (ir->inst[i].dst == ph->a && ir->inst[i].op == SP_TIR_PHI) cl = &ir->inst[i];
             if (!cl || cl->type != SP_TIR_T_REF || cl->b != cl->dst || cl->aux != 0U || ph->aux > 0xffffU) continue;
             for (size_t i = 0U; i < n; i++) {
                 const SpTIRInst *in = &ir->inst[i];
-                if (in->op == SP_TIR_CGUARD && in->a == cl->dst && in->aux == 1U) { cls = in->imm; have_cls = 1; }
+                if (in->op == SP_TIR_CGUARD && in->a == cl->dst && in->aux == 1U) { cls = in->imm; have_cls = 1; by_proto = 0U; }
+                if (in->op == SP_TIR_CGUARD && in->a == cl->dst && in->aux == 6U && !have_cls) { cls = in->imm; have_cls = 1; by_proto = 0x20000000U; }
             }
             init = cl->a;
-            pflag = 0x80000000U | ph->aux;
+            pflag = 0x80000000U | by_proto | ph->aux;
         } else continue;
         for (size_t i = 0U; i < n; i++) {
             const SpTIRInst *in = &ir->inst[i];

@@ -49,6 +49,27 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
             } \
         } \
     } while (0)
+/* compiled code came back because a trace inside it wants another path recorded (jh_trace): this very turn of the loop takes that path */
+#define SIDE_REQ() do { \
+        if (__builtin_expect(vm->side_req_p != NULL, 0)) { \
+            const Proto *const rp_ = vm->side_req_p; \
+            vm->side_req_p = NULL; \
+            if (rp_ == proto && pc == proto->code + vm->side_req_hdr && trace_jit_enabled) { \
+                if (trace_cap == NULL) trace_cap = *capp = vm_trace_capture_begin(trace_record_enabled); \
+                if (trace_cap && !trace_cap->active) \
+                    vm_trace_capture_start_side(trace_cap, proto, proto->code, pc, base, sp, vm->side_req_slot); \
+            } \
+        } \
+    } while (0)
+/* ... and between two instructions, where the recording variant of the loop can take over at once */
+#define SIDE_REQ_SWITCH() do { \
+        SIDE_REQ(); \
+        if (trace_cap && trace_cap->active) { \
+            vm->sp = sp; vm->ileft = left; fr->pc = pc; \
+            *ccold = cold; \
+            return RS_SW_RECORD; \
+        } \
+    } while (0)
 /* Hot-loop JIT (src/runtime/jit.c): consulted at backward jumps once the proto is warm; HDR is the loop header. When
  * the loop runs compiled, control comes back here at the instruction where it left the region. */
 #define JIT_HOOK(HDR, JR, RESUME) do { \
@@ -63,10 +84,6 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
             int trace_done_ = (trace_cap && (trace_cap->active || !proto_trace_blocked(proto, (uint32_t)((HDR) - proto->code)))) ? \
                 vm_trace_capture_edge(trace_cap, proto, proto->code, (HDR), base, sp) : 0; \
             int trace_ran_ = 0; \
-            if (__builtin_expect(vm->side_req_p == proto, 0) && vm->side_req_hdr == (uint32_t)((HDR) - proto->code) && trace_cap && !trace_cap->active) { \
-                vm->side_req_p = NULL; \
-                vm_trace_capture_start_side(trace_cap, proto, proto->code, (HDR), base, sp, vm->side_req_slot); \
-            } \
             if (trace_done_ && trace_jit_enabled && trace_cap && !trace_cap->overflow) { \
                 (void)jit_trace_compile(vm, proto, (uint32_t)((HDR) - proto->code), trace_cap->steps, \
                                         trace_cap->count, trace_cap->stack_depth, \
@@ -92,7 +109,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
                 if (proto->jhot > 1) proto->jhot--; \
                 else { \
                     vm->ileft = left; \
-                    if (jit_site(vm, proto, (HDR), base, sp)) { left = vm->ileft; sp = vm->sp; LOAD_FRAME(); JR = pc; } \
+                    if (jit_site(vm, proto, (HDR), base, sp)) { left = vm->ileft; sp = vm->sp; LOAD_FRAME(); JR = pc; SIDE_REQ(); } \
                 } \
             } \
             /* A loop recording just started (or ended): continue in the other interpreter variant. The cold state \
@@ -715,6 +732,7 @@ extern void opstat_note(unsigned op);
                             left = vm->ileft;
                             sp = vm->sp;
                             LOAD_FRAME();
+                            SIDE_REQ_SWITCH();
                             break;
                         }
                     }
@@ -2043,6 +2061,9 @@ extern void opstat_note(unsigned op);
             }
 #endif
             LOAD_FRAME();
+#if SP_JIT && !RUN_LOOP_RECORDING
+            if (__builtin_expect(vm->side_req_p != NULL, 0)) SIDE_REQ_SWITCH();
+#endif
             continue;
     }
 
@@ -2224,6 +2245,8 @@ extern void opstat_note(unsigned op);
 #undef TICK
 #undef JIT_HOOK
 #undef OP_HOOK
+#undef SIDE_REQ
+#undef SIDE_REQ_SWITCH
 #undef TRACE_STEP
 #undef NEXT
 

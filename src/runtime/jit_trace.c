@@ -144,6 +144,20 @@ static int ta_label(TraceAsm *a, unsigned label) {
         a->failed = 1;
         return 0;
     }
+#if SP_JIT_X86
+    if (label == TA_LOOP) {   /* the loop's head on a 64-byte boundary (the code is copied to the start of a page): where it falls decides the speed of short loops */
+        static const uint8_t nop[8][8] = {{0x90U}, {0x66U, 0x90U}, {0x0fU, 0x1fU, 0x00U}, {0x0fU, 0x1fU, 0x40U, 0x00U}, {0x0fU, 0x1fU, 0x44U, 0x00U, 0x00U},
+            {0x66U, 0x0fU, 0x1fU, 0x44U, 0x00U, 0x00U}, {0x0fU, 0x1fU, 0x80U, 0x00U, 0x00U, 0x00U, 0x00U}, {0x0fU, 0x1fU, 0x84U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U}};
+        size_t pad = (64U - (a->len & 63U)) & 63U;
+        if (a->len + pad > sizeof a->bytes) { a->failed = 1; return 0; }
+        while (pad != 0U) {
+            const size_t k = pad > 8U ? 8U : pad;
+            memcpy(a->bytes + a->len, nop[k - 1U], k);
+            a->len += k;
+            pad -= k;
+        }
+    }
+#endif
     a->labels[label] = a->len;
     a->label_set[label] = 1U;
     return 1;
@@ -1745,6 +1759,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
     SpTIROp undo_op[4];
     uint8_t undo_dst[4], undo_src[4];
     unsigned nundo = 0U;   /* ASTORE instructions deferred to the end of the iteration */
+    int budget_in = 0;
     uint32_t exit_token = 0U, deopt_token = 0U, miss_token = 0U, budget_token = 0U;
     int ok = 0;
     if (!snapshot_set ||
@@ -1761,7 +1776,13 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         uint8_t ra = in->a > 0U && in->a <= ir->nvalues ? regs[in->a] : UINT8_MAX;
         uint8_t rb = in->b > 0U && in->b <= ir->nvalues ? regs[in->b] : UINT8_MAX;
         /* a check before the loop starts leaves through TA_DEOPT, which writes the budget register back: it must hold the budget by then */
-        if (!a->label_set[TA_LOOP] && in->op != SP_TIR_PHI && (in->op != SP_TIR_PARAM || (in->aux & 0x40000000U) != 0U) && !ta_load_budget(a)) goto done;
+        if (!a->label_set[TA_LOOP]) {
+            const int checks = (in->op == SP_TIR_PARAM && (in->aux & 0x40000000U) != 0U) || in->op == SP_TIR_CGUARD || in->op == SP_TIR_GUARD_TRUE || in->op == SP_TIR_ALOAD ||
+                               ((in->op >= SP_TIR_ICMP_EQ && in->op <= SP_TIR_ICMP_GE) && ta_is_entry_cmp(ir, i));
+            const int plain = in->op == SP_TIR_PARAM || in->op == SP_TIR_PHI || in->op == SP_TIR_CONST_I64 || in->op == SP_TIR_CONST_F64 || in->op == SP_TIR_CONST_BOOL;
+            if ((checks || !plain) && !budget_in) { if (!ta_load_budget(a)) goto done; budget_in = 1; }
+            if (!checks && !plain) budget_in = 0;   /* it may be a call, which does not keep the register */
+        }
         switch (in->op) {
         case SP_TIR_PARAM:
             if (in->a != 0U && (in->aux & 0x40000000U) != 0U) {   /* a[cur - 1] read once at entry (sp_tir_forward_arrays); the array is in ra, the counter in rb */
@@ -1778,8 +1799,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             }
             if (in->a != 0U && (in->aux & 0x80000000U) != 0U) {   /* the value of upvalue cell idx of the closure in ra (sp_tir_forward_fields): leave unless it is the guarded closure */
                 const uint8_t want = in->type == SP_TIR_T_I64 ? (uint8_t)T_INT : in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_BOOL;
-                if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U || !ta_reg_imm(a, 10U, in->imm) || !ta_reg_binop(a, ra, 10U, 0x39U) ||
-                    !ta_jcc(a, 0x85U, TA_MISS) || !ta_mem_load(a, 10U, ra, (uint32_t)offsetof(SFunc, up)) ||
+                if ((dst >= 16U && !ta_isx(dst)) || ra >= 16U ||
+                    !((in->aux & 0x20000000U) != 0U ? ta_class_guard_to_off(a, ra, in->imm, TA_MISS, (int32_t)L_SFUNC_PROTO)   /* any closure of that function */
+                                                    : ta_reg_imm(a, 10U, in->imm) && ta_reg_binop(a, ra, 10U, 0x39U) && ta_jcc(a, 0x85U, TA_MISS)) ||
+                    !ta_mem_load(a, 10U, ra, (uint32_t)offsetof(SFunc, up)) ||
                     !ta_mem_load(a, 10U, 10U, (in->aux & 0xffffU) * 8U) ||
                     !ta_field_tagcmp(a, 10U, (uint32_t)offsetof(SCell, v), want) || !ta_jcc(a, 0x85U, TA_MISS) ||
                     !ta_field_load(a, dst, 10U, (uint32_t)offsetof(SCell, v))) goto done;

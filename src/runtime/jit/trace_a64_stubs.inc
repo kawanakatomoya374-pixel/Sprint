@@ -182,3 +182,6 @@ static int ta_deopt_link(TraceAsm *a, TraceRuntimeCells *runtime) { (void)a; ret
 #ifndef TA64_HAVE_ta_trace_exit
 static int ta_trace_exit(TraceAsm *a, uint32_t token, TraceRuntimeCells *runtime) { (void)a; return 0; }
 #endif
+#ifndef TA64_HAVE_ta_raw_bytes
+static int ta_raw_bytes(TraceAsm *a, const uint8_t *b, size_t n) { (void)a; (void)b; (void)n; return 0; }   /* x86-64 code of the C calls inside traces */
+#endif

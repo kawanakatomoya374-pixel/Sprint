@@ -851,7 +851,7 @@ struct VM {
     SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
     SICEnt sic[SIC_SIZE];        /* per-site member cache (interpreter): appended last so offsets consumed by native stencils do not move */
     int64_t ihint;               /* entry index of the last integer-key table read (interpreter): SET_INDEX tries it first; the key is re-checked, so any table or a rebuild is safe */
-    /* a trace entered from compiled code wants one more path recorded: the interpreter starts the recording at that loop's next back edge */
+    /* a trace entered from compiled code wants one more path recorded: the interpreter, to which that code returns, starts the recording at once */
     const Proto *side_req_p;
     uint32_t side_req_hdr;
     uint8_t side_req_slot;
