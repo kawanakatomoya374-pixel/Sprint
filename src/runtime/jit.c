@@ -1430,6 +1430,22 @@ static int str_order_ok(const JC *c, int cop, int pa, int pb) {
     }
     return 0;
 }
+#if SP_JIT_X86
+/* a jump inside one emitted sequence (cc < 0: always); *at is where its distance goes, filled in by x_land at the target */
+static int x_jl(JC *c, int cc, size_t *at) {
+    const uint8_t j[6] = {0x0f, (uint8_t)(0x80 | (cc & 0xf)), 0, 0, 0, 0}, jmp[5] = {0xe9, 0, 0, 0, 0};
+    if (!(cc < 0 ? xput(c, jmp, 5) : xput(c, j, 6))) return 0;
+    *at = c->cn - 4;
+    return 1;
+}
+static void x_land(JC *c, size_t at) {
+    const int32_t d = (int32_t)(c->cn - at - 4);
+    memcpy(c->cb + at, &d, 4);
+}
+static int str_known(const JC *c, const Ent *e) {
+    return e->kind == EK_K ? c->kt[e->idx].type == T_STRING : (e->ty == TY_UNK && e->hint && e->hint->type == T_STRING);
+}
+#endif
 static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
@@ -1467,7 +1483,28 @@ static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
     int ne = (cop == OP_NE) != (inv != 0);
+#if SP_JIT_X86
+    size_t done[2] = {0, 0};
+    if (str_known(c, a) || str_known(c, b)) {
+        /* two strings: the same object is equal, two different interned ones are not; only the rest needs the helper */
+        const int32_t oa = roff(c, a, pa), ob = roff(c, b, pb), so = soff(c, pa), xo = (int32_t)offsetof(Obj, xt);
+        const uint8_t one = 1;
+        size_t slow[4], same;
+        if (!x_cmpi(c, R_R12, oa, T_STRING) || !x_jl(c, 0x5, &slow[0]) || !x_cmpi(c, R_R12, ob, T_STRING) || !x_jl(c, 0x5, &slow[1]) ||
+            !x_ld(c, R_RAX, R_R12, oa + 8) || !x_ld(c, R_RCX, R_R12, ob + 8) || !x_rr(c, 0, 1, 0x3b, -1, R_RAX, R_RCX) || !x_jl(c, 0x4, &same) ||
+            !x_mem(c, 0, 0, 0x80, -1, 7, R_RAX, xo) || !xput(c, &one, 1) || !x_jl(c, 0x5, &slow[2]) ||
+            !x_mem(c, 0, 0, 0x80, -1, 7, R_RCX, xo) || !xput(c, &one, 1) || !x_jl(c, 0x5, &slow[3]) ||
+            !x_sti(c, R_R12, so, T_BOOL) || !x_sti(c, R_R12, so + 8, ne) || !x_jl(c, -1, &done[0])) return 0;
+        x_land(c, same);
+        if (!x_sti(c, R_R12, so, T_BOOL) || !x_sti(c, R_R12, so + 8, !ne) || !x_jl(c, -1, &done[1])) return 0;
+        for (int k = 0; k < 4; k++) x_land(c, slow[k]);
+        c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    }
+#endif
     EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)(ne ? jh_nev : jh_eqv));
+#if SP_JIT_X86
+    for (int k = 0; k < 2; k++) if (done[k]) x_land(c, done[k]);
+#endif
     c->dep -= 2;
     Ent *r = push(c, EK_MEM, TY_BOOL, 0);
     if (!r) return 0;
@@ -2441,6 +2478,7 @@ typedef int (*NatHelper)(VM *, SpValue *, unsigned, SpValue *, NativeFn, unsigne
 static int jh_ffi(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_tostr(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper);
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty) {
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
@@ -3088,6 +3126,24 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             return 1;
         }
         if (argc == 1 && strcmp(nd->name, "type") == 0) {   /* the name of the value's type: a preallocated string, nothing else */
+#if SP_JIT_X86
+            if (c->st[c->dep - 1].kind != EK_K) {
+                const int32_t so = soff(c, pf);
+                if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
+                c->xe = gexit(c);
+                if (c->xe < 0) FAIL("out of memory");
+                EM(ST_tick1, (int32_t)offsetof(VM, ileft), 0, 0, 0, 0, 0);
+                if (!x_ld(c, R_RCX, R_R12, soff(c, pf + 1)) || !x_movi(c, R_RAX, (int64_t)(uintptr_t)c->vm->type_names) || !x_idx8(c, 0, 0, R_RAX) ||
+                    !x_sti(c, R_R12, so, T_STRING) || !x_st(c, R_R12, so + 8, R_RAX)) return 0;
+                c->dep -= 2;
+                Ent *r = push(c, EK_MEM, TY_UNK, 0);
+                if (!r) return 0;
+                r->ppc = pc;
+                r->hint = &g_hint_string;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                return 1;
+            }
+#endif
             if (!emit_nat(c, pc, pf, 1, nd, TY_UNK)) return 0;
             c->st[c->dep - 1].hint = &g_hint_string;
             return 1;
@@ -3106,6 +3162,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             return 1;
         }
 #endif
+        if (argc == 2 && strcmp(nd->name, "$in") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_in);
         if (argc == 2 && strcmp(nd->name, "has") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_has);
         if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat_h(c, pc, pf, 1, nd, TY_INT, jh_toint);
         if (argc == 2 && strcmp(nd->name, "delete") == 0) return emit_nat(c, pc, pf, 2, nd, TY_UNK);   /* runs no user code; a failure exits and is redone */
@@ -3477,6 +3534,15 @@ static int jh_drun(VM *vm, const SpValue *slot, unsigned unused, SpValue *scratc
     while (vm->ndr > slot->as.i) {
         const DeferRec r = vm->drecs[vm->ndr - 1];
         if (!r.method || scratch + r.nvals + 8 > vm->stack_end) return 0;
+        if (r.nvals == 2 && r.method->len == 6U && vm->dvals[vm->ndv - 2].type == T_ARRAY && memcmp(r.method->dp, "append", 6) == 0) {
+            /* the most common one: no method lookup. A push that fails changes nothing: the interpreter runs the record again */
+            const SpValue v = vm->dvals[vm->ndv - 1];
+            SArray *a = AS_ARRAY(vm->dvals[vm->ndv - 2]);
+            if (array_push(vm, a, v)) return 0;
+            vm->ndr--;
+            vm->ndv -= 2;
+            continue;
+        }
         for (int i = 0; i < r.nvals; i++) {
             scratch[i] = vm->dvals[vm->ndv - r.nvals + i];
             if (i > 0 && (scratch[i].type == T_FUNCTION || scratch[i].type == T_CLASS || scratch[i].type == T_INSTANCE)) return 0;
@@ -3885,6 +3951,22 @@ static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
     else return 0;
     *dst = v_bool(e >= 0);
     return 1;
+}
+/* `x in c`: runs no Sprint code and allocates nothing; the common cases are answered here, the rest by the built-in itself */
+static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    const SpValue x = argv[0], c = argv[1];
+    if (c.type == T_STRING && x.type == T_STRING) {
+        const SString *h = AS_STR(c), *n = AS_STR(x);
+        if (n->len == 1) { *dst = v_bool(h->len != 0 && memchr(h->dp, n->dp[0], h->len) != NULL); return 1; }
+    } else if (c.type == T_ARRAY && x.type == T_INT && array_packed(AS_ARRAY(c)) && AS_ARRAY(c)->h.xt == T_INT) {
+        const SArray *a = AS_ARRAY(c);
+        const int64_t *d = (const int64_t *)a->data;
+        int64_t i = 0;
+        while (i < a->len && d[i] != x.as.i) i++;
+        *dst = v_bool(i < a->len);
+        return 1;
+    } else if (c.type == T_TABLE) return jh_has(vm, (SpValue[2]){c, x}, 2, dst, fn, want) || jh_nat(vm, argv, argc, dst, fn, want);
+    return jh_nat(vm, argv, argc, dst, fn, want);
 }
 static int jh_streq(const SpValue *a, const SpValue *b) {   /* two strings: pointer, length and cached hash settle most cases before any byte is read */
     const SString *x = AS_STR(*a), *y = AS_STR(*b);
@@ -5031,18 +5113,26 @@ static int jh_trace(VM *vm, SpValue *base, uint32_t hdr_pc, uint32_t depth, uint
     Frame *fr = &vm->frames[vm->nframes - 1];
     Proto *p = fr->fn->proto;
     SpValue *sp = base + p->nlocals + depth;
-    int ran = 0;
+    int ran = 0, full = 0;
     if (cell->pending != UINT32_MAX) {   /* the stencil already ran the trace through the bridge: finish what it left */
         const uint32_t br = cell->pending;
         cell->pending = UINT32_MAX;
         if (!(br & 15U)) return 0;
-        ran = 1;
+        ran = (int)(br & 15U);
+    } else {
+        vm->sp = sp;
+        ran = jit_trace_site(vm, p, p->code + hdr_pc, base, sp, &vm->side_req_slot);
+        full = 1;
     }
-    vm->sp = sp;
-    if (!ran && !jit_trace_site(vm, p, p->code + hdr_pc, base, sp, NULL)) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return 0; }
+    if (ran == 2) {   /* the trace asks for another path (a second closure, say): leave, so that the interpreter records it */
+        vm->side_req_p = p;
+        vm->side_req_hdr = hdr_pc;
+        return 2;
+    }
+    if (!ran) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return 0; }
     if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace left at %u (want %u)\n", hdr_pc, (unsigned)(fr->pc - p->code), exit_pc);
     if ((uint32_t)(fr->pc - p->code) == exit_pc) {
-        if (!ran) jit_trace_bridge_arm(vm, p, hdr_pc, depth, exit_pc, cell);
+        if (full) jit_trace_bridge_arm(vm, p, hdr_pc, depth, exit_pc, cell);
         return 1;
     }
     return (uint32_t)(fr->pc - p->code) == hdr_pc ? 0 : 2;   /* at the header the frame is the start of an iteration: the loop's own code goes on from there */

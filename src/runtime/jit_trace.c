@@ -835,17 +835,43 @@ static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) {   /* r10 = a new instanc
     return ta_reg_imm(a, 10U, (uint64_t)(uintptr_t)&trace_new_inst) && ta_stencil(a, ST_tr_new_inst, &p);
 }
 #endif
+/* skip what follows while the first turn of the loop has not been completed (the budget is still what it was at entry); ta_skip_end patches *at */
+static int ta_skip_first_turn(TraceAsm *a, size_t *at) {
+#if SP_JIT_X86
+    static const uint8_t c[10] = {0x4dU, 0x3bU, 0x5dU, 0x00U, 0x0fU, 0x84U, 0U, 0U, 0U, 0U};   /* cmp r11, [r13]; je ... */
+    if (a->failed || a->len + sizeof c > sizeof a->bytes) return 0;
+    memcpy(a->bytes + a->len, c, sizeof c);
+    a->len += sizeof c;
+#else
+    if (!ta64_mem(a, 0, 10U, TA64_BP, 0) || !ta64_e(a, 0xEB0B015Fu) || !ta64_e(a, 0x54000000u)) return 0;   /* cmp x10, x11; b.eq ... */
+#endif
+    *at = a->len - 4U;
+    return 1;
+}
+static void ta_skip_end(TraceAsm *a, size_t at) {
+#if SP_JIT_X86
+    const uint32_t w = (uint32_t)(a->len - at - 4U);
+#else
+    const uint32_t w = 0x54000000u | ((uint32_t)((a->len - at) / 4U) << 5);
+#endif
+    memcpy(a->bytes + at, &w, 4U);
+}
+/* A loop variable whose object is sunk leaves the trace: build the object. Until the first turn is over the variable still holds the
+ * object it had at entry, which other names may refer to: it stays. */
 static int ta_materialize(const SpTraceIR *ir, const uint8_t *regs, SpTIRValue object, uint32_t slot, TraceAsm *a) {
     uint64_t cls = 0U;
+    size_t skip = 0U;
     for (size_t i = 0U; i < ir->count; i++)
         if (ir->inst[i].dst == object && ir->inst[i].op == SP_TIR_PHI) cls = ir->inst[i].imm;
-    if (cls == 0U || !ta_new_inst_raw(a, cls)) return 0;
+    if (cls == 0U || !ta_skip_first_turn(a, &skip) || !ta_new_inst_raw(a, cls)) return 0;
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *vf = &ir->inst[i];
         if (vf->op != SP_TIR_VFIELD || vf->a != object) continue;
         if (vf->b > ir->nvalues || (regs[vf->b] >= 16U && !ta_isx(regs[vf->b])) || !ta_field_store(a, regs[vf->b], 10U, vf->aux, (uint8_t)vf->imm)) return 0;
     }
-    return ta_local_store_reg(a, slot, 10U);
+    if (!ta_local_store_reg(a, slot, 10U)) return 0;
+    ta_skip_end(a, skip);
+    return 1;
 }
 #if SP_JIT_X86
 static int ta_push(TraceAsm *a, uint8_t reg) {
@@ -1734,6 +1760,8 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         fail_at = i;
         uint8_t ra = in->a > 0U && in->a <= ir->nvalues ? regs[in->a] : UINT8_MAX;
         uint8_t rb = in->b > 0U && in->b <= ir->nvalues ? regs[in->b] : UINT8_MAX;
+        /* a check before the loop starts leaves through TA_DEOPT, which writes the budget register back: it must hold the budget by then */
+        if (!a->label_set[TA_LOOP] && in->op != SP_TIR_PHI && (in->op != SP_TIR_PARAM || (in->aux & 0x40000000U) != 0U) && !ta_load_budget(a)) goto done;
         switch (in->op) {
         case SP_TIR_PARAM:
             if (in->a != 0U && (in->aux & 0x40000000U) != 0U) {   /* a[cur - 1] read once at entry (sp_tir_forward_arrays); the array is in ra, the counter in rb */
@@ -3231,6 +3259,10 @@ static int trace_guard_once(SpTraceIR *ir, GuardSet *g, int identity, SpTIRValue
     if (g->n < 32U) { g->v[g->n] = v; g->k[g->n] = key; g->n++; }
     return identity == 2 ? sp_tir_emit_pguard(ir, v, key) : identity ? sp_tir_emit_rguard(ir, v, key) : sp_tir_emit_cguard(ir, v, key);
 }
+/* a function value about to be called: the very closure, or (by_proto) any closure of the same Sprint function */
+static int trace_guard_fn(SpTraceIR *ir, GuardSet *g, SpTIRValue fv, const SFunc *f, int by_proto) {
+    return by_proto && f->proto != NULL ? trace_guard_once(ir, g, 2, fv, (uint64_t)(uintptr_t)f->proto) : trace_guard_once(ir, g, 1, fv, (uint64_t)(uintptr_t)f);
+}
 /* A sunk object ("virtual instance"): its fields are SSA values, the object itself is never built unless a trace exit needs it
  * (the backend then allocates it and stores the fields from the registers). */
 typedef struct {
@@ -4094,7 +4126,7 @@ walked:
         } else if (SLOTV(i).type == T_CLASS) {
             if (!trace_guard_once(ir, &gs, 1, phi[i], (uint64_t)(uintptr_t)AS_CLASS(SLOTV(i)))) goto done;
         } else if (SLOTV(i).type == T_FUNCTION) {
-            if (!trace_guard_once(ir, &gs, 1, phi[i], (uint64_t)(uintptr_t)AS_FUNC(SLOTV(i)))) goto done;
+            if (!trace_guard_fn(ir, &gs, phi[i], AS_FUNC(SLOTV(i)), i < slot_count)) goto done;
         } else if (SLOTV(i).type == T_INT && SLOTV(i).as.i >= 0xff && (SLOTV(i).as.i & (SLOTV(i).as.i + 1)) == 0 && SLOTV(i).as.i < ((int64_t)1 << 62)) {
             /* a bit mask (2^k - 1) the loop only reads: it becomes a constant, checked once on entry, so that `x & mask` can be folded
              * and the mask needs no register (hash and checksum loops) */
@@ -4511,6 +4543,8 @@ walked:
                         const uint8_t vtag = ir->value_types[v] == SP_TIR_T_I64 ? (uint8_t)T_INT :
                                              ir->value_types[v] == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : ir->value_types[v] == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : UINT8_MAX;
                         if (vtag == UINT8_MAX) { why = "sunk object: stored value is a reference"; goto done; }
+                        /* the object the variable held when the turn began may (in the first turn) have other names, which must see the write */
+                        for (uint32_t q = 0U; q < slot_total; q++) if (used[q] && vo->id == phi[q]) { why = "sunk object: write to the previous turn's object"; goto done; }
                         vo->fv[fsv.as.i] = v;
                         vo->tag[fsv.as.i] = vtag;
                     } else {
@@ -4712,7 +4746,11 @@ walked:
                 const SFunc *lh = fv < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? fhint[fv] : NULL;
                 if (lh == NULL || ir->value_types[fv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, fv) != (uint8_t)T_FUNCTION ||
                     lh->proto != po->callee || lh->proto->leaf == NULL || (n != 1U && n != 2U)) { why = "call: leaf predicate callee"; goto done; }
-                if (!trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)lh)) goto done;
+                {
+                    int by_proto = 0;
+                    for (uint32_t q = 0U; q < slot_count; q++) if (used[q] && phi[q] == fv) by_proto = 1;
+                    if (!trace_guard_fn(ir, &gs, fv, lh, by_proto)) goto done;
+                }
                 {
                     void *lfn = jit_leaf_fn(lh->proto->leaf);
                     if (!sp_tir_emit_leafcall(ir, jit_leaf_is_bool(lh->proto->leaf) ? SP_TIR_T_BOOL : SP_TIR_T_I64,
@@ -4755,10 +4793,12 @@ walked:
             }
             if (fh == NULL || ir->value_types[fv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, fv) != (uint8_t)T_FUNCTION ||
                 fh->proto != po->callee) { why = "call: callee is not a known closure"; goto done; }
-            {   /* a closure read from an array differs per iteration: only its prototype is guarded, the upvalue cells are read through it */
-                int from_array = 0;
-                for (size_t q = 0U; q < ir->count; q++) if (ir->inst[q].dst == fv && ir->inst[q].op == SP_TIR_ALOAD) from_array = 1;
-                if (!trace_guard_once(ir, &gs, from_array ? 2 : 1, fv, from_array ? (uint64_t)(uintptr_t)fh->proto : (uint64_t)(uintptr_t)fh)) goto done;
+            {   /* a closure read from an array differs per iteration, and one held in a local variable is made anew each time its expression
+                 * runs (xs.map(x => x + r)): only its prototype is guarded, the upvalue cells are read through it */
+                int by_proto = 0;
+                for (uint32_t q = 0U; q < slot_count; q++) if (used[q] && phi[q] == fv) by_proto = 1;
+                for (size_t q = 0U; q < ir->count; q++) if (ir->inst[q].dst == fv && ir->inst[q].op == SP_TIR_ALOAD) by_proto = 1;
+                if (!trace_guard_fn(ir, &gs, fv, fh, by_proto)) goto done;
             }
             blvl++;
             ffn[blvl] = fv; ffh[blvl] = fh; fbase[blvl] = depth; fctor[blvl] = 0U;
@@ -5122,6 +5162,13 @@ walked:
             continue;
         }
         if (cand == NULL || !cand[i]) { why = "a sunk object escapes at the back edge"; goto done; }
+        /* every turn must end with an object made in that turn, known by this one variable: one that outlives the turn, or that two
+         * variables share, is an object other names may refer to, and an exit would replace it by a copy */
+        for (uint32_t q = 0U; q < slot_total; q++) {
+            if (!used[q]) continue;
+            if (vo->id == phi[q]) { why = "a sunk object outlives its iteration"; goto done; }
+            if (q != i && current[q] == current[i]) { why = "a sunk object with two names"; goto done; }
+        }
         {
             const SInstance *ia = AS_INSTANCE(SLOTV(i));
             if (vo->cls != ia->cls || vo->nf != (unsigned)ia->nslots) { why = "sunk object of another class"; goto done; }
@@ -5671,7 +5718,7 @@ int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *side_parent_
         if (vm->bytes >= vm->gc_next) vm_gc(vm);
         return 1;
     }
-    return 0x10 | jit_trace_after(vm, p, p->code + c->hdr_pc, base, sp, side_parent_slot_out, jp, first, first, result, budget_before, fr, c->depth);
+    return 0x10 | jit_trace_after(vm, p, p->code + c->hdr_pc, base, sp, side_parent_slot_out ? side_parent_slot_out : &vm->side_req_slot, jp, first, first, result, budget_before, fr, c->depth);
 }
 
 /* arm a bridge cell after the full path ran the root trace and it left at its own exit (the exit the bridge expects) */

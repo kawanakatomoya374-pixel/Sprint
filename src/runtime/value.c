@@ -288,6 +288,7 @@ SString *vm_new_string(VM *vm, const char *src, size_t len) {
             while (vm->itab[i] && vm->itab[i] != IT_DEL) i = (i + 1) & mask;
             if (vm->itab[i] == IT_DEL) vm->itomb--;
             vm->itab[i] = s;
+            s->h.xt = 1U;   /* unique among the interned strings for as long as it lives (only dead entries leave the table) */
             vm->icount++;
             if (len == 1U) vm->ch1[(unsigned char)src[0]] = s;
         }

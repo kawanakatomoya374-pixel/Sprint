@@ -63,6 +63,10 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
             int trace_done_ = (trace_cap && (trace_cap->active || !proto_trace_blocked(proto, (uint32_t)((HDR) - proto->code)))) ? \
                 vm_trace_capture_edge(trace_cap, proto, proto->code, (HDR), base, sp) : 0; \
             int trace_ran_ = 0; \
+            if (__builtin_expect(vm->side_req_p == proto, 0) && vm->side_req_hdr == (uint32_t)((HDR) - proto->code) && trace_cap && !trace_cap->active) { \
+                vm->side_req_p = NULL; \
+                vm_trace_capture_start_side(trace_cap, proto, proto->code, (HDR), base, sp, vm->side_req_slot); \
+            } \
             if (trace_done_ && trace_jit_enabled && trace_cap && !trace_cap->overflow) { \
                 (void)jit_trace_compile(vm, proto, (uint32_t)((HDR) - proto->code), trace_cap->steps, \
                                         trace_cap->count, trace_cap->stack_depth, \

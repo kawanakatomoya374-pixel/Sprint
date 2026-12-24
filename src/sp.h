@@ -223,7 +223,8 @@ typedef struct SpValue {
 struct Obj {
     uint8_t type;
     uint8_t marked;
-    uint8_t xt;    /* arrays: the one type every element is known to have, 0 when unknown (see array_note_push / array_note_store) */
+    uint8_t xt;    /* arrays: the one type every element is known to have, 0 when unknown (see array_note_push / array_note_store);
+                    * strings: 1 when interned, so two such strings are equal only if they are the same object */
     uint8_t icap;  /* arrays: elements stored inside the object block itself (a small array made with its final size), 0 when none */
     uint32_t id;   /* identity number shown in "<function #N>" and mixed into hashes (wraps after 2^32 objects) */
     Obj *next;
@@ -850,6 +851,10 @@ struct VM {
     SString *ch1[256];           /* the interned one-byte strings by byte (weak, cleared by intern_sweep): s[i:i+1] and friends skip hashing and the probe */
     SICEnt sic[SIC_SIZE];        /* per-site member cache (interpreter): appended last so offsets consumed by native stencils do not move */
     int64_t ihint;               /* entry index of the last integer-key table read (interpreter): SET_INDEX tries it first; the key is re-checked, so any table or a rebuild is safe */
+    /* a trace entered from compiled code wants one more path recorded: the interpreter starts the recording at that loop's next back edge */
+    const Proto *side_req_p;
+    uint32_t side_req_hdr;
+    uint8_t side_req_slot;
 };
 
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Random programs around two kinds of compiled call: groups of mutually recursive int/bool functions (jit_pure.c) and operator
-methods in hot loops (jit_trace.c).  Every program must print the same with the JIT, with a threshold of 1 and without the JIT
+"""Random programs around three kinds of compiled call: groups of mutually recursive int/bool functions (jit_pure.c), operator
+methods in hot loops, and loops shared by many closures (jit_trace.c).  Every program must print the same with the JIT, with a threshold of 1 and without the JIT
 (and with a second binary, when one is given).
 usage: jitfuzz_calls.py SEED COUNT SPRINT [REFERENCE]"""
 import os, random, subprocess, sys, tempfile
@@ -87,21 +87,56 @@ def hooks(r):
     names = ["x", "y", "z"]
     for v in names:
         out.append("    let %s = C%d(%d, %s)" % (v, r.randrange(ncls), r.randint(-9, 99), r.choice(["1", "2", "0.5"])))
-    out.append("    for i in range(n):")
+    out += ["    let x0 = x", "    for i in range(n):"]
     for _ in range(r.randint(1, 4)):
         e = "%s %s %s" % (r.choice(names), r.choice(OPS)[0], r.choice(names + ["C0(i, 1)"]))
         if r.random() < 0.3:
             e = "(%s) %s %s" % (e, r.choice(OPS)[0], r.choice(names))
         st = "%s = %s" % (r.choice(names), e)
+        k = r.random()   # other names for the same object, writes through them
+        if k < 0.12:
+            st = "%s = %s" % (r.choice(names), r.choice(names))
+        elif k < 0.2:
+            st = "%s.%s += %d" % (r.choice(names), r.choice("ab"), r.randint(1, 5))
+        elif k < 0.3:
+            st = "%s = C0(%s.b, i)" % (r.choice(names), r.choice(names))
         if r.random() < 0.25:
             out += ["        if i %% %d == 0:" % r.randint(2, 9), "            " + st]
         else:
             out.append("        " + st)
-    out += ["        s = (s + %s.a) %% 1000003" % r.choice(names), "    print(s, x.a, x.b, y.a, y.b, z.a, z.b)"]
+    out += ["        s = (s + %s.a) %% 1000003" % r.choice(names), "    print(s, x.a, x.b, y.a, y.b, z.a, z.b, x == y, y == z, x == z, x == x0, y == x0)"]
     out += ["run(%d)" % r.randint(50, 900) for _ in range(2)]
     if r.random() < 0.3:
         out.append("print((C0(1, 2) + %s).a)" % r.choice(["3", '"q"', "nil"]))
     return out
+
+
+def closures(r):   # one loop shared by many closures: captured variables, other bodies, functions that change type or raise
+    def lam():
+        x = r.choice(["x", "x + k", "x * %d" % r.randint(-3, 5), "k - x", "x %% %d" % r.randint(2, 9), "x + a[x % len(a)]", "x + g", "x + 0.5" if r.random() < .3 else "x"])
+        return "%s => %s" % ("x", r.choice([x, "(%s) + (%s)" % (x, r.choice(["1", "k", "g"])), x]))
+    def pred():
+        return "x => " + r.choice(["x %% %d == 0" % r.randint(2, 5), "x > k", "x < g", "x != k", "x + k > %d" % r.randint(0, 200), "not (x > k)"])
+    out = ["let g = %d" % r.randint(0, 50), "let a = [%s]" % ", ".join(str(r.randint(0, 99)) for _ in range(r.randint(1, 9))),
+           "func each(t, f):", "    let s = 0", "    for x in t:", "        s = (s * 3 + f(x)) % 1000003", "    return s",
+           "func twice(t, f, h):", "    let s = 0", "    for x in t:", "        s = (s + f(x) - h(x)) % 1000003", "    return s",
+           "func sum(t):", "    return each(t, x => x)",
+           "let d = [i * %d %% 101 for i in range(%d)]" % (r.randint(1, 50), r.randint(1, 150)), "let s = 0"]
+    out.append("for k in range(%d):" % r.randint(5, 60))
+    for _ in range(r.randint(2, 5)):
+        k = r.random()
+        if k < .3: e = "each(d, %s)" % lam()
+        elif k < .5: e = "twice(d, %s, %s)" % (lam(), lam())
+        elif k < .7: e = "sum(d.map(%s))" % lam()
+        elif k < .85: e = "sum(d.filter(%s))" % pred()
+        elif k < .93: e = "len(d.filter(%s))" % pred()
+        else: e = "d.reduce((p, x) => (p + x + k) % 1009, 0)"
+        out.append("    s = (s * 7 + %s) %% 1000003" % e)
+    if r.random() < .3:
+        out.append("    g += 1")
+    if r.random() < .2:
+        out += ["    if k == %d:" % r.randint(3, 40), '        d[%d] = %s' % (0, r.choice(["1.5", '"s"', "nil", "true"]))]
+    return out + ["    if k % 5 == 0:", "        print(s)", "print(s, g)"]
 
 
 def run(cmd, env=None):
@@ -115,7 +150,7 @@ with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "f.sp")
     for k in range(count):
         r = random.Random(seed * 1000003 + k)
-        src = "\n".join(group(r) if k % 2 == 0 else hooks(r)) + "\n"
+        src = "\n".join((group, hooks, closures)[k % 3](r)) + "\n"
         with open(path, "w") as fh:
             fh.write(src)
         want = run([ref or sprint, "run", "--no-jit", path])
