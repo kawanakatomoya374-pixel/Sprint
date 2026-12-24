@@ -3590,7 +3590,7 @@ static int trace_dead_slots(const Proto *p, uint32_t header, uint8_t *dead) {
                 }
             break;
         }
-        case OP_TRY_BEGIN: case OP_TRY_END: case OP_DEFER_SCOPE: case OP_RUN_DEFERS: case OP_DEFER: case OP_DEFER_INVOKE:
+        case OP_TRY_BEGIN: case OP_TRY_END: case OP_FINALLY_BEGIN: case OP_RETHROW_WITH: case OP_DEFER_SCOPE: case OP_RUN_DEFERS: case OP_DEFER: case OP_DEFER_INVOKE:
             goto done;   /* handlers and deferred calls read locals on paths this scan does not see */
         default:
             break;
@@ -3604,7 +3604,7 @@ static int trace_dead_slots(const Proto *p, uint32_t header, uint8_t *dead) {
             const int op = code[pc], len = op_len(op);
             uint32_t succ[2];
             unsigned ns = 0U;
-            if (op == OP_RETURN || op == OP_RETURN_NIL || op == OP_THROW || op == OP_PANIC || op == OP_ASSERT_FAIL || op == OP_MATCH_FAIL) {
+            if (op == OP_RETURN || op == OP_RETURN_NIL || op == OP_THROW || op == OP_RETHROW_WITH || op == OP_PANIC || op == OP_ASSERT_FAIL || op == OP_MATCH_FAIL) {
                 ns = 0U;
             } else if (op == OP_JUMP) {
                 succ[ns++] = (uint32_t)((int64_t)pc + 5 + rd32s(code + pc + 1U));

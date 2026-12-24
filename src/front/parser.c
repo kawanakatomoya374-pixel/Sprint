@@ -559,8 +559,29 @@ static int at_finally(Parser *P) {
     return t->kind == TK_IDENT && t->len == 7 && memcmp(t->s, "finally", 7) == 0 && peek_at(P, 1)->kind == TK_COLON;
 }
 
+/* Can this `finally` block be compiled in place (copied to every way out of the try statement)?  Only when that cannot be told
+ * apart from calling it as a function: nothing that returns, yields, defers, declares a name of its own or makes a closure, and
+ * no break / continue that leaves the block. */
+static int finally_plain(const Node *n, int loops) {
+    if (!n) return 1;
+    switch (n->kind) {
+    case N_FUNC: case N_WALRUS: case S_LET: case S_CONST: case S_RETURN: case S_FUNC: case S_TRY: case S_IMPORT: case S_FROM:
+    case S_MATCH: case S_DEFER: case S_CLASS: case S_YIELD:
+        return 0;
+    case S_BREAK: case S_CONTINUE:
+        return loops > 0 && !n->str;
+    default: break;
+    }
+    if (n->kind == S_WHILE || n->kind == S_FOR) loops++;
+    if (!finally_plain(n->a, loops) || !finally_plain(n->b, loops) || !finally_plain(n->c, loops)) return 0;
+    for (int i = 0; i < n->n; i++)
+        if (!finally_plain(n->list[i], loops)) return 0;
+    return 1;
+}
+
 /* try: ... [catch [e]: ...] [finally: ...]. `finally` is a deferred closure call wrapped around the try
- * statement, so it also runs on return/break/continue and while an error propagates. */
+ * statement, so it also runs on return/break/continue and while an error propagates.  A plain block is also kept as such
+ * (c of the result), for the compiler to copy in place inside a function. */
 static Node *parse_try(Parser *P) {
     const Token *t = advance(P);
     Node *n = mk(P, S_TRY, t);
@@ -593,7 +614,14 @@ static Node *parse_try(Parser *P) {
         blk->list[0] = d;
         blk->list[1] = inner;
         blk->n = 2;
-        return blk;
+        if (!finally_plain(f->a, 0)) return blk;
+        Node *t2 = mk(P, S_TRY, t);
+        if (has_catch) { t2->a = n->a; t2->b = n->b; t2->decl = n->decl; }
+        else t2->a = n->a;
+        t2->c = f->a;
+        t2->list = arena_alloc(P->A, sizeof *t2->list);
+        t2->list[0] = blk;   /* the function form, used at module level */
+        return t2;
     }
     if (!has_catch) perr_at(P, cur(P), "expected 'catch' or 'finally' after try block");
     return n;

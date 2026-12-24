@@ -26,8 +26,9 @@ typedef struct Up {
 } Up;
 
 typedef struct ExitEnt {
-    int is_defer; /* 0 = try handler, 1 = defer scope */
-    int slot;
+    int is_defer; /* 0 = try handler, 1 = defer scope, 2 = the handler of a `finally` copied in place */
+    int slot;     /* defer: the scope's local; finally: the number of locals in scope at the try statement */
+    Node *fin;    /* finally: its block */
 } ExitEnt;
 
 typedef struct Loop {

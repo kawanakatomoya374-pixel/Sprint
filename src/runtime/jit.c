@@ -4102,6 +4102,12 @@ static int jh_try_begin(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
     h->pc = vm->frames[vm->nframes - 1].fn->proto->code + n;
     h->sp = (SpValue *)(uintptr_t)ops;
     h->ddepth = vm->ndr;
+    h->fin = 0;
+    return 1;
+}
+static int jh_finally_begin(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    if (!jh_try_begin(vm, ops, n, dst)) return 0;
+    vm->handlers[vm->nh - 1].fin = 1;
     return 1;
 }
 static int jh_try_end(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
@@ -4114,8 +4120,8 @@ static int do_try(JC *c, uint32_t pc, int op) {
     if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-    const uint32_t tgt = op == OP_TRY_BEGIN ? pc + 5 + (uint32_t)rd32s(c->code + pc + 1) : 0;
-    EM(ST_hconcat, soff(c, c->dep), soff(c, c->dep), (int32_t)tgt, soff(c, c->dep), 0, (uint64_t)(uintptr_t)(op == OP_TRY_BEGIN ? jh_try_begin : jh_try_end));
+    const uint32_t tgt = op != OP_TRY_END ? pc + 5 + (uint32_t)rd32s(c->code + pc + 1) : 0;
+    EM(ST_hconcat, soff(c, c->dep), soff(c, c->dep), (int32_t)tgt, soff(c, c->dep), 0, (uint64_t)(uintptr_t)(op == OP_TRY_BEGIN ? jh_try_begin : op == OP_FINALLY_BEGIN ? jh_finally_begin : jh_try_end));
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
@@ -5404,10 +5410,10 @@ static int walk(JC *c) {
             break;
         }
         case OP_JUMP: ok = do_jump(c, pc); reach = 0; break;
-        case OP_TRY_BEGIN: case OP_TRY_END: ok = do_try(c, pc, op); break;
+        case OP_TRY_BEGIN: case OP_TRY_END: case OP_FINALLY_BEGIN: ok = do_try(c, pc, op); break;
         case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE: ok = do_cell(c, pc, op); break;
         case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS: ok = do_defer(c, pc, op); break;
-        case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
+        case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_RETHROW_WITH: ok = do_exit_here(c); reach = 0; break;   /* error paths (`super` called twice, no case matched): the interpreter raises */
         case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
             int jop;
             uint32_t tpc;
@@ -5471,7 +5477,7 @@ static int op_allowed(int op, int unit) {
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
     case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
-    case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
+    case OP_FINALLY_BEGIN: case OP_RETHROW_WITH: case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL: case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS:
         return 1;
@@ -5580,7 +5586,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
         int op = c->code[pc], len = op_len(op);
         if (len <= 0 || pc + (uint32_t)len > end) { c->why = "bad instruction"; goto done; }
         c->isins[pc - c->hdr] = 1;
-        if (op == OP_TRY_BEGIN) c->has_try = 1;
+        if (op == OP_TRY_BEGIN || op == OP_FINALLY_BEGIN) c->has_try = 1;
         if (!op_allowed(op, c->unit)) { (void)snprintf(c->whybuf, sizeof c->whybuf, "unsupported op 0x%02x", (unsigned)op); c->why = c->whybuf; goto done; }
         if (op == OP_LOAD_MODULE || op == OP_STORE_MODULE) {
             int slot = (int)rd16(c->code + pc + 1), f = 0;

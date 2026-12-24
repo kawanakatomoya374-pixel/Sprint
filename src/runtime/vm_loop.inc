@@ -1058,6 +1058,15 @@ extern void opstat_note(unsigned op);
             vm->pend_obj = v;
             RAISE();
         }
+        case OP_RETHROW_WITH: {
+            unsigned s = U16();
+            SpValue e2 = sp[-1];
+            if (base[s].type != T_ERROR || e2.type != T_ERROR) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: RETHROW_WITH"); RAISE(); }
+            sp--;
+            vm->pend_obj = combine_errors(vm, base[s], e2);
+            RAISE();
+        }
+        case OP_FINALLY_BEGIN:
         case OP_TRY_BEGIN: {
             int32_t off = I32();
             if (vm->nh >= vm->hcap) { SYNC(); vm_fatal(vm, RS_MEMORY, "try nesting limit exceeded"); }
@@ -1066,6 +1075,7 @@ extern void opstat_note(unsigned op);
             h->pc = pc + off;
             h->sp = sp;
             h->ddepth = vm->ndr;
+            h->fin = pc[-5] == OP_FINALLY_BEGIN;
             break;
         }
         case OP_TRY_END: vm->nh--; break;
@@ -2088,7 +2098,9 @@ extern void opstat_note(unsigned op);
             fr = &vm->frames[top];
             int is_panic = uncatchable(AS_ERROR(ev));
             Handler *h = NULL;
-            if (!is_panic && vm->nh > 0 && vm->handlers[vm->nh - 1].frame == top) h = &vm->handlers[vm->nh - 1];
+            if (is_panic)   /* a panic passes the `catch` handlers by, not the `finally` ones */
+                while (vm->nh > 0 && vm->handlers[vm->nh - 1].frame == top && !vm->handlers[vm->nh - 1].fin) vm->nh--;
+            if (vm->nh > 0 && vm->handlers[vm->nh - 1].frame == top) h = &vm->handlers[vm->nh - 1];
             int stop = h ? h->ddepth : fr->dbase;
             if (vm->ndr > stop) {
                 defer_mode = FK_DEFER_UNWIND;

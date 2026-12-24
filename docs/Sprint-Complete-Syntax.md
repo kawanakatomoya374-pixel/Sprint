@@ -544,6 +544,8 @@ finally:
 - `throw` できるのは error 値だけです（`error(kind, message)` で作ります）。
 - `catch` の名前は省略できます。`catch` を省略して `finally` だけも書けます。
 - `finally` は、正常終了・`return`・`break`・`continue`・エラー伝播のどれで抜けるときにも最後に 1 回実行されます。
+- `finally` の中の `return` は外の関数から戻りません。中で宣言した名前は外に見えません。
+- 関数内の `finally` が代入・式・`if`・ループだけなら、関数を作らずにその場で実行するので速くなります。この場合、`finally` の中で起きたエラーのトレースバックには `<anonymous>` の行が出ません。`return`・`let`・`func`・`try`・`match`・`defer`・`yield` を含む `finally` とモジュール直下の `finally` は、これまでどおり関数として呼びます。
 
 ### try 式
 
@@ -666,7 +668,7 @@ export class Foo: ...
 | `{x}` | `{x: x}` |
 | `a?.b` | `a` が `nil` なら `nil`、そうでなければ `a.b` |
 | `try e else d` | `e` が失敗したら `d` |
-| `try:` … `finally:` | `defer` で包んだ展開 |
+| `try:` … `finally:` | `defer` で包んだ展開（関数内の単純な `finally` はその場に展開） |
 
 ---
 

@@ -521,6 +521,8 @@ enum Op {
     OP_RETURN_NIL = 0x57,
     OP_FOR_PREP = 0x60, OP_FOR_NEXT = 0x61, OP_RANGE_PREP = 0x62, OP_RANGE_NEXT = 0x63,
     OP_THROW = 0x68, OP_TRY_BEGIN = 0x69, OP_TRY_END = 0x6A,
+    OP_FINALLY_BEGIN = 0x6B,   /* TRY_BEGIN whose handler also takes a panic or a coroutine close (it rethrows) */
+    OP_RETHROW_WITH = 0x6C,    /* the finally block of the error in local n failed: pop that error, note it as suppressed, throw */
     OP_PANIC = 0x70, OP_ASSERT_FAIL = 0x71, OP_MATCH_FAIL = 0x72,
     OP_DEFER_SCOPE = 0x74, OP_RUN_DEFERS = 0x75, OP_DEFER = 0x76, OP_DEFER_INVOKE = 0x77,
     OP_RAISE_ERR = 0x78, OP_YIELD = 0x79,
@@ -603,6 +605,7 @@ typedef struct Handler {
     const uint8_t *pc;
     SpValue *sp;
     int ddepth;   /* defer record depth at TRY_BEGIN */
+    int fin;      /* FINALLY_BEGIN: catches the uncatchable errors too */
 } Handler;
 
 typedef struct DeferRec {
