@@ -964,6 +964,8 @@ int vm_where(const VM *vm, int level, const char **file, int *line);   /* the pl
 int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val);
 int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -1 */
 int lua_pure_native(const NativeDesc *d);
+int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor; 0 = another one */
+int64_t lua_table_len(STable *t);
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
 extern const NativeDesc lib_lua_fns[];
 extern const NativeDesc lib_love_fns[]; /* helpers of the love module (lib_love.c) */

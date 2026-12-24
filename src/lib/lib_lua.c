@@ -1445,3 +1445,5 @@ int lua_pure_native(const NativeDesc *d) {
     for (const NativeDesc *q = lib_lua_fns; q->name; q++) { if (q == d) return 1; if (q->fn == l_sort) return 0; }
     return 0;
 }
+int lua_trace_native(const NativeDesc *d) { return d->fn == l_one ? 1 : d->fn == l_len ? 2 : d->fn == l_floor ? 3 : 0; }
+int64_t lua_table_len(STable *t) { return tlen(t); }

@@ -442,7 +442,7 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
                 if (in->op == SP_TIR_CGUARD && in->a == ph->dst && in->aux == 0U) { cls = in->imm; have_cls = 1; }
             }
             init = ph->a;
-        } else if (ph->op == SP_TIR_UCELL) {   /* an upvalue cell of a loop-invariant closure that the loop identity-guards */
+        } else if (ph->op == SP_TIR_UCELL && ph->imm == 0U) {   /* an upvalue cell of a loop-invariant closure that the loop identity-guards */
             const SpTIRInst *cl = NULL;
             uint32_t by_proto = 0U;   /* the guard is on the closure's function */
             for (size_t i = 0U; i < n; i++) if (ir->inst[i].dst == ph->a && ir->inst[i].op == SP_TIR_PHI) cl = &ir->inst[i];
@@ -1385,6 +1385,16 @@ int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *ou
     SpTIRType t;
     if (!tir_value_type(ir, fn, &t) || t != SP_TIR_T_REF) return 0;
     return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_REF, fn, SP_TIR_NO_VALUE, idx, 0U, 1, out);
+}
+int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out) {
+    SpTIRType t;
+    if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_I64, table, SP_TIR_NO_VALUE, 0U, 1U, 1, out);
+}
+int sp_tir_emit_tents(SpTraceIR *ir, SpTIRValue table, uint32_t entry, uint64_t key, SpTIRValue *out) {
+    SpTIRType t;
+    if (key == 0U || !tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_REF, table, SP_TIR_NO_VALUE, entry, key, 1, out);
 }
 int sp_tir_emit_rguard(SpTraceIR *ir, SpTIRValue ref, uint64_t ptr) {
     SpTIRType t;

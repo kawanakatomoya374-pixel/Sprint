@@ -971,6 +971,33 @@ static int ta_run_access(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t reg, int s
     for (unsigned k = 0U; k < 4U; k++) a->bytes[at[k] - 1U] = (uint8_t)(a->len - at[k]);
     return 1;
 }
+/* dst = the value under integer key rb in the table ra: a table without an index whose entry for the key is where the first key says (table_run,
+ * or a small one). Anything else, and a value of another type, deoptimises. */
+static int ta_run_load(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t dst, uint8_t tag) {
+    return ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_IDX, 0) && ta_jcc(a, 0x85U, TA_DEOPT) && ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_NENT, 0) && ta_jcc(a, 0x84U, TA_DEOPT) &&
+           ta_op_mem8(a, 0x8bU, 10U, ra, L_TAB_ENTS, -1) && ta_op_mem8(a, 0x8bU, 10U, 10U, 8U, -1) && ta_reg_neg(a, 10U) && ta_reg_binop(a, 10U, rb, 0x01U) &&
+           ta_op_mem8(a, 0x3bU, 10U, ra, L_TAB_NENT, -1) && ta_jcc(a, 0x83U, TA_DEOPT) && ta_shift_imm(a, 10U, 4U, 5U) && ta_op_mem8(a, 0x03U, 10U, ra, L_TAB_ENTS, -1) &&
+           ta_op_mem8(a, 0x3bU, rb, 10U, 8U, -1) && ta_jcc(a, 0x85U, TA_DEOPT) && ta_op_mem8(a, 0x83U, 7U, 10U, 0U, T_INT) && ta_jcc(a, 0x85U, TA_DEOPT) &&
+           ta_op_mem8(a, 0x83U, 7U, 10U, 16U, tag) && ta_jcc(a, 0x85U, TA_DEOPT) && ta_field_load(a, dst, 10U, 16U);
+}
+static int ta_op_mem32(TraceAsm *a, uint8_t op, uint8_t reg, uint8_t base, uint32_t disp) {
+    if (a->len + 8U > sizeof a->bytes) return 0;
+    a->bytes[a->len++] = (uint8_t)(0x48U | (reg >= 8U ? 0x04U : 0U) | (base >= 8U ? 0x01U : 0U));
+    a->bytes[a->len++] = op;
+    a->bytes[a->len++] = (uint8_t)(0x80U | ((reg & 7U) << 3) | (base & 7U));
+    if ((base & 7U) == 4U) a->bytes[a->len++] = 0x24U;
+    memcpy(&a->bytes[a->len], &disp, 4U);
+    a->len += 4U;
+    return 1;
+}
+/* dst = the entry array of the table ra, whose entry e holds the string `key` */
+static int ta_tents(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t e, uint64_t key) {
+    if (!ta_op_mem32(a, 0x81U, 7U, ra, L_TAB_NENT) || a->len + 4U > sizeof a->bytes) return 0;   /* cmp qword [ra + nent], e */
+    memcpy(&a->bytes[a->len], &e, 4U);
+    a->len += 4U;
+    return ta_jcc(a, 0x86U, TA_DEOPT) && ta_op_mem8(a, 0x8bU, dst, ra, L_TAB_ENTS, -1) && ta_field_tagcmp(a, dst, e * 32U, T_STRING) && ta_jcc(a, 0x85U, TA_DEOPT) &&
+           ta_reg_imm(a, 10U, key) && ta_op_mem32(a, 0x3bU, 10U, dst, e * 32U + 8U) && ta_jcc(a, 0x85U, TA_DEOPT);
+}
 static void ta_run_end(TraceAsm *a, size_t over) { const int32_t d = (int32_t)(a->len - (over + 4U)); memcpy(&a->bytes[over], &d, sizeof d); }
 #endif
 /* dst = byte `rb` of the string in ra; an index outside 0 .. len-1 deoptimises */
@@ -1068,6 +1095,33 @@ static TrTGet tr_tget_miss(const STable *t, int64_t key) {
     if (table_find_int(t, key) >= 0) r.fail = 1U;
     return r;
 }
+#if SP_JIT_X86
+static TrTGet tr_tlen(STable *t, int64_t unused) {
+    TrTGet r = {0, 1U};
+    (void)unused;
+    if (t->meta == NULL) { r.v = lua_table_len(t); r.fail = 0U; }
+    return r;
+}
+/* dst = #t: a run that starts at 1 is as long as it has entries, anything else is for the helper */
+static int ta_tlen(TraceAsm *a, uint8_t dst, uint8_t ra) {
+    static const uint8_t cc[4] = {0x75U, 0x76U, 0x75U, 0x75U};
+    size_t at[4], over;
+    for (unsigned k = 0U; k < 4U; k++) {
+        if (!(k == 0U ? ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_IDX, 0) : k == 1U ? ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_CAP, L_TAB_SMALL) : k == 2U ? ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_META, 0) :
+              ta_op_mem8(a, 0x8bU, 10U, ra, L_TAB_ENTS, -1) && ta_op_mem8(a, 0x83U, 7U, 10U, 8U, 1)) || a->len + 2U > sizeof a->bytes) return 0;
+        a->bytes[a->len] = cc[k]; at[k] = a->len + 2U; a->len += 2U;
+    }
+    if (!ta_op_mem8(a, 0x8bU, dst, ra, L_TAB_NENT, -1) || a->len + 5U > sizeof a->bytes) return 0;
+    a->bytes[a->len] = 0xe9U;
+    over = a->len + 1U;
+    memset(&a->bytes[a->len + 1U], 0, 4U);
+    a->len += 5U;
+    for (unsigned k = 0U; k < 4U; k++) a->bytes[at[k] - 1U] = (uint8_t)(a->len - at[k]);
+    if (!ta_leaf_call(a, dst, ra, ra, (uint64_t)(uintptr_t)&tr_tlen)) return 0;
+    ta_run_end(a, over);
+    return 1;
+}
+#endif
 /* argv[0] = the table, argv[1] = the key, argv[2] = the value (integers); table_set grows the table but never collects */
 static unsigned trace_tset(VM *vm, SpValue *argv, unsigned tag) {
     (void)tag;
@@ -2176,9 +2230,15 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             break;
         case SP_TIR_ALOAD:
             if (in->aux & 8U) {   /* a table read */
-                if (dst >= 16U || ra >= 16U || rb >= 16U) goto done;
+                if ((dst >= 16U && !(ta_isx(dst) && (in->aux & 32U))) || ra >= 16U || rb >= 16U) goto done;
                 if (in->aux & 16U) {   /* the key is expected to be absent: the helper */
                     if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
+                } else if (in->aux & 32U) {   /* a value of another type than integer */
+#if SP_JIT_X86
+                    if (!ta_run_load(a, ra, rb, dst, (uint8_t)in->imm)) goto done;
+#else
+                    goto done;
+#endif
                 } else {   /* inline probe; the helper only serves a table without an index */
 #if !SP_JIT_X86
                     if (!ta_tget_i(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_hit)) goto done;
@@ -2265,6 +2325,15 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (dst >= 16U || !ta_new_inst(a, dst, in->imm)) goto done;
             break;
         case SP_TIR_UCELL:
+            if (in->imm != 0U) {
+#if SP_JIT_X86
+                if (in->imm == 1U) { if (dst >= 16U || ra >= 16U || !ta_tlen(a, dst, ra)) goto done; break; }
+                if (dst >= 16U || ra >= 16U || !ta_tents(a, dst, ra, in->aux, in->imm)) goto done;
+                break;
+#else
+                goto done;
+#endif
+            }
             if (dst >= 16U || ra >= 16U || !ta_mem_load(a, dst, ra, (uint32_t)offsetof(SFunc, up)) ||
                 !ta_mem_load(a, dst, dst, in->aux * 8U)) goto done;
             break;
@@ -2449,7 +2518,7 @@ static uint8_t trace_ir_runtime_type(const SpTraceIR *ir, SpTIRValue value) {
         case SP_TIR_ALOAD: case SP_TIR_FLOAD:
             if (in->op == SP_TIR_FLOAD && (in->imm & TIR_RAW)) return in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_INT;
             return (uint8_t)in->imm;
-        case SP_TIR_UCELL: return (uint8_t)T_CELL;
+        case SP_TIR_UCELL: return in->type == SP_TIR_T_I64 ? (uint8_t)T_INT : (uint8_t)T_CELL;
         case SP_TIR_SLOAD: return (uint8_t)T_INT;
         case SP_TIR_LEAFCALL: return in->type == SP_TIR_T_BOOL ? (uint8_t)T_BOOL : (uint8_t)T_INT;
         case SP_TIR_FFCALL: return in->type == SP_TIR_T_F64 ? (uint8_t)T_FLOAT : (uint8_t)T_INT;
@@ -3443,6 +3512,21 @@ static int trace_field_access(SpTraceIR *ir, FieldState *fs, int is_set, SpTIRVa
 }
 
 
+/* The entries under constant string keys that a trace uses: each (table value, key) has one entry-array reference for the iteration (nothing in it
+ * moves the entries: a trace that inserts keys has no writes through them, and those are all performed at the iteration's end) */
+typedef struct { SpTIRValue t[24], base[24]; const SString *key[24]; uint32_t e[24]; unsigned n; int stored, grown; } TentState;
+#if SP_JIT_X86
+static int trace_tent(SpTraceIR *ir, TentState *ts, const STable *h, SpTIRValue t, const SString *key, uint32_t *e, SpTIRValue *base) {
+    int64_t at = -1;
+    for (unsigned k = 0U; k < ts->n; k++) if (ts->t[k] == t && ts->key[k] == key) { *e = ts->e[k]; *base = ts->base[k]; return 1; }
+    for (int64_t j = 0; j < h->nent && j < 4096 && at < 0; j++) if (h->ents[j].key.type == T_STRING && AS_STR(h->ents[j].key) == key) at = j;
+    if (at < 0 || ts->n >= 24U || !sp_tir_emit_tents(ir, t, (uint32_t)at, (uint64_t)(uintptr_t)key, base)) return 0;
+    ts->t[ts->n] = t; ts->key[ts->n] = key; ts->e[ts->n] = (uint32_t)at; ts->base[ts->n] = *base; ts->n++;
+    *e = (uint32_t)at;
+    return 1;
+}
+#endif
+
 /* ---- ffi views: a[i] / p[i] on Arr / Ptr and s.x on Struct become guarded raw loads and stores (x86-64; the AArch64 emitter does not take them yet) ---- */
 #if SP_JIT_RAW
 typedef struct { SpTIRValue obj[8]; int64_t off[8]; int sz[8]; unsigned n; SpTIRValue ea[8], ei[8], ev[8], ad[8]; int64_t etc[8]; SpTIRValue pa[16], pb[16]; unsigned np; } RawStores;   /* the iteration's raw stores: object value (0: an array / pointer element), offset, size */
@@ -3843,17 +3927,19 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
 #define SLOTV(I) ((I) < slot_count ? locals[(I)] : mslots[mod_idx[(I) - slot_count]])
     const SModule **mhint = NULL;     /* per SSA value: the module object a module variable held (math.sin(x) calls) */
     const SString **skey = NULL;   /* per SSA value: the string constant a placeholder stands for (only a sunk table literal's keys and reads look at it) */
+    const STable **thint = NULL;   /* per SSA value: the table it held at recording time */
     const SArray **vhint = NULL;   /* per SSA value: the array object it held when the trace was recorded (element types come from it) */
     const Proto *leafp[4];            /* callees called as native leaf predicates: their recorded steps are not walked */
     unsigned nleafp = 0U;
     FieldState fs;
+    TentState tes;
     GuardSet gs;
 #if SP_JIT_RAW
     RawStores rs;
 #endif
     VObj vobj[8];
     unsigned nvobj = 0U;
-    SpTIRValue nil_v[8], tg_v[8];     /* nil placeholders; results of table reads (tg_k: 1 = expected present, 2 = expected absent) */
+    SpTIRValue nil_v[32], tg_v[8];     /* nil placeholders; results of table reads (tg_k: 1 = expected present, 2 = expected absent) */
     uint8_t tg_k[8];
     unsigned nnil = 0U, ntg = 0U;
     SpTIRValue known_v[16];           /* values a guard has settled ... */
@@ -4132,11 +4218,13 @@ walked:
     khint = (const SClass **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *khint);
     fhint = (const SFunc **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *fhint);
     ihint = (const SInstance **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *ihint);
+    thint = (const STable **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *thint);
     vhint = (const SArray **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *vhint);
     skey = (const SString **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *skey);
     mhint = (const SModule **)calloc((size_t)slot_total * 2U + (size_t)np * 3U + 16U, sizeof *mhint);
-    if (!used || !param || !phi || !current || !kmask || !stack || !vhint || !skey || !mhint || !ihint || !fhint || !chint || !khint) goto done;
+    if (!used || !param || !phi || !current || !kmask || !stack || !vhint || !thint || !skey || !mhint || !ihint || !fhint || !chint || !khint) goto done;
     memset(&fs, 0, sizeof fs);
+    memset(&tes, 0, sizeof tes);
     memset(vobj, 0, sizeof vobj);
     memset(&gs, 0, sizeof gs);
 #if SP_JIT_RAW
@@ -4237,6 +4325,7 @@ walked:
             continue;
         }
         if (SLOTV(i).type == T_ARRAY) vhint[phi[i]] = AS_ARRAY(SLOTV(i));
+        if (SLOTV(i).type == T_TABLE) thint[phi[i]] = AS_TABLE(SLOTV(i));
         if (SLOTV(i).type == T_MODULE) mhint[phi[i]] = AS_MODULE(SLOTV(i));
         if (SLOTV(i).type == T_INSTANCE) ihint[phi[i]] = AS_INSTANCE(SLOTV(i));
         if (SLOTV(i).type == T_FUNCTION) fhint[phi[i]] = AS_FUNC(SLOTV(i));
@@ -4346,7 +4435,7 @@ walked:
             break;
         case OP_NIL:   /* a nil placeholder: only a comparison with the result of a table read looks at it */
             if (i + 1U >= np || (path[i + 1U].op != OP_EQ && path[i + 1U].op != OP_NE)) { why = "nil outside a comparison"; goto done; }   /* the placeholder is an integer 0: it must not reach anything else */
-            if (depth >= stack_capacity || nnil >= 8U || !sp_tir_emit_const_i64(ir, 0, &r)) goto done;
+            if (depth >= stack_capacity || nnil >= 32U || !sp_tir_emit_const_i64(ir, 0, &r)) goto done;
             nil_v[nnil++] = r;
             stack[depth++] = r;
             break;
@@ -4466,6 +4555,7 @@ walked:
                 if (an != bn) {
                     const SpTIRValue o = an ? b : a;
                     for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == o) tk = tg_k[k];
+                    if (tk == 0) { const uint8_t rt = trace_ir_runtime_type(ir, o); if (rt != UINT8_MAX && rt != (uint8_t)T_NIL) tk = 1; }   /* its type was checked where it was loaded */
                     if (tk == 0) { why = "nil comparison of an unknown value"; goto done; }
                     {
                         const int isnil = tk == 2;
@@ -4516,6 +4606,26 @@ walked:
                 stack[depth++] = r;
                 break;
             }
+#if SP_JIT_X86
+            if (ir->value_types[a] == SP_TIR_T_REF && b < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && skey[b] != NULL) {   /* t["name"] */
+                uint32_t te;
+                SpTIRValue eb;
+                const STable *th = a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? thint[a] : NULL;
+                SpTIRType vty;
+                if (th == NULL || trace_ir_runtime_type(ir, a) != (uint8_t)T_TABLE || !trace_tent(ir, &tes, th, a, skey[b], &te, &eb)) { why = "table read: key not at a known place"; goto done; }
+                if (!trace_value_type(th->ents[te].val.type, &vty)) goto done;
+                if (!trace_field_access(ir, &fs, 0, eb, te * (uint32_t)sizeof(TEntry) + (uint32_t)offsetof(TEntry, val), 0U, vty, (uint8_t)th->ents[te].val.type, &r)) { why = "table read may alias a pending write"; goto done; }
+                if (vty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
+                    const SpValue ev = th->ents[te].val;
+                    if (ev.type == T_ARRAY) vhint[r] = AS_ARRAY(ev);
+                    else if (ev.type == T_INSTANCE) ihint[r] = AS_INSTANCE(ev);
+                    else if (ev.type == T_TABLE) thint[r] = AS_TABLE(ev);
+                    else if (ev.type == T_FUNCTION) fhint[r] = AS_FUNC(ev);
+                }
+                stack[depth++] = r;
+                break;
+            }
+#endif
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE && ir->value_types[b] == SP_TIR_T_I64) {
                 int hit = 1;
                 if (array_stored) { why = "table read after a write in the same iteration"; goto done; }
@@ -4528,6 +4638,25 @@ walked:
                         break;
                     }
                 }
+#if SP_JIT_X86
+                {   /* a table of anything but integers under consecutive keys */
+                    const STable *th = a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? thint[a] : NULL;
+                    SpTIRType vty;
+                    if (hit && th != NULL && th->idx == NULL && th->nent > 0 && th->ents[0].key.type == T_INT && th->ents[0].val.type != T_INT) {
+                        const SpValue ev = th->ents[0].val;
+                        if (!trace_value_type(ev.type, &vty) || !sp_tir_emit_aload(ir, vty, (uint8_t)ev.type, a, b, &r)) goto done;
+                        ir->inst[ir->count - 1U].aux = 8U | 32U;
+                        if (r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
+                            if (ev.type == T_ARRAY) vhint[r] = AS_ARRAY(ev);
+                            else if (ev.type == T_INSTANCE) ihint[r] = AS_INSTANCE(ev);
+                            else if (ev.type == T_TABLE) thint[r] = AS_TABLE(ev);
+                            else if (ev.type == T_FUNCTION) fhint[r] = AS_FUNC(ev);
+                        }
+                        stack[depth++] = r;
+                        break;
+                    }
+                }
+#endif
                 if (!sp_tir_emit_aload(ir, SP_TIR_T_I64, (uint8_t)T_INT, a, b, &r)) goto done;
                 ir->inst[ir->count - 1U].aux = hit ? 8U : 24U;
                 tg_v[ntg] = r; tg_k[ntg] = hit ? 1U : 2U; ntg++;
@@ -4604,8 +4733,8 @@ walked:
             case T_INT: ety = SP_TIR_T_I64; break;
             case T_FLOAT: ety = SP_TIR_T_F64; break;
             case T_BOOL: ety = SP_TIR_T_BOOL; break;
-            case T_ARRAY: case T_INSTANCE: ety = SP_TIR_T_REF; break;
-            case T_NIL: case T_STRING: case T_TABLE: case T_FUNCTION: case T_CLASS: case T_MODULE:
+            case T_ARRAY: case T_INSTANCE: case T_TABLE: ety = SP_TIR_T_REF; break;
+            case T_NIL: case T_STRING: case T_FUNCTION: case T_CLASS: case T_MODULE:
             case T_ITERATOR: case T_COROUTINE: case T_ERROR: case T_NATIVE: case T_CELL: case T_UNINIT:
                 why = "array element type"; goto done;
             default: why = "array element type"; goto done;
@@ -4615,6 +4744,7 @@ walked:
             if (array_packed(h)) ir->inst[ir->count - 1U].aux |= 4U;   /* the sample is a packed array: payload loads guarded by its note */
             if (e0.type == T_ARRAY && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) vhint[r] = AS_ARRAY(e0);
             if (e0.type == T_INSTANCE && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ihint[r] = AS_INSTANCE(e0);
+            if (e0.type == T_TABLE && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) thint[r] = AS_TABLE(e0);
             stack[depth++] = r;
             break;
         }
@@ -4778,6 +4908,7 @@ walked:
                 if (fty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
                     if (ksl[sv.as.i].type == T_ARRAY) vhint[r] = AS_ARRAY(ksl[sv.as.i]);
                     else if (ksl[sv.as.i].type == T_INSTANCE) ihint[r] = AS_INSTANCE(ksl[sv.as.i]);
+                    else if (ksl[sv.as.i].type == T_TABLE) thint[r] = AS_TABLE(ksl[sv.as.i]);
                 }
                 stack[depth++] = r;
             }
@@ -4818,6 +4949,7 @@ walked:
                 if (fty == SP_TIR_T_REF && r < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
                     if (cell->v.type == T_ARRAY) vhint[r] = AS_ARRAY(cell->v);
                     else if (cell->v.type == T_INSTANCE) ihint[r] = AS_INSTANCE(cell->v);
+                    else if (cell->v.type == T_TABLE) thint[r] = AS_TABLE(cell->v);
                 }
                 stack[depth++] = r;
             }
@@ -5043,6 +5175,26 @@ walked:
                 why = "native call: not a module function"; goto done;
             }
             nm = AS_FUNC(fvn)->nat->name;
+            {
+                const int lk = lua_trace_native(AS_FUNC(fvn)->nat);
+                if (lk == 1) {   /* the first of a call's results: a value that is no list (several results come as one) is it */
+                    const uint8_t rt = trace_ir_runtime_type(ir, arg);
+                    if (rt == (uint8_t)T_ARRAY || rt == (uint8_t)T_NIL || rt == UINT8_MAX || (arg < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && (skey[arg] != NULL || fhint[arg] != NULL))) { why = "L.one: a list"; goto done; }
+                    if (!trace_guard_once(ir, &gs, 1, recv, (uint64_t)(uintptr_t)md)) goto done;
+                    stack[depth++] = arg;
+                    break;
+                }
+#if SP_JIT_X86
+                if (lk == 2) {
+                    if (ir->value_types[arg] != SP_TIR_T_REF || trace_ir_runtime_type(ir, arg) != (uint8_t)T_TABLE || trace_vobj_find(vobj, nvobj, arg) != NULL || tes.grown) { why = "#t: not a table, or one that may grow"; goto done; }
+                    if (!trace_guard_once(ir, &gs, 1, recv, (uint64_t)(uintptr_t)md) || !sp_tir_emit_tlen(ir, arg, &r)) goto done;
+                    stack[depth++] = r;
+                    break;
+                }
+#endif
+                if (lk == 3) nm = "floor";
+                else if (lk != 0) { why = "native call: function not supported"; goto done; }
+            }
             if (strcmp(nm, "sin") == 0) lf = sin; else if (strcmp(nm, "cos") == 0) lf = cos; else if (strcmp(nm, "exp") == 0) lf = exp;
             else if (strcmp(nm, "tan") == 0) lf = tan; else if (strcmp(nm, "atan") == 0) lf = atan;
             else if (strcmp(nm, "log") == 0) { lf = log; log_guard = 1U; }
@@ -5136,7 +5288,22 @@ walked:
                 }
             }
 #endif
+#if SP_JIT_X86
+            if (ir->value_types[a] == SP_TIR_T_REF && b < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && skey[b] != NULL) {   /* t["name"] = number: the entry is there */
+                uint32_t te;
+                SpTIRValue eb;
+                const STable *th = a < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? thint[a] : NULL;
+                if (th == NULL || trace_ir_runtime_type(ir, a) != (uint8_t)T_TABLE || po->pred == 2U || tes.grown || (v < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U && (skey[v] != NULL || fhint[v] != NULL)) ||
+                    ir->value_types[v] == SP_TIR_T_REF || !trace_tent(ir, &tes, th, a, skey[b], &te, &eb)) { why = "table write: not a number under a key that is there"; goto done; }
+                if (!trace_field_access(ir, &fs, 1, eb, te * (uint32_t)sizeof(TEntry) + (uint32_t)offsetof(TEntry, val), v, SP_TIR_T_I64, 0U, NULL)) { why = "table write"; goto done; }
+                tes.stored = 1;
+                array_stored = 1; ast_other = 1;
+                break;
+            }
+#endif
             if (ir->value_types[a] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE) {
+                if (tes.stored) { why = "a table may grow while a write to an entry is pending"; goto done; }
+                tes.grown = 1;
                 if (ir->value_types[b] != SP_TIR_T_I64 || ir->value_types[v] != SP_TIR_T_I64) { why = "table write: key or value type"; goto done; }
                 for (unsigned k = 0U; k < ntg; k++) if (tg_v[k] == v && tg_k[k] == 2U) { why = "table write of an absent value"; goto done; }
                 if (po->pred == 2U && !sp_tir_emit_guard(ir, pcond, i + 1U, SP_TIR_GUARD_PRED)) goto done;
@@ -5209,8 +5376,8 @@ walked:
             case T_INT: ety = SP_TIR_T_I64; break;
             case T_FLOAT: ety = SP_TIR_T_F64; break;
             case T_BOOL: ety = SP_TIR_T_BOOL; break;
-            case T_ARRAY: case T_INSTANCE: case T_FUNCTION: ety = SP_TIR_T_REF; break;
-            case T_NIL: case T_STRING: case T_TABLE: case T_CLASS: case T_MODULE:
+            case T_ARRAY: case T_INSTANCE: case T_FUNCTION: case T_TABLE: ety = SP_TIR_T_REF; break;
+            case T_NIL: case T_STRING: case T_CLASS: case T_MODULE:
             case T_ITERATOR: case T_COROUTINE: case T_ERROR: case T_NATIVE: case T_CELL: case T_UNINIT:
             default: why = "for-in: element type"; goto done;
             }
@@ -5228,6 +5395,7 @@ walked:
             if (e0.type == T_ARRAY && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) vhint[ev] = AS_ARRAY(e0);
             if (e0.type == T_INSTANCE && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) ihint[ev] = AS_INSTANCE(e0);
             if (e0.type == T_FUNCTION && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) fhint[ev] = AS_FUNC(e0);
+            if (e0.type == T_TABLE && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) thint[ev] = AS_TABLE(e0);
             if (po->nvars == 2U) stack[depth++] = cur;
             stack[depth++] = ev;
             if (!sp_tir_emit_const_i64(ir, 1, &one) || !sp_tir_emit_binary(ir, SP_TIR_IADD, cur, one, &nx)) goto done;
@@ -5400,7 +5568,7 @@ walked:
     p->trace_any = 1;
 done:
     if (!ok && trace_debug_env()) (void)fprintf(stderr, "trace-jit: path builder rejected %s@%u: %s\n", p->name ? p->name : "?", header, why);
-    free(used); free(dead); free(param); free(phi); free(current); free(kmask); free(stack); free(phi_local); free(vhint); free(skey); free(mhint); free(ihint); free(fhint); free(chint); free(khint); free(cand); free(fpar); free(fphi);
+    free(used); free(dead); free(param); free(phi); free(current); free(kmask); free(stack); free(phi_local); free(vhint); free(thint); free(skey); free(mhint); free(ihint); free(fhint); free(chint); free(khint); free(cand); free(fpar); free(fphi);
     if (!ok) sp_tir_destroy(ir);
     return ok;
 #undef SLOTV
