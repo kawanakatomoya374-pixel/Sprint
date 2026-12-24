@@ -4483,16 +4483,16 @@ walk:
                 int64_t t = (int64_t)pc + 5 + off;
                 int dir;
                 if (off <= 0 || t >= (int64_t)wp->code_len) goto done;
-                if (lvl == 0U && op == OP_JUMP_IF_FALSE && !g_nopred && !pred_refused(pc)) {   /* `if cond: a[i] = v` and nothing else: one trace for both directions */
+                if (op == OP_JUMP_IF_FALSE && !g_nopred && !pred_refused(pc)) {   /* `if cond: a[i] = v` and nothing else: one trace for both directions */
                     uint32_t bq = pc + 5U, jq = 0U;
                     int nst = 0, nsl = 0, nar = 0, shape = 1;
                     while (bq < (uint32_t)t) {
                         const int bop = wc[bq], bl = op_len(bop);
                         if (bl <= 0) { shape = 0; break; }
-                        if (bop == OP_LOAD_LOCAL || bop == OP_SMALLINT) {}
+                        if (bop == OP_LOAD_LOCAL || bop == OP_SMALLINT || bop == OP_LOAD_MODULE) {}
                         else if ((bop == OP_ADD || bop == OP_SUB) && ++nar <= 3) {}
                         else if (bop == OP_SET_INDEX) nst++;
-                        else if (bop == OP_STORE_LOCAL) nsl++;
+                        else if (bop == OP_STORE_LOCAL || bop == OP_STORE_MODULE) nsl++;
                         else if (bop == OP_JUMP && bq + 5U == (uint32_t)t) { jq = bq; break; }
                         else { shape = 0; break; }
                         bq += (uint32_t)bl;
@@ -5106,9 +5106,10 @@ walked:
         case OP_STORE_LOCAL:
             if (depth == 0U) goto done;
             if (po->pred == 2U) {   /* `if cond: x = v`: x = x + (v - x) * cond, no branch */
-                const SpTIRValue old = current[po->arg], nv = stack[depth - 1U];
+                const int own = blvl > 0U && !po->mod;   /* a local of the inlined callee */
+                const SpTIRValue old = own ? fl[blvl][po->arg] : current[po->arg], nv = stack[depth - 1U];
                 SpTIRValue diff, bi, prod, sel;
-                if (blvl != 0U || po->mod || !old || !used[po->arg] || ir->value_types[old] != SP_TIR_T_I64 || ir->value_types[nv] != SP_TIR_T_I64 ||
+                if (!old || (!own && !used[po->arg]) || ir->value_types[old] != SP_TIR_T_I64 || ir->value_types[nv] != SP_TIR_T_I64 ||
                     trace_ir_runtime_type(ir, old) != (uint8_t)T_INT || trace_ir_runtime_type(ir, nv) != (uint8_t)T_INT ||
                     (nvobj != 0U && trace_vobj_find(vobj, nvobj, nv) != NULL)) { why = "conditional local update: not an integer"; goto done; }
                 const SpTIRInst *last = &ir->inst[ir->count - 1U];
