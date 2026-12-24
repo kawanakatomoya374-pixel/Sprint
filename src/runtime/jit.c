@@ -3090,6 +3090,27 @@ static int do_call_rest(JC *c, uint32_t pc, int len, int argc, int pf, const Pro
     return after_call(c, pc + (uint32_t)len);
 }
 
+/* `if type(v) == "array": ... len(v)`: in a function that takes values of several types, the comparison that comes last before pc in the code says
+ * more about v than the value the function happened to be compiled with. Returns the type it names (T_ARRAY, T_STRING), T_NIL for any other
+ * name, -1 when v is never compared. Only a guess: every use still guards the type. */
+static int typed_branch(const JC *c, int local, uint32_t pc) {
+    int t = -1;
+    for (uint32_t q = 0U; q < pc;) {
+        const int len = op_len(c->code[q]);
+        if (len <= 0) break;
+        if (c->code[q] == OP_LOAD_LOCAL && (int)rd16(c->code + q + 1U) == local && q + 9U < pc && c->code[q + 3U] == OP_CALL && c->code[q + 4U] == 1U &&
+            c->code[q + 5U] == OP_CONST && c->code[q + 8U] == OP_EQ) {
+            const SpValue *k = &c->p->consts[rd16(c->code + q + 6U)];
+            if (k->type == T_STRING) {
+                const SString *n = AS_STR(*k);
+                t = n->len == 5U && memcmp(n->dp, "array", 5U) == 0 ? (int)T_ARRAY : n->len == 6U && memcmp(n->dp, "string", 6U) == 0 ? (int)T_STRING : (int)T_NIL;
+            }
+        }
+        q += (uint32_t)len;
+    }
+    return t;
+}
+
 static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     int argc = c->code[pc + 1];
     int pf = c->dep - 1 - argc;
@@ -3099,10 +3120,12 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         const NativeDesc *nd = AS_FUNC(c->kt[f->idx])->nat;
         if (argc == 1 && strcmp(nd->name, "len") == 0) {
             const Ent *ae = &c->st[c->dep - 1];
-            if (ae->kind != EK_K && ae->kind != EK_MOD && (ae->ty == TY_ARR || (ae->ty == TY_UNK && ae->hint && ae->hint->type == T_ARRAY)))
+            int ht = ae->hint ? (int)ae->hint->type : (int)T_NIL;
+            if (c->cur_ic == 0 && ae->kind == EK_LOC && ae->ty == TY_UNK) { const int bt = typed_branch(c, ae->idx, pc); if (bt >= 0) ht = bt; }
+            if (ae->kind != EK_K && ae->kind != EK_MOD && (ae->ty == TY_ARR || (ae->ty == TY_UNK && ht == (int)T_ARRAY)))
                 return do_call_len(c, pc, len, skip);
 #if SP_JIT_X86 || SP_JIT_A64
-            if (ae->kind != EK_K && ae->kind != EK_MOD && ae->ty == TY_UNK && ae->hint && ae->hint->type == T_STRING) {   /* a string (guarded): its length field */
+            if (ae->kind != EK_K && ae->kind != EK_MOD && ae->ty == TY_UNK && ht == (int)T_STRING) {   /* a string (guarded): its length field */
                 if (!flush_regs(c)) return 0;
                 for (int q = c->dep - 1; q <= c->dep - 1; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
                 Ent *sa = &c->st[c->dep - 1];
@@ -4167,6 +4190,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             skey = 1;
             for (int64_t e = 0; e < ht->nent && !rhint; e++) if (ht->ents[e].key.type == T_STRING && ht->ents[e].val.type != T_NIL) rhint = &ht->ents[e].val;
         }
+        if (he < 0 && rhint && rhint->type == T_FUNCTION) rhint = NULL;   /* a table of functions looked up by a changing name: guessing one would only miss */
         if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
             const int tk = typed_kind(*ha->hint);
             rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
@@ -5387,6 +5411,31 @@ static int reg_aware(int op) {
     }
 }
 
+/* Start the code of an inner loop on a 64-byte boundary (long nops, run once per entry): where it falls otherwise decides 10% of a short loop's time. */
+static int align_loop_head(JC *c, uint32_t pc) {
+#if SP_JIT_X86
+    static const uint8_t nop[9][9] = {{0x90}, {0x66, 0x90}, {0x0f, 0x1f, 0x00}, {0x0f, 0x1f, 0x40, 0x00}, {0x0f, 0x1f, 0x44, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+        {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00}, {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
+    int head = 0;
+    if ((c->cn & 63U) == 0U) return 1;
+    for (uint32_t q = pc; q < c->end && !head;) {
+        const int len = op_len(c->code[q]);
+        if (len <= 0) return 1;
+        if (c->code[q] == OP_JUMP && (int64_t)q + 5 + rd32s(c->code + q + 1U) == (int64_t)pc) head = 1;
+        q += (uint32_t)len;
+    }
+    if (!head) return 1;
+    for (size_t pad = 64U - (c->cn & 63U); pad > 0U;) {
+        const size_t k = pad > 9U ? 9U : pad;
+        if (!xput(c, nop[k - 1U], k)) return 0;
+        pad -= k;
+    }
+#else
+    (void)c; (void)pc;
+#endif
+    return 1;
+}
+
 static int walk(JC *c) {
     if (g_jit_stats) {
         c->nstencils = c->nraw = c->nspills = c->nflushed = c->nlocal_mirrors = 0;
@@ -5443,6 +5492,7 @@ static int walk(JC *c) {
             ra_reset(c);
             pin_entries(c);
             reach = 1;
+            if (!align_loop_head(c, pc)) return 0;
             c->pcaddr[pc - c->hdr] = (uint32_t)c->cn;
         } else if (!reach) {
             pc += (uint32_t)len;

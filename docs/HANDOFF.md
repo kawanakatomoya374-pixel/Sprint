@@ -14,15 +14,24 @@
 - 自分で起動したプロセス以外は止めない。`lpcc/tests/run.sh` は同時に2本走らせない。
 
 ## 検証手順
-1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 921 件すべて成功)
+1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 942 件すべて成功)
 2. `make fuzz-trace`、`python3 tools/jitfuzz.py build/sprint`、`python3 tools/jitfuzz_float.py 1 500 build/sprint`、`python3 tools/jitfuzz_inline.py 1 1000 build/sprint`、`python3 tools/jitfuzz_named.py 1 700 build/sprint [比較用バイナリ]`、`python3 tools/jitfuzz_calls.py 1 400 build/sprint [比較用バイナリ]`
 3. `make test-san-nopool-stress WERROR="-w"`(その後 `make -j4` で戻す)
 4. ベンチ: `python3 tools/bench/all.py -n 5 [名前...]`(`tools/bench/NAME.sp` と `tools/bench/lua/NAME.lua` の組。比は Sprint ÷ LuaJIT)。悪化に見えるものは、新旧のバイナリを交互に測って確かめる(全体計測だけでは5割ほど揺れることがある)
-5. JIT やトレースを変えたら AArch64 版も確かめる: `make arm64-native CC=aarch64-linux-gnu-gcc HOSTCC=cc` のあと `qemu-aarch64 -L /usr/aarch64-linux-gnu build/sprint-a64-native run --deterministic` で `tests/cases/jit/*.sp` を実行する。x86 専用の関数を足したら `src/runtime/jit/trace_a64_stubs.inc` に代わりを置く(無いとリンクに失敗する)
+5. JIT やトレースを変えたら AArch64 版も確かめる: `make arm64-native CC=aarch64-linux-gnu-gcc HOSTCC=cc` のあと `qemu-aarch64 -L /usr/aarch64-linux-gnu build/sprint-a64-native run --deterministic` で `tests/cases/jit/*.sp` を実行する。x86 専用の関数を足したら `src/runtime/jit/trace_a64_stubs.inc` に代わりを置く(無いとリンクに失敗する)。ステンシルを変えたら `make jit-regen` に加えて `make jit-regen-a64 ZIG=<zig>` も必要(GNU as では組み立てられない。`pip install ziglang` の zig で動く)
 
 調査用の環境変数: `SPRINT_JIT_DEBUG=1|2`、`SPRINT_TRACE_JIT_DEBUG=1`、`SPRINT_TRACE_JIT=0`、`SPRINT_JIT_INLINE=0`、`SPRINT_JIT_STATS=1`、`SPRINT_GC_STRESS=1`、`--no-jit`、`sprint disasm`。
 
 ## 直近に終わったこと
+- **誤った結果を返すバグを修正**: 数値だけになった非パック配列(一度でも文字列などを入れた配列)で記録したトレースが、パック配列を違う配置で読み、合計などが狂っていた。原因は `sp_tir_elide_tags`(`trace_ir.c`)。以前の版から既定の設定で起きていた。テストは `trace_boxed_ints`
+- 関数単位のコードにも型フィードバックを追加(`unit_recompile`)。呼び出しの戻り値の型が推測と違ったら、その場でコンパイルし直す(`ray` 0.35s → 0.11s)
+- 配列リテラルに配置の手がかりを付け、`append` の容量拡張・配置変更をコンパイル済みコードの中で処理(`game2048` 0.35s → 0.13s)
+- 文字列キーの小さい table を、その場で検索(ステンシル `hget_ts` / `hset_ts`。x86 のみ)。`optchain`・`nested_tbl` が約35%短縮、`enumstate` が2倍速
+- トレースの中の `try` / `finally`(`trycatch` 2.7倍速、`finallyloop` 2倍速)
+- 記録の途中でループを抜けた場合、完全な1周分だけを使うか記録し直す(`superchain` 2.8倍速)
+- `const X = リテラル` と、`Name.Member` としてだけ使う非公開の enum を、コンパイル時に値へ置き換える
+- `type(v) == "array"` などの分岐の中では、その型を `len(v)` の手がかりに使う(`typed_branch`)
+- 関数を64バイト境界に揃える(`-falign-functions=64`)。領域 JIT の内側ループの先頭も揃える。前回の `anagram` と `closure_fn` の悪化は解消(どちらも変更前より速い)
 - 相互再帰する整数関数を1つのネイティブ関数群としてコンパイル(`mutualrec` 7.25倍 → 1.00倍)
 - 演算子メソッドをトレースに取り込む(`opoverload` 6.35倍 → 1.00倍)
 - トレースの呼び出し先を、クロージャの実体ではなく関数の定義で照合(`pipeline` 3.7倍 → 1.04倍、`anyall` 3.3倍 → 1.33倍)
@@ -42,17 +51,18 @@
 ## 残っている遅いところ(LuaJIT 比)
 | ベンチ | 比 | 原因と必要な作業 |
 |---|---|---|
-| deferloop | 7.3倍 | `defer` の登録と実行の手間 |
-| nested_tbl | 3.4倍 | 文字列キーの入れ子 table の更新。table の操作をトレースに取り込む必要がある(大きな作業) |
-| optchain | 2.7倍 | 同上(`?.` で table をたどる) |
-| labelled | 2.3倍 | 未調査 |
-| knuc / hashint | 約2倍 | table が中心 |
-| varargs / strorder / enumzip / superchain | 約2倍 | 未調査 |
-| trycatch / typeswitch / hanoi / counters | 約1.8倍 | `typeswitch` は `type()` の分岐でトレースが分かれる。ほかは未調査 |
+| deferloop | 6.4倍 | `defer` の登録と実行の手間 |
+| labelled | 2.3倍 | トレースは作られるが、抜ける回数が多く領域 JIT に戻される |
+| nested_tbl / optchain | 2.2倍 / 1.7倍 | 文字列キーの table の操作がまだトレースに載らない(大きな作業) |
+| knuc / hashint | 約2倍 | 整数キーの table の検索が中心 |
+| typeswitch / strorder / varargs / hanoi | 約2倍 | 順に、`type()` の分岐、文字列配列がトレースに載らない、可変長引数の配列の確保、配列を更新する再帰関数の呼び出し |
+| fft | 1.5倍 | 最初の段の反復が短いのでトレースが領域 JIT に戻され、反復が長い段でもそのまま |
+
+調べ方のこつ: `SPRINT_JIT_DEBUG=2` の `jit: exit` の行を数えると、毎回コンパイル済みコードから抜けている場所がわかる(`ray` と `game2048` はこれで見つけた)。
 
 ## 未確認・注意
-- 全体の幾何平均は 0.801(`-n 3` を2回行った最小値、`restargs` を除く189本。同じ環境で変更前は 0.846)。README の表もこの測定の値(`restargs` の行だけ以前の値)。
-- `anagram` は交互測定で約7%遅くなったまま(原因は未特定。トレースを切っても同じなので region JIT 側)。`closure_fn` は最小値で約2%、中央値で約10%遅い。
+- 全体の幾何平均は 0.766(`-n 3` を2回行った最小値、`restargs` を除く189本。ひとつ前の版は 0.801)。README の表もこの測定の値(`restargs` の行だけ以前の値)。
+- `cipher` は交互測定で約12%遅くなった(0.048s → 0.054s。LuaJIT 比は 0.9 未満)。以前は途中で抜けてループ単位のコードに移っていたが、今は関数単位のコードのまま走る。変数のレジスタ固定の違いと見ているが未確定。
 - `str` は交互測定で1〜3%遅く見えた(揺れと区別できていない)。
 - 名前付き引数のコンストラクタ呼び出し(`Point(y=1, x=2)`)は、まだ `$ncall` を通る。
 - 短いベンチ(0.05 秒未満)はばらつきが大きい。
