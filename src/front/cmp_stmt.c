@@ -11,6 +11,7 @@ int at_module_top(const Comp *c) { return c->fs->is_module && c->fs->scope_depth
 void bind_new_var(Comp *c, Node *where, Decl *d) {
     if (at_module_top(c)) {
         int idx = declare_mvar(c, where, d->name, d->len, d->is_const, NULL);
+        if (!c->repl) c->mv[idx].lit = d->lit;
         op_u16(c, OP_STORE_MODULE, (unsigned)idx, -1);
         return;
     }

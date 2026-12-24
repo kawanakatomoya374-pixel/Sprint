@@ -1868,7 +1868,7 @@ ST aappend_r                    # value in slot H2
     mov H1+8(%r12),%rax
     mov H3(%rax),%rcx
     cmp H5(%rax),%rcx
-    jge JIT_X
+    jge 20f
     movzbl H2(%r12),%edx
     movzbl L_OBJ_XT(%rax),%esi
     lea -1(%rsi),%r8d
@@ -1878,7 +1878,7 @@ ST aappend_r                    # value in slot H2
     jnz 6f
     lea -1(%rdx),%r8d
     cmp $2,%r8d
-    jbe JIT_X
+    jbe 20f
     mov %dl,L_OBJ_XT(%rax)
     jmp 1f
 6:  cmp %dl,%sil
@@ -1897,11 +1897,11 @@ ST aappend_r                    # value in slot H2
 5:  test %rcx,%rcx                          # a packed array: only a numeric value of its own type (the note is set when it is empty)
     jz 7f
     cmp %dl,%sil
-    jne JIT_X
+    jne 20f
     jmp 8f
 7:  lea -1(%rdx),%r8d
     cmp $2,%r8d
-    ja JIT_X
+    ja 20f
     mov %dl,L_OBJ_XT(%rax)
 8:  lea 1(%rcx),%r9
     mov %r9,H3(%rax)
@@ -1913,6 +1913,14 @@ ST aappend_r                    # value in slot H2
     cmpl $0,H2+8(%r12)
     setne %sil
 4:  mov %rsi,(%rax,%rcx,8)
+    jmp 9f
+20: mov %rbx,%rdi                           # no room, or an empty or packed array that has to change its layout: HQ(vm, slot H1, the value)
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
 9:  movq $0,H0(%r12)
     movq $0,H0+8(%r12)
 
@@ -1920,7 +1928,7 @@ ST aappend_k                    # value is the constant H2
     mov H1+8(%r12),%rax
     mov H3(%rax),%rcx
     cmp H5(%rax),%rcx
-    jge JIT_X
+    jge 20f
     movzbl H2(%r13),%edx
     movzbl L_OBJ_XT(%rax),%esi
     lea -1(%rsi),%r8d
@@ -1930,7 +1938,7 @@ ST aappend_k                    # value is the constant H2
     jnz 6f
     lea -1(%rdx),%r8d
     cmp $2,%r8d
-    jbe JIT_X
+    jbe 20f
     mov %dl,L_OBJ_XT(%rax)
     jmp 1f
 6:  cmp %dl,%sil
@@ -1949,11 +1957,11 @@ ST aappend_k                    # value is the constant H2
 5:  test %rcx,%rcx                          # a packed array: only a numeric value of its own type (the note is set when it is empty)
     jz 7f
     cmp %dl,%sil
-    jne JIT_X
+    jne 20f
     jmp 8f
 7:  lea -1(%rdx),%r8d
     cmp $2,%r8d
-    ja JIT_X
+    ja 20f
     mov %dl,L_OBJ_XT(%rax)
 8:  lea 1(%rcx),%r9
     mov %r9,H3(%rax)
@@ -1965,6 +1973,14 @@ ST aappend_k                    # value is the constant H2
     cmpl $0,H2+8(%r13)
     setne %sil
 4:  mov %rsi,(%rax,%rcx,8)
+    jmp 9f
+20: mov %rbx,%rdi                           # no room, or an empty or packed array that has to change its layout: HQ(vm, slot H1, the value)
+    lea H1(%r12),%rsi
+    lea H2(%r13),%rdx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
 9:  movq $0,H0(%r12)
     movq $0,H0+8(%r12)
 
@@ -1994,15 +2010,102 @@ ST hget_sk                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     jne 9f
     mov H1+8(%r12),%rdi
     cmpq $H4,L_TAB_NENT(%rdi)
-    jbe 9f
+    jbe 6f
     mov L_TAB_ENTS(%rdi),%rcx
     cmpq $T_STRING,H3(%rcx)
-    jne 9f
+    jne 6f
     mov H2+8(%r12),%rdx
     cmp %rdx,H3+8(%rcx)
-    jne 9f
+    jne 6f
     mov H3+16(%rcx),%rax
     mov H3+24(%rcx),%rdx
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp 3f
+6:                                  # not there: a table without an index is searched here
+    cmpq $T_STRING,H2(%r12)
+    jne 9f
+    mov H2+8(%r12),%rdx
+    cmpb $1,L_OBJ_XT(%rdx)          # an interned key: another interned string is another key
+    jne 9f
+    cmpq $0,L_TAB_IDX(%rdi)
+    jne 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov L_TAB_NENT(%rdi),%r8
+    shl $5,%r8
+    add %rcx,%r8
+    jmp 2f
+1:  cmpq $T_STRING,(%rcx)
+    jne 4f
+    mov 8(%rcx),%rax
+    cmp %rdx,%rax
+    je 5f
+    cmpb $1,L_OBJ_XT(%rax)
+    jne 9f
+4:  add $32,%rcx
+2:  cmp %r8,%rcx
+    jne 1b
+    movq $0,H0(%r12)                # absent: nil
+    movq $0,H0+8(%r12)
+    jmp 3f
+5:  mov %rdi,L_VM_LKT(%rbx)         # noted for a store to the same key (hset_ts, jh_setidx)
+    mov %rcx,%rax
+    sub L_TAB_ENTS(%rdi),%rax
+    shr $5,%rax
+    mov %rax,L_VM_LKE(%rbx)
+    mov 16(%rcx),%rax
+    mov 24(%rcx),%rdx
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp 3f
+9:  mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H0(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
+
+# table[string] where the container was seen to be a table, or a member of a value of unknown kind: a table without an index (at most 8
+# entries) is searched here when the key and every string key it passes are interned (Obj.xt = 1), so that comparing pointers decides.
+ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the helper
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    cmpq $T_STRING,H2(%r12)
+    jne 9f
+    mov H2+8(%r12),%rdx
+    cmpb $1,L_OBJ_XT(%rdx)          # an interned key: another interned string is another key
+    jne 9f
+    cmpq $0,L_TAB_IDX(%rdi)
+    jne 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    mov L_TAB_NENT(%rdi),%r8
+    shl $5,%r8
+    add %rcx,%r8
+    jmp 2f
+1:  cmpq $T_STRING,(%rcx)
+    jne 4f
+    mov 8(%rcx),%rax
+    cmp %rdx,%rax
+    je 5f
+    cmpb $1,L_OBJ_XT(%rax)
+    jne 9f
+4:  add $32,%rcx
+2:  cmp %r8,%rcx
+    jne 1b
+    movq $0,H0(%r12)                # absent: nil
+    movq $0,H0+8(%r12)
+    jmp 3f
+5:  mov %rdi,L_VM_LKT(%rbx)         # noted for a store to the same key (hset_ts, jh_setidx)
+    mov %rcx,%rax
+    sub L_TAB_ENTS(%rdi),%rax
+    shr $5,%rax
+    mov %rax,L_VM_LKE(%rbx)
+    mov 16(%rcx),%rax
+    mov 24(%rcx),%rdx
     mov %rax,H0(%r12)
     mov %rdx,H0+8(%r12)
     jmp 3f
@@ -2153,6 +2256,47 @@ ST hset_sk                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     cmpq $H4,L_TAB_NENT(%rdi)
     jbe 9f
     mov $H4,%r8d
+    shl $5,%r8
+    add L_TAB_ENTS(%rdi),%r8
+    cmpq $T_STRING,(%r8)
+    jne 9f
+    mov H2+8(%r12),%rdx
+    cmp %rdx,8(%r8)
+    jne 9f
+    mov H3(%r12),%rax
+    mov H3+8(%r12),%rdx
+    mov %rax,16(%r8)
+    mov %rdx,24(%r8)
+    jmp 3f
+9:  lea H0(%r12),%rax
+    mov %rax,L_VM_SP(%rbx)
+    mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H3(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
+
+# table[string] = scalar right after a lookup of the same key (t[k] = t[k] + 1): the entry noted in vm->lk_* is checked to hold this very
+# string and written in place; a scalar needs no write barrier. Anything else goes through the helper.
+ST hset_ts                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $T_STRING,H2(%r12)
+    jne 9f
+    mov H3(%r12),%rax
+    dec %rax
+    cmp $2,%rax
+    ja 9f
+    mov H1+8(%r12),%rdi
+    cmp %rdi,L_VM_LKT(%rbx)
+    jne 9f
+    mov L_VM_LKE(%rbx),%r8
+    cmp L_TAB_NENT(%rdi),%r8
+    jae 9f
     shl $5,%r8
     add L_TAB_ENTS(%rdi),%r8
     cmpq $T_STRING,(%r8)

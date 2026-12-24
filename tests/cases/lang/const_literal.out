@@ -1,0 +1,11 @@
+0 7 8 nil
+[1, 2] 42 5 48
+99 0
+50 0
+nm! 3.0 false -41
+49
+seven
+<NameError: variable 'G' is used before its initialisation>
+3
+variable 'E' is used before its initialisation
+0

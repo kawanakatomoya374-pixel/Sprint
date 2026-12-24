@@ -23,6 +23,7 @@ struct VMTraceCapture {
     unsigned count, nseen;
     int active, overflow, print_records;
     uint8_t is_side, parent_slot;
+    uint8_t restarts;   /* recordings of this loop begun again because the iteration left the loop */
     VMTraceSeen seen[VM_TRACE_SEEN_MAX];
     TraceStep steps[VM_TRACE_RECORD_MAX];
 };

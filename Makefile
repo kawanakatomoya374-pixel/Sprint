@@ -80,7 +80,7 @@ comma    := ,
 TUNE_FLAG := -mtune-ctrl=^sse_unaligned_load_optimal$(comma)^sse_unaligned_store_optimal
 TUNE     := $(if $(filter x86_64,$(shell uname -m)),$(shell $(CC) $(TUNE_FLAG) -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo $(TUNE_FLAG)),)
 PGO      ?=
-CFLAGS_REL := $(STD) $(WARN) $(HARDEN) -O2 $(TUNE) -g $(INC) -DNDEBUG_SP $(PGO)
+CFLAGS_REL := $(STD) $(WARN) $(HARDEN) -O2 -falign-functions=64 $(TUNE) -g $(INC) -DNDEBUG_SP $(PGO)
 CFLAGS_DBG := $(STD) $(WARN) $(HARDEN) -O0 -g3 $(INC) \
               -fsanitize=address,undefined -fno-sanitize-recover=undefined \
               -fsanitize=bounds-strict,float-cast-overflow -fstack-protector-all -fno-omit-frame-pointer

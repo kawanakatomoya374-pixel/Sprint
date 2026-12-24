@@ -47,6 +47,7 @@ typedef struct MVar {
     const char *modname; /* non-NULL for `import m` bindings of builtin modules */
     int user_mod;        /* >= 0: `import m` binding of a user module */
     int alias_slot;      /* >= 0: `from m import x` alias of another module's slot */
+    const Node *lit;     /* Decl.lit of a top-level constant that is initialised before any code can read it (see mark_literals) */
     const Node *fndecl;  /* a top-level `func` of the module being compiled (the name is constant) */
 } MVar;
 
@@ -148,6 +149,7 @@ void end_scope(Comp *c);
 int declare_local(Comp *c, const Node *where, Decl *d);
 int declare_hidden(Comp *c, const Node *where);
 int find_mvar(const Comp *c, const char *name, size_t len);
+const Node *name_literal(Comp *c, const Node *name);
 void mv_index_reset(Comp *c);
 int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int is_const, const char *modname);
 int declare_hidden_mvar(Comp *c, const Node *where);

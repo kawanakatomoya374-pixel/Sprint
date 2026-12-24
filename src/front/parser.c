@@ -1145,6 +1145,27 @@ static Node *simple_statement(Parser *P) {
     return n;
 }
 
+/* Is every other use of the enum's name in this file a plain read Name.Member?  (Nothing can then change the table, and the compiler
+ * puts the integers in place of the reads.) Any use this scan is not sure about counts as "no". */
+static int enum_only_read(const Parser *P, const Token *name) {
+    const char *const nm = name->s;
+    for (int i = 0; i < P->n; i++) {
+        const Token *t = &P->t[i];
+        if (t->kind == TK_FSTRING) {
+            for (size_t k = 0; k + name->len <= t->len; k++) if (memcmp(t->s + k, nm, name->len) == 0) return 0;
+            continue;
+        }
+        if (t == name || t->kind != TK_IDENT || t->len != name->len || memcmp(t->s, nm, t->len) != 0) continue;
+        if (i > 0 && P->t[i - 1].kind == TK_DOT) continue;   /* a member of something else that has the same name */
+        if (i + 3 >= P->n || P->t[i + 1].kind != TK_DOT) return 0;
+        const int k = P->t[i + 3].kind;
+        if (is_assign_op(k) || k == TK_QQASSIGN || k == TK_LPAREN) return 0;
+        if (k == TK_COMMA)   /* a, b = ... */
+            for (int q = i + 4; q < P->n && P->t[q].kind != TK_NEWLINE && P->t[q].kind != TK_EOF; q++) if (P->t[q].kind == TK_ASSIGN) return 0;
+    }
+    return 1;
+}
+
 /* enum Name:  (contextual keyword)  members one per line, `Name` or `Name = int`; the value is a const table {Member: value} */
 static Node *parse_enum_decl(Parser *P) {
     advance(P);   /* enum */
@@ -1175,7 +1196,9 @@ static Node *parse_enum_decl(Parser *P) {
     if (!accept(P, TK_DEDENT)) perr_at(P, cur(P), "unexpected end of file in enum");
     tab->list = v.v;
     tab->n = v.n;
-    return dlet(P, nt, 1, nt->s, nt->len, tab);
+    Node *d = dlet(P, nt, 1, nt->s, nt->len, tab);
+    if (enum_only_read(P, nt)) d->decl->lit = tab;
+    return d;
 }
 
 /* `with f = e:` body  ==  let f = e; defer f.close(); body, in a block of its own (SPEC 11.x).

@@ -1332,6 +1332,8 @@ int sp_tir_elide_tags(SpTraceIR *ir) {
             continue;
         }
         if (in->op != SP_TIR_ALOAD || (in->aux & 10U)) continue;
+        /* a numeric note means a packed array: it cannot vouch for a load that reads boxed elements (numbers in an array that also held something else) */
+        if (!(in->aux & 4U) && in->imm <= 3U) continue;
         for (size_t k = 0U; k < fc && !invariant; k++) {
             const SpTIRInst *d = &ir->inst[k];
             if (d->dst != in->a) continue;

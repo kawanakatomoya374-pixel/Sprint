@@ -175,7 +175,8 @@ typedef struct JRegion {
     int npics;
     int poly;                /* loop regions: compiled with polymorphic method calls (after the monomorphic code kept being left) */
     int inv_inst;            /* the code has an INVOKE on an instance guarded by one class: a candidate for polymorphic recompilation */
-    uint8_t recomp, nrecomp; /* loop regions: new type feedback arrived (recompile at the next visit), and how many times that happened */
+    uint8_t recomp, nrecomp; /* new type feedback arrived (loop regions: recompile at the next visit; units: see unit_recompile), and how many times that happened */
+    int active;              /* loop regions: activations running now (a native callback can enter the same loop again): the code must stay */
     JitUnit u;
     Proto *proto;
 } JRegion;
@@ -222,6 +223,9 @@ static int g_jit_defer;       /* compile_region declined for now and wants to be
 static SpValue g_hint_int;   /* "probably an int": the guess for the result of a call */
 static SpValue g_hint_string; /* a result known to be a string; every use still has a run-time type guard */
 static SpValue g_hint_flt, g_hint_bool;
+static int64_t g_ha_item;
+static SArray g_ha_int, g_ha_flt;            /* samples of a packed array of ints / of floats: the hint for an array literal in a function compiled from its entry */
+static SpValue g_hint_aint, g_hint_aflt;
 /* a value of the type the array's first element has (hints keep only the type): its own element when boxed, a typed constant when packed */
 static const SpValue *array_hint_value(const SArray *a) {
     if (a->len <= 0) return NULL;
@@ -247,6 +251,13 @@ void jit_configure(VM *vm) {
     g_hint_flt = v_float(0.0);
     g_hint_bool = v_bool(0);
     g_hint_string = v_obj(T_STRING, NULL);
+    g_ha_int.len = g_ha_int.cap = g_ha_flt.len = g_ha_flt.cap = 1;
+    g_ha_int.data = g_ha_flt.data = &g_ha_item;
+    g_ha_int.h.type = g_ha_flt.h.type = T_ARRAY;
+    g_ha_int.h.xt = (uint8_t)T_INT;
+    g_ha_flt.h.xt = (uint8_t)T_FLOAT;
+    g_hint_aint = v_obj(T_ARRAY, &g_ha_int);
+    g_hint_aflt = v_obj(T_ARRAY, &g_ha_flt);
     vm->jit_cur = NULL;
     vm->jit_rsp = NULL;
     vm->jit_fmax = 0;
@@ -1875,6 +1886,11 @@ static int jh_pow(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) {
     return 1;
 }
 
+#if SP_JIT_X86
+#define HAVE_TS 1   /* the stencils hget_ts / hset_ts exist */
+#else
+#define HAVE_TS 0
+#endif
 static int do_member_dyn(JC *c, uint32_t pc, int set) {
     const SpValue key = c->p->consts[rd16(c->code + pc + 1)];
     const int pa = c->dep - 1 - set, pv = c->dep - 1;
@@ -1899,8 +1915,9 @@ static int do_member_dyn(JC *c, uint32_t pc, int set) {
         int st = ST_hget;
 #if SP_JIT_X86 || SP_JIT_A64
         if (he >= 0 && he < (1 << 24)) st = ST_hget_sk;
+        else if (HAVE_TS) st = ST_hget_ts;
 #endif
-        EM(st, soff(c, pa), roff(c, a, pa), soff(c, pk), st == ST_hget ? 0 : (int32_t)(he * (int64_t)sizeof(TEntry)), st == ST_hget ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_getmember);
+        EM(st, soff(c, pa), roff(c, a, pa), soff(c, pk), st != ST_hget_sk ? 0 : (int32_t)(he * (int64_t)sizeof(TEntry)), st != ST_hget_sk ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_getmember);
         c->dep -= 2;
         Ent *r = push(c, EK_MEM, TY_UNK, 0);
         if (!r) return 0;
@@ -1910,8 +1927,9 @@ static int do_member_dyn(JC *c, uint32_t pc, int set) {
         int st = ST_hset;
 #if SP_JIT_X86 || SP_JIT_A64
         if (he >= 0 && he < (1 << 24)) st = ST_hset_sk;
+        else if (HAVE_TS) st = ST_hset_ts;
 #endif
-        EM(st, soff(c, c->dep), roff(c, a, pa), soff(c, pk), roff(c, &c->st[pv], pv), st == ST_hset ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_setmember);
+        EM(st, soff(c, c->dep), roff(c, a, pa), soff(c, pk), roff(c, &c->st[pv], pv), st != ST_hset_sk ? 0 : (int32_t)he, (uint64_t)(uintptr_t)jh_setmember);
         c->dep -= 3;
     }
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
@@ -2222,6 +2240,12 @@ static int string_method_returns_string(const NativeDesc *nd) {
            !strcmp(n, "replace") || !strcmp(n, "repeat");
 }
 
+/* arr.append(v) that the stencil's fast path does not handle (no room; an empty array that switches between packed and boxed; a packed one that
+ * unpacks). It never collects: the operands need not be in the stack slots the collector would scan. */
+static int jh_apush(VM *vm, const SpValue *a, const SpValue *v) {
+    return array_push(vm, AS_ARRAY(*a), *v) == 0;
+}
+
 static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     unsigned kix = rd16(c->code + pc + 1);
     int argc = c->code[pc + 3];
@@ -2330,12 +2354,13 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
         if (c->xe < 0) FAIL("out of memory");
         int32_t lo = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data), co = (int32_t)offsetof(SArray, cap);
         c->h5 = co;
-        if (a->kind == EK_K) EM(ST_aappend_k, soff(c, pm), roff(c, m, pm), koff(a->idx), lo, io, 0);
-        else EM(ST_aappend_r, soff(c, pm), roff(c, m, pm), roff(c, a, pb), lo, io, 0);
+        if (a->kind == EK_K) EM(ST_aappend_k, soff(c, pm), roff(c, m, pm), koff(a->idx), lo, io, (uint64_t)(uintptr_t)jh_apush);
+        else EM(ST_aappend_r, soff(c, pm), roff(c, m, pm), roff(c, a, pb), lo, io, (uint64_t)(uintptr_t)jh_apush);
         c->dep -= 2;
         Ent *r = push(c, EK_MEM, TY_UNK, 0);
         if (!r) return 0;
         r->ppc = pc;
+        c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
         return 1;
     }
     const SpValue *mv = &c->vm->slots[c->mslot[m->idx]];
@@ -4130,12 +4155,17 @@ static int do_get_index_h(JC *c, uint32_t pc) {
      * taken before the operands are materialized, which turns the constant into a stack slot */
     const SpValue *rhint = NULL;
     int64_t he = -1;
+    int skey = 0;
     {
         const Ent *ha = &c->st[pa], *hb = &c->st[pb];
         if (ha->hint && ha->hint->type == T_TABLE && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING) {
             const STable *ht = AS_TABLE(*ha->hint);
             he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
             if (he >= 0) rhint = &ht->ents[he].val;
+        } else if (ha->hint && ha->hint->type == T_TABLE && hb->hint && hb->hint->type == T_STRING) {   /* a variable key: any value of the table is the guess */
+            const STable *ht = AS_TABLE(*ha->hint);
+            skey = 1;
+            for (int64_t e = 0; e < ht->nent && !rhint; e++) if (ht->ents[e].key.type == T_STRING && ht->ents[e].val.type != T_NIL) rhint = &ht->ents[e].val;
         }
         if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
             const int tk = typed_kind(*ha->hint);
@@ -4149,11 +4179,12 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     if (c->xe < 0) FAIL("out of memory");
 #if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hget_sk, soff(c, pa), roff(c, a, pa), roff(c, b, pb), (int32_t)(he * (int64_t)sizeof(TEntry)), (int32_t)he, (uint64_t)(uintptr_t)jh_getidx);
+    else if (skey && HAVE_TS) EM(ST_hget_ts, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else
 #endif
     EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
-    (void)he;
+    (void)he; (void)skey;
     c->dep -= 2;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;
@@ -4167,8 +4198,10 @@ static int do_set_index_h(JC *c) {
     int pv = c->dep - 1, pi = c->dep - 2, pa = c->dep - 3;
     /* the entry a constant string key sits at now (taken before the operands are materialized): the stencil re-checks it */
     int64_t he = -1;
+    int skey = 0;
     {
         const Ent *ha = &c->st[pa], *hi = &c->st[pi];
+        skey = hi->hint && hi->hint->type == T_STRING;
         if (ha->hint && ha->hint->type == T_TABLE && hi->kind == EK_K && c->kt[hi->idx].type == T_STRING)
             he = table_find_sstr(AS_TABLE(*ha->hint), AS_STR(c->kt[hi->idx]));
     }
@@ -4179,11 +4212,12 @@ static int do_set_index_h(JC *c) {
     if (c->xe < 0) FAIL("out of memory");
 #if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hset_sk, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), (int32_t)he, (uint64_t)(uintptr_t)jh_setidx);
+    else if (skey && HAVE_TS) EM(ST_hset_ts, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else
 #endif
     EM(ST_hset, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
-    (void)he;
+    (void)he; (void)skey;
     c->dep -= 3;
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
@@ -4290,6 +4324,8 @@ static int do_newarray(JC *c, uint32_t pc) {
     int n = (int)rd16(c->code + pc + 1);
     int p0 = c->dep - n;
     if (n > 64 || p0 < c->d0) FAIL("array literal");
+    int et = n > 0 ? c->st[p0].ty : TY_UNK;
+    for (int q = p0; q < c->dep; q++) if (c->st[q].ty != et) et = TY_UNK;
     if (!flush_regs(c)) return 0;
     /* The allocation is about to happen, and a later exit resumes from the oldest entry that is still pending (see gexit) and
      * runs everything after it again: realise the whole stack first, or the array would be allocated twice. */
@@ -4300,6 +4336,7 @@ static int do_newarray(JC *c, uint32_t pc) {
     c->dep -= n;
     Ent *r = push(c, EK_MEM, TY_ARR, 0);
     if (!r) return 0;
+    r->hint = et == TY_INT ? &g_hint_aint : et == TY_FLT ? &g_hint_aflt : NULL;   /* how the new array is laid out */
     r->ppc = pc;
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
@@ -4586,7 +4623,8 @@ static int do_set_index(JC *c, uint32_t pc) {
     int32_t so = (int32_t)offsetof(SArray, len), io = (int32_t)offsetof(SArray, data);
     int64_t kk = i->kind == EK_K ? c->kt[i->idx].as.i : 0;
     const int packed_set = a->hint && a->hint->type == T_ARRAY && array_packed(AS_ARRAY(*a->hint));
-    if (c->reg_on && v->kind != EK_MOD && v->ty != TY_MOD && a->kind != EK_MOD && (i->kind != EK_K || (kk >= 0 && kk < (1 << 24))) &&
+    /* an array nothing is known about (made in this function, say) may have either layout: the stencil below handles both */
+    if (c->reg_on && a->hint && a->hint->type == T_ARRAY && v->kind != EK_MOD && v->ty != TY_MOD && a->kind != EK_MOD && (i->kind != EK_K || (kk >= 0 && kk < (1 << 24))) &&
         (!packed_set || (v->kind == EK_REG && (v->ty == TY_INT || v->ty == TY_FLT)))) {
         if (!flush_from(c, c->d0, pa)) return 0;
         c->xe = gexit(c);
@@ -4664,6 +4702,7 @@ static int do_store_local(JC *c, uint32_t pc) {
             const SClass *ik = AS_INSTANCE(*te->hint)->cls;
             if ((!c->vk[k] || c->vk[k] == ik) && need_inst(c, p, ik)) c->lsample[k] = te->hint;
         }
+        if (te->ty == TY_ARR && (!c->lsample[k] || c->lsample[k]->type == T_ARRAY)) c->lsample[k] = te->hint && te->hint->type == T_ARRAY ? te->hint : NULL;
     }
     Ent e = c->st[p];
     c->dep--;
@@ -5935,6 +5974,22 @@ done:
 /* entry from the interpreter                                          */
 /* ------------------------------------------------------------------ */
 
+/* A call inside unit x returned a type its code did not expect: compile it again with that knowledge. Code compiled earlier holds the address of
+ * x->u, so the new code goes into the same JRegion. Only used when no compiled code is active anywhere (not inside a native's callback). f is an
+ * activation of the function: its parameters serve as the samples the types are guessed from. If the new code cannot be made the old one stays. */
+static void unit_recompile(VM *vm, JRegion *x, const Frame *f) {
+    JRegion old = *x;
+    memset(x, 0, sizeof *x);
+    x->unit = 1;
+    x->hdr = old.hdr;
+    if (!compile_region(vm, old.proto, x, f->fn, f->base, 0)) { *x = old; return; }
+    x->state = JS_OK;
+    x->nrecomp = old.nrecomp;
+    x->oks = old.oks;
+    x->fails = old.fails;
+    region_reset(&old);
+}
+
 /* Compiled code has left (exit `id`, possibly deep inside native calls): point the interpreter at the instruction the
  * exit names, in the innermost frame. */
 static void jit_finish(VM *vm, int id) {
@@ -5978,12 +6033,13 @@ static void jit_finish(VM *vm, int id) {
         const uint8_t *oc = fp->ocode ? fp->ocode : fp->code;
         const SpValue top = vm->sp[-1];
         if ((top.type == T_FLOAT || top.type == T_BOOL) && ((e->pc >= 4 && oc[e->pc - 4] == OP_INVOKE) || (e->pc >= 6 && oc[e->pc - 6] == OP_INVOKE_NAMED) || (e->pc >= 2 && oc[e->pc - 2] == OP_CALL))) {
-            struct JitProto *jp = jit_proto(fp);
+            struct JitProto *jp = x->unit && vm->native_depth > 0 ? NULL : jit_proto(fp);   /* a unit is compiled again at once or not at all */
             if (jp && !jp->rfb) jp->rfb = calloc((size_t)fp->code_len + 1U, 1);
             if (jp && jp->rfb && e->pc <= fp->code_len && jp->rfb[e->pc] != (uint8_t)top.type) {
                 jp->rfb[e->pc] = (uint8_t)top.type;
                 if (!x->unit && x->nrecomp < 2) { x->recomp = 1; x->nrecomp++; }
                 if (vm->jit_dbg > 1) (void)fprintf(stderr, "jit: feedback pc %u -> type %d\n", e->pc, (int)top.type);
+                if (x->unit && x == jp->unit && x->nrecomp < 4) { x->nrecomp++; unit_recompile(vm, x, f); }
             }
         }
     }
@@ -6096,7 +6152,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
         r->hdr = h;
         r->state = JS_NEW;
     }
-    if (r->state == JS_OK && r->nbridged) {   /* a traced inner loop was demoted: the region has no code for its body, so it is compiled again with the loop in it */
+    if (r->state == JS_OK && r->nbridged && r->active == 0) {   /* a traced inner loop was demoted: the region has no code for its body, so it is compiled again with the loop in it */
         for (int bi = 0; bi < r->nbridged; bi++)
             if (!jit_trace_has(p, r->bridged[bi][0])) {
                 region_reset(r);
@@ -6130,10 +6186,13 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     /* inlined calls build their frames only when they are left: the room they would need is checked here, once */
     if (r->inl_extent && (vm->nframes >= vm->jit_fmax || (char *)base + r->inl_extent > (char *)vm->stack_end)) return 0;
     uint64_t before = vm->ileft;
+    r->active++;
     int id = r->fn(vm, base, r->kt, fr);
+    r->active--;
     r->nent++;
     r->work += before - vm->ileft;
     jit_finish(vm, id);                 /* before any reset below: it reads this region's exit table */
+    if (r->active) return 1;            /* an outer activation still runs this code */
     if (r->recomp) {                    /* a call returned a type the code did not expect: compile again with that knowledge */
         r->recomp = 0;
         region_reset(r);

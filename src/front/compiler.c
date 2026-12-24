@@ -176,6 +176,23 @@ void program_free(Program *pg) {
     free(pg);
 }
 
+/* Which top-level constants may the compiler replace by their value?  Those initialised before any code of the program can run: only
+ * functions, imports and other variables with a literal value come before them (a read before the initialisation stays an error). */
+static int is_literal(const Node *n) { return n && (n->kind == N_INT || n->kind == N_FLOAT || n->kind == N_STRING || n->kind == N_TRUE || n->kind == N_FALSE); }
+static void mark_literals(const Node *root) {
+    int early = 1;
+    for (int i = 0; i < root->n; i++) {
+        Node *s = root->list[i];
+        if (s->kind == S_CONST && s->decl) {
+            const int en = s->decl->lit != NULL && s->a->kind == N_TABLE;   /* set by the parser: an enum that is only read */
+            if (!early || (en && s->exported)) s->decl->lit = NULL;
+            else if (is_literal(s->a)) s->decl->lit = s->a;
+            if (en || is_literal(s->a)) continue;
+        } else if (s->kind == S_FUNC || s->kind == S_IMPORT || s->kind == S_FROM || s->kind == S_PASS || (s->kind == S_LET && (!s->a || is_literal(s->a)))) continue;
+        early = 0;
+    }
+}
+
 static void compile_module_body(Comp *c, Node *root) {
     Proto *mp = new_proto(c, "<module>");
     mp->is_module = 1;
@@ -187,6 +204,7 @@ static void compile_module_body(Comp *c, Node *root) {
     fs.cur_col = 1;
     c->fs = &fs;
 
+    mark_literals(root);
     /* hoist top-level functions: names are visible module-wide and their
      * closures are created before the body runs (SPEC 5.2, 14.5) */
     for (int i = 0; i < root->n; i++) {

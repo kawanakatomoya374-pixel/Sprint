@@ -168,6 +168,7 @@ typedef struct Decl {
     size_t len;
     int captured;
     int is_const;
+    struct Node *lit; /* a constant whose uses the compiler may replace: the literal, or the {Member: int} table of an enum that is only read as Name.Member */
 } Decl;
 
 typedef struct Node Node;

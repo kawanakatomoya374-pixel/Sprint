@@ -325,9 +325,11 @@ enum {
     ST_fcall1,
     ST_hget,
     ST_hget_sk,
+    ST_hget_ts,
     ST_hget_ti,
     ST_hset_ti,
     ST_hset_sk,
+    ST_hset_ts,
     ST_hset,
     ST_sget,
     ST_hconcat,
@@ -3474,9 +3476,11 @@ const JStencil jst_tab[ST_COUNT] = {
     {11920, 36, 1423, 7}, /* fcall1 */
     {11956, 76, 1430, 11}, /* hget */
     {12032, 184, 1441, 20}, /* hget_sk */
+    {12216, 0, 1461, 0}, /* hget_ts */
     {12216, 288, 1461, 19}, /* hget_ti */
     {12504, 292, 1480, 20}, /* hset_ti */
     {12796, 212, 1500, 21}, /* hset_sk */
+    {13008, 0, 1521, 0}, /* hset_ts */
     {13008, 96, 1521, 13}, /* hset */
     {13104, 64, 1534, 9}, /* sget */
     {13168, 88, 1543, 13}, /* hconcat */

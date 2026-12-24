@@ -46,6 +46,7 @@ int vm_trace_capture_edge(VMTraceCapture *t, const Proto *p, const uint8_t *code
         t->root = p;
         t->header = h;
         t->stack_depth = (uint32_t)depth;
+        t->restarts = 0U;
         t->count = 0;
         t->overflow = 0;
         t->active = 1;
@@ -58,6 +59,24 @@ int vm_trace_capture_edge(VMTraceCapture *t, const Proto *p, const uint8_t *code
         return 0;
     }
 
+    /* The iteration left the loop (break, `continue outer`, the loop's own end) and an outer loop came back to it: not a path of this loop.
+     * What ran since the loop was entered again is a whole iteration when its first instruction was recorded; otherwise (that instruction was
+     * fused with one before the loop) the recording begins again here instead of giving the loop up. */
+    if (!t->overflow) {
+        unsigned out = 0U, in = 0U;   /* 1 + the last step outside the loop; the first step at the header after it */
+        for (unsigned i = 0; i < t->count; i++) if (t->steps[i].proto == p && t->steps[i].pc < h) out = i + 1U;
+        if (out != 0U) {
+            for (in = out; in < t->count && (t->steps[in].proto != p || t->steps[in].pc != h); in++) {}
+            if (in < t->count) {
+                t->count -= in;
+                memmove(t->steps, t->steps + in, t->count * sizeof t->steps[0]);
+            } else if (t->restarts < 16U) {
+                t->restarts++;
+                t->count = 0;
+                return 0;
+            }
+        }
+    }
     t->seen[t->nseen++] = (VMTraceSeen){p, h};
     const char *name = p->name ? p->name : "?";
     if (t->print_records) {
@@ -90,6 +109,7 @@ void vm_trace_capture_start_side(VMTraceCapture *t, const Proto *p,
     t->root = p;
     t->header = (uint32_t)(hdr - code);
     t->stack_depth = (uint32_t)depth;
+    t->restarts = 0U;
     t->count = 0U;
     t->overflow = 0;
     t->active = 1;

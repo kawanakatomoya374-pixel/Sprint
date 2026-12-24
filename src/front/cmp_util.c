@@ -376,6 +376,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
         m->user_mod = -1;
         m->alias_slot = -1;
         m->fndecl = NULL;
+        m->lit = NULL;
         return prior;
     }
     if (c->nmv >= 65535) cerr(c, where, "ParseError", E_PARSE, "too many module-level names");
@@ -390,6 +391,7 @@ int declare_mvar(Comp *c, const Node *where, const char *name, size_t len, int i
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
     c->mv[c->nmv].fndecl = NULL;
+    c->mv[c->nmv].lit = NULL;
     int index = c->nmv++;
     mv_index_insert(c, index);
     return index;
@@ -409,6 +411,7 @@ int declare_hidden_mvar(Comp *c, const Node *where) {
     c->mv[c->nmv].user_mod = -1;
     c->mv[c->nmv].alias_slot = -1;
     c->mv[c->nmv].fndecl = NULL;
+    c->mv[c->nmv].lit = NULL;
     return c->nmv++;
 }
 
@@ -459,6 +462,13 @@ static SP_NORETURN void undefined_name(Comp *c, const Node *n) {
 /* does `n` (a name) already refer to a variable of this function, an enclosing one or the module? */
 int name_is_visible(Comp *c, const Node *n) {
     return find_local(c->fs, n->str, n->slen) >= 0 || resolve_up(c, n, c->fs, n->str, n->slen) >= 0 || find_mvar(c, n->str, n->slen) >= 0;
+}
+
+/* the literal (or enum table) a name stands for at compile time, or NULL */
+const Node *name_literal(Comp *c, const Node *n) {
+    const int mi = n->kind == N_NAME ? find_mvar(c, n->str, n->slen) : -1;
+    if (mi < 0 || !c->mv[mi].lit) return NULL;
+    return find_local(c->fs, n->str, n->slen) < 0 && resolve_up(c, n, c->fs, n->str, n->slen) < 0 ? c->mv[mi].lit : NULL;
 }
 
 Res resolve_name(Comp *c, const Node *n) {

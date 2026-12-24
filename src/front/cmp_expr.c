@@ -225,6 +225,13 @@ void expr(Comp *c, Node *n) {
     case N_FLOAT: setpos(c, n); op_u16(c, OP_CONST, (unsigned)add_const(c, v_float(n->fval)), 1); break;
     case N_STRING: setpos(c, n); emit_const_str(c, n->str, n->slen); break;
     case N_NAME: {
+        const Node *lit = name_literal(c, n);
+        if (lit && lit->kind != N_TABLE) {
+            Node k = *lit;
+            k.line = n->line; k.col = n->col;
+            expr(c, &k);
+            break;
+        }
         setpos(c, n);
         Res nr = resolve_name(c, n);
         if (nr.kind == R_MODULE && nr.user_mod >= 0)
@@ -357,6 +364,12 @@ void expr(Comp *c, Node *n) {
         op0(c, OP_GET_INDEX, -1);
         break;
     case N_MEMBER: {
+        const Node *en = name_literal(c, n->a);
+        if (en && en->kind == N_TABLE) {   /* Color.Red */
+            const Node *val = NULL;
+            for (int i = 0; i + 1 < en->n; i += 2) if (en->list[i]->slen == n->slen && memcmp(en->list[i]->str, n->str, n->slen) == 0) val = en->list[i + 1];
+            if (val) { setpos(c, n); emit_int(c, val->ival); break; }
+        }
         int us = member_user_slot(c, n->a, n);
         if (us >= 0) {
             setpos(c, n);

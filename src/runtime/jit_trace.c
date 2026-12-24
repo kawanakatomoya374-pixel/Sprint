@@ -182,6 +182,43 @@ static int ta_fix_at(TraceAsm *a, size_t disp, unsigned label, int32_t addend) {
  * Every atom is copied from stencils.S, then the generator-described holes
  * are patched. Local branches are resolved after all trace labels are laid out. */
 #if SP_JIT_X86
+/* The stencils carry 32-bit displacements and immediates. Once the holes are filled, one that fits in a byte is re-encoded that way (and a constant
+ * below 2^32 as mov r32, imm32): a loop then takes fewer cache lines and decoder slots. The instruction must not hold a jump. */
+static void ta_shorten(TraceAsm *a, int sid, size_t start) {
+    uint8_t *const c = a->bytes + start;
+    size_t modrm = 0U, at = 0U, drop = 3U;
+    int32_t v;
+    switch (sid) {
+        case ST_tr_local_load: case ST_tr_local_store: case ST_tr_alu_mem: case ST_tr_cmp_mem_imm: modrm = 2U; at = 4U; break;
+        case ST_tr_imul_mem: modrm = 3U; at = 5U; break;
+        case ST_tr_sse_loc: modrm = 4U; at = 6U; break;
+        case ST_tr_sse_base: modrm = 4U; at = 5U; break;
+        case ST_tr_ab_addr: case ST_tr_pk_addr: modrm = 9U; at = 10U; break;
+        case ST_tr_lea_disp: case ST_tr_ab_bounds: case ST_tr_pk_ldp: case ST_tr_setlen: case ST_tr_mem_load: case ST_tr_mem_store_val: case ST_tr_mem_store_tag:
+        case ST_tr_cmp_mem_reg: case ST_tr_sstr_len: case ST_tr_sstr_dp: case ST_tr_obj_tagcmp: modrm = 2U; at = 3U; break;
+        case ST_tr_alu_imm: case ST_tr_imul_imm:
+            memcpy(&v, c + 3U, sizeof v);
+            if (v < -128 || v > 127) return;
+            c[1] = (uint8_t)(c[1] | 2U);   /* 81 -> 83, 69 -> 6b */
+            a->len -= 3U;
+            return;
+        case ST_tr_reg_imm: {
+            uint32_t hi;
+            memcpy(&hi, c + 6U, sizeof hi);
+            if (hi != 0U) return;
+            if ((c[0] & 1U) != 0U) { c[0] = 0x41U; a->len -= 4U; }
+            else { memmove(c, c + 1U, 5U); a->len -= 5U; }
+            return;
+        }
+        default: return;
+    }
+    if ((c[modrm] & 0xc0U) != 0x80U) return;
+    memcpy(&v, c + at, sizeof v);
+    if (v < -128 || v > 127) return;
+    c[modrm] = (uint8_t)(c[modrm] ^ 0xc0U);   /* mod 10 -> 01 */
+    memmove(c + at + 1U, c + at + 1U + drop, a->len - start - at - 1U - drop);
+    a->len -= drop;
+}
 static int ta_stencil(TraceAsm *a, int sid, const TracePatch *patch) {
     const JStencil *s;
     size_t start;
@@ -235,6 +272,7 @@ static int ta_stencil(TraceAsm *a, int sid, const TracePatch *patch) {
         }
     }
     a->len += s->len;
+    ta_shorten(a, sid, start);
     return 1;
 }
 #endif
@@ -1946,8 +1984,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if (!ta_emit_pending_stores(ir, regs, pending, ppred, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
             if (!ta_emit_phi_moves(ir, regs, a)) goto done;
             {
-                if (!ta_dec_budget(a) ||
-                    !ta_jcc(a, 0x84U, TA_BUDGET) || (ta_has_alloc(ir) && !ta_gc_check(a)) || !ta_jmp(a, TA_LOOP)) goto done;
+                if (!ta_dec_budget(a)) goto done;
+                if (ta_has_alloc(ir)) {
+                    if (!ta_jcc(a, 0x84U, TA_BUDGET) || !ta_gc_check(a) || !ta_jmp(a, TA_LOOP)) goto done;
+                } else if (!ta_jcc(a, 0x85U, TA_LOOP) || !ta_jmp(a, TA_BUDGET)) goto done;   /* one fused decrement-and-branch per turn */
             }
             break;
         case SP_TIR_FADD: case SP_TIR_FSUB: case SP_TIR_FMUL: case SP_TIR_FDIV: {
@@ -3782,6 +3822,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     unsigned nucm = 0U;
     const SInstance **ihint = NULL;   /* per SSA value: the instance it held at recording time (its class is guarded in the trace) */
     const char *why = "path builder: unsupported";
+    unsigned ntry = 0U;   /* try blocks the walked path is inside */
     if (mod_seed != NULL) { for (unsigned k = 0U; k < nmod_seed && k < 8U; k++) mod_idx[k] = mod_seed[k]; nmod = nmod_seed < 8U ? nmod_seed : 8U; }
 
     if (!p || !locals || !code || !steps || count < 2U || count > 256U || p->nlocals <= 0 || p->nlocals > 512 ||
@@ -3991,6 +4032,16 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 wp = cp; wc = cp->ocode ? cp->ocode : cp->code; pc = 0U; cur = k;
                 continue;
             }
+            case OP_TRY_BEGIN: case OP_FINALLY_BEGIN:
+                /* The handler is not pushed: whatever could throw leaves the trace instead, and the interpreter then runs the iteration again from
+                 * its start, before the `try` (the effects of an iteration are held back to its end). */
+                ntry++;
+                po->op = (uint8_t)OP_NOP;
+                break;
+            case OP_TRY_END:
+                if (ntry-- == 0U) { why = "try block entered outside the loop"; goto done; }
+                po->op = (uint8_t)OP_NOP;
+                break;
             case OP_NOP: case OP_POP: case OP_DUP: case OP_DUP2:
             case OP_NEG: case OP_POW:
             case OP_BAND: case OP_BOR: case OP_BXOR: case OP_BNOT: case OP_SHL: case OP_SHR: case OP_NOT:
@@ -4005,6 +4056,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
         }
     }
 walked:
+    if (ntry != 0U) { why = "the path leaves a try block open"; goto done; }
     /* the walk must be the recorded path: every recorded step is an instruction of it, and the last one is the back edge */
     if (steps[count - 1U].pc != backedge) { why = "path does not end at the back edge"; goto done; }
     for (unsigned k = 0U; k < count; k++) {
@@ -5820,7 +5872,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
     if (budget_before >= vm->ileft) first->ticks += budget_before - vm->ileft;
     if (!root->is_side) {   /* region-vs-trace policy: entering and leaving a trace costs a snapshot restore, which a loop that runs only a few iterations per entry does not earn back */
         static int min_iters = -1;
-        if (min_iters < 0) { const char *e = getenv("SPRINT_TRACE_MIN_ITERS"); min_iters = e && e[0] ? atoi(e) : 10; }
+        if (min_iters < 0) { const char *e = getenv("SPRINT_TRACE_MIN_ITERS"); min_iters = e && e[0] ? atoi(e) : 7; }
         root->entries++;
         if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
         if (root->entries >= 4096U) {
