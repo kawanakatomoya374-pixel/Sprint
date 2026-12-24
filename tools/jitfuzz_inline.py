@@ -1,5 +1,7 @@
 # inlining fuzzer: python3 tools/jitfuzz_inline.py SEED COUNT BIN -- leaf calls with type/overflow perturbations; JIT (threshold 1/2/20) vs --no-jit
 import random,sys,subprocess,os
+import os, tempfile
+P=os.path.join(tempfile.mkdtemp(),'p.sp')
 sd=int(sys.argv[1]); N=int(sys.argv[2]); B=sys.argv[3]
 bad=0
 inl_exits=0
@@ -51,11 +53,11 @@ for t in range(N):
         loop+='    if s > 100000000 or s < -100000000:\n        s = 1\n'
     prog+=''.join(probes)+'let s = 0\nfor i in range(%d):\n'%r.randint(300,900)+loop
     prog+='print(s, live.x, live.y, inc(0))\n'
-    open('p.sp','w').write(prog)
-    o1=subprocess.run([B,'run','--no-jit','p.sp'],capture_output=True,text=True)
+    open(P,'w').write(prog)
+    o1=subprocess.run([B,'run','--no-jit',P],capture_output=True,text=True)
     env=dict(os.environ,SPRINT_JIT_THRESHOLD=str(r.choice([1,2,20])))
-    o2=subprocess.run([B,'run','p.sp'],capture_output=True,text=True,env=env)
-    o3=subprocess.run([B,'run','p.sp'],capture_output=True,text=True,env=dict(env,SPRINT_JIT_DEBUG='2'))
+    o2=subprocess.run([B,'run',P],capture_output=True,text=True,env=env)
+    o3=subprocess.run([B,'run',P],capture_output=True,text=True,env=dict(env,SPRINT_JIT_DEBUG='2'))
     inl_exits+=o3.stderr.count('(inlined callee)')
     inl_sites+=o3.stderr.count('cand=1')
     if o1.stdout!=o2.stdout or o1.stderr!=o2.stderr or o1.returncode!=o2.returncode:

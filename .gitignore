@@ -15,3 +15,7 @@
 /os/
 /examples/doom/
 dist/
+
+# scratch files of fuzzers and benchmarks
+/p.sp
+/fuzz-*.log
