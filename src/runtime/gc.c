@@ -329,6 +329,7 @@ static void gc_mark_roots(VM *vm) {
     if (vm->lua_str) mark_obj(vm, &vm->lua_str->h);
     if (vm->lua_globals) mark_obj(vm, &vm->lua_globals->h);
     mark_val(vm, vm->lua_put);
+    if (vm->trace_pins) mark_obj(vm, &vm->trace_pins->h);
     for (int i = 0; i < 24; i++) if (vm->lua_names[i]) mark_obj(vm, &vm->lua_names[i]->h);
     for (int i = 0; i < 17; i++) mark_obj(vm, (Obj *)vm->type_names[i]);
     for (int i = 0; i < 4; i++) mark_obj(vm, (Obj *)vm->co_status_names[i]);
@@ -528,6 +529,7 @@ void vm_free(VM *vm) {
     free(vm->main_exec.dvals);
     free(vm->outbuf);
     free(vm->roots);
+    while (vm->trace_shapes) { void *n = vm->trace_shapes; vm->trace_shapes = *(struct TraceShape **)n; free(n); }   /* its first member links them */
     free(vm->nroot_stack);
     while (vm->hrefs) { HostRef *r = vm->hrefs; vm->hrefs = r->next; free(r); }
     for (int i = 0; i < vm->nhmods; i++) {

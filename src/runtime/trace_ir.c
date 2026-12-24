@@ -1391,6 +1391,11 @@ int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out) {
     if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
     return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_I64, table, SP_TIR_NO_VALUE, 0U, 1U, 1, out);
 }
+int sp_tir_emit_tcheck(SpTraceIR *ir, SpTIRValue table, uint64_t imm, SpTIRValue *out) {
+    SpTIRType t;
+    if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_UCELL, (imm & 7U) == TIR_TAB_LACKS ? SP_TIR_T_I64 : SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 0U, imm, 1, out);
+}
 int sp_tir_emit_tents(SpTraceIR *ir, SpTIRValue table, uint32_t entry, uint64_t key, SpTIRValue *out) {
     SpTIRType t;
     if (key == 0U || !tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
@@ -2197,7 +2202,7 @@ int sp_tir_optimize(SpTraceIR *ir, size_t *folded_count, size_t *removed_count) 
                 int observable = in->op == SP_TIR_PHI ||
                                 in->op == SP_TIR_GUARD_TRUE || in->op == SP_TIR_ASTORE || in->op == SP_TIR_ALOAD ||
                                 in->op == SP_TIR_FLOAD || in->op == SP_TIR_FSTORE || in->op == SP_TIR_CGUARD || in->op == SP_TIR_VFIELD ||
-                                in->op == SP_TIR_SLOAD || in->op == SP_TIR_LEAFCALL || in->op == SP_TIR_FFCALL ||
+                                in->op == SP_TIR_SLOAD || in->op == SP_TIR_LEAFCALL || in->op == SP_TIR_FFCALL || (in->op == SP_TIR_UCELL && in->imm > 1U) ||
                                 in->op == SP_TIR_IADD || in->op == SP_TIR_ISUB || in->op == SP_TIR_IMUL || in->op == SP_TIR_INEG ||
                                 in->op == SP_TIR_IDIV || in->op == SP_TIR_IMOD || in->op == SP_TIR_FDIV ||
                                 ((in->op == SP_TIR_ISHL || in->op == SP_TIR_ISHR) && !tir_const_in_range(ir, in->b)) || in->op == SP_TIR_FSQRT || in->op == SP_TIR_FFLOOR || (in->op == SP_TIR_FCALL1 && in->aux == 1U) ||

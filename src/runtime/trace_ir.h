@@ -115,6 +115,11 @@ int sp_tir_emit_ffcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, unsigned aux,
 int sp_tir_emit_leafcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, SpTIRValue a, SpTIRValue b, unsigned argc, SpTIRValue *out);
 int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *out);
 int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out);   /* UCELL with imm 1 and an I64 result: Lua's #t of a table without a metatable */
+/* the other checks on a table (UCELL with these imm values; pointers are aligned, so their low bits tell the kinds apart) */
+#define TIR_TAB_META 2U    /* dst = the metatable (deoptimises when there is none) */
+#define TIR_TAB_SHAPE 1U   /* imm = TraceShape * | 1: the table has exactly these string keys; dst = its entry array */
+#define TIR_TAB_LACKS 4U   /* imm = SString * | 4: the table does not have this key; dst is of no use */
+int sp_tir_emit_tcheck(SpTraceIR *ir, SpTIRValue table, uint64_t imm, SpTIRValue *out);
 int sp_tir_emit_tents(SpTraceIR *ir, SpTIRValue table, uint32_t entry, uint64_t key, SpTIRValue *out);
 int sp_tir_emit_fparam(SpTraceIR *ir, SpTIRType type, SpTIRValue object, uint32_t offset, uint64_t cls, SpTIRValue *out);
 int sp_tir_emit_vfield(SpTraceIR *ir, SpTIRValue object_phi, SpTIRValue field_phi, uint32_t offset, uint8_t tag);

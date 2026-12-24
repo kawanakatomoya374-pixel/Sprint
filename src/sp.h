@@ -861,6 +861,8 @@ struct VM {
     int in_pure;                  /* a native runs inside compiled code: it must not call back */
     STable *lua_str;              /* Lua's string library: s:upper() */
     STable *lua_globals;
+    struct TraceShape *trace_shapes;   /* key lists compiled traces compare tables with (jit_trace.c) */
+    SArray *trace_pins;           /* what those checks take to be alive */
     SString *lua_names[24];       /* "__index" and the other metamethod names */
     SpValue lua_put;              /* what a loaded chunk handed over */
     int64_t lua_nc;               /* where the last next() stopped */
@@ -964,7 +966,7 @@ int vm_where(const VM *vm, int level, const char **file, int *line);   /* the pl
 int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val);
 int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -1 */
 int lua_pure_native(const NativeDesc *d);
-int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor; 0 = another one */
+int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
 extern const NativeDesc lib_lua_fns[];
