@@ -968,6 +968,12 @@ int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -
 int lua_pure_native(const NativeDesc *d);
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
+/* pairs(t) and ipairs(t) in a for-in: the loop state is that of a table loop (table, position, version) with one of these as the version, so
+ * compiled code sees the table. pairs(t) allows changes on the way, ipairs(t) follows the keys 1, 2, ... */
+#define LUA_FOR_PAIRS (-1)
+#define LUA_FOR_IPAIRS (-2)
+int64_t lua_for_state(const SIterator *it);      /* LUA_FOR_PAIRS, LUA_FOR_IPAIRS or 0 (another iterator, or one already used) */
+int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v);   /* the element cur + 1; 0 = none */
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
 extern const NativeDesc lib_lua_fns[];
 extern const NativeDesc lib_love_fns[]; /* helpers of the love module (lib_love.c) */

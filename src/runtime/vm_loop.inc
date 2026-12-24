@@ -1009,6 +1009,10 @@ extern void opstat_note(unsigned op);
                 (void)vm_set_error(vm, E_TYPE, "'%s' object is not iterable", type_name(it));
                 RAISE();
             }
+            if (vm->lua && it.type == T_ITERATOR) {
+                const int64_t lf = lua_for_state(AS_ITER(it));
+                if (lf != 0) { base[s] = AS_ITER(it)->held; base[s + 1] = v_int(0); base[s + 2] = v_int(lf); break; }
+            }
             base[s] = it;
             base[s + 1] = v_int(0);
             base[s + 2] = v_int(it.type == T_TABLE ? (int64_t)AS_TABLE(it)->version : 0);
@@ -1076,7 +1080,15 @@ extern void opstat_note(unsigned op);
                     RAISE();
                 }
                 STable *t = AS_TABLE(it);
-                if ((int64_t)t->version != base[s + 2].as.i) {
+                if (base[s + 2].as.i == LUA_FOR_IPAIRS) {
+                    SpValue ik, iv;
+                    if (!lua_ipairs_at(t, base[s + 1].as.i, &ik, &iv)) { pc += off; break; }
+                    base[s + 1] = v_int(base[s + 1].as.i + 1);
+                    PUSH(ik);
+                    if (n == 2) PUSH(iv);
+                    break;
+                }
+                if ((int64_t)t->version != base[s + 2].as.i && base[s + 2].as.i != LUA_FOR_PAIRS) {
                     (void)vm_set_error(vm, E_RUNTIME, "table was modified during iteration");
                     RAISE();
                 }

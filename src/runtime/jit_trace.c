@@ -2142,6 +2142,9 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 ir->inst[i + 1U].b == in->dst && !ta_is_entry_cmp(ir, i + 1U)) {   /* the loop starts at the length read */
                 if (!ta_load_budget(a) || !ta_label(a, TA_LOOP)) goto done;
             }
+#if SP_JIT_X86
+            if (in->aux == 1U) { if (dst >= 16U || ra >= 16U || !ta_op_mem8(a, 0x8bU, dst, ra, L_TAB_NENT, -1)) goto done; break; }
+#endif
             if (dst >= 16U || ra >= 16U || !ta_mem_load(a, dst, ra, (uint32_t)offsetof(SArray, len))) goto done;
             break;
         case SP_TIR_FABS:   /* clear the sign bit */
@@ -2350,6 +2353,11 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         case SP_TIR_UCELL:
             if (in->imm != 0U) {
 #if SP_JIT_X86
+                if (in->imm == TIR_TAB_VERSION) { if (dst >= 16U || ra >= 16U || !ta_op_mem8(a, 0x8bU, dst, ra, L_TAB_VERSION, -1)) goto done; break; }
+                if (in->imm == TIR_TAB_ENTRY) {
+                    if (dst >= 16U || ra >= 16U || rb >= 16U || !ta_reg_mov(a, 10U, rb) || !ta_shift_imm(a, 10U, 4U, 5U) || !ta_op_mem8(a, 0x03U, 10U, ra, L_TAB_ENTS, -1) || !ta_reg_mov(a, dst, 10U)) goto done;
+                    break;
+                }
                 if (in->imm == 1U) { if (dst >= 16U || ra >= 16U || !ta_tlen(a, dst, ra)) goto done; break; }
                 if (dst >= 16U || ra >= 16U || !((in->imm & 7U) != 0U ? ta_tcheck(a, dst, ra, in->imm) : ta_tents(a, dst, ra, in->aux, in->imm))) goto done;
                 break;
@@ -4327,6 +4335,10 @@ walked:
             used[path[i].arg] = 1U;
         }
         if (path[i].op == OP_FOR_NEXT) {
+#if SP_JIT_X86
+            if (locals[path[i].arg].type == T_TABLE && locals[path[i].arg + 1U].type == T_INT && locals[path[i].arg + 2U].type == T_INT) used[path[i].arg + 2U] = 1U;
+            else
+#endif
             if (locals[path[i].arg].type != T_ARRAY || locals[path[i].arg + 1U].type != T_INT || locals[path[i].arg + 1U].as.i < 0) { why = "for-in state is not (array, index)"; goto done; }
             used[path[i].arg] = 1U;
             used[path[i].arg + 1U] = 1U;
@@ -5509,6 +5521,49 @@ walked:
             unsigned flags = SP_TIR_GUARD_DEOPT;
             int64_t ci;
             if (!arr || !cur || depth + po->nvars > stack_capacity) goto done;
+#if SP_JIT_X86
+            if (SLOTV(po->arg).type == T_TABLE) {   /* the entries in order: key and value are fields of entry `cur` */
+                const STable *ht = arr < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? thint[arr] : NULL;
+                const int64_t mode = SLOTV(po->arg + 2U).as.i;
+                const SpTIRValue vs = current[po->arg + 2U];
+                SpTIRValue eb, kv2;
+                SpTIRType kty;
+                SpValue kk, kval;
+                ci = SLOTV(po->arg + 1U).as.i;
+                ci = ci > 0 ? ci - 1 : ci;
+                if (ht == NULL || !vs || ci >= ht->nent || trace_ir_runtime_type(ir, arr) != (uint8_t)T_TABLE) { why = "for-in: no entry to sample"; goto done; }
+                kk = ht->ents[ci].key; kval = ht->ents[ci].val;
+                if (!trace_value_type(kk.type, &kty) || !trace_value_type(kval.type, &ety) || (mode == LUA_FOR_IPAIRS && (kk.type != T_INT || kk.as.i != ci + 1))) { why = "for-in: key or value type"; goto done; }
+                if (array_stored) { why = "for-in after a write in the same iteration"; goto done; }
+                if (!sp_tir_emit_tcount(ir, arr, &alen) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_LT, cur, alen, &cond)) goto done;
+                if (!have_exit && !stored && blvl == 0U && depth == stack_depth && po->target > backedge) { flags = 0U; exit_pc = po->target; have_exit = 1; }
+                if (!sp_tir_emit_guard(ir, cond, i + 1U, flags)) goto done;
+                /* the kind of loop is part of the trace: a Lua loop has its mark, another one the table's version */
+                if (mode == LUA_FOR_PAIRS || mode == LUA_FOR_IPAIRS ? !sp_tir_emit_const_i64(ir, mode, &r) : !sp_tir_emit_tcheck(ir, arr, TIR_TAB_VERSION, &r)) goto done;
+                if (!sp_tir_emit_binary(ir, SP_TIR_ICMP_EQ, vs, r, &cond) || !sp_tir_emit_guard(ir, cond, i + 1U, SP_TIR_GUARD_DEOPT)) goto done;
+                if (!sp_tir_emit_const_i64(ir, 1, &one) || !sp_tir_emit_binary(ir, SP_TIR_IADD, cur, one, &nx)) goto done;
+                ir->inst[ir->count - 1U].aux = 1U;   /* cur < count: no overflow */
+                if (!sp_tir_emit_tentry(ir, arr, cur, &eb) || !sp_tir_emit_fload(ir, kty, (uint8_t)kk.type, eb, 0U, &kv2)) goto done;
+                if (mode == LUA_FOR_IPAIRS) {
+                    if (!sp_tir_emit_binary(ir, SP_TIR_ICMP_EQ, kv2, nx, &cond) || !sp_tir_emit_guard(ir, cond, i + 1U, SP_TIR_GUARD_DEOPT)) goto done;
+                    kv2 = nx;
+                }
+                stack[depth++] = kv2;
+                if (po->nvars == 2U) {
+                    if (!sp_tir_emit_fload(ir, ety, (uint8_t)kval.type, eb, (uint32_t)offsetof(TEntry, val), &ev)) goto done;
+                    if (ety == SP_TIR_T_REF && ev < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U) {
+                        if (kval.type == T_ARRAY) vhint[ev] = AS_ARRAY(kval);
+                        else if (kval.type == T_INSTANCE) ihint[ev] = AS_INSTANCE(kval);
+                        else if (kval.type == T_TABLE) thint[ev] = AS_TABLE(kval);
+                        else if (kval.type == T_FUNCTION) fhint[ev] = AS_FUNC(kval);
+                    }
+                    stack[depth++] = ev;
+                }
+                current[po->arg + 1U] = nx;
+                stored = 1;
+                break;
+            }
+#endif
             sh = arr < (uint32_t)slot_total * 2U + (uint32_t)np * 3U + 16U ? vhint[arr] : NULL;
             ci = SLOTV(po->arg + 1U).as.i;
             if (sh == NULL || ci >= sh->len) { why = "for-in: no element to sample"; goto done; }

@@ -631,6 +631,8 @@ static int exit_for(JC *c, uint32_t pc, int depth) {
     return c->nex++;
 }
 
+/* The result of an operation on st[pa..] that stays pending resumes where its first operand was pushed. That operand must itself be pending: one
+ * already in its stack slot is not pushed again, so such a result goes to its slot at once. */
 /* where the interpreter must resume if a guard of the current instruction fails: at the earliest still-pending push
  * (everything after it is re-executed and only pure), else at the current instruction */
 static int gexit(JC *c) {
@@ -1492,10 +1494,11 @@ static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
         SpValue bv = v_bool(((cop == OP_NE) != (inv != 0)) ? !eq : eq);
         int ki = kadd(c, bv);
         if (ki < 0) FAIL("too many constants");
+        const uint32_t ppc = c->st[pa].ppc;
         c->dep -= 2;
         Ent *r = push(c, EK_K, TY_BOOL, ki);
         if (!r) return 0;
-        r->ppc = pc;
+        r->ppc = ppc;
         return 1;
     }
     if (!flush_regs(c)) return 0;
@@ -2415,6 +2418,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (c->reg_on && is_sqrt && a->kind != EK_MOD) {         /* sqrt of a float / int operand into an xmm register */
         Ent ae = *a;
         uint32_t ppc = c->st[pm].ppc;
+        const int m_mem = c->st[pm].kind == EK_MEM;
         c->xe = gexit(c);
         if (c->xe < 0) FAIL("out of memory");
         EM(ST_tick1, (int32_t)offsetof(VM, ileft), 0, 0, 0, 0, 0);
@@ -2436,7 +2440,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
         Ent *r = push(c, EK_REG, TY_FLT, xd);
         if (!r) return 0;
         r->ppc = ppc;
-        return 1;
+        return m_mem ? materialize(c, c->dep - 1) : 1;
     }
     if (!flush_regs(c)) return 0;
     a = &c->st[pb];
@@ -3178,12 +3182,14 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             SpValue nv = v_obj(T_STRING, c->vm->type_names[tt]);
             int ki = kadd(c, nv);
             if (ki < 0) FAIL("too many constants");
+            const uint32_t ppc = c->st[c->dep - 2].ppc;
+            const int f_mem = c->st[c->dep - 2].kind == EK_MEM;
             c->dep -= 2;
             Ent *r = push(c, EK_K, ty_of(&nv, 0), ki);
             if (!r) return 0;
-            r->ppc = pc;
+            r->ppc = ppc;
             r->hint = &c->kt[ki];
-            return 1;
+            return f_mem ? materialize(c, c->dep - 1) : 1;
         }
         if (argc == 1 && strcmp(nd->name, "type") == 0) {   /* the name of the value's type: a preallocated string, nothing else */
 #if SP_JIT_X86
@@ -3520,7 +3526,15 @@ static int jh_tnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     (void)vm;
     if (st[0].type != T_TABLE || st[1].type != T_INT || st[1].as.i < 0 || st[2].type != T_INT) return 0;
     STable *t = AS_TABLE(st[0]);
-    if ((int64_t)t->version != st[2].as.i) return 0;                 /* "modified during iteration": the interpreter reports it */
+    if (st[2].as.i == LUA_FOR_IPAIRS) {
+        SpValue k, v;
+        if (!lua_ipairs_at(t, st[1].as.i, &k, &v)) return 2;
+        st[1].as.i++;
+        dst[0] = k;
+        if (n == 2) dst[1] = v;
+        return 1;
+    }
+    if ((int64_t)t->version != st[2].as.i && st[2].as.i != LUA_FOR_PAIRS) return 0;   /* "modified during iteration": the interpreter reports it */
     const TEntry *e = t->ents;
     int64_t cur = st[1].as.i;
     const int64_t ne = t->nent;
@@ -4508,6 +4522,7 @@ static int do_get_index_ta(JC *c, int kind, int pa, int pb) {
     if (c->xe < 0) FAIL("out of memory");
     Ent ae = *a, be = *b;
     uint32_t ppc = a->ppc;
+    const int a_mem = a->kind == EK_MEM;
     int isf = kind == TK_F32 || kind == TK_F64;
     int rr = reg_alloc(c, isf, pa, pb);
     if (rr < 0) FAIL("no register");
@@ -4531,7 +4546,7 @@ static int do_get_index_ta(JC *c, int kind, int pa, int pb) {
     Ent *r = push(c, EK_REG, isf ? TY_FLT : TY_INT, rr);
     if (!r) return 0;
     r->ppc = ppc;
-    return 1;
+    return a_mem ? materialize(c, c->dep - 1) : 1;
 }
 
 static int do_set_index_ta(JC *c, int kind, int pa, int pi, int pv) {
@@ -5159,6 +5174,7 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     if (a->kind == EK_K && b->kind == EK_K) { if (!flush_from(c, pa, pa + 1)) return 0; }
     a = &c->st[pa]; b = &c->st[pb];
     uint32_t ppc = a->ppc;
+    const int a_mem = a->kind == EK_MEM;
     Ent ea = *a, eb = *b;
     int ia = pa, ib = pb, ta = a->ty;
     if (ea.kind == EK_K) {
@@ -5207,7 +5223,7 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     Ent *r = push(c, EK_REG, TY_BOOL, rr);
     if (!r) return 0;
     r->ppc = ppc;
-    return 1;
+    return a_mem ? materialize(c, c->dep - 1) : 1;   /* (i % 3) == 0: the remainder is in its slot, there is nothing to resume at */
 }
 
 /* a re-entry cell for a traced inner loop's bridge, owned by the compile (and then by the region) */

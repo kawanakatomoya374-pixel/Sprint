@@ -542,6 +542,18 @@ static int it_ipairs(VM *vm, SIterator *it, SpValue out[2]) {
     return 0;
 }
 static const IterClass pairs_class = {"pairs", 2, it_pairs}, ipairs_class = {"ipairs", 2, it_ipairs};
+int64_t lua_for_state(const SIterator *it) {
+    if (it->a != 0 || it->done || it->held.type != T_TABLE) return 0;
+    return it->cls == &pairs_class ? LUA_FOR_PAIRS : it->cls == &ipairs_class ? LUA_FOR_IPAIRS : 0;
+}
+int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v) {
+    int64_t e = cur;   /* the elements usually are the first entries, in order */
+    if (!(e < t->nent && t->ents[e].key.type == T_INT && t->ents[e].key.as.i == cur + 1)) e = table_find_int(t, cur + 1);
+    if (e < 0) return 0;
+    *k = v_int(cur + 1);
+    *v = t->ents[e].val;
+    return 1;
+}
 static int l_pairs(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     STable *t;
     if (arg_tab(vm, "for iterator", argc, argv, 0, &t)) return 1;

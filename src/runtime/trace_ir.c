@@ -1391,10 +1391,20 @@ int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out) {
     if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
     return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_I64, table, SP_TIR_NO_VALUE, 0U, 1U, 1, out);
 }
+int sp_tir_emit_tentry(SpTraceIR *ir, SpTIRValue table, SpTIRValue at, SpTIRValue *out) {
+    SpTIRType t, k;
+    if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF || !tir_value_type(ir, at, &k) || k != SP_TIR_T_I64) return 0;
+    return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_REF, table, at, 0U, TIR_TAB_ENTRY, 1, out);
+}
+int sp_tir_emit_tcount(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out) {
+    SpTIRType t;
+    if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_ALEN, SP_TIR_T_I64, table, SP_TIR_NO_VALUE, 1U, 0U, 1, out);
+}
 int sp_tir_emit_tcheck(SpTraceIR *ir, SpTIRValue table, uint64_t imm, SpTIRValue *out) {
     SpTIRType t;
     if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
-    return tir_append(ir, SP_TIR_UCELL, (imm & 7U) == TIR_TAB_LACKS ? SP_TIR_T_I64 : SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 0U, imm, 1, out);
+    return tir_append(ir, SP_TIR_UCELL, (imm & 7U) == TIR_TAB_LACKS || imm == TIR_TAB_VERSION ? SP_TIR_T_I64 : SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 0U, imm, 1, out);
 }
 int sp_tir_emit_tents(SpTraceIR *ir, SpTIRValue table, uint32_t entry, uint64_t key, SpTIRValue *out) {
     SpTIRType t;
@@ -1721,7 +1731,8 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             }
             break;
         case SP_TIR_UCELL:
-            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF) {
+            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
+                (in->b != SP_TIR_NO_VALUE && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64))) {
                 tir_error(message, message_size, "invalid upvalue operand");
                 goto done;
             }

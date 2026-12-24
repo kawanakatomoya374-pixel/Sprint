@@ -119,6 +119,10 @@ int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out);   /* UCE
 #define TIR_TAB_META 2U    /* dst = the metatable (deoptimises when there is none) */
 #define TIR_TAB_SHAPE 1U   /* imm = TraceShape * | 1: the table has exactly these string keys; dst = its entry array */
 #define TIR_TAB_LACKS 4U   /* imm = SString * | 4: the table does not have this key; dst is of no use */
+#define TIR_TAB_ENTRY 3U   /* dst = the address of entry b (inside the table: tested before) */
+#define TIR_TAB_VERSION 5U /* I64: the table's version */
+int sp_tir_emit_tentry(SpTraceIR *ir, SpTIRValue table, SpTIRValue at, SpTIRValue *out);
+int sp_tir_emit_tcount(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out);   /* ALEN aux 1: how many entries the table has, deleted ones included */
 int sp_tir_emit_tcheck(SpTraceIR *ir, SpTIRValue table, uint64_t imm, SpTIRValue *out);
 int sp_tir_emit_tents(SpTraceIR *ir, SpTIRValue table, uint32_t entry, uint64_t key, SpTIRValue *out);
 int sp_tir_emit_fparam(SpTraceIR *ir, SpTIRType type, SpTIRValue object, uint32_t offset, uint64_t cls, SpTIRValue *out);
