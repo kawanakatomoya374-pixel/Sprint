@@ -1,7 +1,6 @@
 # ---- objects ----------------------------------------------------------------
 
 const COLOR_FORMATS = ["r8", "rg8", "rgba8", "srgba8", "r16", "rg16", "rgba16", "r16f", "rg16f", "rgba16f", "r32f", "rg32f", "rgba32f", "la8", "rgba4", "rgb5a1", "rgb565", "rgb10a2", "rg11b10f"]
-const DATA_FORMATS = ["r8", "rg8", "rgba8", "r16", "rg16", "rgba16", "r16f", "rg16f", "rgba16f", "r32f", "rg32f", "rgba32f", "rgba4", "rgb5a1", "rgb565", "rgb10a2", "rg11b10f"]
 const DEPTH_FORMATS = ["stencil8", "depth16", "depth24", "depth32f", "depth24stencil8", "depth32fstencil8"]
 func pixel_store(fmt, w, h):
     return gfx.canvas(w, h) if fmt == "rgba8" else _gl.tex(0, fmt, w, h, 1, 1)
@@ -263,10 +262,11 @@ export class Texture extends Base:
         _gl.copy(d.px, 0, 0, 0, 0, self.px, z, m, x, y, ww, hh)
         return d
     func replacePixels(self, d, slice = nil, mip = nil, x = nil, y = nil, reload = true):
+        if not is_instance(d, ImageData):
+            fail(f"bad argument #1 to 'replacePixels' (ImageData expected, got {got(d)})")
         let z = slice - 1 if self.dim != "2d" else 0
         let m = (mip ?? 1) - 1
-        let compressed = is_instance(d, CompressedImageData)
-        if self.is_compressed != compressed or not compressed and d.fmt != self.fmt and not (self.fmt == "srgba8" and d.fmt == "rgba8"):
+        if self.is_compressed or d.fmt != self.fmt and not (self.fmt == "srgba8" and d.fmt == "rgba8"):
             fail("Pixel formats must match.")
         if m < 0 or self.mipmode != "data" and m > 0 or m >= self.mips:
             fail(f"Invalid image mipmap index {m + 1}.")
@@ -279,7 +279,7 @@ export class Texture extends Base:
         let mh = max2(self.ph >> m, 1)
         if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > mw or y + h > mh:
             fail(f"Invalid rectangle dimensions (x={x}, y={y}, w={w}, h={h}) for {mw}x{mh} Image.")
-        _gl.copy(self.px, z, m, x, y, d.px if not compressed else d.levels[0], 0, 0, 0, 0, w, h)
+        _gl.copy(self.px, z, m, x, y, d.px, 0, 0, 0, 0, w, h)
         if self.mipmode == "generated" and m == 0 and (reload ?? true):
             self.px.mipmaps()
     func generateMipmaps(self):

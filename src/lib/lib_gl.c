@@ -236,7 +236,12 @@ static int tm_get(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* get(x
     tex_get(t, at, v);
     SArray *a = vm_new_array(vm, 4);
     *ret = v_obj(T_ARRAY, a);
-    for (int i = 0; i < 4; i++) if (array_push(vm, a, v_float((double)v[i]))) return 1;
+    static const uint16_t full[F_COUNT][4] = {[F_SRGBA8] = {255, 255, 255, 255}, [F_R8] = {255}, [F_RG8] = {255, 255}, [F_LA8] = {255, 255, 255, 255}, [F_RGBA4] = {15, 15, 15, 15}, [F_RGB5A1] = {31, 31, 31, 1},
+        [F_RGB565] = {31, 63, 31}, [F_RGB10A2] = {1023, 1023, 1023, 3}, [F_R16] = {65535}, [F_RG16] = {65535, 65535}, [F_RGBA16] = {65535, 65535, 65535, 65535}};
+    for (int i = 0; i < 4; i++) {      /* whole steps as exact as a double can say it */
+        const double m = full[t->fmt][i], x = (double)v[i];
+        if (array_push(vm, a, v_float(m > 0.0 ? floor(x * m + 0.5) / m : x))) return 1;
+    }
     return 0;
 }
 static int tm_set(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* set(x, y, r, g, b, a) */
@@ -307,6 +312,18 @@ static int g_fill(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     Area d;
     int fmt = 0;
     if (area(vm, argv[0], argv[1], argv[2], &d) || arg_fmt(vm, argv[3], &fmt)) return 1;
+    if (typed_is(argv[4]) && typed_kind(argv[4]) == TK_F32 && fmt == F_RGBA32F) {
+        const size_t want = (size_t)d.w * (size_t)d.h * 4;
+        if ((size_t)typed_len(argv[4]) < want) return vm_set_error(vm, E_VALUE, "pixels hold %lld numbers, %zu needed", (long long)typed_len(argv[4]), want);
+        float v[4];
+        for (size_t i = 0; i < want; i++) {
+            SpValue x = v_nil();
+            (void)typed_peek(argv[4], v_int((int64_t)i), &x);
+            v[i & 3] = (float)x.as.f;
+            if ((i & 3) == 3) { if (d.c) d.c->px[i / 4] = argb_of(v); else tex_put(d.t, d.at + i / 4, v); }
+        }
+        return 0;
+    }
     const uint8_t *p = typed_u8_data(argv[4]);
     if (!p) return vm_set_error(vm, E_TYPE, "pixels must be a typed.u8, not %s", type_name(argv[4]));
     const size_t n = (size_t)d.w * (size_t)d.h, b = fmt_size[fmt];
@@ -315,6 +332,53 @@ static int g_fill(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         float v[4];
         px_value(fmt, p + i * b, v);
         if (d.c) d.c->px[i] = argb_of(v); else tex_put(d.t, d.at + i, v);
+    }
+    return 0;
+}
+/* blocks(picture, layer, level, format, bytes, at): a compressed picture as large as the level (whole blocks, so more at its edges) */
+enum { BL_DXT1, BL_DXT3, BL_DXT5, BL_BC4, BL_BC4S, BL_BC5, BL_BC5S, BL_BC6H, BL_BC6HS, BL_BC7, BL_ETC1, BL_ETC2RGB, BL_ETC2RGBA, BL_ETC2RGBA1, BL_EACR, BL_EACRS, BL_EACRG, BL_EACRGS, BL_ASTC };
+#include "blocks.inc"
+static int g_blocks(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    static const char *const names[BL_ASTC] = {"DXT1", "DXT3", "DXT5", "BC4", "BC4s", "BC5", "BC5s", "BC6h", "BC6hs", "BC7", "ETC1", "ETC2rgb", "ETC2rgba", "ETC2rgba1", "EACr", "EACrs", "EACrg", "EACrgs"};
+    static const uint8_t half[BL_ASTC] = {1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0};
+    (void)argc; (void)ret;
+    Area d;
+    int f = 0, bw = 4, bh = 4, at = 0;
+    if (area(vm, argv[0], argv[1], argv[2], &d)) return 1;
+    if (argv[3].type != T_STRING) return vm_set_error(vm, E_TYPE, "format must be a string, not %s", type_name(argv[3]));
+    const char *name = AS_STR(argv[3])->dp;
+    while (f < BL_ASTC && strcmp(name, names[f]) != 0) f++;
+    if (f == BL_ASTC) {      /* ASTC10x8 */
+        char *e = NULL;
+        if (strncmp(name, "ASTC", 4) == 0) { bw = (int)strtol(name + 4, &e, 10); bh = *e == 'x' ? (int)strtol(e + 1, &e, 10) : 0; }
+        if (!e || *e || bw < 4 || bw > 12 || bh < 4 || bh > 12) return vm_set_error(vm, E_VALUE, "no blocks of format %s", name);
+    }
+    const uint8_t *p = typed_u8_data(argv[4]);
+    if (!p) return vm_set_error(vm, E_TYPE, "blocks must be a typed.u8, not %s", type_name(argv[4]));
+    if (arg_int(vm, argv[5], 0, INT32_MAX, &at)) return 1;
+    const size_t size = f < BL_ASTC && half[f] ? 8 : 16, wide = (size_t)((d.w + bw - 1) / bw), high = (size_t)((d.h + bh - 1) / bh), len = (size_t)typed_len(argv[4]);
+    if ((size_t)at > len || len - (size_t)at < wide * high * size) return vm_set_error(vm, E_VALUE, "%zu bytes of blocks are needed, there are %zu", wide * high * size, (size_t)at > len ? 0 : len - (size_t)at);
+    p += at;
+    for (size_t y = 0; y < high; y++) for (size_t x = 0; x < wide; x++, p += size) {
+        float o[144 * 4];
+        if (f <= BL_BC5S) bc_block(f, p, o);
+        else if (f <= BL_BC6HS) bc6_block(p, f == BL_BC6HS, o);
+        else if (f == BL_BC7) bc7_block(p, o);
+        else if (f == BL_ASTC) astc_block(p, bw, bh, o);
+        else if (f >= BL_EACR) {
+            for (int i = 0; i < 16; i++) { o[4 * i + 1] = o[4 * i + 2] = 0.0f; o[4 * i + 3] = 1.0f; }
+            eac_channel(p, f == BL_EACRS || f == BL_EACRGS ? 2 : 1, o);
+            if (f >= BL_EACRG) eac_channel(p + 8, f == BL_EACRGS ? 2 : 1, o + 1);
+        } else {
+            etc_block(f == BL_ETC2RGBA ? p + 8 : p, f == BL_ETC2RGBA1, o);
+            if (f == BL_ETC2RGBA) eac_channel(p, 0, o + 3);
+        }
+        for (int j = 0; j < bh; j++) for (int i = 0; i < bw; i++) {
+            const size_t px = x * (size_t)bw + (size_t)i, py = y * (size_t)bh + (size_t)j;
+            if (px >= (size_t)d.w || py >= (size_t)d.h) continue;
+            const size_t to = d.at + py * (size_t)d.w + px;
+            if (d.c) d.c->px[to] = argb_of(o + 4 * (j * bw + i)); else tex_put(d.t, to, o + 4 * (j * bw + i));
+        }
     }
     return 0;
 }
@@ -861,7 +925,7 @@ static int g_join(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 const NativeDesc lib_gl_fns[] = {
     {"png_rows", 3, 3, g_png_rows}, {"join", 1, 1, g_join}, {"unpack", 2, 2, g_unpack}, {"is_tex", 1, 1, g_is_tex},
-    {"tex", 6, 6, g_tex}, {"copy", 12, 12, g_copy}, {"pixels", 3, 4, g_pixels}, {"fill", 5, 5, g_fill}, {"shader", 2, 2, g_shader}, {"renderer", 0, 0, g_renderer}, {NULL, 0, 0, NULL}};
+    {"tex", 6, 6, g_tex}, {"copy", 12, 12, g_copy}, {"pixels", 3, 4, g_pixels}, {"fill", 5, 5, g_fill}, {"blocks", 6, 6, g_blocks}, {"shader", 2, 2, g_shader}, {"renderer", 0, 0, g_renderer}, {NULL, 0, 0, NULL}};
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif

@@ -1,10 +1,9 @@
-# ---- love.image, love.filesystem, love.timer, love.audio, ... ----------------
+# ---- love.image, love.filesystem, love.timer, ... ----------------
 func i_newImageData(a, h = nil, format = nil, data = nil):
     if type(a) != "int" and type(a) != "float":
-        let d = image_data(a)
-        if is_instance(d, CompressedImageData):
-            fail("Could not decode data to ImageData: unsupported encoded format")
-        return d
+        if is_instance(a, ImageData):
+            return a.clone()
+        return image_data(a, true)
     let w = to_int(a)
     h = to_int(h)
     if w <= 0 or h <= 0:
@@ -29,9 +28,6 @@ export const image = {newImageData: i_newImageData, isCompressed: i_isCompressed
 
 func now():
     return time.monotonic() - started if real else clock
-func t_sleep(s):
-    if real:
-        time.sleep(s)
 func t_step():
     let t = now()
     delta = t - clock if real else delta
@@ -42,210 +38,7 @@ func t_step():
         fps_from = clock
         fps_frames = 0
     return delta
-export const timer = {getTime: now, getDelta: () => delta, getFPS: () => fps, getAverageDelta: () => 1.0 / fps if fps > 0 else delta, sleep: t_sleep, step: t_step}
-
-# sounds: everything a program can ask is answered as if they played, but nothing is heard
-export class Source:
-    let length = nil
-    let state = "stopped"
-    let began = 0.0
-    let offset = 0.0
-    let loop = false
-    let vol = 1.0
-    let pitch = 1.0
-    let pos = [0.0, 0.0, 0.0]
-    let mode = "static"
-    func init(self, length, mode):
-        self.length = length
-        self.mode = mode
-        self.pos = [0.0, 0.0, 0.0]
-    func position(self):
-        let t = self.offset + ((now() - self.began) * self.pitch if self.state == "playing" else 0.0)
-        if self.length != nil and t >= self.length:
-            if self.loop and self.length > 0:
-                t = t - mth.floor(t / self.length) * self.length
-            elif not self.loop:
-                self.state = "stopped"
-                self.offset = 0.0
-                t = 0.0
-        return t
-    func play(self):
-        if self.state != "playing":
-            self.began = now()
-            self.state = "playing"
-            if self not in playing:
-                playing.append(self)
-        return true
-    func pause(self):
-        self.offset = self.position()
-        if self.state == "playing":
-            self.state = "paused"
-    func stop(self):
-        self.state = "stopped"
-        self.offset = 0.0
-    func isPlaying(self):
-        self.position()
-        return self.state == "playing"
-    func isPaused(self):
-        return self.state == "paused"
-    func isStopped(self):
-        self.position()
-        return self.state == "stopped"
-    func seek(self, t, u = nil):
-        self.offset = numf(t)
-        self.began = now()
-    func tell(self, u = nil):
-        return self.position()
-    func getDuration(self, u = nil):
-        return self.length ?? -1
-    func setLooping(self, on):
-        self.loop = on
-    func isLooping(self):
-        return self.loop
-    func setVolume(self, v):
-        self.vol = v
-    func getVolume(self):
-        return self.vol
-    func setPitch(self, p):
-        self.offset = self.position()
-        self.began = now()
-        self.pitch = p
-    func getPitch(self):
-        return self.pitch
-    func setPosition(self, x, y = 0, z = 0):
-        self.pos = [x, y, z]
-    func getPosition(self):
-        return self.pos
-    func setVolumeLimits(self, a, b):
-        return nil
-    func setRelative(self, on):
-        return nil
-    func setAttenuationDistances(self, a, b):
-        return nil
-    func getChannelCount(self):
-        return 2
-    func getType(self):
-        return self.mode
-    func clone(self):
-        let s = Source(self.length, self.mode)
-        s.loop = self.loop
-        s.vol = self.vol
-        s.pitch = self.pitch
-        return s
-    func type(self):
-        return "Source"
-    func typeOf(self, n):
-        return n in ["Source", "Object"]
-    func release(self):
-        self.stop()
-        return true
-
-export class SoundData extends Base:
-    let data = nil        # allocated when a sample is asked for
-    let rate = 44100
-    let bits = 16
-    let channels = 2
-    let frames = 0
-    func init(self, frames, rate, bits, channels):
-        if type(frames) != "int" and type(frames) != "float":      # a file, FileData or Decoder: its length is known, its samples are silence
-            let i = sound_info(frames)
-            frames = i[0]
-            rate = i[1]
-            channels = i[2]
-        self.frames = to_int(frames)
-        self.rate = rate
-        self.bits = bits
-        self.channels = channels
-    func setSample(self, i, a, b = nil):
-        self.data ??= typed.f32(self.frames * self.channels)
-        if b != nil:
-            self.data[i * self.channels + a - 1] = b
-        else:
-            self.data[i] = a
-    func getSample(self, i, c = nil):
-        if self.data == nil:
-            return 0.0
-        return self.data[i] if c == nil else self.data[i * self.channels + c - 1]
-    func getSampleCount(self):
-        return self.frames
-    func getSampleRate(self):
-        return self.rate
-    func getBitDepth(self):
-        return self.bits
-    func getChannelCount(self):
-        return self.channels
-    func getDuration(self):
-        return self.frames / self.rate
-    override func kinds(self):
-        return ["SoundData", "Data", "Object"]
-
-class Decoder extends Base:
-    let bytes = nil
-    let facts = []
-    func init(self, what):
-        self.bytes = sound_bytes(what)
-        self.facts = sound_facts(self.bytes)
-    func getDuration(self):
-        return self.facts[0] / self.facts[1] if self.facts[0] != nil else -1
-    func getSampleRate(self):
-        return self.facts[1]
-    func getChannelCount(self):
-        return self.facts[2]
-    func getBitDepth(self):
-        return 16
-    func decode(self):
-        return nil
-    func seek(self, t):
-        return nil
-    override func kinds(self):
-        return ["Decoder", "Object"]
-# [frames, rate, channels] of a WAV or Ogg Vorbis file; frames is nil for another format
-func sound_facts(b):
-    let n = len(b)
-    if n > 58 and b[0] == 79 and b[1] == 103 and b[2] == 103 and b[3] == 83 and b[29] == 118 and b[30] == 111:      # OggS ... vorbis
-        let i = n - 14
-        while i > 0 and not (b[i] == 79 and b[i + 1] == 103 and b[i + 2] == 103 and b[i + 3] == 83):
-            i -= 1
-        let at = 0
-        for k in range(6):
-            at |= b[i + 6 + k] << (8 * k)
-        return [at, b[40] | b[41] << 8 | b[42] << 16, b[39]]
-    try:
-        let i = wav.info(b)
-        return [i.frames, i.sample_rate, i.channels]
-    catch e:
-        return [nil, 44100, 2]
-func a_length(b):
-    let i = sound_facts(b)
-    return i[0] / i[1] if i[0] != nil else nil      # not known: it plays until it is stopped
-func sound_bytes(what):
-    if type(what) == "string":
-        if not files.has(what):
-            fail("Could not open file " .. what .. ". Does not exist.")
-        return files.bytes(what)
-    if is_instance(what, Data) or is_instance(what, Decoder):
-        return what.bytes
-    if is_instance(what, File):
-        return files.bytes(what.name)
-    fail("expected a file name, FileData or Decoder, not " .. type(what))
-func sound_info(what):
-    let i = sound_facts(sound_bytes(what))
-    return [i[0] ?? 0, i[1], i[2]]
-func a_newSource(what, mode = "static"):
-    if is_instance(what, SoundData):
-        return Source(what.getDuration(), "static")
-    return Source(a_length(sound_bytes(what)), mode ?? "static")
-func a_each(f, list):
-    let l = flat(list)
-    for s in playing.copy() if len(l) == 0 else l:
-        f(s)
-func a_volume(v):
-    volume = v
-export const audio = {
-    newSource: a_newSource, play: (...s) => a_each(v => v.play(), s), stop: (...s) => a_each(v => v.stop(), s), pause: (...s) => a_each(v => v.pause(), s),
-    setVolume: a_volume, getVolume: () => volume, getActiveSourceCount: () => len([s for s in playing if s.isPlaying()]), getSourceCount: () => len([s for s in playing if s.isPlaying()]),
-    setPosition: (...a) => nil, setOrientation: (...a) => nil, setVelocity: (...a) => nil, setDistanceModel: m => nil}
-export const sound = {newSoundData: (a, rate = 44100, bits = 16, channels = 2) => SoundData(a, rate ?? 44100, bits ?? 16, channels ?? 2), newDecoder: (a, size = nil) => Decoder(a)}
+export const timer = {getTime: now, getDelta: () => delta, getFPS: () => fps, getAverageDelta: () => 1.0 / fps if fps > 0 else delta, step: t_step}
 
 export const system = {
     getOS: () => "Windows" if sysm.platform == "windows" else "OS X" if sysm.platform == "macos" else "Linux", getProcessorCount: () => 1,
@@ -352,7 +145,6 @@ export const physics = {
     newRevoluteJoint: _phys.newRevoluteJoint, newPrismaticJoint: _phys.newPrismaticJoint, newPulleyJoint: _phys.newPulleyJoint, newGearJoint: _phys.newGearJoint, newFrictionJoint: _phys.newFrictionJoint,
     newWeldJoint: _phys.newWeldJoint, newWheelJoint: _phys.newWheelJoint, newRopeJoint: _phys.newRopeJoint, newMotorJoint: _phys.newMotorJoint, getDistance: _phys.getDistance,
     getMeter: _phys.getMeter, setMeter: _phys.setMeter}
-export const joystick = {getJoysticks: () => listed([]), getJoystickCount: () => 0, loadGamepadMappings: (...a) => false, setGamepadMapping: (...a) => false}
 export const touch = {getTouches: () => listed([]), getPosition: id => [0, 0], getPressure: id => 1.0}
 
 # a program with a frame loop of its own (Lua's love.run) takes the events one by one instead
@@ -405,6 +197,8 @@ func deliver(ev):
                     delete(keys, k)
                     call("keyreleased", [k, k])
             call("focus", [focused])
+        case "joystick":
+            j_deliver(ev["event"])
         case "quit":
             queue.append(["quit", 0])
         case _:
@@ -465,6 +259,7 @@ export func open(options = nil):
     real = win.live
     started = time.monotonic() if real else 0.0
     clock = 0.0
+    snd_at = 0.0
     delta = 0.0
     fps_from = 0.0
     running = true
@@ -490,7 +285,9 @@ export func run(what = nil, options = nil):
         for ev in win.poll():
             if ev["type"] != "tick":
                 deliver(ev)
+        j_poll()
         gather = false
+        turns()
         if win.closed or not running:
             queue.append(["quit", 0])
     func present():
@@ -529,6 +326,7 @@ export func run(what = nil, options = nil):
         for ev in win.poll():
             if ev["type"] != "tick":
                 deliver(ev)
+        j_poll()
         drain()
         if not running:
             break
@@ -538,6 +336,7 @@ export func run(what = nil, options = nil):
             delta = step
             clock += step
             t_step()
+        turns()
         call("update", [delta])
         frame()
         win.present(screen)
@@ -547,7 +346,7 @@ export func run(what = nil, options = nil):
             due += 1.0 / 60.0
             let t = now()
             if due > t:
-                time.sleep(due - t)
+                t_sleep(due - t)
             else:
                 due = t
     return exit_code
@@ -555,6 +354,11 @@ export func close_window():
     finish()
 func finish():
     running = false
+    close_sound()
+    sticks = []
+    all_sticks = []
+    threads = []
+    named = {}
     if win != nil:
         win.close()
         win = nil

@@ -15,6 +15,7 @@
 # take fewer parameters than LÖVE passes. They can also be assigned one by one: love.callbacks.draw = ...
 import gfx
 import compress
+import coroutine
 import fs
 import image as images
 import math as mth
@@ -24,7 +25,8 @@ import table
 import time
 import _ttf
 import typed
-import wav
+import _snd
+import _joy
 import window as winlib
 import lovefont
 import _love

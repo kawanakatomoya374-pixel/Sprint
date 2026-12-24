@@ -1,0 +1,34 @@
+mono -13.5 -13.5 after - -
+stereo -11.0 -23.0 after - -
+stereo, slower -11.0 -23.0 after - -
+faster -13.5 -13.5 after - -
+half -19.6 -19.6 after - -
+at most .25 -25.6 -25.6 after - -
+right - -9.0 after - -
+left -9.0 - after - -
+behind -16.9 -16.9 after - -
+far right - -21.1 after - -
+cone -21.5 -21.5 after - -
+none - -9.0 after - -
+inverse - -17.3 after - -
+linear - -13.5 after - -
+linearclamped - -13.5 after - -
+exponent - -16.7 after - -
+exponentclamped - -16.7 after - -
+listener turned - -9.0 after - -
+relative - -9.0 after - -
+lowpass -17.0 -38.9 after - -
+highpass -25.2 -23.0 after - -
+reverb -26.6 -17.3 after -27.1 -18.1
+chorus -8.9 -8.9 after -21.5 -21.9
+distortion -45.8 -45.8 after - -
+echo -11.7 -10.5 after -12.1 -14.1
+flanger -5.5 -5.5 after -49.5 -49.5
+ringmodulator -13.1 -13.1 after - -
+compressor -10.1 -10.1 after - -
+equalizer -13.5 -13.5 after - -
+[true, true, true, false] 0 0.6
+1 0.1 true
+3 false 0
+true 0.25
+false

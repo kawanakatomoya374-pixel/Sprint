@@ -106,7 +106,7 @@ func cp_of(v, i, fn):
 # has one of the rasterizers each of these characters?
 func has_all(rs, what):
     if len(what) == 0:
-        fail("bad argument #2 to 'hasGlyphs' (number expected, got no value)")
+        fail("bad argument #1 to 'hasGlyphs' (number expected, got no value)")
     for i in range(len(what)):
         let v = what[i]
         let any = false

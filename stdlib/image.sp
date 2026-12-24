@@ -9,7 +9,8 @@
 # GIF: GIF87a / GIF89a, interlaced, transparency, animation (im.frames: a list of {rgba, delay_ms}, every frame the whole canvas with the disposal
 #      methods applied; im.rgba is the first frame; im.loops: 0 = for ever).
 # BMP: 1 / 4 / 8 bits with a palette (RLE4 / RLE8 too), 16 (555 or bit fields), 24, 32 bits (bit fields), top-down or bottom-up.
-# PNG: every colour type and bit depth (1 / 2 / 4 / 8 / 16), tRNS, Adam7 interlacing; zlib (inflate) is built in.
+# PNG: every colour type and bit depth (1 / 2 / 4 / 8 / 16), tRNS, Adam7 interlacing; zlib (inflate) is built in. With 16 bits im.deep has them
+#      all: typed.u8, width * height * 8 bytes, each sample low byte first; otherwise nil.
 # JPEG: baseline, extended sequential and progressive Huffman JPEG (8 bit), any sampling, restart intervals, gray / YCbCr / RGB / Adobe
 #       CMYK and YCCK. The inverse DCT, the "fancy" chroma upsampling and the colour conversion follow libjpeg (jidctint.c, jdsample.c,
 #       jdcolor.c), so the pixels equal what libjpeg(-turbo) produces.
@@ -339,6 +340,7 @@ func decode_png(d):
     let bpp = (bits_pp + 7) // 8
     let rgba = typed.u8(w * h * 4)
     let maxv = (1 << depth) - 1
+    let deep = typed.u8(w * h * 8) if depth == 16 else nil
     # a sample reader over the unfiltered rows
     func put_row(rowoff, y, x0, dx, count):
         # row data at raw[rowoff ...]; pixels x0, x0 + dx, ... of line y
@@ -406,6 +408,14 @@ func decode_png(d):
                     g = r
                     b = r
                     a = raw[p + 2]
+                let q = (y * w + x) * 8
+                let colours = channels if channels == 1 or channels == 3 else channels - 1
+                for k in range(3):
+                    let src = p + (2 * k if colours == 3 else 0)
+                    deep[q + 2 * k] = raw[src + 1]
+                    deep[q + 2 * k + 1] = raw[src]
+                deep[q + 6] = raw[p + 2 * colours + 1] if colours != channels else a
+                deep[q + 7] = raw[p + 2 * colours] if colours != channels else a
             else:
                 # 1, 2 or 4 bits per sample: one channel (gray or palette index)
                 let bit = i * depth
@@ -452,7 +462,7 @@ func decode_png(d):
             off = png_unfilter(raw, off, ph, rowbytes, bpp)
             for r in range(ph):
                 put_row(start + r * (rowbytes + 1) + 1, ys[p] + r * dys[p], xs[p], dxs[p], pw)
-    return {width: w, height: h, rgba: rgba}
+    return {width: w, height: h, rgba: rgba, deep: deep}
 
 # ====================================================================================================================
 # BMP

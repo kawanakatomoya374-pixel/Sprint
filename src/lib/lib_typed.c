@@ -118,6 +118,8 @@ int typed_set(VM *vm, SpValue o, SpValue k, SpValue v) {
     return store_el(vm, t, k.as.i, v);
 }
 
+static SpValue alloc_typed(VM *vm, TKind kind, int64_t n);
+SpValue typed_new(VM *vm, int kind, int64_t n) { return alloc_typed(vm, (TKind)kind, n); }
 static SpValue alloc_typed(VM *vm, TKind kind, int64_t n) {
     SNativeObj *o = vm_new_native_obj(vm, &typed_classes[kind], sizeof(TArr) + (size_t)n * tsize[kind]);
     TArr *t = (TArr *)o->data;

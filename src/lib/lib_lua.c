@@ -5,6 +5,7 @@
  * Natives here may be called by compiled code, which repeats the call in the interpreter when it fails: whatever needs Sprint code to
  * run (a metamethod, a comparison function) refuses with `in_pure` set, before anything has been changed. */
 #include "lib_int.h"
+#include <fenv.h>
 #include <math.h>
 
 enum { MM_INDEX, MM_NEWINDEX, MM_CALL, MM_CONCAT, MM_UNM, MM_LT, MM_LE, MM_EQ, MM_TOSTRING, MM_LEN, MM_ADD, MM_SUB, MM_MUL, MM_DIV, MM_IDIV, MM_MOD, MM_POW, MM_METATABLE, MM_NAME, MM_N };
@@ -823,7 +824,9 @@ static int l_errval(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     const char *q = strstr(t, " to '"), *z = q ? strstr(q + 5, "' (") : NULL;
     if (direct && z && strncmp(t, "bad argument #", 14) == 0 && z - q < 60 && q - t < 24) {      /* pcall gives the function no name */
-        const SpValue head = vstr(vm, b, (size_t)snprintf(b, sizeof b, "%.*s to '?", (int)(q - t) & 31, t));
+        char in[70];      /* a method that names itself (not a module's function, which has another name inside): then the object counts too */
+        snprintf(in, sizeof in, " in %.*s\n", (int)(z - q - 5) & 63, q + 5);
+        const SpValue head = vstr(vm, b, (size_t)snprintf(b, sizeof b, "bad argument #%d to '?", atoi(t + 14) + (strstr(e->trace->dp, in) != NULL)));
         p[1] = vstr(vm, z, strlen(z));
         p[0] = head;
     }
@@ -1342,6 +1345,37 @@ fail:
     free(b.p);
     return 1;
 }
+static double pow10_of(int n) {
+    static const double t[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    return t[n];
+}
+/* LuaJIT rounds a number that lies exactly between two texts away from zero, C's printf to the even digit: such a number, a hair larger */
+static double off_tie(double v, const char *spec, char c, int *up) {
+    const char *dot = strchr(spec, '.');
+    int p = dot ? atoi(dot + 1) : 6;
+    const double a = fabs(v);
+    const int fixed = c == 'f' || c == 'F';
+    if (!isfinite(v) || a <= 0.0) return v;
+    if (!fixed) {
+        if (c == 'g' || c == 'G') p = p > 0 ? p - 1 : 0;
+        else if (c != 'e' && c != 'E') return v;
+    }
+    const double size = floor(log10(a));
+    const int shift = fixed ? p : p - (int)size;
+    if (shift >= -22 && shift <= 22) {      /* most are nowhere near */
+        const double y = shift >= 0 ? a * pow10_of(shift) : a / pow10_of(-shift), r = y - floor(y);
+        if (y < 1e14 && (r < 0.49 || r > 0.51)) return v;
+    }
+    char b[560];
+    const int more = 30, n = snprintf(b, sizeof b, fixed ? "%.*f" : "%.*e", (p & 127) + more, a);
+    if (n <= 0 || n >= (int)sizeof b) return v;
+    const char *e = fixed ? NULL : strchr(b, 'e'), *t = (e ? e : b + n) - more;
+    if (t[0] != '5' || strspn(t + 1, "0") < (size_t)more - 1) return v;
+    const double w = nextafter(a, INFINITY), step = fixed ? pow(10.0, -p) : pow(10.0, size - p);
+    if (w - a < step * 0.4) return v > 0.0 ? w : -w;
+    *up = 1;      /* the next number is too far away: printf itself is to round up */
+    return v;
+}
 static int l_format(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     SString *f;
     if (arg_str(vm, "format", argc, argv, 0, &f)) return 1;
@@ -1386,7 +1420,13 @@ static int l_format(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
             if (!to_num(v, &x)) { (void)badarg(vm, "format", a + 1, "number", v); goto fail; }
             spec[sn++] = c; spec[sn] = 0;
-            n = snprintf(out, sizeof out, spec, dbl(x));
+            {
+                int up = 0;
+                const double d = off_tie(dbl(x), spec, c, &up);
+                if (up) (void)fesetround(d > 0.0 ? FE_UPWARD : FE_DOWNWARD);
+                n = snprintf(out, sizeof out, spec, d);
+                if (up) (void)fesetround(FE_TONEAREST);
+            }
             put(&b, out, (size_t)n);
             break;
         case 's': {

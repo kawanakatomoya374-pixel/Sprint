@@ -17,7 +17,8 @@ let G = lua.G
 export let api = love.callbacks          # Lua's global `love` is the very table the callbacks are looked up in
 let events = ["load", "update", "draw", "keypressed", "keyreleased", "textinput", "textedited", "mousepressed", "mousereleased", "mousemoved",
     "wheelmoved", "focus", "mousefocus", "visible", "resize", "filedropped", "directorydropped", "lowmemory", "touchpressed", "touchreleased",
-    "touchmoved", "gamepadpressed", "gamepadreleased", "gamepadaxis", "joystickpressed", "joystickreleased", "joystickadded", "joystickremoved"]
+    "touchmoved", "gamepadpressed", "gamepadreleased", "gamepadaxis", "joystickaxis", "joystickhat", "displayrotated", "threaderror", "joystickpressed", "joystickreleased", "joystickadded", "joystickremoved"]
+let modules = {}                  # the love modules as they are before the game changes them
 let waiting = []                  # events a game with its own love.run has not asked for yet
 let last_error = ""
 
@@ -52,11 +53,12 @@ func setup():
     lua.set_reader(read_source)
     for name, part in {"graphics": love.graphics, "audio": love.audio, "sound": love.sound, "system": love.system, "keyboard": love.keyboard,
         "mouse": love.mouse, "window": love.window, "timer": love.timer, "math": love.math, "image": love.image, "filesystem": love.filesystem,
-        "event": love.event, "data": love.data, "joystick": love.joystick, "font": love.font, "touch": love.touch, "physics": love.physics}:
+        "event": love.event, "data": love.data, "joystick": love.joystick, "font": love.font, "touch": love.touch, "physics": love.physics, "thread": love.thread}:
         let t = {}
         for k, v in part:
             t[k] = v
         api[name] = t
+        modules[name] = part
     api["filesystem"]["load"] = load_chunk
     api["filesystem"]["setRequirePath"] = set_paths
     api["filesystem"]["getRequirePath"] = func(): G["package"]["path"]
@@ -66,6 +68,7 @@ func setup():
     for name in events:
         handlers[name] = handler(name)
     api["handlers"] = handlers
+    api["threaderror"] = on_threaderror
     api["run"] = own_run
     api["_version"] = "11.5"
     api["_version_major"] = 11
@@ -81,6 +84,37 @@ func setup():
     for name in table.keys(api):
         G["package"]["loaded"][f"love.{name}"] = api[name]
 setup()
+
+# a thread's own Lua state: love has only love.thread and love.filesystem until it asks for more with require("love.timer")
+func thread_require(E, name):
+    if not name.starts_with("love.") or type(api[name.slice(5, len(name))]) != "table":
+        return nil
+    let part = name.slice(5, len(name))
+    let t = {}
+    for k, v in modules[part] ?? api[part]:
+        t[k] = v
+    E["love"][part] = t
+    E["package"]["loaded"][name] = t
+    return t
+func thread_code(text, name):
+    let E = lua.new_state(thread_require)
+    E["love"] = {}
+    E["package"]["loaded"]["love"] = E["love"]
+    for k, v in api:
+        if type(k) == "string" and (k.starts_with("_") or k in ["getVersion", "isVersionCompatible", "hasDeprecationOutput", "setDeprecationOutput"]):
+            E["love"][k] = v
+    thread_require(E, "love.thread")
+    thread_require(E, "love.data")
+    thread_require(E, "love.filesystem")
+    return lua.load_in(E, text, name)
+func thread_problem(e):
+    return lua.error_text(e) .. "\nstack traceback:" .. trace_of(e)
+func trace_of(e):
+    let t = e.trace
+    return "\n" .. t if type(t) == "string" else ""
+func on_threaderror(t, message):
+    throw error("LuaError", f"Thread error ({t})\n\n{message}")
+love.set_threads(thread_code, thread_problem, lua.set_pass_on)
 
 # what a game may set in conf.lua, with LÖVE's defaults
 func configure(dir):

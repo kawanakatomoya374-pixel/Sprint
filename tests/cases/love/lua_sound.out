@@ -1,0 +1,999 @@
+1	0	0	0
+0	0	-1	0	1	0
+0	0	0
+1	inverseclamped	0
+64	6	true	false
+0.30000001192093	1.1000000238419	2	3
+1	2	3	4	5	6.5999999046326
+4	5	0
+2	linear
+dm	false	Invalid distance model 'x', expected one of: 'none', 'inverse', 'inverseclamped', 'linear', 'linearclamped', 'exponent', 'exponentclamped'
+vol	false	bad argument (number expected, got no value)
+vol	true
+0.30000001192093
+pos	false	bad argument (number expected, got no value)
+----	Source	static	true	1
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	true	0	0	0
+getVelocity	true	0	0	0
+getDirection	true	0	0	0
+getCone	true	6.2831854820251	6.2831854820251	0	1
+isRelative	true	false
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	true	1	3.4028234663853e+38
+getRolloff	true	1
+getAirAbsorption	true	0
+getFreeBufferCount	true	0
+getFilter	true
+tell	true	0
+getDuration	true	0.6
+tell	true	0
+getDuration	true	13230
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	true
+getPosition	true	1	2	0
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	true
+getVelocity	true	1	2	3
+setDirection	true
+getDirection	true	1	2.0999999046326	3
+setDirection	true
+setVelocity	true
+setPosition	true
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	1
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	0.30000001192093
+setRelative	true
+isRelative	true	true
+setRelative	true
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	true
+isLooping	true	true
+setLooping	true
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	true
+getAttenuationDistances	true	2	100
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	true
+getRolloff	true	0.40000000596046
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	true
+getAirAbsorption	true	3
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+seek	true
+tell	true	0.5
+tell	true	11025
+seek	false	main.lua:6: bad argument (can't seek to a negative position)
+seek	true
+tell	true	1000
+seek	false	main.lua:6: Invalid time unit 'y', expected one of: 'seconds', 'samples'
+seek	true
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	0
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Data region out of bounds.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	0
+getDuration	true	0.6
+getDuration	true	13230
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	0
+true
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+cnt	1
+stop	true
+tell	true	0
+isPlaying	true	false
+getFreeBufferCount	true	0
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.3 7.7
+stop	true
+seek	true
+tell	true	100
+play	true	true
+isPlaying	true	true
+tell<	true
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0.6
+getType	true	static
+getFreeBufferCount	true	0
+getChannelCount	true	1
+false
+release	true	true
+----	Source	stream	true	1
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	true	0	0	0
+getVelocity	true	0	0	0
+getDirection	true	0	0	0
+getCone	true	6.2831854820251	6.2831854820251	0	1
+isRelative	true	false
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	true	1	3.4028234663853e+38
+getRolloff	true	1
+getAirAbsorption	true	0
+getFreeBufferCount	true	8
+getFilter	true
+tell	true	0
+getDuration	true	0.6
+tell	true	0
+getDuration	true	13230
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	true
+getPosition	true	1	2	0
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	true
+getVelocity	true	1	2	3
+setDirection	true
+getDirection	true	1	2.0999999046326	3
+setDirection	true
+setVelocity	true
+setPosition	true
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	1
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	0.30000001192093
+setRelative	true
+isRelative	true	true
+setRelative	true
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	true
+isLooping	true	true
+setLooping	true
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	true
+getAttenuationDistances	true	2	100
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	true
+getRolloff	true	0.40000000596046
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	true
+getAirAbsorption	true	3
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+seek	true
+tell	true	0.5
+tell	true	11025
+seek	false	main.lua:6: bad argument (can't seek to a negative position)
+seek	true
+tell	true	1000
+seek	false	main.lua:6: Invalid time unit 'y', expected one of: 'seconds', 'samples'
+seek	true
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	8
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Data region out of bounds.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	8
+getDuration	true	0.6
+getDuration	true	13230
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	6
+true
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+seek	true
+tell	true	100
+isPlaying	true	false
+cnt	0
+stop	true
+tell	true	100
+isPlaying	true	false
+getFreeBufferCount	true	8
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.3 7.7
+stop	true
+seek	true
+tell	true	100
+play	true	true
+isPlaying	true	true
+tell<	false
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0.6
+getType	true	stream
+getFreeBufferCount	true	8
+getChannelCount	true	1
+false
+release	true	true
+----	Source	stream	true	2
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+isRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getRolloff	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getAirAbsorption	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getFreeBufferCount	true	8
+getFilter	true
+tell	true	0
+getDuration	true	0.6
+tell	true	0
+getDuration	true	26460
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+isRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	true
+isLooping	true	true
+setLooping	true
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getAttenuationDistances	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getRolloff	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getAirAbsorption	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+seek	true
+tell	true	0.5
+tell	true	22050
+seek	false	main.lua:6: bad argument (can't seek to a negative position)
+seek	true
+tell	true	1000
+seek	false	main.lua:6: Invalid time unit 'y', expected one of: 'seconds', 'samples'
+seek	true
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	8
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Data region out of bounds.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	8
+getDuration	true	0.6
+getDuration	true	26460
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	1
+true
+seek	true
+tell	true	0.25
+isPlaying	true	false
+seek	true
+tell	true	100
+isPlaying	true	false
+cnt	0
+stop	true
+tell	true	100
+isPlaying	true	false
+getFreeBufferCount	true	8
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.3 15.4
+stop	true
+seek	true
+tell	true	100
+play	true	true
+isPlaying	true	true
+tell<	false
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0.6
+getType	true	stream
+getFreeBufferCount	true	8
+getChannelCount	true	2
+false
+release	true	true
+----	Source	static	true	1
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	true	0	0	0
+getVelocity	true	0	0	0
+getDirection	true	0	0	0
+getCone	true	6.2831854820251	6.2831854820251	0	1
+isRelative	true	false
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	true	1	3.4028234663853e+38
+getRolloff	true	1
+getAirAbsorption	true	0
+getFreeBufferCount	true	0
+getFilter	true
+tell	true	0
+getDuration	true	0.6
+tell	true	0
+getDuration	true	13230
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	true
+getPosition	true	1	2	0
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	true
+getVelocity	true	1	2	3
+setDirection	true
+getDirection	true	1	2.0999999046326	3
+setDirection	true
+setVelocity	true
+setPosition	true
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	1
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	0.30000001192093
+setRelative	true
+isRelative	true	true
+setRelative	true
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	true
+isLooping	true	true
+setLooping	true
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	true
+getAttenuationDistances	true	2	100
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	true
+getRolloff	true	0.40000000596046
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	true
+getAirAbsorption	true	3
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+seek	true
+tell	true	0.5
+tell	true	11025
+seek	false	main.lua:6: bad argument (can't seek to a negative position)
+seek	true
+tell	true	1000
+seek	false	main.lua:6: Invalid time unit 'y', expected one of: 'seconds', 'samples'
+seek	true
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	0
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Data region out of bounds.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	0
+getDuration	true	0.6
+getDuration	true	13230
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	0
+true
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+cnt	1
+stop	true
+tell	true	0
+isPlaying	true	false
+getFreeBufferCount	true	0
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.3 7.7
+stop	true
+seek	true
+tell	true	100
+play	true	true
+isPlaying	true	true
+tell<	true
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0.6
+getType	true	static
+getFreeBufferCount	true	0
+getChannelCount	true	1
+false
+release	true	true
+----	Source	stream	true	1
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	true	0	0	0
+getVelocity	true	0	0	0
+getDirection	true	0	0	0
+getCone	true	6.2831854820251	6.2831854820251	0	1
+isRelative	true	false
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	true	1	3.4028234663853e+38
+getRolloff	true	1
+getAirAbsorption	true	0
+getFreeBufferCount	true	8
+getFilter	true
+tell	true	0
+getDuration	true	0.6
+tell	true	0
+getDuration	true	13230
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	true
+getPosition	true	1	2	0
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	true
+getVelocity	true	1	2	3
+setDirection	true
+getDirection	true	1	2.0999999046326	3
+setDirection	true
+setVelocity	true
+setPosition	true
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	1
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	0.30000001192093
+setRelative	true
+isRelative	true	true
+setRelative	true
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	true
+isLooping	true	true
+setLooping	true
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	true
+getAttenuationDistances	true	2	100
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	true
+getRolloff	true	0.40000000596046
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	true
+getAirAbsorption	true	3
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+seek	true
+tell	true	0.5
+tell	true	11025
+seek	false	main.lua:6: bad argument (can't seek to a negative position)
+seek	true
+tell	true	1000
+seek	false	main.lua:6: Invalid time unit 'y', expected one of: 'seconds', 'samples'
+seek	true
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	8
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Data region out of bounds.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+queue	false	main.lua:6: Only queueable Sources can be queued with sound data.
+getFreeBufferCount	true	8
+getDuration	true	0.6
+getDuration	true	13230
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	6
+true
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+seek	true
+tell	true	100
+isPlaying	true	false
+cnt	0
+stop	true
+tell	true	100
+isPlaying	true	false
+getFreeBufferCount	true	8
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.3 7.7
+stop	true
+seek	true
+tell	true	100
+play	true	true
+isPlaying	true	true
+tell<	false
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0.6
+getType	true	stream
+getFreeBufferCount	true	8
+getChannelCount	true	1
+false
+release	true	true
+----	Source	queue	true	1
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	true	0	0	0
+getVelocity	true	0	0	0
+getDirection	true	0	0	0
+getCone	true	6.2831854820251	6.2831854820251	0	1
+isRelative	true	false
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	true	1	3.4028234663853e+38
+getRolloff	true	1
+getAirAbsorption	true	0
+getFreeBufferCount	true	8
+getFilter	true
+tell	true	0
+getDuration	true	0
+tell	true	0
+getDuration	true	0
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	true
+getPosition	true	1	2	0
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	true
+getVelocity	true	1	2	3
+setDirection	true
+getDirection	true	1	2.0999999046326	3
+setDirection	true
+setVelocity	true
+setPosition	true
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	1
+setCone	true
+getCone	true	0.994837641716	1.989675283432	0.5	0.30000001192093
+setRelative	true
+isRelative	true	true
+setRelative	true
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	false	main.lua:6: Queueable Sources can not be looped.
+isLooping	true	false
+setLooping	false	main.lua:6: Queueable Sources can not be looped.
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	true
+getAttenuationDistances	true	2	100
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	true
+getRolloff	true	0.40000000596046
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	true
+getAirAbsorption	true	3
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+queue	true	true
+getFreeBufferCount	true	7
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	true	true
+queue	false	main.lua:6: Data length must be a multiple of sample size (2 bytes).
+queue	false	main.lua:6: Data region out of bounds.
+queue	true	true
+queue	true	true
+getFreeBufferCount	true	5
+getDuration	true	0.60090702947846
+getDuration	true	13250
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	5
+true
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+seek	true
+tell	true	0.24997732426304
+isPlaying	true	false
+cnt	1
+stop	true
+tell	true	0
+isPlaying	true	false
+getFreeBufferCount	true	8
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.0 0.0
+stop	true
+seek	true
+tell	true	0
+play	true	true
+isPlaying	true	false
+tell<	true
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0
+getType	true	queue
+getFreeBufferCount	true	8
+getChannelCount	true	1
+false
+release	true	true
+----	Source	queue	true	2
+getPitch	true	1
+getVolume	true	1
+getVolumeLimits	true	0	1
+getPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+isRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+isLooping	true	false
+isPlaying	true	false
+getAttenuationDistances	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getRolloff	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getAirAbsorption	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getFreeBufferCount	true	3
+getFilter	true
+tell	true	0
+getDuration	true	0
+tell	true	0
+getDuration	true	0
+tell	false	main.lua:6: Invalid time unit 'x', expected one of: 'seconds', 'samples'
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: Pitch cannot be NaN.
+setPitch	false	main.lua:6: Pitch has to be non-zero, positive, finite number.
+setPitch	false	main.lua:6: bad argument (number expected, got string)
+setPitch	true
+getPitch	true	1.2999999523163
+setPitch	true
+setVolumeLimits	true
+getVolumeLimits	true	0.10000000149012	0.69999998807907
+setVolumeLimits	false	main.lua:6: Invalid volume limits: [0:2]. Must be in [0:1]
+setVolume	true
+getVolume	true	0.33000001311302
+setVolume	true
+getVolume	true	-3
+setVolume	true
+setPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setPosition	false	main.lua:6: bad argument (number expected, got no value)
+setVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setDirection	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setVelocity	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setPosition	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getCone	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+isRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRelative	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRelative	false	main.lua:6: bad argument (boolean expected, got number)
+setLooping	false	main.lua:6: Queueable Sources can not be looped.
+isLooping	true	false
+setLooping	false	main.lua:6: Queueable Sources can not be looped.
+setLooping	false	main.lua:6: bad argument (boolean expected, got number)
+setAttenuationDistances	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getAttenuationDistances	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setAttenuationDistances	false	main.lua:6: Invalid distances: -1, 3. Must be > 0
+setRolloff	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getRolloff	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setRolloff	false	main.lua:6: Invalid rolloff: -1. Must be > 0.
+setAirAbsorption	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+getAirAbsorption	false	main.lua:6: This spatial audio functionality is only available for mono Sources. Ensure the Source is not multi-channel before calling this function.
+setAirAbsorption	false	main.lua:6: Invalid air absorption factor: -1. Must be > 0.
+queue	false	main.lua:6: Queued sound data must have same format as sound Source.
+getFreeBufferCount	true	3
+queue	false	main.lua:6: bad argument (SoundData or lightuserdata expected, got number)
+queue	false	main.lua:6: Queued sound data must have same format as sound Source.
+queue	false	main.lua:6: Queued sound data must have same format as sound Source.
+queue	false	main.lua:6: Data region out of bounds.
+queue	false	main.lua:6: Queued sound data must have same format as sound Source.
+queue	false	main.lua:6: Queued sound data must have same format as sound Source.
+getFreeBufferCount	true	3
+getDuration	true	0
+getDuration	true	0
+cnt	0
+play	true	true
+pause	true
+cnt	1
+isPlaying	true	false
+getFreeBufferCount	true	3
+true
+seek	true
+tell	true	0
+isPlaying	true	false
+seek	true
+tell	true	0
+isPlaying	true	false
+cnt	1
+stop	true
+tell	true	0
+isPlaying	true	false
+getFreeBufferCount	true	3
+cnt	0
+seek	true
+play	true	true
+pause	true
+0.0 0.0
+stop	true
+seek	true
+tell	true	0
+play	true	true
+isPlaying	true	false
+tell<	true
+stop	true
+getVolume	true	1
+getPitch	true	1
+getDuration	true	0
+getType	true	queue
+getFreeBufferCount	true	3
+getChannelCount	true	2
+false
+release	true	true
+n1	false	bad argument (string expected, got no value)
+n2	false	Cannot create queueable sources using newSource. Use newQueueableSource instead.
+n3	false	Invalid source type 'foo', expected one of: 'static', 'stream', 'queue'
+n4	false	Could not open file nofile.ogg. Does not exist.
+n5	false	bad argument (string expected, got no value)
+n6	false	bad argument (Decoder or SoundData expected, got table)
+n7	false	Failed to determine file type:
+Could not load file with ModPlug.
+Could not read mp3 data.
+Could not read Ogg bitstream
+Could not open WAVE
+Could not load FLAC file
+
+q1	false	bad argument (number expected, got no value)
+q2	false	2-channel Sources with 24 bits per sample are not supported.
+q3	false	3-channel Sources with 16 bits per sample are not supported.
+q4	true	Source: 0x
+64	8
+true	2	true	true
+true	3
+table	3	false	3
+true	true
+false	false	true
+2
+1
+0	false
+p0	false	bad argument (Source expected, got no value)
+p1	false	bad argument (Source expected, got number)
+p2	true	true
+p3	false	bad argument (Source expected, got number)
+p4	false	bad argument (Source expected, got number)
+true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true false false false false false false 64
+0
+setFilter	true	true
+lowpass	0.5	0.30000001192093	nil
+setFilter	true	true
+setFilter	false	main.lua:6: Filter type not specificed.
+setFilter	false	main.lua:6: Invalid filter type 'x', expected one of: 'lowpass', 'highpass', 'bandpass'
+setFilter	false	main.lua:6: Invalid 'lowpass' Effect parameter: lowgain
+setFilter	false	main.lua:6: Bad parameter type for lowpass volume: number expected, got no value
+setFilter	true	true
+setFilter	true	true
+getFilter	true
+setFilter	false	main.lua:6: bad argument (table expected, got number)
+setEffect	true	false
+se	true	true
+reverb	3	0.5	nil
+ge	true
+se	true	true
+square	300
+se	false	Invalid 'echo' Effect parameter: zork
+se	false	Invalid effect type 'foo', expected one of: 'reverb', 'chorus', 'distortion', 'echo', 'flanger', 'ringmodulator', 'compressor', 'equalizer'
+se	false	Effect type not specificed.
+se	false	Bad parameter type for echo delay: number expected, got no value
+se	false	Invalid waveform type: q
+se	false	Bad parameter type for compressor enable: boolean expected, got no value
+se	true	true
+true
+se	false	bad argument (table expected, got number)
+se	true	false
+se	false	bad argument (table expected, got boolean)
+3	m,r,x
+true	false	2
+setEffect	true	true
+setEffect	true	true
+setEffect	true	true
+true
+true	table	0.20000000298023
+true
+false
+2	m,r
+setEffect	true	true
+setEffect	true	false
+1
+true true true true true 6	6
+0 1 -1 0.49998474074526 -0.49998474074526 -6.1037018951994e-05 6.1037018951994e-05 0 0.33332316049684 -0.33332316049684 
+0.24997711111789	-0.24997711111789	0.24997711111789	-0.24997711111789
+LOVE - Warning: main.lua:49: Using deprecated method SoundData:getChannels (renamed to SoundData:getChannelCount)
+10	0.0012499999720603	40	40	16	8000	2	2
+getSample	false	main.lua:6: Attempt to get out-of-range sample!
+getSample	false	main.lua:6: Attempt to get out-of-range sample!
+getSample	false	main.lua:6: Attempt to get sample from out-of-range channel!
+setSample	false	main.lua:6: Attempt to set out-of-range sample!
+setSample	false	main.lua:6: Attempt to set sample from out-of-range channel!
+setSample	false	main.lua:6: bad argument #2 to SoundData:setSample (expected number)
+getSample	false	main.lua:6: bad argument #1 to SoundData:getSample (expected number)
+setSample	false	main.lua:6: bad argument #2 to SoundData:setSample (expected number)
+0	128
+0 1 -1 0.49606299212598 -0.50393700787402 -0.015748031496063 0.015748031496063 0 0.33070866141732 -0.33858267716535 
+0	1	SoundData	true
+sd	false	Invalid sample count: 0
+sd	false	Invalid sample rate: 0
+sd	false	Invalid bit depth: 3
+sd	false	Invalid channel count: 0
+sd	false	bad argument (filename, File, or FileData expected)
+sd	false	Could not open file zz. Does not exist.
+sd	false	bad argument (filename, File, or FileData expected)
+sd	true	SoundData: 0x
+de	false	Failed to determine file type:
+Could not load file with ModPlug.
+Could not read mp3 data.
+Could not read Ogg bitstream
+Could not open WAVE
+Could not load FLAC file
+
+de	false	bad argument (filename, File, or FileData expected)
+LOVE - Warning: main.lua:6: Using deprecated method Decoder:getChannels (renamed to Decoder:getChannelCount)
+getChannels	true	2
+getBitDepth	true	8
+getDuration	true	0.6
+seek	false	main.lua:6: bad argument (can't seek to a negative position)
+seek	false	main.lua:6: bad argument (number expected, got no value)
+500	Decoder	11025	true
+seek	true
+56	nil
+m.wav	22050	16	1	13230	1707296361
+a8.wav	11025	8	2	6615	1945777390
+a24.wav	8000	16	2	4800	134199240
+f32.wav	8000	16	2	4800	103240819
+a.flac	16000	16	2	9600	809755965
+a24.flac	8000	16	2	4800	134199240
+a.ogg	44100	16	2	26460	4545.69	0.6000 0.6000
+500	160.2
+441	nil
+nil
+m.ogg	22050	16	1	13230	104.18	0.6000 0.6000
+1000	80.7
+221	nil
+nil
+a.mp3	44100	16	2	26460	4065.55	0.6000 0.6269
+500	151.1
+500	more
+nil

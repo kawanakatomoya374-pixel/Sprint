@@ -26,7 +26,7 @@ true
 [816, 177, 497, 500]
 [11430, 29897] [3000, 4000]
 [[10, 0, 10, 10, 5, 5], [10, 0, 5, 5, 0, 10], [0, 0, 10, 0, 0, 10]] true false
-[10000, 10000] 18 [20.0, 40.0]
+[10000, 10000] 34 [20.0, 40.0]
 [1.0, 0.0, 0.2] [255, 128, 0]
 ["one\ntwo\nthree", 13] ["one", "two", "three"] {"type": "file", "size": 13, "modtime": 0} nil ["save"] ["a.txt"]
 true nil [nil, "Could not open file ../etc. Does not exist."]

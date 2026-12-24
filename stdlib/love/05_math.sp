@@ -160,58 +160,161 @@ func placed(m, x, y, r, sx, sy, ox, oy, kx, ky):
     a[5] = y - ox * a[1] - oy * a[3]
     return product(m, a)
 
+let single = typed.f32(1)
+func f32(v):      # as LÖVE keeps its points: rounded to a float of 32 bits
+    single[0] = v
+    return single[0]
+func need_numbers(v, i, fn):
+    for k in range(len(v)):
+        if type(v[k]) != "int" and type(v[k]) != "float":
+            fail(f"bad argument #{i + k} to '{fn}' (number expected, got {got(v[k])})")
+func bezier_split(points, k, out):      # both halves again, k times; every point but the last of the whole
+    if k <= 0:
+        for i in range(len(points) - 2):
+            out.append(points[i])
+        return
+    let n = len(points) // 2
+    let left = []
+    let right = [0.0 for _ in range(n * 2)]
+    for step in range(1, n + 1):
+        left.append(points[0])
+        left.append(points[1])
+        let m = (n - step) * 2
+        right[m] = points[m]
+        right[m + 1] = points[m + 1]
+        for i in range(m):
+            points[i] = f32(f32(points[i] + points[i + 2]) * 0.5)
+    bezier_split(left, k - 1, out)
+    bezier_split(right, k - 1, out)
 export class BezierCurve extends Base:
     let p = []
     func init(self, p):
-        self.p = p
+        need_numbers(p, 1, "newBezierCurve")
+        if len(p) % 2 == 1:
+            fail(f"bad argument #{len(p) + 1} to 'newBezierCurve' (number expected, got no value)")
+        self.p = [f32(v) for v in p]
+    func at(self, i, fn, last = 0):      # from 1, or from the end below 0; round and round
+        need_numbers([i], 1, fn)
+        let n = len(self.p) // 2
+        if n == 0:
+            fail("Curve contains no control points.")
+        i = to_int(i)
+        let k = i - 1 if i > 0 else i
+        while k < 0:
+            k += n
+        while k >= n + last:
+            k -= n
+        return k * 2
     func getControlPointCount(self):
         return len(self.p) // 2
-    func getControlPoint(self, i):
-        let k = i - 1 if i > 0 else len(self.p) // 2 + i
-        return [self.p[k * 2], self.p[k * 2 + 1]]
-    func setControlPoint(self, i, x, y):
-        let k = i - 1 if i > 0 else len(self.p) // 2 + i
-        self.p[k * 2] = x
-        self.p[k * 2 + 1] = y
-    func insertControlPoint(self, x, y, i = -1):
-        let k = i - 1 if i > 0 else len(self.p) // 2 + i + 1
-        self.p.insert(k * 2, x)
-        self.p.insert(k * 2 + 1, y)
-    func removeControlPoint(self, i):
-        self.p.remove_at((i - 1) * 2)
-        self.p.remove_at((i - 1) * 2)
+    func getControlPoint(self, i = nil):
+        let k = self.at(i, "getControlPoint")
+        return [self.p[k], self.p[k + 1]]
+    func setControlPoint(self, i = nil, x = nil, y = nil):
+        need_numbers([i, x, y], 1, "setControlPoint")
+        let k = self.at(i, "setControlPoint")
+        self.p[k] = f32(x)
+        self.p[k + 1] = f32(y)
+    func insertControlPoint(self, x = nil, y = nil, i = -1):
+        need_numbers([x, y], 1, "insertControlPoint")
+        let k = self.at(i ?? -1, "insertControlPoint", 1) if len(self.p) > 0 else 0
+        self.p.insert(k, f32(x))
+        self.p.insert(k + 1, f32(y))
+    func removeControlPoint(self, i = nil):
+        need_numbers([i], 1, "removeControlPoint")
+        if len(self.p) == 0:
+            fail("No control points to remove.")
+        let k = self.at(i, "removeControlPoint")
+        self.p.remove_at(k)
+        self.p.remove_at(k)
     func getDegree(self):
         return len(self.p) // 2 - 1
-    func evaluate(self, t):
+    func enough(self):
+        if len(self.p) < 4:
+            fail("Invalid Bezier curve: Not enough control points.")
+    func evaluate(self, t = nil):
+        need_numbers([t], 1, "evaluate")
+        if t < 0 or t > 1:
+            fail("Invalid evaluation parameter: must be between 0 and 1")
+        self.enough()
         let q = self.p.copy()
         let n = len(q) // 2
+        let u = f32(1.0 - t)
+        t = f32(t)
         while n > 1:
             for i in range((n - 1) * 2):
-                q[i] = q[i] * (1.0 - t) + q[i + 2] * t
+                q[i] = f32(f32(q[i] * u) + f32(q[i + 2] * t))
             n -= 1
         return [q[0], q[1]]
-    func render(self, depth = 5):
-        let n = 1 << (depth ?? 5)
+    func points(self, depth):
+        self.enough()
         let out = []
-        for i in range(n + 1):
-            out.extend(self.evaluate(i / n))
-        return listed(out)
+        let last = len(self.p) - 2
+        bezier_split(self.p.copy(), to_int(depth ?? 5), out)
+        out.append(self.p[last])
+        out.append(self.p[last + 1])
+        return out
+    func render(self, depth = 5):
+        return listed(self.points(depth))
+    func renderSegment(self, a = nil, b = nil, depth = 5):
+        need_numbers([a, b], 1, "renderSegment")
+        let all = self.points(depth)
+        if a == b:
+            return listed([])
+        if a > b:
+            return listed(all)
+        let n = len(all) // 2
+        return listed(all[max2(to_int(a * n), 0) * 2:min2(to_int(b * n + 0.5), n) * 2])
+    func getSegment(self, a = nil, b = nil):
+        need_numbers([a, b], 1, "getSegment")
+        if a < 0 or b > 1:
+            fail("Invalid segment parameters: must be between 0 and 1")
+        if b <= a:
+            fail("Invalid segment parameters: t1 must be smaller than t2")
+        let q = self.p.copy()
+        let n = len(q) // 2
+        let left = []
+        let k = f32(b)
+        for step in range(1, n + 1):
+            left.append(q[0])
+            left.append(q[1])
+            for i in range((n - step) * 2):
+                q[i] = f32(q[i] + f32(f32(q[i + 2] - q[i]) * k))
+        let out = [0.0 for _ in range(n * 2)]
+        k = f32(a / b)
+        for step in range(1, n + 1):
+            let m = (n - step) * 2
+            out[m] = left[m]
+            out[m + 1] = left[m + 1]
+            for i in range(m):
+                left[i] = f32(left[i] + f32(f32(left[i + 2] - left[i]) * k))
+        return BezierCurve(out)
     func getDerivative(self):
         let n = len(self.p) // 2 - 1
-        return BezierCurve([(self.p[i + 2] - self.p[i]) * n for i in range(n * 2)])
-    func translate(self, x, y):
+        if n < 1:
+            fail("Cannot derive a curve of degree < 1.")
+        return BezierCurve([f32(self.p[i + 2] - self.p[i]) * n for i in range(n * 2)])
+    func translate(self, x = nil, y = nil):
+        need_numbers([x, y], 1, "translate")
         for i in range(len(self.p)):
-            self.p[i] += x if i % 2 == 0 else y
-    func rotate(self, a, ox = 0, oy = 0):
-        for i in range(len(self.p) // 2):
-            let x = self.p[i * 2] - ox
-            let y = self.p[i * 2 + 1] - oy
-            self.p[i * 2] = x * mth.cos(a) - y * mth.sin(a) + ox
-            self.p[i * 2 + 1] = x * mth.sin(a) + y * mth.cos(a) + oy
-    func scale(self, s, ox = 0, oy = 0):
+            self.p[i] = f32(self.p[i] + f32(x if i % 2 == 0 else y))
+    func rotate(self, a = nil, ox = 0, oy = 0):
+        need_numbers([a, ox ?? 0, oy ?? 0], 1, "rotate")
+        let c = f32(mth.cos(a))
+        let s = f32(mth.sin(a))
+        ox = f32(ox ?? 0)
+        oy = f32(oy ?? 0)
+        for i in range(0, len(self.p), 2):
+            let x = f32(self.p[i] - ox)
+            let y = f32(self.p[i + 1] - oy)
+            self.p[i] = f32(f32(f32(c * x) - f32(s * y)) + ox)
+            self.p[i + 1] = f32(f32(f32(s * x) + f32(c * y)) + oy)
+    func scale(self, s = nil, ox = 0, oy = 0):
+        need_numbers([s, ox ?? 0, oy ?? 0], 1, "scale")
+        let k = f32(s)
         for i in range(len(self.p)):
-            let o = ox if i % 2 == 0 else oy
-            self.p[i] = (self.p[i] - o) * s + o
+            let o = f32((ox if i % 2 == 0 else oy) ?? 0)
+            self.p[i] = f32(f32(f32(self.p[i] - o) * k) + o)
     override func kinds(self):
         return ["BezierCurve", "Object"]
 
@@ -299,4 +402,5 @@ export const math = {
     gammaToLinear: (...c) => [to_linear(v) for v in flat(c)],
     linearToGamma: (...c) => [to_gamma(v) for v in flat(c)],
     colorFromBytes: (...c) => [v / 255.0 for v in c if v != nil],
+    compress: (v, format = "lz4", level = nil) => d_compress("data", format ?? "lz4", v, level), decompress: (v, format = nil) => d_decompress("string", v) if format == nil else d_decompress("string", format, v),
     colorToBytes: (...c) => [mth.floor(v * 255.0 + 0.5) for v in c if v != nil]}

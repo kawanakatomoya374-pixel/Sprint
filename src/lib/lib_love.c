@@ -210,6 +210,31 @@ static int from_list(VM *vm, SpValue v, SpValue *out, int depth) {
 }
 static int l_table(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return from_list(vm, argv[0], ret, 0); }
 
+static SpValue text(VM *vm, const char *b) { return v_obj(T_STRING, vm_new_string(vm, b, strlen(b))); }
+/* where(level) -> "file:line: " of a caller, or nil */
+static int l_where(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    const char *file;
+    int line;
+    char b[600];
+    *ret = v_nil();
+    if (argv[0].type != T_INT || argv[0].as.i < 1 || argv[0].as.i > 1000 || !vm_where(vm, (int)argv[0].as.i, &file, &line)) return 0;
+    const char *cut = strrchr(file, '/');
+    snprintf(b, sizeof b, "%.500s:%d: ", cut ? cut + 1 : file, line);
+    *ret = text(vm, b);
+    return 0;
+}
+/* brief(x) -> as C++ streams and %g write a number: six digits */
+static int l_brief(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    double d;
+    char b[40];
+    if (num(vm, argv[0], &d)) return 1;
+    snprintf(b, sizeof b, "%g", d);
+    *ret = text(vm, b);
+    return 0;
+}
 const NativeDesc lib_love_fns[] = {
+    {"where", 1, 1, l_where}, {"brief", 1, 1, l_brief},
     {"list", 1, 1, l_list}, {"flat", 1, 1, l_flat}, {"table", 1, 1, l_table},
     {"seed", 2, 2, l_seed}, {"rand", 1, 1, l_rand}, {"noise", 1, 4, l_noise}, {"call", 2, 2, l_call}, {NULL, 0, 0, NULL}};

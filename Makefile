@@ -96,7 +96,7 @@ RUNTIME_SRC := src/runtime/value.c src/runtime/table.c src/runtime/format.c \
                src/runtime/sha256.c src/runtime/verify.c src/runtime/embed.c \
                src/runtime/trace_ir.c src/runtime/jit/regalloc.c src/runtime/jit/snapshot.c \
                src/runtime/jit.c src/runtime/jit_trace.c src/runtime/jit_pure.c src/runtime/jit_pure_a64.c
-LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/lib_love.c src/lib/lib_phys.c src/lib/lib_ldata.c src/lib/lib_gl.c src/lib/lib_ttf.c src/lib/lib_lua.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c) lpcc/c/lpcc_mod.c lpcc/cc/lpcc.c
+LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/lib_love.c src/lib/lib_phys.c src/lib/lib_ldata.c src/lib/lib_gl.c src/lib/lib_ttf.c src/lib/lib_snd.c src/lib/lib_joy.c src/lib/lib_lua.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c) lpcc/c/lpcc_mod.c lpcc/cc/lpcc.c
 LIBSRC := $(FRONT_SRC) $(RUNTIME_SRC) $(LIB_SRC) $(GEN)/bundled.c
 CLISRC := cli/main.c cli/tool_fmt.c cli/tool_lint.c cli/repl.c
 ALLSRC := $(LIBSRC) $(CLISRC)
@@ -162,7 +162,8 @@ $(BUILD)/rel/src/runtime/vm.o: CFLAGS_REL += -fstrict-overflow $(VMEXTRA)
 
 # the native C compiler is a self-contained file with its own style: the strict interpreter warnings do not apply to it
 $(BUILD)/rel/src/lib/lib_gfx.o $(BUILD)/dbg/src/lib/lib_gfx.o: src/lib/gfx2d.inc src/lib/canvas.h
-$(BUILD)/rel/src/lib/lib_gl.o $(BUILD)/dbg/src/lib/lib_gl.o: src/lib/glsl.inc src/lib/gl_run.inc src/lib/gl_draw.inc src/lib/canvas.h
+$(BUILD)/rel/src/lib/lib_gl.o $(BUILD)/dbg/src/lib/lib_gl.o: src/lib/blocks.inc src/lib/glsl.inc src/lib/gl_run.inc src/lib/gl_draw.inc src/lib/canvas.h
+$(BUILD)/rel/src/lib/lib_snd.o $(BUILD)/dbg/src/lib/lib_snd.o: src/lib/snd_dec.inc src/lib/snd_mp3.inc src/lib/snd_mp3tab.inc src/lib/snd_fx.inc src/lib/snd_theora.inc
 $(BUILD)/rel/src/lib/lib_ttf.o $(BUILD)/dbg/src/lib/lib_ttf.o: src/lib/ttf.inc src/lib/ttf_mono.inc
 $(BUILD)/rel/src/lib/lib_phys.o $(BUILD)/dbg/src/lib/lib_phys.o: src/lib/box2d.inc
 $(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc

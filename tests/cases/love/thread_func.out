@@ -1,0 +1,10 @@
+["a", 0, 0]
+["a", 2, 4]
+["b", 1, 1]
+["a", 3, 9]
+["a", 5, 25]
+["b", 4, 16]
+both over false false
+nil true
+everything waits for a channel that nobody will ever fill or empty
+array index 9 out of range (length 2)

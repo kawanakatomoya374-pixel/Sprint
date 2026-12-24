@@ -46,8 +46,7 @@ let fps_from = 0.0
 let fps_frames = 0
 let real = false         # true: a real window; the clock is the computer's
 let started = 0.0
-let volume = 1.0
-let playing = []
+let warnings_on = true
 let win = nil
 let keys = {}
 let buttons = {}
@@ -67,3 +66,15 @@ let running = false
 let exit_code = 0
 let default_min = "linear"
 let default_mag = "linear"
+# love.thread
+let threads = []               # those that run
+let on_turn = nil              # the one whose code runs right now; nil: the program itself
+let turn_from = 0.0
+let named = {}                 # love.thread.getChannel
+let thread_code = nil          # (code, name) -> a function: how code in text is loaded; set by the Lua side
+let problem_text = (e) => e.message ?? to_string(e)
+# love.joystick
+let sticks = []               # those connected, in the order they came
+let all_sticks = []
+let mappings = {}             # GUID -> mapping string the program has set
+let pads_seen = {}

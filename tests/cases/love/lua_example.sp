@@ -13,4 +13,4 @@ print(n_bricks)
 let G = lovelua.api["graphics"]
 print(G["getWidth"](), G["getHeight"]())
 love.files.mem["a.wav"] = wav.encode(typed.i16(4410), 44100, 1)
-print(love.audio.newSource("a.wav").getDuration(), love.sound.newDecoder("a.wav").getChannelCount())
+print(love.audio.newSource("a.wav", "static").getDuration(), love.sound.newDecoder("a.wav").getChannelCount())

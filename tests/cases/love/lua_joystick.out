@@ -1,0 +1,112 @@
+0	0
+g	true
+g	false	bad argument (string expected, got no value)
+s	true	true
+g	true	030000005e0400009999000011010000,Controller,a:b2,platform:Linux,
+s	true	true
+s	true	true
+s	true	true
+s	true	true
+g	true	030000005e0400009999000011010000,Controller,a:b2,b:b3,lefttrigger:a2,dpup:h0.1,leftstick:h1.12,platform:Linux,
+s	true	true
+g	true	030000005e0400009999000011010000,Controller,a:b6,b:b3,lefttrigger:a2,dpup:h0.1,leftstick:h1.12,platform:Linux,
+s	true	true
+g	true	030000005e0400009999000011010000,Controller,a:b6,lefttrigger:a2,dpup:h0.1,leftstick:h1.12,y:b3,platform:Linux,
+e	false	Invalid joystick GUID: abc
+e	false	Invalid gamepad axis/button: zz
+e	false	Invalid joystick input type: buton
+e	false	bad argument (number expected, got no value)
+e	false	bad argument (string expected, got no value)
+e	false	Invalid joystick hat: q
+e	false	Invalid joystick input value.
+e	false	bad argument (string expected, got no value)
+e	false	bad argument (string expected, got no value)
+030000005e0400009999000011010000,Controller,a:b6,lefttrigger:a2,dpup:h0.1,leftstick:h1.12,y:b3,platform:Linux,
+
+l	false	Invalid gamepad mappings.
+l	false	bad argument (string expected, got no value)
+l	true
+l	true
+g	true	030000005e0400009999000011010001,My Pad,a:b0,b:b1,platform:Linux,
+g	true
+l	true
+g	true	030000005e0400009999000011010003,P3,a:b0,b:b1,platform:Linux,
+l	true
+true
+030000005e0400009999000011010000,Controller,a:b6,lefttrigger:a2,dpup:h0.1,leftstick:h1.12,y:b3,platform:Linux,
+030000005e0400009999000011010001,My Pad,a:b0,b:b1,platform:Linux,
+030000005e0400009999000011010003,P3,a:b0,b:b1,platform:Linux,
+030000005e0400009999000011010004,P4,+leftx:b0,-leftx:b1,a:a3~,b:+a4,platform:Linux,
+
+joystickadded	Pad
+joystickadded	Wheel
+2	Joystick	true
+true	1	7
+030000005e0400008e02000014010000	1118	654	276
+3	4	1	true	true	1
+0	0	0
+0	0	c		false	false	false
+0	0	false	false	false
+button	1
+hat	1	l
+axis	1
+nil
+030000005e0400008e02000014010000,Pad,a:b0,b:b1,x:b2,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,lefttrigger:a2,righttrigger:b3,platform:Linux,
+x	false	Invalid gamepad axis: q
+x	false	Invalid gamepad button: q
+x	false	Invalid gamepad axis/button: q
+x	false	bad argument (number expected, got no value)
+x	false	bad argument (number expected, got no value)
+x	false	bad argument (string expected, got no value)
+true	0.5	1
+gamepadaxis	Pad	leftx	0.5
+joystickaxis	Pad	1	0.5
+gamepadaxis	Pad	lefty	-1
+joystickaxis	Pad	2	-1
+gamepadpressed	Pad	a
+joystickpressed	Pad	1
+gamepadaxis	Pad	triggerright	1
+joystickpressed	Pad	4
+gamepadpressed	Pad	dpup
+gamepadpressed	Pad	dpleft
+joystickhat	Pad	1	lu
+joystickpressed	Wheel	1
+true	1	7
+030000005e0400008e02000014010000	1118	654	276
+3	4	1	true	true	1
+0.5	-1	0
+0.5	0	lu		true	false	true
+0.5	0	true	true	false
+button	1
+hat	1	l
+axis	1
+nil
+030000005e0400008e02000014010000,Pad,a:b0,b:b1,x:b2,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,lefttrigger:a2,righttrigger:b3,platform:Linux,
+0.5	1
+gamepadreleased	Pad	a
+joystickreleased	Pad	1
+gamepadreleased	Pad	dpleft
+joystickhat	Pad	1	u
+gamepadaxis	Pad	leftx	0
+joystickaxis	Pad	1	0
+joystickaxis	Pad	3	-1
+0	0
+gamepadpressed	Pad	b
+joystickaxis	Pad	2	0.6103515625
+gamepadreleased	Pad	b
+joystickaxis	Pad	2	-0.6103515625
+joystickremoved	Pad
+false	1	nil
+030000005e0400008e02000014010000	0	0	0
+0	0	0	false	false	nil
+
+0	0			false	false	false
+0	0	false	false	false
+nil
+nil
+nil
+nil
+030000005e0400008e02000014010000,Pad,a:b0,b:a1,x:b2,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefttrigger:a2,righttrigger:b3,platform:Linux,
+1
+joystickadded	Pad
+2	false	1	9

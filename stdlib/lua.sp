@@ -27,6 +27,9 @@ let modules = 0
 let last_trace = ""
 let envs = {}          # function of a loaded chunk -> [setter of its globals, its globals]
 let box = nil
+let pass_on = nil      # what a coroutine yields to stop everything around it as well
+export func set_pass_on(v):
+    pass_on = v
 let rng = [_love.seed(0xCBBF7A44, 0x0139408D)]
 # where source text comes from: path -> text or nil. A host (the love module) puts its own in place
 let readers = [func(path): read_disk(path)]
@@ -144,11 +147,13 @@ func b_loadfile(path):
 func b_dofile(path):
     return run_file(path)
 func b_require(name):
-    let loaded = G["package"]["loaded"]
+    return require_in(G, name)
+func require_in(E, name):
+    let loaded = E["package"]["loaded"]
     let v = loaded[name]
     if v != nil:
         return v
-    let pre = G["package"]["preload"][name]
+    let pre = E["package"]["preload"][name]
     let r = nil
     if pre != nil:
         r = L.one(pre(name))
@@ -156,7 +161,7 @@ func b_require(name):
         let p = name.replace(".", "/")
         let found = nil
         let tried = []
-        for q in G["package"]["path"].split(";"):
+        for q in E["package"]["path"].split(";"):
             let path = q.replace("?", p)
             let s = readers[0](path)
             if s != nil:
@@ -165,12 +170,54 @@ func b_require(name):
             tried.append(f"\n\tno file '{path}'")
         if found == nil:
             fail(f"module '{name}' not found:\n\tno field package.preload['{name}']{tried.join('')}")
-        r = L.one(build(found[1], found[0], false))
+        r = L.one(build(found[1], found[0], false) if E == G else load_in(E, found[1], found[0])(name))
     if r != nil:
         loaded[name] = r
     elif loaded[name] == nil:
         loaded[name] = true
     return loaded[name]
+# a function of the source whose globals are those of the state E
+export func load_in(E, src, name):
+    let r = build(src, name, true, 2)
+    envs[r[0]] = [r[1], G]
+    return b_setfenv(r[0], E)
+# the globals of another Lua state: the library as it was at the start, a package.loaded of its own, nothing of what the program has defined.
+# hook(name) is asked first by its require
+let fresh = {}
+export func new_state(hook = nil):
+    let E = {}
+    for k, v in fresh:
+        E[k] = v
+        if type(v) == "table":
+            E[k] = {}
+            for i, x in v:
+                E[k][i] = x
+    E["_G"] = E
+    let loaded = {"_G": E}
+    for k in ["string", "table", "math", "coroutine", "os", "io", "debug", "bit", "jit"]:
+        loaded[k] = E[k]
+    loaded["table.new"] = t_new
+    loaded["table.clear"] = t_clear
+    E["package"] = {"loaded": loaded, "preload": {}, "path": G["package"]["path"], "cpath": "", "config": "/\n;\n?\n!\n-\n"}
+    loaded["package"] = E["package"]
+    E["require"] = func(name): own_require(E, name, hook)
+    E["load"] = func(f, name = nil, mode = nil, env = nil): b_load(f, name, mode, env ?? E)
+    E["loadstring"] = E["load"]
+    E["loadfile"] = func(path): file_in(E, path)
+    E["dofile"] = func(path): run_in(E, path)
+    E["getfenv"] = func(f = nil): envs[f][1] if L.type(f) == "function" and envs[f] != nil else E
+    return E
+func own_require(E, name, hook):
+    let v = hook(E, name) if hook != nil else nil
+    return v if v != nil else require_in(E, name)
+func file_in(E, path):
+    let s = readers[0](path)
+    return b_load(s, f"@{path}", nil, E) if s != nil else [nil, f"cannot open {path}"]
+func run_in(E, path):
+    let s = readers[0](path)
+    if s == nil:
+        fail(f"cannot open {path}")
+    return load_in(E, s, path)()
 func b_collect(what = "collect", arg = nil):
     if what == "count":
         return gc.stats()["heap_bytes"] / 1024.0
@@ -291,7 +338,11 @@ func co_step(co, a):
     if s != "suspended":
         fail(f"cannot resume {'dead' if s == 'dead' else 'non-suspended'} coroutine")
     box = a
-    return coroutine.resume(co)
+    let r = coroutine.resume(co)
+    while pass_on != nil and r == pass_on:           # a thread of the love module that waits inside a coroutine of its own: everything around it waits too
+        yield r
+        r = coroutine.resume(co)
+    return r
 func co_resume(co, ...a):
     try:
         let r = co_step(co, a)
@@ -542,4 +593,7 @@ func setup():
         loaded[k] = G[k]
     G["package"] = {"loaded": loaded, "preload": {}, "path": "?.lua;?/init.lua", "cpath": "", "config": "/\n;\n?\n!\n-\n"}
     loaded["package"] = G["package"]
+    for k, v in G:
+        if k != "_G" and k != "package":
+            fresh[k] = v
 setup()

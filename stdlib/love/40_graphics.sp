@@ -427,20 +427,35 @@ func pixels_of(src):
     let d = image_data(src)
     return d.clone().px if d == src else d.px
 # the pixels behind a file name, a File, FileData or ImageData
-func image_data(src):
+func image_data(src, plain = false):
     if is_instance(src, ImageData) or is_instance(src, CompressedImageData):
         return src
     if type(src) == "string":
-        return decode_image(files.bytes(src))
+        return decode_image(files.bytes(src), src, plain)
+    if is_instance(src, FileData):
+        return decode_image(src.bytes_(), src.getFilename(), plain)
     if is_instance(src, Data):
-        return decode_image(_ldata.bytes(src.bytes_()))
+        return decode_image(_ldata.bytes(src.bytes_()), nil, plain)
     if is_instance(src, File):
-        return decode_image(files.bytes(src.getFilename()))
+        return decode_image(files.bytes(src.getFilename()), src.getFilename(), plain)
     fail("bad argument #1 (ImageData expected, got " .. got(src) .. ")")
-func decode_image(b):
-    if is_compressed_file(b):
+func decode_image(b, name, plain):
+    if not plain and is_compressed_file(b):
         return CompressedImageData(b)
-    let im = images.decode(b)
+    let d = other_picture(b)
+    if d != nil:
+        let o = ImageData(pixel_store(d[0], d[1], d[2]), d[0])
+        _gl.fill(o.px, 0, 0, d[0], d[3])
+        return o
+    let im = nil
+    try:
+        im = images.decode(b)
+    catch e:
+        fail(f"Could not decode file '{name}' to ImageData: unsupported file format" if name != nil else "Could not decode data to ImageData: unsupported encoded format")
+    if images.format(b) == "png" and im.deep != nil:
+        let o = ImageData(pixel_store("rgba16", im.width, im.height), "rgba16")
+        _gl.fill(o.px, 0, 0, "rgba16", im.deep)
+        return o
     return ImageData(gfx.from_rgba(im.rgba, im.width, im.height))
 func full_levels(w, h, d = 1):
     let n = 1
@@ -480,8 +495,8 @@ func build_image(dim, slices, set, src):
     let compressed = is_instance(first, CompressedImageData)
     let w = first.getWidth()
     let h = first.getHeight()
-    if compressed and given == 1 and len(first.levels) > 1 and option(set, "mipmaps") == true:
-        given = len(first.levels)
+    if compressed and given == 1 and len(first.mips) > 1 and option(set, "mipmaps") == true:
+        given = len(first.mips)
         slices = [s[0].each_level() for s in slices] if not volume else [[s.each_level()[m] for s in slices[0]] for m in range(given)]
     let all = full_levels(w, h, count if volume else 1)
     if given != all and given != 1:
@@ -491,7 +506,7 @@ func build_image(dim, slices, set, src):
     let mipmode = "data" if given > 1 else "generated" if option(set, "mipmaps") == true and not compressed else "none"
     let fmt = first.fmt
     if dim == "2d" and mipmode == "none" and fmt == "rgba8":
-        let t = Texture(first.clone().px if not compressed else first.levels[0], "Image", "2d", "rgba8", scale)
+        let t = Texture(first.clone().px if not compressed else first.pixels(), "Image", "2d", "rgba8", scale)
         t.is_compressed = compressed
         t.given_format = first.format if compressed else nil
         return t
@@ -509,9 +524,9 @@ func build_image(dim, slices, set, src):
                 fail(f"Width of image data (slice {z + 1}, mipmap level {m + 1}) is incorrect (expected {mw}, got {d.getWidth()})")
             if d.getHeight() != mh:
                 fail(f"Height of image data (slice {z + 1}, mipmap level {m + 1}) is incorrect (expected {mh}, got {d.getHeight()})")
-            if d.fmt != fmt:
+            if is_instance(d, CompressedImageData) != compressed or d.fmt != fmt or compressed and d.format != first.format:
                 fail("All Image slices and mipmaps must have the same pixel format.")
-            _gl.copy(px, z, m, 0, 0, d.levels[0] if compressed else d.px, 0, 0, 0, 0, mw, mh)
+            _gl.copy(px, z, m, 0, 0, d.pixels() if compressed else d.px, 0, 0, 0, 0, mw, mh)
     if mipmode == "generated":
         px.mipmaps()
     let t = Texture(px, "Image", dim, fmt, scale, count, mipmode)

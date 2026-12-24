@@ -81,7 +81,7 @@ export class Shader extends Base:
             self.main = [["2d", "array", "cube", "volume"][u[4]], u[5] != 0]
     func about(self, name):
         if type(name) != "string":
-            fail(f"bad argument #2 to 'send' (string expected, got {got(name)})")
+            fail(f"bad argument #1 to 'send' (string expected, got {got(name)})")
         let u = self.info[name]
         if u == nil:
             u = self.sh.uniform(name)
@@ -117,9 +117,9 @@ export class Shader extends Base:
             for i in range(n):
                 let t = a[i] if i < len(a) else nil
                 if not is_instance(t, Texture):
-                    fail(f"bad argument #{i + 3} to 'send' (Texture expected, got {got(t)})")
+                    fail(f"bad argument #{i + 2} to 'send' (Texture expected, got {got(t)})")
                 if DIM_NO[t.dim] != dim:
-                    fail(f"bad argument #{i + 3} to 'send' (invalid texture type for uniform)")
+                    fail(f"bad argument #{i + 2} to 'send' (invalid texture type for uniform)")
                 if not t.readable:
                     fail("Textures with non-readable formats cannot be sampled from in a shader.")
                 if (t.cmp != nil) != (shadow != 0):
@@ -138,7 +138,7 @@ export class Shader extends Base:
                 out.extend(wide(v.m))
                 continue
             if type(v) != "array" and type(v) != "table":
-                fail(f"bad argument #{i + 3} to 'send' (table expected, got {got(v)})")
+                fail(f"bad argument #{i + 2} to 'send' (table expected, got {got(v)})")
             v = _love.list(v)
             if cols > 1:
                 if len(v) > 0 and (type(v[0]) == "array" or type(v[0]) == "table"):
@@ -195,4 +195,4 @@ func ints32(b, off, n):
 func check_uniform(v, what, i):
     let t = type(v)
     if (t == "bool") != (what == "boolean") or what == "number" and t != "int" and t != "float":
-        fail(f"bad argument #{i} to 'send' ({what} expected, got {got(v)})")
+        fail(f"bad argument #{i - 1} to 'send' ({what} expected, got {got(v)})")

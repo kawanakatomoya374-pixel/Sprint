@@ -987,6 +987,8 @@ extern int sp_lua_numbers;                       /* floats print as Lua's %.14g 
 extern const NativeDesc lib_lua_fns[];
 extern const NativeDesc lib_phys_fns[]; /* love.physics (lib_phys.c) */
 extern const NativeDesc lib_gl_fns[]; /* the software graphics pipeline (lib_gl.c) */
+extern const NativeDesc lib_joy_fns[]; /* game controllers (lib_joy.c) */
+extern const NativeDesc lib_snd_fns[]; /* sound (lib_snd.c) */
 extern const NativeDesc lib_ttf_fns[]; /* glyphs of TrueType and OpenType fonts (lib_ttf.c) */
 extern const NativeDesc lib_love_fns[], lib_ldata_fns[]; /* helpers of the love module (lib_love.c) */
 const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h); /* host access to a canvas (the OS kernel) */
@@ -1228,6 +1230,7 @@ static inline int typed_is(SpValue v) {
 }
 int64_t typed_len(SpValue v);
 SpValue typed_u8_from(VM *vm, const unsigned char *b, size_t n);
+SpValue typed_new(VM *vm, int kind, int64_t n);
 void typed_u8_truncate(SpValue v, size_t n);
 SpValue typed_u8_new_nz(VM *vm, size_t n);   /* contents not cleared: the caller writes every byte (typed_u8_data gives the buffer) */
 unsigned char *typed_u8_data(SpValue v);
