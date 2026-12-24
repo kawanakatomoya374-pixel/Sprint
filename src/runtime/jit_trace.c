@@ -1627,6 +1627,12 @@ static int ta_uses_rax_rdx(const SpTraceIR *ir, const uint8_t *regs) {
 /* `s += x` at the end of the iteration: the sum can be computed in the accumulator's own register when nothing after it can leave the
  * trace (a leaving path would see the new value instead of the iteration's start state); an overflow is undone by the inverse
  * operation before it deoptimises. Returns the accumulator PHI, or 0. */
+/* a store into an array whose index, type or layout is still to be checked: the check is made at the loop jump, where every store is performed
+ * (ta_emit_pending_stores), wherever in the iteration the store stands */
+static int ta_store_may_fail(const SpTIRInst *in) {
+    if (in->op != SP_TIR_ASTORE || (in->imm & 0x1000U) != 0U || (in->imm & 1U) != 0U) return 0;
+    return (in->imm & 3U) == 0U || (in->imm & (TIR_ST_RANGE | TIR_ST_TAG)) != (TIR_ST_RANGE | TIR_ST_TAG);
+}
 static SpTIRValue ta_coalesce_phi(const SpTraceIR *ir, size_t i) {
     const SpTIRInst *in = &ir->inst[i];
     const SpTIRInst *phi = NULL;
@@ -1638,6 +1644,7 @@ static SpTIRValue ta_coalesce_phi(const SpTraceIR *ir, size_t i) {
     for (size_t k = 0U; k < ir->count; k++) {
         const SpTIRInst *o = &ir->inst[k];
         if (o->op == SP_TIR_PHI && o != phi && (o->a == in->a || o->b == in->a)) return 0U;
+        if (ta_store_may_fail(o)) return 0U;
         if (k <= i) continue;
         if (o->a == in->a || o->b == in->a || ((o->op == SP_TIR_ASTORE || o->op == SP_TIR_FSTORE) && o->aux == in->a)) return 0U;
         if (o->op != SP_TIR_PHI && o->op != SP_TIR_LOOP && o->op != SP_TIR_CONST_I64 && o->op != SP_TIR_CONST_F64 &&
@@ -2141,6 +2148,12 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if ((dst >= 16U && !ta_isx(dst)) || dst == UINT8_MAX || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_load_reg(a, (uint32_t)phi_local[in->a], dst)) goto done;
             break;
         case SP_TIR_STLOC:
+            /* the slot of a loop-carried value is what a deoptimisation restores, and the checks of the stores may still deoptimise: the stores
+             * come first (their operands are live until the loop jump, and only slot moves follow) */
+            if (in->a != in->b && npending != 0U) {
+                if (!ta_emit_pending_stores(ir, regs, pending, ppred, npending, snapshot_set->loop_map.slot_count + 8U, a)) goto done;
+                npending = 0U;
+            }
             if ((rb >= 16U && !ta_isx(rb)) || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_store_reg(a, (uint32_t)phi_local[in->a], rb)) goto done;
             break;
         case SP_TIR_LOOP:
