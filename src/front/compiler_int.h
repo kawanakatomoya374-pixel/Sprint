@@ -104,6 +104,7 @@ typedef struct Comp {
     int cur_mod;
     int entry_proto;
     int repl;            /* compiling a REPL input */
+    const Node *root;    /* the module being compiled */
     ExportEnt *exports;
     int nexp, capexp;
     ClassCtx *pending_cls;

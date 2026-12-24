@@ -445,6 +445,13 @@ int proto_cfast_init(struct Proto *p);
 /* 1 when every default of a function (no rest parameter) is a literal (a small int, a constant, nil, true, false): a call with fewer arguments can then store
  * the literals itself and enter at the end of the default prologue (default_pcs[ndefaults]), so the function runs as if called with all arguments */
 int proto_const_defaults(struct Proto *p);
+/* INVOKE_NAMED name argc spec: the arguments are already in parameter order, for the parameter list described by the string `spec`:
+ *     one character per argument ('p' positional, 'n' named, 'd' a skipped parameter's literal default), the parameter names as
+ *     functions keep them ("\x01" name "\x02" ...), and for each 'd' the default (a tag byte 0x10..0x15 and its value).
+ * named_match: does the method p (called with the receiver and argc arguments) have exactly these parameters and defaults? */
+int named_match(struct Proto *p, const SString *spec, int argc);
+void named_hex(char out[16], uint64_t v);
+enum { ND_NIL = 0x10, ND_TRUE, ND_FALSE, ND_INT, ND_FLOAT, ND_STR };   /* the tags; INT / FLOAT: the 64 bits in hex, STR: the length in hex and the text (constants must be UTF-8) */
 
 enum { LINK_PRELUDE = 0, LINK_MOD_EXPORT = 1, LINK_MOD_VALUE = 2 };
 typedef struct Link {
@@ -517,6 +524,7 @@ enum Op {
     OP_CLOSURE = 0x46, OP_TEST_ARRAY = 0x48, OP_TEST_HAS = 0x49,
     OP_NEW_INSTANCE = 0x4A, OP_CLASS = 0x4B, OP_SET_SLOT = 0x4C, OP_CTOR_CHECK = 0x4D,
     OP_CALL = 0x50, OP_CALL_SPREAD = 0x51, OP_INVOKE = 0x52, OP_INVOKE_SPREAD = 0x53,
+    OP_INVOKE_NAMED = 0x54,    /* INVOKE of o.m(a, k = v) laid out for the parameters a class of the module declares (see named_match) */
     OP_RETURN = 0x56,
     OP_RETURN_NIL = 0x57,
     OP_FOR_PREP = 0x60, OP_FOR_NEXT = 0x61, OP_RANGE_PREP = 0x62, OP_RANGE_NEXT = 0x63,
@@ -1217,6 +1225,7 @@ int lib_invoke_builtin_method_s(VM *vm, SpValue recv, const SString *name, int a
 const NativeDesc *lib_string_method(const SString *name);
 const NativeDesc *lib_array_plain_method(const SString *name);   /* array methods that run no Sprint code */
 int lib_string_method_id(const SString *name);
+int lib_named_slow(VM *vm, SString *name, const SString *spec, int argc, SpValue *argv, SpValue *ret);   /* INVOKE_NAMED when named_match says no */
 int lib_invoke_string_method_id(VM *vm, SpValue recv, unsigned id, int argc, SpValue *argv, SpValue *ret);
 
 #endif

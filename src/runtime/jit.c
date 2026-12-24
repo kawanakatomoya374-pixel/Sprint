@@ -137,6 +137,8 @@ typedef struct JPic {
     SFunc *dfn[64];                  /* offset 576 */
 #endif
     const SString *name;
+    const SString *spec;             /* INVOKE_NAMED: the parameters a method must have, for argc arguments (see named_match) */
+    int argc;
     uint32_t pc;                     /* the INVOKE this cache belongs to */
     int n, rr;
 } JPic;
@@ -1964,6 +1966,7 @@ static SFunc *jh_pic(VM *vm, JPic *pic, const SClass *k) {
     SpValue fv;
     if (table_get_sstr(k->fields, pic->name, &fv)) return NULL;
     if (!table_get_sstr(k->methods, pic->name, &fv) || fv.type != T_FUNCTION || !AS_FUNC(fv)->proto) return NULL;
+    if (pic->spec && !named_match(AS_FUNC(fv)->proto, pic->spec, pic->argc)) return NULL;
     int slot = pic->n < 4 ? pic->n++ : (pic->rr++ & 3);
     pic->cls[slot] = k;
     pic->fn[slot] = AS_FUNC(fv);
@@ -1984,6 +1987,7 @@ static JPic *pic_for(JC *c, uint32_t pc, const SString *name) {
     if (!pic) return NULL;
     pic->name = name;
     pic->pc = pc;
+    if (c->code[pc] == OP_INVOKE_NAMED) { pic->spec = AS_STR(c->p->consts[rd16(c->code + pc + 4)]); pic->argc = c->code[pc + 3]; }
     c->pics[c->npics++] = pic;
     return pic;
 }
@@ -2184,10 +2188,16 @@ static int string_method_returns_string(const NativeDesc *nd) {
 static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     unsigned kix = rd16(c->code + pc + 1);
     int argc = c->code[pc + 3];
+    const int named = c->code[pc] == OP_INVOKE_NAMED;
     if (kix >= (unsigned)c->p->nconsts || c->p->consts[kix].type != T_STRING) FAIL("invoke: bad method constant");
     if (c->dep - 1 - argc >= c->d0) {
         const Ent *re = &c->st[c->dep - 1 - argc];
         const SClass *rk = inst_class(re);
+        if (rk && named) {
+            SpValue mv;
+            if (!table_get_sstr(rk->methods, AS_STR(c->p->consts[kix]), &mv) || mv.type != T_FUNCTION || !AS_FUNC(mv)->proto ||
+                !named_match(AS_FUNC(mv)->proto, AS_STR(c->p->consts[rd16(c->code + pc + 4)]), argc)) FAIL("named call: other parameters");
+        }
         if (rk) return do_invoke_inst(c, pc, len, rk, AS_STR(c->p->consts[kix]), argc);
     }
     int pb = c->dep - 1, pm = c->dep - 1 - argc;
@@ -2196,6 +2206,10 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (pm < c->d0) FAIL("invoke: missing receiver");
     Ent *m = &c->st[pm];
     const SString *name = AS_STR(c->p->consts[kix]);
+    if (named) {
+        if (c->cur_ic != 0 || m->ty != TY_UNK || m->kind == EK_K || m->kind == EK_MOD || m->hint) FAIL("named call: receiver");
+        return do_invoke_any(c, pc, len, name, argc);
+    }
     if (m->ty != TY_MOD) {
         /* A hot string local/result can call its immutable built-in methods directly through the
          * GC-aware native stencil. The helper checks the receiver tag on every execution, so a
@@ -5235,7 +5249,7 @@ static int reg_aware(int op) {
     case OP_NOP: case OP_CONST: case OP_SMALLINT: case OP_NIL: case OP_TRUE: case OP_FALSE: case OP_POP: case OP_LOAD_LOCAL:
     case OP_STORE_LOCAL: case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_FLOOR_DIV: case OP_MOD:
     case OP_GET_MEMBER: case OP_GET_INDEX: case OP_SET_MEMBER: case OP_SET_INDEX:
-    case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_INVOKE:
+    case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_INVOKE: case OP_INVOKE_NAMED:
     case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_LOAD_MODULE: case OP_STORE_MODULE:
         return 1;
     default:
@@ -5427,7 +5441,7 @@ static int walk(JC *c) {
         case OP_NEW_ARRAY: ok = do_newarray(c, pc); break;
         case OP_NEW_TABLE: ok = do_newtable(c, pc); break;
         case OP_SET_INDEX: ok = do_set_index(c, pc); break;
-        case OP_INVOKE:
+        case OP_INVOKE: case OP_INVOKE_NAMED:
             if (!c->unit && c->cur_ic == 0 && cold_tail(c, pc)) { ok = do_exit_here(c); reach = 0; break; }
             ok = do_invoke(c, pc, len, &skip);
             break;
@@ -5475,7 +5489,7 @@ static int op_allowed(int op, int unit) {
     case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR:
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT:
-    case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
+    case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_INVOKE_NAMED: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
     case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
     case OP_FINALLY_BEGIN: case OP_RETHROW_WITH: case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
@@ -5872,7 +5886,7 @@ static void jit_finish(VM *vm, int id) {
     if (e->depth >= 1) {   /* type feedback: compiled code left right after a call; remember what the call returned (the next compile guesses it) */
         const uint8_t *oc = fp->ocode ? fp->ocode : fp->code;
         const SpValue top = vm->sp[-1];
-        if ((top.type == T_FLOAT || top.type == T_BOOL) && ((e->pc >= 4 && oc[e->pc - 4] == OP_INVOKE) || (e->pc >= 2 && oc[e->pc - 2] == OP_CALL))) {
+        if ((top.type == T_FLOAT || top.type == T_BOOL) && ((e->pc >= 4 && oc[e->pc - 4] == OP_INVOKE) || (e->pc >= 6 && oc[e->pc - 6] == OP_INVOKE_NAMED) || (e->pc >= 2 && oc[e->pc - 2] == OP_CALL))) {
             struct JitProto *jp = jit_proto(fp);
             if (jp && !jp->rfb) jp->rfb = calloc((size_t)fp->code_len + 1U, 1);
             if (jp && jp->rfb && e->pc <= fp->code_len && jp->rfb[e->pc] != (uint8_t)top.type) {

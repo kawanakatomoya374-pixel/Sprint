@@ -24,6 +24,7 @@ int op_len(int op) {
     case OP_Q_INVOKE_STR_LOWER: case OP_Q_INVOKE_STR_REPLACE: case OP_Q_INVOKE_STR_REPEAT:
     case OP_Q_INVOKE_STR_CHAR_COUNT: case OP_Q_INVOKE_STR_CHAR_AT: case OP_Q_INVOKE_STR_IS_BOUNDARY:
     case OP_Q_INVOKE_STR_CODEPOINTS: case OP_Q_INVOKE_CO_RESUME: case OP_Q_INVOKE_CO_STATUS: return 4;
+    case OP_INVOKE_NAMED: return 6;
     case OP_FOR_NEXT: return 8;
     case OP_RANGE_NEXT: return 7;
     case OP_Q_ACC_I: case OP_Q_ACC_IM:
@@ -68,7 +69,7 @@ static const char *op_name(int op) {
     case OP_GET_MEMBER: return "GET_MEMBER"; case OP_SET_MEMBER: return "SET_MEMBER";
     case OP_NEW_ARRAY: return "NEW_ARRAY"; case OP_NEW_TABLE: return "NEW_TABLE";
     case OP_CLOSURE: return "CLOSURE"; case OP_CALL: return "CALL"; case OP_CALL_SPREAD: return "CALL_SPREAD";
-    case OP_INVOKE: return "INVOKE"; case OP_INVOKE_SPREAD: return "INVOKE_SPREAD";
+    case OP_INVOKE: return "INVOKE"; case OP_INVOKE_SPREAD: return "INVOKE_SPREAD"; case OP_INVOKE_NAMED: return "INVOKE_NAMED";
     case OP_Q_INVOKE_STR_SLICE: case OP_Q_INVOKE_STR_FIND: case OP_Q_INVOKE_STR_CONTAINS:
     case OP_Q_INVOKE_STR_STARTS_WITH: case OP_Q_INVOKE_STR_ENDS_WITH: case OP_Q_INVOKE_STR_COUNT:
     case OP_Q_INVOKE_STR_SPLIT: case OP_Q_INVOKE_STR_SPLIT_LINES: case OP_Q_INVOKE_STR_TRIM:
@@ -112,7 +113,7 @@ void proto_disasm(const Proto *p, FILE *out) {
         switch (op) {
         case OP_SMALLINT: (void)fprintf(out, "%d", (int)(int16_t)(a[0] | (a[1] << 8))); break;
         case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: (void)fprintf(out, "%u", (unsigned)a[0]); break;
-        case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: (void)fprintf(out, "k%u argc=%u", (unsigned)(a[0] | (a[1] << 8)), (unsigned)a[2]); break;
+        case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE: case OP_INVOKE_NAMED: (void)fprintf(out, "k%u argc=%u", (unsigned)(a[0] | (a[1] << 8)), (unsigned)a[2]); break;
         case OP_CLOSURE: (void)fprintf(out, "proto %u", (unsigned)a[0] | ((unsigned)a[1] << 8) | ((unsigned)a[2] << 16) | ((unsigned)a[3] << 24)); break;
         case OP_FOR_NEXT: (void)fprintf(out, "s=%u n=%u", (unsigned)(a[0] | (a[1] << 8)), (unsigned)a[2]); break;
         case OP_RANGE_NEXT: (void)fprintf(out, "s=%u", (unsigned)(a[0] | (a[1] << 8))); break;

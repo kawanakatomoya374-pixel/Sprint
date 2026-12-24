@@ -118,6 +118,10 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
         case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_TEST_HAS:
             if (!const_is_str(p, rd16(a))) { (void)verr(e, "%s: name constant at pc %u is not a string", nm, pc); goto done; }
             break;
+        case OP_INVOKE_NAMED:
+            if (!const_is_str(p, rd16(a + 3)) || AS_STR(p->consts[rd16(a + 3)])->len < a[2]) { (void)verr(e, "%s: bad argument layout at pc %u", nm, pc); goto done; }
+            if (!const_is_str(p, rd16(a))) { (void)verr(e, "%s: method name at pc %u is not a string", nm, pc); goto done; }
+            break;
         case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_DEFER_INVOKE:
             if (!const_is_str(p, rd16(a))) { (void)verr(e, "%s: method name at pc %u is not a string", nm, pc); goto done; }
             break;
@@ -198,7 +202,7 @@ static int verify_proto(const Program *pg, const Proto *p, VErr *e) {
             case OP_NEW_TABLE: pop = 2 * (int)rd16(a); push = 1; break;
             case OP_CALL: pop = a[0] + 1; push = 1; break;
             case OP_CALL_SPREAD: pop = a[0] + 2; push = 1; break;
-            case OP_INVOKE: pop = a[2] + 1; push = 1; break;
+            case OP_INVOKE: case OP_INVOKE_NAMED: pop = a[2] + 1; push = 1; break;
             case OP_INVOKE_SPREAD: pop = a[2] + 2; push = 1; break;
             case OP_DEFER: pop = a[0] + 1; break;
             case OP_DEFER_INVOKE: pop = a[2] + 1; break;

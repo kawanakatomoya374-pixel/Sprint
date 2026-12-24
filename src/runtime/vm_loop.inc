@@ -743,6 +743,33 @@ extern void opstat_note(unsigned op);
             }
             goto call_general;
         }
+        case OP_INVOKE_NAMED: {
+            SString *mn = AS_STR(proto->consts[U16()]);
+            const int na = (int)U8();
+            const SString *spec = AS_STR(proto->consts[U16()]);
+            SpValue *ov = sp - na - 1;
+            if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); }
+            if (ov->type == T_INSTANCE) {
+                const ICEnt *ce = ic_find(vm, AS_INSTANCE(*ov)->cls, mn);
+                if (ce && ce->kind == 2 && ce->fn.type == T_FUNCTION && AS_FUNC(ce->fn)->proto && named_match(AS_FUNC(ce->fn)->proto, spec, na)) {
+                    for (int mi = na; mi >= 0; mi--) ov[mi + 1] = ov[mi];
+                    ov[0] = ce->fn;
+                    sp++;
+                    nargs = na + 1;
+                    goto do_call;
+                }
+            }
+            SpValue ret = v_nil();
+            for (int i = 0; i < 4; i++) PUSH(v_nil());
+            GCP();
+            SYNC();
+            const int nr = lib_named_slow(vm, mn, spec, na, ov, &ret);
+            left = vm->ileft;
+            if (nr) RAISE();
+            sp = ov;
+            PUSH(ret);
+            break;
+        }
         case OP_Q_INVOKE_STR_SLICE: case OP_Q_INVOKE_STR_FIND: case OP_Q_INVOKE_STR_CONTAINS:
         case OP_Q_INVOKE_STR_STARTS_WITH: case OP_Q_INVOKE_STR_ENDS_WITH: case OP_Q_INVOKE_STR_COUNT:
         case OP_Q_INVOKE_STR_SPLIT: case OP_Q_INVOKE_STR_SPLIT_LINES: case OP_Q_INVOKE_STR_TRIM:

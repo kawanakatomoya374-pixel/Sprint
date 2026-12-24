@@ -3524,6 +3524,24 @@ static int sink_leaf_ok(Proto *cp, unsigned nargs) {
     return cp->leaf != NULL;
 }
 
+/* a call that leaves out arguments whose defaults are numbers or booleans: the interpreter stored them and entered cp past its default prologue */
+static int trace_defaults_ok(const Proto *cp, int given, uint32_t entry_pc) {
+    if (cp->defk_state != 1 || entry_pc == 0U || given < cp->nrequired || given >= cp->nparams) return 0;
+    for (int i = given; i < cp->nparams; i++) {
+        const uint8_t t = cp->defk[i - cp->nrequired].type;
+        if (t != T_INT && t != T_FLOAT && t != T_BOOL) return 0;
+    }
+    return 1;
+}
+static int trace_fill_defaults(SpTraceIR *ir, const Proto *cp, unsigned given, SpTIRValue *locals) {
+    for (int i = (int)given; i < cp->nparams; i++) {
+        const SpValue v = cp->defk[i - cp->nrequired];
+        if (!(v.type == T_INT ? sp_tir_emit_const_i64(ir, v.as.i, &locals[i]) : v.type == T_FLOAT ? sp_tir_emit_const_f64(ir, v.as.f, &locals[i]) :
+              v.type == T_BOOL && sp_tir_emit_const_bool(ir, v.as.b != 0, &locals[i]))) return 0;
+    }
+    return 1;
+}
+
 /* ---- liveness of the frame's locals at a loop header ----------------------------------------------------------------------------
  * A local that every path from the header writes before reading (the `let` variables of the loop body, the loop variable) has no value worth
  * keeping at the start of an iteration: the trace needs no entry guard, no PHI and no store at an exit for it. This is the backward dataflow
@@ -3852,14 +3870,15 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                 po->arg = (uint16_t)rd16(wc + pc + 1U);
                 if (lvl == 0U) goto done;
                 break;
-            case OP_CALL: case OP_INVOKE: {
+            case OP_CALL: case OP_INVOKE: case OP_INVOKE_NAMED: {
+                const int inv = op != OP_CALL;
                 unsigned k = cur;
                 Proto *cp;
                 uint32_t entry_pc = 0U;
-                const unsigned clen = op == OP_INVOKE ? 4U : 2U;
+                const unsigned clen = op == OP_INVOKE_NAMED ? 6U : op == OP_INVOKE ? 4U : 2U;
                 if (lvl >= 3U || pc + clen > wp->code_len) { why = "call nesting"; goto done; }
-                po->arg = (uint16_t)wc[pc + clen - 1U];
-                if (op == OP_INVOKE) {
+                po->arg = (uint16_t)wc[pc + (inv ? 3U : 1U)];
+                if (inv) {
                     po->target = rd16(wc + pc + 1U);
                     if (po->target >= (unsigned)wp->nconsts || wp->consts[po->target].type != T_STRING) goto done;
                 }
@@ -3870,7 +3889,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                     if (ep != NULL && ep != wp && ep->ndefaults > 0 && ep->default_pcs != NULL && !ep->has_rest && steps[k].pc == ep->default_pcs[ep->ndefaults]) entry_pc = steps[k].pc;
                 }
                 if (k >= count || (steps[k].pc != 0U && steps[k].pc != entry_pc)) {
-                    if ((po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && (po->arg == 0U || po->arg == 2U))) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
+                    if (op != OP_INVOKE_NAMED && (po->arg == 1U || (op == OP_CALL && po->arg == 2U) || (op == OP_INVOKE && (po->arg == 0U || po->arg == 2U))) && k < count && steps[k].proto == wp && steps[k].pc == pc + clen) {
                         po->native = 1U;   /* math.sin(x) and the like: the builder turns it into an IR call */
                         cur = k;
                         pc += clen;
@@ -3879,8 +3898,9 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
                     why = "call did not enter a function"; goto done;
                 }
                 cp = (Proto *)(uintptr_t)steps[k].proto;
-                if (cp == NULL || cp->nlocals > 64 || (cp->nparams != (int)(po->arg + (op == OP_INVOKE ? 1U : 0U)) && (op == OP_INVOKE || cp->nparams != (int)po->arg + 1)) || cp->has_rest || (cp->ndefaults != 0 && entry_pc == 0U) ||
+                if (cp == NULL || cp->nlocals > 64 || (cp->nparams != (int)(po->arg + (inv ? 1U : 0U)) && (inv || cp->nparams != (int)po->arg + 1) && !trace_defaults_ok(cp, (int)po->arg + (inv ? 1 : 0), entry_pc)) || cp->has_rest || (cp->ndefaults != 0 && entry_pc == 0U) ||
                     (cp->nrequired != cp->nparams && entry_pc == 0U) || cp->nlocals < cp->nparams) { why = "callee shape"; goto done; }
+                if (op == OP_INVOKE_NAMED && !named_match(cp, AS_STR(wp->consts[rd16(wc + pc + 4U)]), (int)po->arg)) { why = "named call: other parameters"; goto done; }
                 po->callee = cp;
                 if (op == OP_CALL && sink_leaf_ok(cp, (unsigned)po->arg)) {   /* a branchy integer predicate: one native call, its steps are skipped */
                     po->leaf = 1U;
@@ -4697,6 +4717,7 @@ walked:
                 ffn[blvl] = 0U; ffh[blvl] = fh; fbase[blvl] = depth; fctor[blvl] = 0U;
                 memset(fl[blvl], 0, sizeof fl[blvl]);
                 for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
+                if (!trace_fill_defaults(ir, po->callee, n, fl[blvl])) goto done;
                 break;
             }
             if (fh == NULL || ir->value_types[fv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, fv) != (uint8_t)T_FUNCTION ||
@@ -4710,9 +4731,10 @@ walked:
             ffn[blvl] = fv; ffh[blvl] = fh; fbase[blvl] = depth; fctor[blvl] = 0U;
             memset(fl[blvl], 0, sizeof fl[blvl]);
             for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
+            if (!trace_fill_defaults(ir, po->callee, n, fl[blvl])) goto done;
             break;
         }
-        case OP_INVOKE: if (po->native && po->arg == 0U) {   /* array.pop(): the last element, and the length drops at the iteration's end */
+        case OP_INVOKE: case OP_INVOKE_NAMED: if (po->native && po->arg == 0U) {   /* array.pop(): the last element, and the length drops at the iteration's end */
             const SpValue *nmv = &po->proto->consts[po->target];
             const SArray *h;
             SpTIRValue recv, alen, one, idx, pv;
@@ -4834,6 +4856,7 @@ walked:
             memset(fl[blvl], 0, sizeof fl[blvl]);
             fl[blvl][0] = recv;
             for (unsigned k = 0U; k < n; k++) fl[blvl][k + 1U] = args[k];
+            if (!trace_fill_defaults(ir, po->callee, n + 1U, fl[blvl])) goto done;
             break;
         }
         case OP_RETURN_NIL:

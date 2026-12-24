@@ -61,46 +61,134 @@ void check_member(Comp *c, const Node *obj, const Node *m) {
         cerr(c, m, "NameError", E_NAME, "module '%s' has no export '%s'", r.modname, m->str);
 }
 
-/* f(a, k = v) where f is a top-level function of this module and the named arguments come in parameter order: the positions are known here,
- * so an ordinary call is emitted (skipped parameters get their literal defaults, as $ncall would pass them). Anything else, including every
- * case $ncall reports as an error, is left to $ncall. */
+/* Named arguments whose places are known here: they come in parameter order, and every parameter they skip has a literal default, which is
+ * passed as $ncall would pass it. Anything else, including every case $ncall reports as an error, is left to $ncall. */
 static int literal_node(const Node *d) {
+    if (d && d->kind == N_UNARY && d->op == TK_MINUS) return d->a->kind == N_INT || d->a->kind == N_FLOAT;
     return d && (d->kind == N_INT || d->kind == N_FLOAT || d->kind == N_STRING || d->kind == N_NIL || d->kind == N_TRUE || d->kind == N_FALSE);
+}
+static int param_is(const Node *prm, const Node *key) {
+    return prm->decl->len == key->slen && memcmp(prm->decl->name, key->str, key->slen) == 0;
+}
+/* the number of arguments of the positional call of fn (whose first `off` parameters the caller does not write), or -1 */
+static int named_layout(const Node *fn, int off, const Node *pos, const Node *named) {
+    if (fn->c || fn->n < off || pos->n > fn->n - off) return -1;
+    int next = pos->n + off, gaps = 0, all_literal = 1;
+    for (int i = off; i < fn->n; i++) if (fn->list[i]->a && !literal_node(fn->list[i]->a)) all_literal = 0;
+    for (int q = 0; q < named->n; q += 2) {
+        int idx = next;
+        while (idx < fn->n && !param_is(fn->list[idx], named->list[q])) {
+            if (!literal_node(fn->list[idx]->a)) return -1;      /* a skipped parameter without a literal default */
+            idx++;
+        }
+        if (idx >= fn->n) return -1;                             /* unknown, repeated or out of order */
+        gaps += idx - next;
+        next = idx + 1;
+    }
+    if (gaps && !all_literal) return -1;
+    for (int i = next; i < fn->n; i++) if (!fn->list[i]->a) return -1;   /* a required parameter is missing */
+    if (all_literal) next = fn->n;                               /* the defaults at the end are passed, too: the callee is entered past its default prologue */
+    return next - off > 250 ? -1 : next - off;
+}
+static void named_args(Comp *c, const Node *fn, int off, int argc, const Node *pos, const Node *named) {
+    for (int i = 0; i < pos->n; i++) expr(c, pos->list[i]);
+    for (int i = pos->n, q = 0; i < argc; i++) {
+        if (q < named->n && param_is(fn->list[i + off], named->list[q])) { expr(c, named->list[q + 1]); q += 2; }
+        else expr(c, fn->list[i + off]->a);
+    }
+}
+/* the `spec` constant of INVOKE_NAMED (see named_match); malloc'ed */
+static char *named_spec(const Node *fn, int argc, const Node *pos, const Node *named, size_t *len) {
+    size_t cap = (size_t)argc + 1U, o = 0;
+    for (int i = 0; i < fn->n; i++) cap += fn->list[i]->decl->len + 18U + (fn->list[i]->a && fn->list[i]->a->kind == N_STRING ? fn->list[i]->a->slen : 0U);
+    char *b = xrealloc(NULL, cap);
+    for (int i = 0, q = 0; i < argc; i++) {
+        if (i < pos->n) b[o++] = 'p';
+        else if (q < named->n && param_is(fn->list[i + 1], named->list[q])) { b[o++] = 'n'; q += 2; }
+        else b[o++] = 'd';
+    }
+    b[o++] = 1;
+    for (int i = 0; i < fn->n; i++) {
+        memcpy(b + o, fn->list[i]->decl->name, fn->list[i]->decl->len);
+        o += fn->list[i]->decl->len;
+        b[o++] = 2;
+    }
+    for (int i = 0; i < argc; i++) {
+        if (b[i] != 'd') continue;
+        const Node *d = fn->list[i + 1]->a;
+        const int neg = d->kind == N_UNARY;
+        if (neg) d = d->a;
+        if (d->kind == N_INT) {
+            const int64_t v = neg ? -d->ival : d->ival;
+            b[o++] = ND_INT; named_hex(b + o, (uint64_t)v); o += 16;
+        } else if (d->kind == N_FLOAT) {
+            const double v = neg ? -d->fval : d->fval;
+            uint64_t bits;
+            memcpy(&bits, &v, sizeof bits);
+            b[o++] = ND_FLOAT; named_hex(b + o, bits); o += 16;
+        } else if (d->kind == N_STRING) {
+            b[o++] = ND_STR; named_hex(b + o, d->slen); o += 16;
+            memcpy(b + o, d->str, d->slen); o += d->slen;
+        } else b[o++] = d->kind == N_NIL ? ND_NIL : d->kind == N_TRUE ? ND_TRUE : ND_FALSE;
+    }
+    *len = o;
+    return b;
+}
+/* o.m(a, k = v) where the classes of this module that have a method m agree on its parameters: INVOKE_NAMED, which is an ordinary method call
+ * when the receiver's method has those parameters and calls $ncall when it has not */
+static int compile_named_method(Comp *c, const Node *n, Node *target, const Node *meth, const Node *pos, const Node *named) {
+    if (!c->root) return 0;
+    if (target->kind == N_NAME) {
+        const Res r = resolve_name(c, target);
+        if (r.kind == R_LINK || (r.kind == R_MODULE && (r.user_mod >= 0 || r.modname))) return 0;
+    }
+    const Node *fn = NULL;
+    int argc = 0;
+    size_t slen = 0;
+    char *spec = NULL;
+    for (int i = 0; i < c->root->n; i++) {
+        const Node *k = c->root->list[i];
+        if (k->kind != S_CLASS) continue;
+        for (int j = 0; j < k->n; j++) {
+            const Node *m = k->list[j];
+            if (m->kind != S_FUNC || m->slen != meth->slen || memcmp(m->str, meth->str, m->slen) != 0) continue;
+            const int ac = named_layout(m->a, 1, pos, named);
+            size_t l = 0;
+            char *sp = ac < 0 ? NULL : named_spec(m->a, ac, pos, named, &l);
+            const int differs = !sp || (spec && (l != slen || memcmp(sp, spec, l) != 0));
+            if (differs || spec) free(sp);
+            if (differs) { free(spec); return 0; }
+            if (!spec) { spec = sp; slen = l; fn = m->a; argc = ac; }
+        }
+    }
+    if (!spec) return 0;
+    const int sk = str_const(c, spec, slen);
+    free(spec);
+    expr(c, target);
+    named_args(c, fn, 1, argc, pos, named);
+    setpos(c, n);
+    const int nk = str_const(c, meth->str, meth->slen);
+    emit_op(c, OP_INVOKE_NAMED, -argc);
+    e16(c, (unsigned)nk);
+    e8(c, (unsigned)argc);
+    e16(c, (unsigned)sk);
+    return 1;
 }
 static int compile_named_direct(Comp *c, Node *n) {
     if (n->flag || n->n != 4 || n->a->kind != N_NAME || n->a->slen != 6 || memcmp(n->a->str, "$ncall", 6) != 0) return 0;
     Node *target = n->list[0], *meth = n->list[1], *pos = n->list[2], *named = n->list[3];
-    if (target->kind != N_NAME || meth->kind != N_NIL) return 0;
+    if (meth->kind == N_STRING) return compile_named_method(c, n, target, meth, pos, named);
+    if (target->kind != N_NAME) return 0;
     Res r = resolve_name(c, target);
     if (r.kind != R_MODULE || r.idx < c->dup_floor || r.idx >= c->nmv) return 0;
+    /* a top-level func of this module is a constant */
     const Node *fn = c->mv[r.idx].fndecl;
-    if (!fn || fn->c || pos->n > fn->n) return 0;
-    int next = pos->n, gaps = 0, all_literal = 1;
-    for (int i = 0; i < fn->n; i++) if (fn->list[i]->a && !literal_node(fn->list[i]->a)) all_literal = 0;
-    for (int q = 0; q < named->n; q += 2) {
-        const Node *key = named->list[q];
-        int idx = next;
-        while (idx < fn->n && !(fn->list[idx]->decl->len == key->slen && memcmp(fn->list[idx]->decl->name, key->str, key->slen) == 0)) {
-            if (!literal_node(fn->list[idx]->a)) return 0;      /* a skipped parameter without a literal default */
-            idx++;
-        }
-        if (idx >= fn->n) return 0;                             /* unknown, repeated or out of order */
-        gaps += idx - next;
-        next = idx + 1;
-    }
-    if (gaps && !all_literal) return 0;
-    for (int i = next; i < fn->n; i++) if (!fn->list[i]->a) return 0;   /* a required parameter is missing */
-    if (next > 254) return 0;
+    const int argc = fn ? named_layout(fn, 0, pos, named) : -1;
+    if (argc < 0) return 0;
     expr(c, target);
-    for (int i = 0; i < pos->n; i++) expr(c, pos->list[i]);
-    int at = pos->n;
-    for (int q = 0; q < named->n; q += 2, at++) {
-        const Node *key = named->list[q];
-        for (; !(fn->list[at]->decl->len == key->slen && memcmp(fn->list[at]->decl->name, key->str, key->slen) == 0); at++) expr(c, fn->list[at]->a);
-        expr(c, named->list[q + 1]);
-    }
+    named_args(c, fn, 0, argc, pos, named);
     setpos(c, n);
-    op_u8(c, OP_CALL, (unsigned)at, -at);
+    op_u8(c, OP_CALL, (unsigned)argc, -argc);
     return 1;
 }
 static void compile_call(Comp *c, Node *n) {

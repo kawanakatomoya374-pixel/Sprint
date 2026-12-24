@@ -322,6 +322,7 @@ void compile_module_scoped(Front *F, VM *vm, Program *prog, Node *root, const ch
     c.F = F;
     c.vm = vm;
     c.real = prog;
+    c.root = root;
     c.cur_mod = prog->nmods;
     if (rs) {
         c.ncls_keep = rs->ncls;

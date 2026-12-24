@@ -586,6 +586,30 @@ done:
     return rc;
 }
 
+/* INVOKE_NAMED on a receiver whose method has other parameters than the call was laid out for: undo the layout and make the call as $ncall does.
+ * argv is the receiver and its arguments; the four stack slots after them are scratch (nil on entry). */
+int lib_named_slow(VM *vm, SString *name, const SString *spec, int argc, SpValue *argv, SpValue *ret) {
+    SpValue *t = argv + argc + 1;
+    const char *q = spec->dp + argc, *end = spec->dp + spec->len;
+    t[0] = argv[0];
+    t[1] = v_obj(T_STRING, name);
+    SArray *pos = array_from(vm, argv + 1, 0);
+    t[2] = v_obj(T_ARRAY, pos);
+    STable *named = vm_new_table(vm, 4);
+    t[3] = v_obj(T_TABLE, named);
+    if (spec->len >= (size_t)argc && q < end) q++;   /* the \x01 */
+    for (int i = -1; i < argc; i++) {       /* -1: self */
+        const char *e = q < end ? memchr(q, 2, (size_t)(end - q)) : NULL;
+        if (e == NULL) return vm_set_error(vm, E_RUNTIME, "corrupt bytecode: INVOKE_NAMED");
+        const char mark = i < 0 ? 'd' : spec->dp[i];
+        if (mark == 'n') {
+            if (table_set(vm, named, v_obj(T_STRING, vm_new_string(vm, q, (size_t)(e - q))), argv[i + 1])) return 1;
+        } else if (mark != 'd') (void)array_push(vm, pos, argv[i + 1]);
+        q = e + 1;
+    }
+    return n_ncall(vm, 4, t, ret);
+}
+
 static const NativeDesc prelude_fns[] = {
     {"print", 0, -1, n_print},       {"len", 1, 1, n_len},
     {"type", 1, 1, n_type},          {"to_string", 1, 1, n_to_string},

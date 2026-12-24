@@ -84,6 +84,7 @@ stack列は「実行前 → 実行後」（右がtop）。「A」は割り当て
 | 0x51 | CALL_SPREAD | u8 n | f a1..an arr → r | §9.3 |
 | 0x52 | INVOKE | u16 c, u8 n | o a1..an → r | |
 | 0x53 | INVOKE_SPREAD | u16 c, u8 n | o a1..an arr → r | |
+| 0x54 | INVOKE_NAMED | u16 c, u8 n, u16 d | o a1..an → r | 名前付き引数のメソッド呼出し（§9）。引数は定数dの引数配置で並べ替え済み。受け手のメソッドの引数名と既定値がdと一致すれば`INVOKE`と同じ、違えば`$ncall`で呼ぶ |
 | 0x56 | RETURN | — | v → | |
 | 0x57 | RETURN_NIL | — | → | |
 | 0x60 | FOR_PREP | u16 s | it → | local s, s+1, s+2を反復状態に使う |

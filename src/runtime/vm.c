@@ -306,6 +306,45 @@ int proto_cfast_init(Proto *p) {
     return p->cfast;
 }
 
+void named_hex(char out[16], uint64_t v) {
+    for (int i = 15; i >= 0; i--, v >>= 4) out[i] = "0123456789abcdef"[v & 15U];
+}
+
+int named_match(Proto *p, const SString *spec, int argc) {
+    if (p->has_rest || argc + 1 > p->nparams || argc + 1 < p->nrequired || p->nconsts == 0 || p->consts[0].type != T_STRING || spec->len < (size_t)argc) return 0;
+    const SString *names = AS_STR(p->consts[0]);   /* the compiler adds it before any other constant */
+    const char *s = spec->dp + argc;
+    size_t left = spec->len - (size_t)argc;
+    if (names->len < 2 || names->dp[0] != 1 || left < names->len || memcmp(s, names->dp, names->len) != 0) return 0;
+    s += names->len;
+    left -= names->len;
+    for (int i = 0; i < argc && left > 0; i++) {
+        if (spec->dp[i] != 'd') continue;
+        const int di = i + 1 - p->nrequired;
+        if (di < 0 || !proto_const_defaults(p)) return 0;
+        const SpValue v = p->defk[di];
+        const char tag = *s++;
+        left--;
+        if (tag == ND_INT || tag == ND_FLOAT || tag == ND_STR) {
+            char want[16];
+            uint64_t bits;
+            if (v.type != (tag == ND_INT ? T_INT : tag == ND_FLOAT ? T_FLOAT : T_STRING)) return 0;
+            if (tag == ND_STR) bits = AS_STR(v)->len;
+            else memcpy(&bits, &v.as, sizeof bits);
+            named_hex(want, bits);
+            if (left < sizeof want || memcmp(s, want, sizeof want) != 0) return 0;
+            s += sizeof want;
+            left -= sizeof want;
+            if (tag == ND_STR) {
+                if (left < bits || memcmp(s, AS_STR(v)->dp, bits) != 0) return 0;
+                s += bits;
+                left -= bits;
+            }
+        } else if (!(tag == ND_NIL && v.type == T_NIL) && !(tag == ND_TRUE && v.type == T_BOOL && v.as.b) && !(tag == ND_FALSE && v.type == T_BOOL && !v.as.b)) return 0;
+    }
+    return left == 0;
+}
+
 int proto_const_defaults(Proto *p) {
     if (p->defk_state) return p->defk_state == 1;
     p->defk_state = 2;
