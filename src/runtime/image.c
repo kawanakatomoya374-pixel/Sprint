@@ -79,7 +79,7 @@ uint8_t *image_encode(const Program *pg, size_t *out_len) {
     for (int i = 0; i < pg->nmods; i++) {
         const ModInfo *m = &pg->mods[i];
         b_u32(&mods, st_cstr(&st, m->name));
-        b_u32(&mods, st_cstr(&st, m->rel));
+        b_u32(&mods, st_cstr(&st, strncmp(m->file, "<std>/", 6) == 0 ? m->file : m->rel));
         uint8_t dg[32];
         mod_sha(m, dg);
         b_put(&mods, dg, 32);

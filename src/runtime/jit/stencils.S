@@ -1806,6 +1806,14 @@ ST gobj_mod
     cmp %rcx,H0+8(%r14)
     jne JIT_X
 
+# slot H0 must hold the object HQ, whose type word is H1
+ST gobj
+    cmpq $H1,H0(%r12)
+    jne JIT_X
+    movabs $HQ,%rcx
+    cmp %rcx,H0+8(%r12)
+    jne JIT_X
+
 # generic truthiness of slot H1: nil and false are false, everything else is true
 ST tbr_t                        # jump when true
     mov H1(%r12),%rax

@@ -864,6 +864,9 @@ struct VM {
     uint8_t side_req_slot;
     int lua;                      /* Lua chunks run in this VM (lib_lua.c): operations that fail in Sprint try Lua's rules first */
     int in_pure;                  /* a native runs inside compiled code: it must not call back */
+    STable *lua_native;          /* class of a host object (its address) -> table of its methods, as Lua code sees them */
+    const NativeClass *lua_ncls; /* the class last looked up there, and its table */
+    const STable *lua_ntab;
     STable *lua_str;              /* Lua's string library: s:upper() */
     STable *lua_globals;
     struct TraceShape *trace_shapes;   /* key lists compiled traces compare tables with (jit_trace.c) */
@@ -964,6 +967,7 @@ int lua_arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out);
 int lua_compare(VM *vm, SpValue a, SpValue b);   /* -1, 0, 1; 2 = error pending */
 int lua_neg(VM *vm, SpValue a, SpValue *out);
 int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out);
+const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k);
 int lua_setindex_error(VM *vm, SpValue o, SpValue k);
 int lua_callee(VM *vm, SpValue *fv);             /* the __call handler of a table called like a function goes to *fv */
 int lua_newindex(VM *vm, SpValue o, SpValue k, SpValue v);   /* a new key for a table with a metatable; -1 = store it as usual */
@@ -981,7 +985,8 @@ int64_t lua_for_state(const SIterator *it);      /* LUA_FOR_PAIRS, LUA_FOR_IPAIR
 int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v);   /* the element cur + 1; 0 = none */
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
 extern const NativeDesc lib_lua_fns[];
-extern const NativeDesc lib_love_fns[]; /* helpers of the love module (lib_love.c) */
+extern const NativeDesc lib_phys_fns[]; /* love.physics (lib_phys.c) */
+extern const NativeDesc lib_love_fns[], lib_ldata_fns[]; /* helpers of the love module (lib_love.c) */
 const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h); /* host access to a canvas (the OS kernel) */
 extern const NativeDesc lib_ffi_fns[];
 extern const NativeDesc lib_x11_fns[]; /* native X11 window (lib_x11.c) */

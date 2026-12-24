@@ -39,15 +39,15 @@ false	msg
 table
 false	L62: lvl1
 3	false	HE
-false	tests/cases/lua/lua_core.lua:64: rep() takes at least 2 arguments but 0 were given
+false	bad argument #1 to '?' (value expected)
 false	tests/cases/lua/lua_core.lua:64: attempt to get length of a nil value
 false	tests/cases/lua/lua_core.lua:64: attempt to compare two table values
 false	tests/cases/lua/lua_core.lua:64: attempt to compare number with string
 false	tests/cases/lua/lua_core.lua:65: attempt to concatenate a table value
 false	tests/cases/lua/lua_core.lua:65: attempt to perform arithmetic on a nil value
 false	tests/cases/lua/lua_core.lua:65: table index is nil
-false	tests/cases/lua/lua_core.lua:66: bad argument #1 to 'setmetatable' (table expected, got number)
-locked	false	tests/cases/lua/lua_core.lua:66: cannot change a protected metatable
+false	bad argument #1 to '?' (table expected, got number)
+locked	false	cannot change a protected metatable
 true
 true	3
 suspended	true	20

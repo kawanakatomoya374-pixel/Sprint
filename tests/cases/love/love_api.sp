@@ -143,6 +143,7 @@ print(love.math.colorFromBytes(255, 0, 51), love.math.colorToBytes(1, 0.5, 0))
 
 # files: without directories everything stays in memory
 let f = love.filesystem
+f.createDirectory("save")
 f.write("save/a.txt", "one\ntwo\n")
 f.append("save/a.txt", "three")
 print(f.read("save/a.txt"), f.lines("save/a.txt"), f.getInfo("save/a.txt"), f.getInfo("nope"), f.getDirectoryItems(""), f.getDirectoryItems("save"))

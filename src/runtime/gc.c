@@ -348,6 +348,7 @@ static void gc_mark_roots(VM *vm) {
     mark_val(vm, vm->pend_obj);
     mark_val(vm, vm->uncaught);
     if (vm->lua_str) mark_obj(vm, &vm->lua_str->h);
+    if (vm->lua_native) mark_obj(vm, &vm->lua_native->h);
     if (vm->lua_globals) mark_obj(vm, &vm->lua_globals->h);
     mark_val(vm, vm->lua_put);
     if (vm->trace_pins) mark_obj(vm, &vm->trace_pins->h);

@@ -712,6 +712,23 @@ static int fs_exists(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc
 static int fs_is_file(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return stat_impl(vm, argv, ret, 1); }
 static int fs_is_dir(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return stat_impl(vm, argv, ret, 2); }
 
+/* stat(path) -> [type, size, modification time]; nil: no such file. type: "file", "dir", "symlink" (not followed) or "other" */
+static int fs_stat(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    char rp[PATH_MAX];
+    struct stat st;
+    if (fs_check(vm, argv[0], 0, "stat", rp)) return 1;
+    if (stat(rp, &st) != 0) return 0;
+    const char *t = S_ISREG(st.st_mode) ? "file" : S_ISDIR(st.st_mode) ? "dir" : "other";
+#ifndef _WIN32
+    struct stat ln;
+    if (lstat(AS_STR(argv[0])->dp, &ln) == 0 && S_ISLNK(ln.st_mode)) t = "symlink";
+#endif
+    SArray *a = vm_new_array(vm, 3);
+    *ret = v_obj(T_ARRAY, a);
+    return array_push(vm, a, vstr(vm, t, strlen(t))) || array_push(vm, a, v_int((int64_t)st.st_size)) || array_push(vm, a, v_int((int64_t)st.st_mtime));
+}
+
 static int cmp_names(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
@@ -773,7 +790,7 @@ const NativeDesc lib_fs_fns[] = {
     {"read_file", 1, 1, fs_read_file}, {"write_file", 2, 2, fs_write_file},
     {"read_bytes", 1, 1, fs_read_bytes}, {"write_bytes", 2, 2, fs_write_bytes},
     {"append_file", 2, 2, fs_append_file}, {"exists", 1, 1, fs_exists},
-    {"is_file", 1, 1, fs_is_file}, {"is_dir", 1, 1, fs_is_dir},
+    {"stat", 1, 1, fs_stat}, {"is_file", 1, 1, fs_is_file}, {"is_dir", 1, 1, fs_is_dir},
     {"list_dir", 1, 1, fs_list_dir}, {"make_dir", 1, 1, fs_make_dir},
     {"remove", 1, 1, fs_remove}, {NULL, 0, 0, NULL}};
 

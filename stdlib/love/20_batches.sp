@@ -2,7 +2,7 @@
 func default_quad(t):
     return [0, 0, t.w, t.h]
 
-export class SpriteBatch:
+export class SpriteBatch extends Base:
     let tex = nil
     let data = []
     let n = 0
@@ -55,12 +55,8 @@ export class SpriteBatch:
         return self.tex
     func paint(self, c):
         c.images(self.tex.px, self.data, self.n)
-    func type(self):
-        return "SpriteBatch"
-    func typeOf(self, n):
-        return n in ["SpriteBatch", "Drawable", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["SpriteBatch", "Drawable", "Object"]
 
 # lines of (possibly coloured) text laid out as print / printf do
 func layout(font, s, limit, align):
@@ -126,7 +122,7 @@ func layout(font, s, limit, align):
         y += step
     return run
 
-export class Text:
+export class Text extends Base:
     let font = nil
     let parts = []
     let lines = 1
@@ -165,15 +161,11 @@ export class Text:
     func paint(self, c):
         for p in self.parts:
             with_place(p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], () => p[0].draw(c))
-    func type(self):
-        return "Text"
-    func typeOf(self, n):
-        return n in ["Text", "Drawable", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Text", "Drawable", "Object"]
 
 # triangles; a vertex is [x, y, u, v, r, g, b, a] (the later ones optional), as LÖVE's default vertex format
-export class Mesh:
+export class Mesh extends Base:
     let verts = []
     let mode = "fan"
     let map = nil
@@ -251,12 +243,8 @@ export class Mesh:
             return
         self.index ??= self.indices()
         c.mesh(self.tex.px if self.tex != nil else nil, self.verts, self.index)
-    func type(self):
-        return "Mesh"
-    func typeOf(self, n):
-        return n in ["Mesh", "Drawable", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Mesh", "Drawable", "Object"]
 
 class Particle:
     let life = 0.0
@@ -278,7 +266,7 @@ class Particle:
     let so = 0.0
     let sv = 1.0
 
-export class ParticleSystem:
+export class ParticleSystem extends Base:
     let tex = nil
     let max = 0
     let list = []
@@ -603,9 +591,5 @@ export class ParticleSystem:
         self.order = m
     func getInsertMode(self):
         return self.order
-    func type(self):
-        return "ParticleSystem"
-    func typeOf(self, n):
-        return n in ["ParticleSystem", "Drawable", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["ParticleSystem", "Drawable", "Object"]

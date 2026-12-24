@@ -197,6 +197,39 @@ static const char *key_text(SpValue k, char *b, size_t cap) {
     else b[0] = 0;
     return b;
 }
+/* the methods of a host object's class as a table, which is also what getmetatable gives (its __index is itself): Lua code may add to it */
+static STable *native_methods(VM *vm, const NativeClass *c) {
+    const SpValue key = v_int((int64_t)(uintptr_t)c);
+    int64_t e;
+    if (!vm->lua_native) vm->lua_native = vm_new_table(vm, 8);
+    if ((e = table_find_int(vm->lua_native, key.as.i)) >= 0) return AS_TABLE(vm->lua_native->ents[e].val);
+    STable *t = vm_new_table(vm, 0);
+    const SpValue tv = v_obj(T_TABLE, t);
+    if (table_set_raw(vm, vm->lua_native, key, tv)) return NULL;
+    for (const NativeDesc *d = c->methods; d && d->name; d++) {
+        const SpValue f = v_obj(T_FUNCTION, vm_new_native(vm, d));
+        *vm->sp++ = f;
+        table_set_str(vm, t, d->name, strlen(d->name), f);
+        vm->sp--;
+    }
+    return table_set_raw(vm, t, v_obj(T_STRING, vm->lua_names[MM_INDEX]), tv) ? NULL : t;
+}
+/* where the method k of an object of the host is kept; NULL: not found there (or not looked up yet) */
+const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k) {
+    const STable *t = NULL;
+    int64_t e;
+    if (o.type == T_NATIVE && vm->lua_native) {
+        const NativeClass *c = AS_NATIVE(o)->cls;
+        if (vm->lua_ncls == c) t = vm->lua_ntab;
+        else if ((e = table_find_int(vm->lua_native, (int64_t)(uintptr_t)c)) >= 0) { t = AS_TABLE(vm->lua_native->ents[e].val); vm->lua_ncls = c; vm->lua_ntab = t; }
+    } else if (o.type == T_INSTANCE) {
+        t = AS_INSTANCE(o)->cls->methods;
+        e = table_find_sstr(t, vm->lua_names[MM_INDEX]);
+        if (e >= 0 && t->ents[e].val.type == T_FUNCTION) return NULL;
+    }
+    if (!t || (e = table_find_sstr(t, k)) < 0 || t->ents[e].val.type == T_NIL) return NULL;
+    return &t->ents[e].val;
+}
 /* o[k] for an o that is no table. -1 = leave it to Sprint's own rules */
 int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
     char b[96];
@@ -213,6 +246,12 @@ int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
         if (table_get_sstr(c->fields, AS_STR(k), &sv)) { *out = AS_INSTANCE(o)->slots[sv.as.i]; return 0; }
         *out = v_nil();
         return 0;
+    }
+    if (o.type == T_NATIVE) {
+        const SpValue *m = is_str(k) ? lua_method_peek(vm, o, AS_STR(k)) : NULL;
+        if (m) { *out = *m; return 0; }
+        STable *t = native_methods(vm, AS_NATIVE(o)->cls);
+        return t ? table_get(vm, t, k, out, NULL) : 1;
     }
     if (o.type == T_TABLE) { *out = v_nil(); return 0; }   /* t[nil] */
     if (o.type == T_NIL || o.type == T_BOOL || is_num(o) || o.type == T_FUNCTION)
@@ -609,6 +648,11 @@ static int l_getmeta(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         *ret = v_obj(T_TABLE, m);
         return table_set(vm, m, v_obj(T_STRING, vm->lua_names[MM_INDEX]), v_obj(T_TABLE, vm->lua_str));
     }
+    if (argv[0].type == T_NATIVE) {
+        STable *m = native_methods(vm, AS_NATIVE(argv[0])->cls);
+        if (m) *ret = v_obj(T_TABLE, m);
+        return !m;
+    }
     if (argv[0].type == T_INSTANCE) {      /* an object of the host program: its class's methods, which Lua code may replace */
         STable *m = AS_INSTANCE(argv[0])->cls->methods;
         const SpValue k = v_obj(T_STRING, vm->lua_names[MM_INDEX]);
@@ -639,6 +683,7 @@ static int tostr(VM *vm, SpValue v, SpValue *ret) {
     case T_BOOL: n = snprintf(b, sizeof b, "%s", v.as.b ? "true" : "false"); break;
     case T_FUNCTION: n = snprintf(b, sizeof b, "function: %s0x%08x", AS_FUNC(v)->nat ? "builtin: " : "", v.as.o->id); break;
     case T_INSTANCE: n = snprintf(b, sizeof b, "%.100s: 0x%08x", AS_INSTANCE(v)->cls->name->dp, v.as.o->id); break;
+    case T_NATIVE: n = snprintf(b, sizeof b, "%.100s: 0x%08x", AS_NATIVE(v)->cls->name, v.as.o->id); break;
     default: n = snprintf(b, sizeof b, "%s: 0x%08x", lname(v), v.as.o->id); break;
     }
     *ret = vstr(vm, b, (size_t)n);
@@ -731,13 +776,16 @@ static int l_fail(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 1;
 }
 /* "file:line: " of the innermost frame that is not in Sprint's own library, "" when there is none */
-static size_t trace_place(const SError *e, char *b, size_t cap) {
+static size_t trace_place(const SError *e, char *b, size_t cap, int *direct) {
+    *direct = 0;
     const char *t = e->trace->dp, *end = t + e->trace->len;
     while (end > t) {
         const char *s = end - 1;   /* at the newline of the last line */
         while (s > t && s[-1] != '\n') s--;
         const char *q = s;
         while (q < end && *q == ' ') q++;
+        /* called by pcall itself, not by Lua code: a C function's error has no place in Lua */
+        if (end - q > 21 && memcmp(q, "<std>/lua.sp:", 13) == 0 && (memcmp(end - 12, " in b_pcall\n", 12) == 0 || memcmp(end - 13, " in b_xpcall\n", 13) == 0)) { *direct = 1; return 0; }
         if (end - q > 5 && memcmp(q, "<std>", 5) != 0 && *q != '.') {   /* path:line:col in name */
             const char *z = q;
             while (z < end && !(z[0] == ':' && isdigit((unsigned char)z[1]))) z++;
@@ -763,9 +811,22 @@ static int l_errval(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         return 0;
     }
     if (e->kind->dp[0] == 'P' || (e->kind->len == 9 && memcmp(e->kind->dp, "LuaSyntax", 9) == 0)) { *ret = v_obj(T_STRING, e->message); return 0; }   /* names its place */
-    char b[400];
+    char b[400] = "";
     SpValue p[2] = {v_nil(), v_obj(T_STRING, e->message)};
-    p[0] = vstr(vm, b, trace_place(e, b, sizeof b));
+    int direct;
+    p[0] = vstr(vm, b, trace_place(e, b, sizeof b, &direct));
+    const char *t = e->message->dp, *few = strstr(t, "() takes "), *had = few ? strstr(few, " but ") : NULL;
+    if (few && had && few - t < 40 && strstr(had, " were given")) {      /* a missing argument, said as Lua does */
+        char m[120];
+        p[1] = vstr(vm, m, (size_t)snprintf(m, sizeof m, "bad argument #%d to '%.*s' (value expected)", atoi(had + 5) + 1, (int)(few - t) & 63, t));
+        t = AS_STR(p[1])->dp;
+    }
+    const char *q = strstr(t, " to '"), *z = q ? strstr(q + 5, "' (") : NULL;
+    if (direct && z && strncmp(t, "bad argument #", 14) == 0 && z - q < 60 && q - t < 24) {      /* pcall gives the function no name */
+        const SpValue head = vstr(vm, b, (size_t)snprintf(b, sizeof b, "%.*s to '?", (int)(q - t) & 31, t));
+        p[1] = vstr(vm, z, strlen(z));
+        p[0] = head;
+    }
     return l_cat(vm, 2, p, ret);
 }
 /* where(level) -> "file:line:" of a caller */
@@ -1350,9 +1411,11 @@ static int l_format(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             for (uint32_t k = 0; k < AS_STR(t)->len; k++) {
                 const char ch = AS_STR(t)->dp[k];
                 if (ch == '"' || ch == '\\' || ch == '\n') put(&b, "\\", 1);
-                if (ch == '\r') put(&b, "\\r", 2);
-                else if (ch == 0) put(&b, "\\0", 2);
-                else put(&b, &ch, 1);
+                if (ch != '\n' && ((unsigned char)ch < 32 || ch == 127)) {      /* as LuaJIT writes them */
+                    const int digit = k + 1 < AS_STR(t)->len && isdigit((unsigned char)AS_STR(t)->dp[k + 1]);
+                    char d[8];
+                    put(&b, d, (size_t)snprintf(d, sizeof d, digit ? "\\%03d" : "\\%d", ch));
+                } else put(&b, &ch, 1);
             }
             put(&b, "\"", 1);
             break;

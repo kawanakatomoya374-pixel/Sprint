@@ -202,6 +202,16 @@ ST gobj_mod                             // module variable at byte offset H0 mus
     cmp x0, x1
     b.ne JIT_X
 
+ST gobj                                 // slot H0 must hold the object HQ, whose type word is H1
+    ldr x0, [x20, :lo12:H0]
+    LDI32 1, H1
+    cmp x0, x1
+    b.ne JIT_X
+    ldr x0, [x20, :lo12:H0+8]
+    LDI64 1, HQ
+    cmp x0, x1
+    b.ne JIT_X
+
 ST gi53                                 // int slot H0 must be within +-2^53 (exactly representable as a double)
     ldr x0, [x20, :lo12:H0+8]
     asr x0, x0, #53

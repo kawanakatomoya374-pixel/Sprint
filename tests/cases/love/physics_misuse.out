@@ -1,0 +1,28 @@
+RuntimeError | Box2D assertion failed: IsLocked() == false
+inside false true true
+RuntimeError | Box2D assertion failed: IsLocked() == false
+RuntimeError | Box2D assertion failed: IsLocked() == false
+true false true 3 0 2
+RuntimeError | Attempt to use destroyed body.
+RuntimeError | Attempt to use destroyed joint.
+TypeError | bad argument #2 (number expected, got string)
+TypeError | bad argument #2 (Shape expected, got World)
+RuntimeError | Box2D assertion failed: def->bodyA != def->bodyB
+TypeError | bad argument #2 (number expected, got no value)
+TypeError | bad argument #4 (number expected, got no value)
+ValueError | Invalid Body type 'solid', expected one of: 'static', 'dynamic', 'kinematic'
+ValueError | Physics error: invalid meter
+RuntimeError | Box2D assertion failed: count >= 3
+Oops | in a callback
+80 [nil, nil, nil, nil]
+TypeError | Raycast callback didn't return a number!
+no error
+true 0
+orphan 1 2
+10.0 CircleShape true false
+RuntimeError | Attempt to use a shape of a destroyed fixture.
+RuntimeError | Attempt to use destroyed body.
+orphan
+destroyed true
+RuntimeError | Attempt to use destroyed world.
+contact Contact

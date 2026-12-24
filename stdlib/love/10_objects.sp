@@ -1,7 +1,7 @@
 # ---- objects ----------------------------------------------------------------
 
 # pixels in memory: love.image.newImageData
-export class ImageData:
+export class ImageData extends Base:
     let px = nil
     func init(self, px):
         self.px = px
@@ -43,12 +43,8 @@ export class ImageData:
         return "rgba8"
     func encode(self, format = "png", name = nil):
         unsupported("ImageData:encode")
-    func type(self):
-        return "ImageData"
-    func typeOf(self, n):
-        return n in ["ImageData", "Data", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["ImageData", "Data", "Object"]
 
 func unit(v):
     return 0 if v <= 0 else 255 if v >= 1 else to_int(v * 255.0 + 0.5)
@@ -127,7 +123,7 @@ export class Texture:
     func release(self):
         return true
 
-export class Quad:
+export class Quad extends Base:
     let x = 0.0
     let y = 0.0
     let w = 0.0
@@ -152,12 +148,8 @@ export class Quad:
         self.sh = sh ?? self.sh
     func getTextureDimensions(self):
         return [self.sw, self.sh]
-    func type(self):
-        return "Quad"
-    func typeOf(self, n):
-        return n in ["Quad", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Quad", "Object"]
 
 # ---- fonts ------------------------------------------------------------------
 # one glyph: the page (a canvas) that holds its picture, where on it, how far from the pen to the picture, and the advance
@@ -197,7 +189,7 @@ class Run:
         for p in self.pages:
             c.images(p[0], p[1], p[2])
 
-export class Font:
+export class Font extends Base:
     let face = nil
     let size = 12
     let scale = 0.0
@@ -421,12 +413,8 @@ export class Font:
         self.cache = {}
     func getDPIScale(self):
         return 1.0
-    func type(self):
-        return "Font"
-    func typeOf(self, n):
-        return n in ["Font", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Font", "Object"]
 
 func first_cp(s):
     for cp in s.codepoints():

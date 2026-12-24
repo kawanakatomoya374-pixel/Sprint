@@ -2354,6 +2354,7 @@ static int jh_lua(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
 static int nat_result_ty(const NativeDesc *nd, JC *c, int pf, int argc);
 static int jh_strmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_natvalue(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2452,7 +2453,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
             const NativeDesc *nd = NULL;
             for (const NativeDesc *q = nc->methods; q->name; q++)
                 if (strlen(q->name) == name->len && memcmp(q->name, name->dp, name->len) == 0) { nd = q; break; }
-            if (nd && strncmp(nd->name, "save_", 5) != 0 && argc + 1 >= nd->min_args && argc + 1 <= nd->max_args) {
+            if (nd && strncmp(nd->name, "save_", 5) != 0 && argc + 1 >= nd->min_args && (nd->max_args == -1 || argc + 1 <= nd->max_args)) {
                 unsigned ci = 0;
                 while (ci < jh_ncls && jh_cls[ci] != nc) ci++;
                 if (ci == jh_ncls) {
@@ -2501,6 +2502,18 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
             r->ppc = pc;
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             return 1;
+        }
+        if (c->cur_ic == 0 && m->kind == EK_MEM && m->ty == TY_UNK && m->hint && m->hint->type == T_MODULE) {
+            /* a module's function with a branch among its arguments, m.f(a ?? b): the join left the module in its stack slot, where it is checked */
+            SpValue fv;
+            const SpValue mod = *m->hint;
+            if (table_get_sstr(AS_MODULE(mod)->exports, name, &fv) && fv.type == T_FUNCTION && AS_FUNC(fv)->nat && kadd(c, mod) >= 0) {
+                if (!flush_regs(c)) return 0;
+                c->xe = gexit(c);
+                if (c->xe < 0) FAIL("out of memory");
+                EM(ST_gobj, soff(c, pm), (int32_t)T_MODULE, 0, 0, 0, (uint64_t)(uintptr_t)mod.as.o);
+                return do_native(c, pc, len, pm, argc, AS_FUNC(fv)->nat, skip);
+            }
         }
         /* not a built-in method name and nothing says the receiver is some other kind of object: a method of a class seen at run time */
         if (c->cur_ic == 0 && m->ty == TY_UNK && m->kind != EK_K && m->kind != EK_MOD &&
@@ -2622,7 +2635,15 @@ static int do_native(JC *c, uint32_t pc, int len, int pm, int argc, const Native
             }
         }
 #endif
-        return emit_nat(c, pc, pm, argc, nd, nat_result_ty(nd, c, pm, argc));
+        {   /* Lua's one(v), the first of a call's values: nearly always v itself, so what is guessed of v is guessed of the result */
+            const Ent *v = &c->st[pm + 1];
+            const int same = lua_trace_native(nd) == 1;
+            const int vt = v->ty != TY_UNK ? v->ty : hint_ty(v->hint);
+            const SpValue *h = same ? (vt == TY_FLT ? &g_hint_flt : vt == TY_INT ? &g_hint_int : vt == TY_BOOL ? &g_hint_bool : v->hint && v->hint->type != T_ARRAY ? v->hint : NULL) : NULL;
+            if (!emit_nat(c, pc, pm, argc, nd, nat_result_ty(nd, c, pm, argc))) return 0;
+            if (h) c->st[c->dep - 1].hint = h;
+            return 1;
+        }
     }
     if (is_sqrt && (o < 1.999 || o > 2.001)) FAIL("invoke: sqrt guard");
     Ent *a = &c->st[pb];
@@ -3516,6 +3537,11 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
         return do_native(c, pc, len, pf, argc, nd, skip);
     }
+    if (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->nat && argc >= 1 && c->st[pf + 1].hint && c->st[pf + 1].hint->type == T_NATIVE) {
+        const NativeDesc *nd = AS_FUNC(*f->hint)->nat, *q = AS_NATIVE(*c->st[pf + 1].hint)->cls->methods;   /* a host object's method, looked up as a value */
+        while (q && q->name && q != nd) q++;
+        if (q && q->name && argc >= nd->min_args && (nd->max_args == -1 || argc <= nd->max_args)) return emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_natvalue);
+    }
     if (f->kind != EK_K && f->hint && f->hint->type == T_CLASS) return do_construct(c, pc, len, argc, AS_CLASS(*f->hint));
     if (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->proto && AS_FUNC(*f->hint)->proto->has_rest && c->cur_ic == 0)
         return do_call_rest(c, pc, len, argc, pf, AS_FUNC(*f->hint)->proto);
@@ -4145,7 +4171,16 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
         break;
     }
     case T_NATIVE:
+        if (vm->lua && k->type == T_STRING) {
+            const SpValue *m = lua_method_peek(vm, *o, AS_STR(*k));
+            if (!m) return 0;
+            r = *m;
+            break;
+        }
         if (!typed_is(*o) || !typed_peek(*o, *k, &r)) return 0;
+        break;
+    case T_INSTANCE:
+        if (!vm->lua || k->type != T_STRING || lua_index(vm, *o, *k, &r) != 0) return 0;
         break;
     default: return 0;
     }
@@ -4345,7 +4380,14 @@ static int jh_sfind(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn
  * error leaves through the exit so the interpreter repeats the call (these methods validate their arguments before drawing). */
 static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     if (argc == 0 || argv[0].type != T_NATIVE || want >= jh_ncls || AS_NATIVE(argv[0])->cls != jh_cls[want]) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
     return jh_nat(vm, argv, argc, dst, fn, 0xffu);
+}
+/* the same method held as a value, which is how Lua code calls it (`o.name(o, ...)`): the callee is checked, the method checks the receiver */
+static int jh_natvalue(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (argv[-1].type != T_FUNCTION || !AS_FUNC(argv[-1])->nat || AS_FUNC(argv[-1])->nat->fn != fn) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    return jh_nat(vm, argv, argc, dst, fn, want);
 }
 /* has(table, key) for a string or int key: no error is possible, anything else (a non-table, another key type) is left to the interpreter */
 static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
@@ -4588,7 +4630,14 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             skey = 1;
             for (int64_t e = 0; e < ht->nent && !rhint; e++) if (ht->ents[e].key.type == T_STRING && ht->ents[e].val.type != T_NIL) rhint = &ht->ents[e].val;
         }
-        if (he < 0 && rhint && rhint->type == T_FUNCTION) rhint = NULL;   /* a table of functions looked up by a changing name: guessing one would only miss */
+        if (!rhint && ha->hint && ha->hint->type == T_TABLE && (hb->ty == TY_INT || (hb->ty == TY_UNK && hint_ty(hb->hint) == TY_INT))) {
+            /* an integer key, a list kept in a table: what its first and its last entry both are */
+            const STable *ht = AS_TABLE(*ha->hint);
+            if (ht->nent > 0 && ht->ents[0].key.type == T_INT && ht->ents[0].val.type != T_NIL && ht->ents[0].val.type == ht->ents[ht->nent - 1].val.type) rhint = &ht->ents[0].val;
+        }
+        if (c->vm->lua && ha->hint && (ha->hint->type == T_NATIVE || ha->hint->type == T_INSTANCE) && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING)
+            rhint = lua_method_peek(c->vm, *ha->hint, AS_STR(c->kt[hb->idx]));
+        else if (he < 0 && rhint && rhint->type == T_FUNCTION) rhint = NULL;   /* a table of functions looked up by a changing name: guessing one would only miss */
         if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
             const int tk = typed_kind(*ha->hint);
             rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
@@ -5029,6 +5078,8 @@ static int do_get_index(JC *c, uint32_t pc, int len, uint32_t *skip) {
     }
     if (a->kind != EK_K && a->kind != EK_MOD && a->ty != TY_ARR && a->hint && a->hint->type == T_STRING) { (void)len; (void)skip; return do_get_index_s(c, pc); }
     if (a->kind != EK_K && a->kind != EK_MOD && hint_is_container(a)) { (void)len; (void)skip; return do_get_index_h(c, pc); }
+    if (c->vm->lua && a->kind != EK_K && a->kind != EK_MOD && a->ty == TY_UNK && a->hint && (a->hint->type == T_NATIVE || a->hint->type == T_INSTANCE) && b->kind == EK_K && c->kt[b->idx].type == T_STRING)
+        return do_get_index_h(c, pc);      /* Lua code takes a method of an object of the host */
     if (a->kind == EK_K || a->kind == EK_MOD) FAIL("index of a constant");
     if (keyed_index(a, b)) return do_get_index_h(c, pc);
     if (!need(c, pa, TY_ARR) || !need(c, pb, TY_INT)) FAIL("index types");

@@ -315,7 +315,7 @@ total 12
 - **gui の当たり判定とポインタ**（2.6）: `shape_ellipse/round/polygon/mask`、`set_through`、`Widget.pointer`、`App.show_cursor`（ソフトウェアポインタ）。
 - **love**: LÖVE 11 の API を Sprint から使うmodule。ウィンドウ、毎フレームのコールバック、変形・半透明・画像・フォント・SpriteBatch・Mesh・ParticleSystem・Canvas の描画（ソフトウェア描画）、キーボードとマウス、`love.math` / `love.filesystem` など。`love.run({draw: draw}, {width: 640, height: 480})`
 - **lovelua**: Lua で書かれた LÖVE のゲームを動かす（`sprint love`）。`conf.lua`、`require`、`.love` ファイル、独自の `love.run` に対応。例は `examples/love/breakout`。確認に使った実際のゲームは「Mr. Rescue」1本（ランダム操作で3000フレームを3回、エラーなし、768x600 で1フレーム平均 4〜7 ms）
-  - 使えないもの: シェーダー、ステンシル、`love.physics`、スレッド、動画、ジョイスティック。**音は出ない**（再生中かどうかや長さは答える）
+  - 使えないもの: シェーダー、ステンシル、スレッド、動画、ジョイスティック。**音は出ない**（再生中かどうかや長さは答える）
   - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
 - **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致
   - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文の言い回し、`pairs` は挿入順
@@ -327,7 +327,7 @@ total 12
 - **math** / **str** / **table** / **io** / **sys** / **time** / **gc** / **coroutine**
 - **json**: `json.parse(s)`, `json.stringify(v, indent=0)`（深さ512、RFC 8259）
 - **random**: xoshiro256** + SplitMix64（仕様で固定。`random.seed(n)` 後は全処理系で同じ列）
-- **fs**: `read_file write_file(atomic) append_file exists is_file is_dir list_dir make_dir remove`（`--allow-*` が必要、エラーの `data` に `{errno, op, path}`）
+- **fs**: `read_file write_file(atomic) append_file exists stat is_file is_dir list_dir make_dir remove`（`--allow-*` が必要、エラーの `data` に `{errno, op, path}`）
 - **string メソッド**: `slice find contains starts_with ends_with count split split_lines trim upper lower replace repeat char_count char_at is_boundary codepoints`
 - **array メソッド**: `append extend insert pop remove_at clear slice copy index_of contains reverse join sort each map filter reduce any all find`
 

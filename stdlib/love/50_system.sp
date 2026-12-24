@@ -5,149 +5,6 @@ func i_newImageData(a, h = nil, format = nil, data = nil):
     return ImageData(gfx.canvas(to_int(a), to_int(h)))
 export const image = {newImageData: i_newImageData, isCompressed: f => false}
 
-export class File:
-    let name = ""
-    let mode = "c"
-    let at = 0
-    let data = ""
-    func init(self, name):
-        self.name = name
-    func open(self, mode):
-        if mode == "r":
-            if not files.has(self.name):
-                return false
-            self.data = text_of(files.bytes(self.name))
-        elif mode == "w":
-            files.put(self.name, "", false)
-        self.mode = mode
-        self.at = 0
-        return true
-    func close(self):
-        self.mode = "c"
-        return true
-    func isOpen(self):
-        return self.mode != "c"
-    func getMode(self):
-        return self.mode
-    func getFilename(self):
-        return self.name
-    func read(self, n = nil):
-        if self.mode == "c":
-            self.open("r")
-        let to = len(self.data) if type(n) != "int" else min2(len(self.data), self.at + n)
-        let s = self.data[self.at:to]
-        self.at = to
-        return s
-    func write(self, s):
-        files.put(self.name, to_string(s), true)
-        return true
-    func lines(self):
-        return stepped(text_of(files.bytes(self.name)).split_lines())
-    func getSize(self):
-        return len(files.bytes(self.name)) if files.has(self.name) else 0
-    func isEOF(self):
-        return self.at >= len(self.data)
-    func seek(self, p):
-        self.at = p
-        return true
-    func tell(self):
-        return self.at
-    func flush(self):
-        return true
-    func type(self):
-        return "File"
-    func typeOf(self, n):
-        return n in ["File", "Object"]
-    func release(self):
-        return true
-
-func f_info(name, filter = nil):
-    let p = files.clean(name)
-    if p == nil:
-        return nil
-    let out = nil
-    if p in files.mem:
-        out = {"type": "file", size: len(files.mem[p]), modtime: 0}
-    elif p in files.dirs:
-        out = {"type": "directory", modtime: 0}
-    else:
-        let full = files.locate(name)
-        if full == nil:
-            return nil
-        out = {"type": "directory", modtime: 0} if fs.is_dir(full) else {"type": "file", size: len(fs.read_bytes(full)), modtime: 0}
-    if type(filter) == "string" and out["type"] != filter:
-        return nil
-    return out
-func f_items(dir):
-    let p = files.clean(dir)
-    let seen = {}
-    if p == nil:
-        return []
-    for root in [files.source, files.save]:
-        if root != nil:
-            let full = root if p == "" else root .. "/" .. p
-            if fs.is_dir(full):
-                for n in fs.list_dir(full):
-                    seen[n] = true
-    for part in [files.mem, files.dirs]:
-        for k in table.keys(part):
-            let rest = k if p == "" else k[len(p) + 1:] if k.starts_with(p .. "/") else ""
-            if rest != "":
-                seen[rest.split("/")[0]] = true
-    let out = table.keys(seen)
-    out.sort()
-    return listed(out)
-func f_read(name, size = nil):
-    if name == "data" or name == "string":
-        return f_read(size)
-    if not files.has(name):
-        return [nil, "Could not open file " .. name .. ". Does not exist."]
-    let s = text_of(files.bytes(name))
-    if type(size) == "int" and size < len(s):
-        s = s[:size]
-    return [s, len(s)]
-func f_mkdir(name):
-    let p = files.clean(name)
-    if p == nil:
-        return false
-    if files.save == nil:
-        files.dirs[p] = true
-        return true
-    let d = files.save
-    for part in p.split("/"):
-        d ..= "/" .. part
-        if not fs.exists(d):
-            fs.make_dir(d)
-    return true
-func f_remove(name):
-    let p = files.clean(name)
-    if p == nil:
-        return false
-    if p in files.mem:
-        delete(files.mem, p)
-        return true
-    if files.save != nil and fs.exists(files.save .. "/" .. p):
-        fs.remove(files.save .. "/" .. p)
-        return true
-    return false
-export const filesystem = {
-    read: f_read, write: (n, d, size = nil) => files.put(n, d.bytes if is_instance(d, FileData) else to_string(d), false), append: (n, d, size = nil) => files.put(n, to_string(d), true),
-    getInfo: (n, a = nil, b = nil) => f_info(n, a), getDirectoryItems: f_items, createDirectory: f_mkdir, remove: f_remove,
-    exists: n => files.has(n), isFile: n => f_info(n)?["type"] == "file", isDirectory: n => f_info(n)?["type"] == "directory",
-    lines: n => stepped(text_of(files.bytes(n)).split_lines()), newFile: (n, mode = nil) => open_file(n, mode), newFileData: (d, n = "") => FileData(typed.u8(str.to_bytes(d)), n) if type(d) == "string" else FileData(files.bytes(d), d),
-    setIdentity: (n, append = nil) => set_identity(n), getIdentity: () => files.identity,
-    getSource: () => files.source ?? "", getSourceBaseDirectory: () => (files.source ?? "") .. "/..", getSaveDirectory: () => files.save ?? "", getWorkingDirectory: () => ".",
-    getUserDirectory: () => "", getAppdataDirectory: () => "", getRealDirectory: n => files.source if files.locate(n) != nil else nil,
-    setSource: s => nil, isFused: () => false, mount: (...a) => false, unmount: n => false, setSymlinksEnabled: on => nil, areSymlinksEnabled: () => false,
-    getRequirePath: () => "?.lua;?/init.lua", setRequirePath: p => nil}
-func open_file(n, mode):
-    let f = File(n)
-    if mode != nil:
-        f.open(mode)
-    return f
-func set_identity(n):
-    files.identity = n
-
 func now():
     return time.monotonic() - started if real else clock
 func t_sleep(s):
@@ -261,7 +118,7 @@ export class Source:
         self.stop()
         return true
 
-export class SoundData:
+export class SoundData extends Base:
     let data = nil        # allocated when a sample is asked for
     let rate = 44100
     let bits = 16
@@ -297,14 +154,10 @@ export class SoundData:
         return self.channels
     func getDuration(self):
         return self.frames / self.rate
-    func type(self):
-        return "SoundData"
-    func typeOf(self, n):
-        return n in ["SoundData", "Data", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["SoundData", "Data", "Object"]
 
-class Decoder:
+class Decoder extends Base:
     let bytes = nil
     let facts = []
     func init(self, what):
@@ -322,12 +175,8 @@ class Decoder:
         return nil
     func seek(self, t):
         return nil
-    func type(self):
-        return "Decoder"
-    func typeOf(self, n):
-        return n in ["Decoder", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Decoder", "Object"]
 # [frames, rate, channels] of a WAV or Ogg Vorbis file; frames is nil for another format
 func sound_facts(b):
     let n = len(b)
@@ -352,7 +201,7 @@ func sound_bytes(what):
         if not files.has(what):
             fail("Could not open file " .. what .. ". Does not exist.")
         return files.bytes(what)
-    if is_instance(what, FileData) or is_instance(what, Decoder):
+    if is_instance(what, Data) or is_instance(what, Decoder):
         return what.bytes
     if is_instance(what, File):
         return files.bytes(what.name)
@@ -406,18 +255,14 @@ func m_setVisible(on):
     mouse_visible = on
     if win != nil:
         win.set_cursor("arrow" if on else "none")
-export class Cursor:
+export class Cursor extends Base:
     let shape = "arrow"
     func init(self, shape):
         self.shape = shape
     func getType(self):
         return self.shape
-    func type(self):
-        return "Cursor"
-    func typeOf(self, n):
-        return n in ["Cursor", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Cursor", "Object"]
 func m_setCursor(c = nil):
     cursor = c
     if win != nil and mouse_visible:
@@ -481,6 +326,13 @@ func take_queue():
     let q = queue
     queue = []
     return q
+# love.physics: Box2D; see lib_phys.c
+export const physics = {
+    newWorld: _phys.newWorld, newBody: _phys.newBody, newFixture: _phys.newFixture, newCircleShape: _phys.newCircleShape, newRectangleShape: _phys.newRectangleShape,
+    newPolygonShape: _phys.newPolygonShape, newEdgeShape: _phys.newEdgeShape, newChainShape: _phys.newChainShape, newDistanceJoint: _phys.newDistanceJoint, newMouseJoint: _phys.newMouseJoint,
+    newRevoluteJoint: _phys.newRevoluteJoint, newPrismaticJoint: _phys.newPrismaticJoint, newPulleyJoint: _phys.newPulleyJoint, newGearJoint: _phys.newGearJoint, newFrictionJoint: _phys.newFrictionJoint,
+    newWeldJoint: _phys.newWeldJoint, newWheelJoint: _phys.newWheelJoint, newRopeJoint: _phys.newRopeJoint, newMotorJoint: _phys.newMotorJoint, getDistance: _phys.getDistance,
+    getMeter: _phys.getMeter, setMeter: _phys.setMeter}
 export const joystick = {getJoysticks: () => listed([]), getJoystickCount: () => 0, loadGamepadMappings: (...a) => false, setGamepadMapping: (...a) => false}
 export const touch = {getTouches: () => listed([]), getPosition: id => [0, 0], getPressure: id => 1.0}
 
@@ -568,7 +420,7 @@ func frame():
 func shoot(how):
     let d = ImageData(gfx.from_rgba(screen.rgba(), screen.width(), screen.height()))
     if type(how) == "string":
-        d.px.save_png((files.save ?? files.source ?? ".") .. "/" .. how)
+        d.encode("png", how)
     else:
         _love.call(how, [d])
 
@@ -579,9 +431,9 @@ func shoot(how):
 export func open(options = nil):
     let o = options ?? {}
     if "source" in o:
-        files.source = o.source
+        files.set_source(o.source)
     if "save" in o:
-        files.save = o.save
+        files.set_save(o.save)
     files.identity = o["identity"] ?? files.identity
     caption = o["title"] ?? caption
     let backend = o["backend"] ?? "native"

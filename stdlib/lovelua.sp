@@ -6,7 +6,6 @@
 #
 # The Lua code is translated by the lua module and draws through the love module; what those two cannot do (shaders, stencils, physics,
 # threads, video, sound output, the ffi) fails with a message that says so when a game uses it.
-import archive
 import fs
 import io
 import love
@@ -29,7 +28,10 @@ func load_chunk(name, mode = nil):
     let s = read_source(name)
     if s == nil:
         return [nil, f"Could not open file {name}. Does not exist."]
-    return G["load"](s, f"@{name}")
+    let r = G["load"](s, f"@{name}")
+    if type(r) == "array":
+        throw error("LoveError", "Syntax error: " .. r[1] .. "\n")
+    return r
 func handler(name):
     func pass_on(...a):
         let f = api[name]
@@ -45,36 +47,12 @@ func set_paths(p):
 func own_run():
     return nil
 
-func encode(kind, format, data, width = nil):
-    let s = data if type(data) == "string" else data.getString()
-    let out = base64(s) if format == "base64" else hex(s) if format == "hex" else nil
-    if out == nil:
-        throw error("LoveError", f"unknown encoding: {format}")
-    return out if kind == "string" else love.filesystem.newFileData(out, "")
-func base64(s):
-    let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    let out = []
-    let n = len(s)
-    for i in range(0, n, 3):
-        let v = s[i] << 16 | (s[i + 1] if i + 1 < n else 0) << 8 | (s[i + 2] if i + 2 < n else 0)
-        for k in range(4):
-            let d = v >> (18 - 6 * k) & 63
-            out.append("=" if i + k > n else digits[d:d + 1])
-    return out.join("")
-func hex(s):
-    let digits = "0123456789abcdef"
-    let out = []
-    for i in range(len(s)):
-        out.append(digits[s[i] >> 4:(s[i] >> 4) + 1])
-        out.append(digits[s[i] & 15:(s[i] & 15) + 1])
-    return out.join("")
-
 func setup():
     love.set_lua(true)
     lua.set_reader(read_source)
     for name, part in {"graphics": love.graphics, "audio": love.audio, "sound": love.sound, "system": love.system, "keyboard": love.keyboard,
         "mouse": love.mouse, "window": love.window, "timer": love.timer, "math": love.math, "image": love.image, "filesystem": love.filesystem,
-        "event": love.event, "joystick": love.joystick, "touch": love.touch}:
+        "event": love.event, "data": love.data, "joystick": love.joystick, "touch": love.touch, "physics": love.physics}:
         let t = {}
         for k, v in part:
             t[k] = v
@@ -84,7 +62,6 @@ func setup():
     api["filesystem"]["getRequirePath"] = func(): G["package"]["path"]
     api["event"]["poll"] = func(): next_event
     api["event"]["wait"] = next_event
-    api["data"] = {"encode": encode}
     let handlers = {}
     for name in events:
         handlers[name] = handler(name)
@@ -134,17 +111,7 @@ export func play(path, options = nil):
         o[k] = v
     if not there(path):
         throw error("LoveError", f"No game at {path}")
-    if fs.is_file(path):
-        for e in archive.unpack(fs.read_bytes(path)):
-            let name = love.files.clean(e.name)
-            if e.kind == "file":
-                love.files.mem[name] = e.data
-                name = parent(name)
-            while name != "":
-                love.files.dirs[name] = true
-                name = parent(name)
-    else:
-        love.files.source = path
+    love.mount_game(path)
     if read_source("main.lua") == nil:
         throw error("LoveError", f"No code to run: {path} has no main.lua")
     let args = {}
@@ -161,9 +128,8 @@ export func play(path, options = nil):
         o["height"] ??= w["height"]
     o["identity"] = id
     if "save" in o:
-        o["save"] = f"{o['save']}/{id}"
-        if not fs.exists(o["save"]):
-            fs.make_dir(o["save"])
+        love.files.set_save(f"{o['save']}/{id}", o["save"])
+        delete(o, "save")
     love.open(o)
     defer love.close_window()
     lua.run_file("main.lua")
@@ -175,11 +141,6 @@ func there(path):
         return fs.exists(path)
     catch e:
         return false
-func parent(name):
-    let i = len(name) - 1
-    while i > 0 and name[i] != 47:
-        i -= 1
-    return name[:i] if i > 0 else ""
 func start_own(pump, present):
     api["event"]["pump"] = pump
     api["graphics"]["present"] = present

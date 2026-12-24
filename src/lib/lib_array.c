@@ -473,7 +473,7 @@ int lib_invoke_builtin_method_s(VM *vm, SpValue recv, const SString *name, int a
     }
     *found = d != NULL;
     if (!d) return 0;
-    if (argc < d->min_args || argc > d->max_args)
+    if (argc < d->min_args || (d->max_args >= 0 && argc > d->max_args))
         return vm_set_error(vm, E_TYPE, "%s.%s() called with %d argument%s", type_name(recv), d->name, argc - 1, argc - 1 == 1 ? "" : "s");
     return d->fn(vm, argc, argv, ret);
 }
@@ -489,7 +489,7 @@ int lib_invoke_builtin_method(VM *vm, SpValue recv, const char *name, size_t len
     }
     *found = d != NULL;
     if (!d) return 0;
-    if (argc < d->min_args || argc > d->max_args)
+    if (argc < d->min_args || (d->max_args >= 0 && argc > d->max_args))
         return vm_set_error(vm, E_TYPE, "%s.%s() called with %d argument%s", type_name(recv), d->name, argc - 1, argc - 1 == 1 ? "" : "s");
     return d->fn(vm, argc, argv, ret);
 }

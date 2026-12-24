@@ -1,0 +1,8 @@
+54000	499.99996948242	3
+55500
+600	false	chunk:14: attempt to call a nil value
+600	false	false	false	bad argument #1 to '?' (value expected)
+true	true	nil
+2400	Body	userdata
+false	4145	Attempt to use destroyed body.
+true	7

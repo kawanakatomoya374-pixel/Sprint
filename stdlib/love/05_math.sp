@@ -1,5 +1,5 @@
 # ---- love.math --------------------------------------------------------------
-export class RandomGenerator:
+export class RandomGenerator extends Base:
     let state = [0]
     let low = 0
     let high = 0
@@ -43,16 +43,12 @@ export class RandomGenerator:
             self.spare = r * mth.cos(phi)
             v = r * mth.sin(phi)
         return v * (dev ?? 1.0) + (mean ?? 0.0)
-    func type(self):
-        return "RandomGenerator"
-    func typeOf(self, n):
-        return n in ["RandomGenerator", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["RandomGenerator", "Object"]
 let rng = RandomGenerator()
 
 # x' = a x + c y + e, y' = b x + d y + f
-export class Transform:
+export class Transform extends Base:
     let m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     func init(self, x = 0, y = 0, r = 0, sx = 1, sy = nil, ox = 0, oy = 0, kx = 0, ky = 0):
         self.m = placed([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], x ?? 0, y ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0)
@@ -92,12 +88,8 @@ export class Transform:
     func getMatrix(self):
         let m = self.m
         return [m[0], m[2], 0.0, m[4], m[1], m[3], 0.0, m[5], 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-    func type(self):
-        return "Transform"
-    func typeOf(self, n):
-        return n in ["Transform", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["Transform", "Object"]
 func product(p, q):
     return [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3], p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]]
 func inverted(m):
@@ -115,7 +107,7 @@ func placed(m, x, y, r, sx, sy, ox, oy, kx, ky):
     a[5] = y - ox * a[1] - oy * a[3]
     return product(m, a)
 
-export class BezierCurve:
+export class BezierCurve extends Base:
     let p = []
     func init(self, p):
         self.p = p
@@ -167,12 +159,8 @@ export class BezierCurve:
         for i in range(len(self.p)):
             let o = ox if i % 2 == 0 else oy
             self.p[i] = (self.p[i] - o) * s + o
-    func type(self):
-        return "BezierCurve"
-    func typeOf(self, n):
-        return n in ["BezierCurve", "Object"]
-    func release(self):
-        return true
+    override func kinds(self):
+        return ["BezierCurve", "Object"]
 
 func flat(a):
     return _love.flat(a)
