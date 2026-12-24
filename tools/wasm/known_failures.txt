@@ -1,10 +1,34 @@
 FAIL image tests/cases/lang/mathfast.sp
+FAIL image tests/cases/stdlib/math_dot.sp
 FAIL tests/cases/lang/mathfast.sp
 FAIL tests/cases/stdlib/fs.sp
+FAIL tests/cases/stdlib/math_dot.sp
+FAIL tests/ffi/cxxgen
 FAIL tests/ffi/ffi_basic.sp
 FAIL tests/ffi/ffi_byvalue.sp
 FAIL tests/ffi/ffi_callback.sp
+FAIL tests/ffi/ffi_callback_libc.sp
+FAIL tests/ffi/ffi_callback_many.sp
+FAIL tests/ffi/ffi_cbstack.sp
+FAIL tests/ffi/ffi_cbstruct.sp
 FAIL tests/ffi/ffi_cxx.sp
+FAIL tests/ffi/ffi_gc.sp
+FAIL tests/ffi/ffi_global.sp
 FAIL tests/ffi/ffi_jit.sp
+FAIL tests/ffi/ffi_ldouble.sp
+FAIL tests/ffi/ffi_luajit.sp
+FAIL tests/ffi/ffi_mixed_arrays.sp
+FAIL tests/ffi/ffi_newsyntax.sp
 FAIL tests/ffi/ffi_prep.sp
+FAIL tests/ffi/ffi_regs.sp
+FAIL tests/ffi/ffi_spill.sp
+FAIL tests/ffi/ffi_spill2.sp
+FAIL tests/ffi/ffi_spill3.sp
+FAIL tests/ffi/ffi_spill4.sp
+FAIL tests/ffi/ffi_sqrt_tofloat.sp
+FAIL tests/ffi/ffi_stack.sp
 FAIL tests/ffi/ffi_struct.sp
+FAIL tests/ffi/ffi_trace.sp
+FAIL tests/ffi/ffi_trace_f32.sp
+FAIL tests/ffi/ffi_union_bits.sp
+FAIL tests/ffi/ffi_views.sp

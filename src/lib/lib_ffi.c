@@ -22,6 +22,24 @@
 #endif
 #include <unistd.h>
 
+/* ---- type codes ------------------------------------------------------------------ */
+typedef int CType;
+enum { C_VOID, C_I8, C_U8, C_I16, C_U16, C_I32, C_U32, C_I64, C_U64, C_F32, C_F64, C_PTR, C_STR, C_BAD, C_STRUCT, C_F80 };
+
+static CType parse_type(const char *s, size_t n) {
+    static const struct { const char *name; CType t; } tab[] = {
+        {"v", C_VOID}, {"i8", C_I8}, {"u8", C_U8}, {"i16", C_I16}, {"u16", C_U16}, {"i32", C_I32}, {"u32", C_U32},
+        {"i64", C_I64}, {"u64", C_U64}, {"f32", C_F32}, {"f64", C_F64}, {"p", C_PTR}, {"s", C_STR}, {"f80", C_F80}};
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
+        if (strlen(tab[i].name) == n && memcmp(tab[i].name, s, n) == 0) return tab[i].t;
+    return C_BAD;
+}
+static int f_tcode(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)vm; (void)argc;
+    *ret = v_int(argv[0].type == T_STRING ? (int64_t)parse_type(AS_STR(argv[0])->dp, AS_STR(argv[0])->len) : (int64_t)C_BAD);
+    return 0;
+}
+
 #if defined(__wasi__) || defined(_WIN32)
 /* WebAssembly and (for now) Windows have neither dlopen nor executable memory: the ffi module is present but every call reports that. */
 static int ffi_unsupported(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -45,12 +63,18 @@ int ffi_view_setmember(VM *vm, SInstance *in, SString *name, SpValue v) { (void)
 int ffi_view_info(const SInstance *in, FfiViewInfo *out) { (void)in; (void)out; return 0; }
 int ffi_view_field(const FfiViewInfo *fi, const SString *name, int64_t *off, int64_t *tc) { (void)fi; (void)name; (void)off; (void)tc; return 0; }
 static int f_noop(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (void)argc; (void)argv; *ret = v_nil(); return 0; }
+/* the ffi and asm modules ask when they are imported; an assembler that only produces bytes works everywhere */
+static int f_abi_none(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)argv;
+    *ret = v_obj(T_STRING, vm_new_string(vm, "none", 4));
+    return 0;
+}
 const NativeDesc lib_ffi_fns[] = {
-    {"register_views", 4, 4, f_noop}, {"tcode", 1, 1, f_noop},
+    {"register_views", 4, 4, f_noop}, {"tcode", 1, 1, f_tcode},
     {"open", 1, 1, ffi_unsupported}, {"sym", 2, 2, ffi_unsupported}, {"call", 3, 3, ffi_unsupported},
     {"alloc", 1, 1, ffi_unsupported}, {"peek", 2, 2, ffi_unsupported}, {"poke", 3, 3, ffi_unsupported},
     {"string_at", 1, 2, ffi_unsupported}, {"copy_in", 2, 2, ffi_unsupported}, {"callback", 2, 2, ffi_unsupported},
-    {"release_callback", 1, 1, ffi_unsupported}, {"abi", 0, 0, ffi_unsupported}, {"prep", 2, 2, ffi_unsupported},
+    {"release_callback", 1, 1, ffi_unsupported}, {"abi", 0, 0, f_abi_none}, {"prep", 2, 2, ffi_unsupported},
     {"asm", 2, 2, asm_unsupported}, {"gc_guard", 2, 2, ffi_unsupported}, {"gc_pending", 0, 0, ffi_unsupported}, {"copy", 3, 3, ffi_unsupported}, {"fill", 3, 3, ffi_unsupported}, {"errno", 0, 0, ffi_unsupported}, {"set_errno", 1, 1, ffi_unsupported}, {NULL, 0, 0, NULL}};
 #else
 
@@ -63,18 +87,6 @@ const NativeDesc lib_ffi_fns[] = {
 
 enum { MAX_INT_ARGS = 6, MAX_FP_ARGS = 8, MAX_ARGS = 32, MAX_STACK_WORDS = 16 };
 
-/* ---- type codes ------------------------------------------------------------------ */
-typedef int CType;
-enum { C_VOID, C_I8, C_U8, C_I16, C_U16, C_I32, C_U32, C_I64, C_U64, C_F32, C_F64, C_PTR, C_STR, C_BAD, C_STRUCT, C_F80 };
-
-static CType parse_type(const char *s, size_t n) {
-    static const struct { const char *name; CType t; } tab[] = {
-        {"v", C_VOID}, {"i8", C_I8}, {"u8", C_U8}, {"i16", C_I16}, {"u16", C_U16}, {"i32", C_I32}, {"u32", C_U32},
-        {"i64", C_I64}, {"u64", C_U64}, {"f32", C_F32}, {"f64", C_F64}, {"p", C_PTR}, {"s", C_STR}, {"f80", C_F80}};
-    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
-        if (strlen(tab[i].name) == n && memcmp(tab[i].name, s, n) == 0) return tab[i].t;
-    return C_BAD;
-}
 
 static int is_fp(CType t) { return t == C_F32 || t == C_F64; }
 
@@ -1016,11 +1028,6 @@ static int f_register_views(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         view_slot(vm, pt, "base", &vs_ptr_base) || view_slot(vm, pt, "tc", &vs_ptr_tc) || view_slot(vm, pt, "esize", &vs_ptr_esize) ||
         view_slot(vm, st, "base", &vs_st_base) || view_slot(vm, st, "fast", &vs_st_fast)) return 0;
     g_vc_arr = a; g_vc_st = st; g_vc_ptr = pt;
-    return 0;
-}
-static int f_tcode(VM *vm, int argc, SpValue *argv, SpValue *ret) {
-    (void)vm; (void)argc;
-    *ret = v_int(argv[0].type == T_STRING ? (int64_t)parse_type(AS_STR(argv[0])->dp, AS_STR(argv[0])->len) : (int64_t)C_BAD);
     return 0;
 }
 static int view_ok(const VM *vm) { return (vm->caps & CAP_FFI) && !vm->deterministic; }

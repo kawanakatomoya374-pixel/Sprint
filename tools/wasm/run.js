@@ -6,6 +6,9 @@
 const { WASI } = require("node:wasi");
 const fs = require("node:fs");
 const path = require("node:path");
+// Node calls WASI functions from optimised code without a frame the collector can read, and uvwasi's allocations may start a collection
+// there (seen with Node 22: a segmentation fault in programs that open many files). Without fast API calls the frame is there.
+require("node:v8").setFlagsFromString("--no-turbo-fast-api-calls");
 let args = process.argv.slice(2), wasmFile = path.join(__dirname, "..", "..", "build", "sprint.wasm");
 if (args[0] === "--wasm") { wasmFile = args[1]; args = args.slice(2); }
 if (args[0] === "--") args = args.slice(1);
