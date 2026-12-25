@@ -2320,7 +2320,7 @@ int lua_pure_native(const NativeDesc *d) {
 int lua_co_native(const NativeDesc *d) { return d->fn == l_coresume || d->fn == l_cogo; }
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
-        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
+        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
         {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;

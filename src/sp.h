@@ -891,6 +891,10 @@ struct VM {
     int lazy_trace;         /* the program lives as long as the VM: the call trace of an error is only written when it is asked for */
     SArray *lua_ch;         /* the 256 one-byte strings, for s:sub(i, i) in traces (made by the first such call) */
     int co_out;             /* the coroutine that has just stopped was resumed by compiled code (vm_co_run) */
+    uint32_t trace_k;       /* TraceJIT: the branch a trace is being left at (its link), 0: not at a branch */
+    uint64_t trace_lleft;   /* the budget when a trace was last left for another reason: that iteration goes round the chain of variants */
+    uint32_t trace_round;   /* ... and those not tried yet (+ 1) */
+    uint64_t trace_key;     /* the class, prototype or object found where a trace expected another one */
 };
 
 

@@ -54,6 +54,8 @@ typedef struct {
     SpTIRValue dst, a, b;
     uint32_t aux;
     uint64_t imm;
+    uint32_t at;     /* the place in the recorded path (+ 1) it was built for; 0: none */
+    int32_t d;       /* a table's element, read or written: 2 * (place of the entry - its integer key) + 1 where it is expected; 0: not known */
 } SpTIRInst;
 
 /* ASTORE: imm & 3 is the kind (0 boxed, 1 append, 2 packed); the high bits mark checks proven once at the loop entry */
@@ -66,6 +68,7 @@ typedef struct {
     size_t count, capacity, type_capacity;
     uint32_t nvalues;
     int body_started, terminated;
+    uint32_t at;     /* what the next instructions get as theirs */
 } SpTraceIR;
 
 void sp_tir_init(SpTraceIR *ir);
@@ -84,6 +87,7 @@ int sp_tir_emit_unary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue *out);
 int sp_tir_emit_runguard(SpTraceIR *ir, SpTIRValue table, int64_t first);
 int sp_tir_emit_nometa(SpTraceIR *ir, SpTIRValue table);
 int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b);
+int sp_tir_emit_eqguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b);
 int sp_tir_emit_sget(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTIRValue table, SpTIRValue key, int absent, SpTIRValue *out);
 int sp_tir_emit_alen(SpTraceIR *ir, SpTIRValue array, SpTIRValue *out);
 int sp_tir_emit_aappend(SpTraceIR *ir, SpTIRValue array, SpTIRValue len, SpTIRValue value);
@@ -92,7 +96,8 @@ int sp_tir_emit_fcall(SpTraceIR *ir, SpTIROp op, uint64_t fn, unsigned aux, SpTI
 enum { SP_TIR_GUARD_DEOPT = 1U,   /* leave through the deopt exit: restore the iteration-start state and re-run the iteration in the interpreter (default: the loop exit) */
        SP_TIR_GUARD_INVERT = 2U,  /* the guard holds when the condition is FALSE (integer comparisons only in the native backend) */
        SP_TIR_GUARD_ENTRY = 4U,   /* the condition is loop-invariant: the native code checks it once, on entry to the trace, before the loop label */
-       SP_TIR_GUARD_PRED = 8U     /* not an exit: the next array store of the iteration is performed only when the condition holds */ };
+       SP_TIR_GUARD_PRED = 8U,    /* not an exit: the next array store of the iteration is performed only when the condition holds */
+       SP_TIR_GUARD_LEAVE = 16U   /* with DEOPT: a `break` before anything the iteration does can be seen: the state at the loop's exit is the one the iteration began with */ };
 int sp_tir_emit_guard_true(SpTraceIR *ir, SpTIRValue condition, uint32_t side_exit);
 int sp_tir_emit_guard(SpTraceIR *ir, SpTIRValue condition, uint32_t side_exit, unsigned flags);
 int sp_tir_emit_aload(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTIRValue array, SpTIRValue index, SpTIRValue *out);
@@ -114,7 +119,7 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_early_guards(SpTraceIR *ir);
 int sp_tir_share_ents(SpTraceIR *ir);
 int sp_tir_store_tables(SpTraceIR *ir, int all);
-int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
+int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs);   /* refs: references and the addresses of table entries too */
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
 int sp_tir_elide_store_checks(SpTraceIR *ir);

@@ -2449,6 +2449,30 @@ static int jh_natmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nati
 static int jh_natvalue(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_luavalue(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_luasub(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+/* math.floor(x) of an integer or of a number whose floor is an exact one */
+static int jh_luafloor(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (argv[0].type == T_INT) { *dst = argv[0]; return 1; }
+    if (argv[0].type == T_FLOAT && argv[0].as.f > -9007199254740992.0 && argv[0].as.f < 9007199254740992.0) {
+        const int64_t i = (int64_t)argv[0].as.f;
+        *dst = v_int(i - ((double)i > argv[0].as.f));
+        return 1;
+    }
+    return jh_lua(vm, argv, argc, dst, fn, want);
+}
+/* a field an object does not have itself: in the table(s) its metatable's __index leads to */
+static int jh_luamiss(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (argv[0].type == T_TABLE && argv[1].type == T_STRING && vm->lua_names[0] != NULL) {
+        const STable *t = AS_TABLE(argv[0]);
+        for (unsigned depth = 0U; depth < 8U && t->meta != NULL; depth++) {
+            const int64_t e = table_find_sstr(t->meta, vm->lua_names[0]);
+            if (e < 0 || t->meta->ents[e].val.type != T_TABLE) break;
+            t = AS_TABLE(t->meta->ents[e].val);
+            const int64_t f = table_find_sstr(t, AS_STR(argv[1]));
+            if (f >= 0) { *dst = t->ents[f].val; return 1; }
+        }
+    }
+    return jh_lua(vm, argv, argc, dst, fn, want);
+}
 static int jh_luabyte(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_luaone(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2930,7 +2954,7 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
         /* for k, v in pairs(t): no iterator is made, FOR_PREP right behind gets the table itself */
         if (m != 0 && c->code[pc] == OP_INVOKE && c->code[pc + 4U] == OP_FOR_PREP && c->cur_ic == 0) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lfor);
         const int lk = lua_trace_native(nd);
-        return emit_nat_h(c, pc, pf, argc, nd, rty, rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : jh_lua);
+        return emit_nat_h(c, pc, pf, argc, nd, rty, rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : jh_lua);
     }
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
 }
@@ -4840,6 +4864,12 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
     if (o->type == T_TABLE) {
         STable *t = AS_TABLE(*o);
         if (__builtin_expect(t->meta != NULL, 0)) {   /* a Lua table with a metatable: __newindex may want the new key */
+            const int64_t has = v->type == T_NIL ? -1 : k->type == T_STRING ? table_find_sstr(t, AS_STR(*k)) : k->type == T_INT ? table_find_int(t, k->as.i) : -1;
+            if (has >= 0) {   /* no new key */
+                gc_wb(vm, &t->h, *v);
+                t->ents[has].val = *v;
+                return 1;
+            }
             const int pc = vm->pend_code;
             const SpValue po = vm->pend_obj;
             vm->in_pure = 1;

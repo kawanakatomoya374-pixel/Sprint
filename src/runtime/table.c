@@ -328,6 +328,19 @@ int table_get_sstr(const STable *t, const SString *key, SpValue *out) {
     return 1;
 }
 int64_t table_find_sstr(const STable *t, const SString *key) {
+    /* most keys come from the program's text: the entry holds the very string object (interned; a string made a moment ago is in no table yet) */
+    if (key->h.xt) {
+        if (!t->idx) {
+            if (!t_run(t)) for (const TEntry *te = t->ents, *const end = te + t->nent; te < end; te++) if (te->key.as.o == &key->h && te->key.type == T_STRING) return te - t->ents;
+        } else if (key->hash) {
+            const uint64_t mask = (uint64_t)t->idxcap - 1;
+            for (uint64_t i = mix64(key->hash) & mask;; i = (i + 1) & mask) {
+                const int32_t e = t->idx[i];
+                if (e == -1) break;
+                if (e >= 0 && t->ents[e].key.as.o == &key->h && t->ents[e].key.type == T_STRING) return e;
+            }
+        }
+    }
     return t_find_sstr(t, key, str_hash_peek(key), NULL, NULL);
 }
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out) {

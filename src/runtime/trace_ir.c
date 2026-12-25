@@ -180,6 +180,8 @@ static int tir_append(SpTraceIR *ir, SpTIROp op, SpTIRType type,
     inst.a = a;
     inst.b = b;
     inst.aux = aux;
+    inst.at = ir->at;
+    inst.d = 0;
     inst.imm = imm;
     ir->inst[ir->count++] = inst;
     if (has_result) {
@@ -343,7 +345,7 @@ int sp_tir_emit_fcall(SpTraceIR *ir, SpTIROp op, uint64_t fn, unsigned aux, SpTI
 
 int sp_tir_emit_guard(SpTraceIR *ir, SpTIRValue condition, uint32_t side_exit, unsigned flags) {
     SpTIRType type;
-    if (side_exit == SP_TIR_NO_EXIT || flags > (SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED) ||
+    if (side_exit == SP_TIR_NO_EXIT || flags > (SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED | SP_TIR_GUARD_LEAVE) ||
         !tir_value_type(ir, condition, &type) || type != SP_TIR_T_BOOL) {
         return 0;
     }
@@ -528,12 +530,12 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
             }
             if (i == lastp)
                 for (size_t k = 0U; k < nj; k++) {
-                    SpTIRInst pi_ = {SP_TIR_PARAM, jobs[k].type, pid[k], jobs[k].init, SP_TIR_NO_VALUE, jobs[k].pflag ? jobs[k].pflag : jobs[k].slot, jobs[k].cls};
+                    SpTIRInst pi_ = {SP_TIR_PARAM, jobs[k].type, pid[k], jobs[k].init, SP_TIR_NO_VALUE, jobs[k].pflag ? jobs[k].pflag : jobs[k].slot, jobs[k].cls, 0U, 0};
                     copy[out++] = pi_;
                 }
             if (i == lastphi)
                 for (size_t k = 0U; k < nj; k++) {
-                    SpTIRInst hi_ = {SP_TIR_PHI, jobs[k].type, hid[k], pid[k], remap[jobs[k].stored] ? remap[jobs[k].stored] : jobs[k].stored, 0U, 0U};
+                    SpTIRInst hi_ = {SP_TIR_PHI, jobs[k].type, hid[k], pid[k], remap[jobs[k].stored] ? remap[jobs[k].stored] : jobs[k].stored, 0U, 0U, 0U, 0};
                     copy[out++] = hi_;
                 }
         }
@@ -638,11 +640,11 @@ int sp_tir_forward_arrays(SpTraceIR *ir) {
             copy[out++] = in;
         }
         if (i == lastp) {
-            SpTIRInst pi_ = {SP_TIR_PARAM, ir->value_types[pid[0]], pid[0], arr_phi->a, cur_phi->a, 0x40000000U | packed_flag | 1U, tag};
+            SpTIRInst pi_ = {SP_TIR_PARAM, ir->value_types[pid[0]], pid[0], arr_phi->a, cur_phi->a, 0x40000000U | packed_flag | 1U, tag, 0U, 0};
             copy[out++] = pi_;
         }
         if (i == lastphi) {
-            SpTIRInst hi_ = {SP_TIR_PHI, ir->value_types[hid[0]], hid[0], pid[0], st->aux, 0U, 0U};
+            SpTIRInst hi_ = {SP_TIR_PHI, ir->value_types[hid[0]], hid[0], pid[0], st->aux, 0U, 0U, 0U, 0};
             copy[out++] = hi_;
         }
     }
@@ -895,7 +897,7 @@ int sp_tir_share_ents(SpTraceIR *ir) {
         } else if (in.op == SP_TIR_CGUARD && in.aux == 5U) {
             for (size_t j = from; j < out && !drop; j++) {
                 const SpTIRInst *o = &ir->inst[j];
-                drop = o->op == SP_TIR_CGUARD && o->aux == 5U && o->a == in.a && o->b == in.b;
+                drop = o->op == SP_TIR_CGUARD && o->aux == 5U && o->a == in.a && o->b == in.b && o->imm == in.imm;
             }
         }
         if (!drop) ir->inst[out++] = in;
@@ -1053,7 +1055,7 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
             ir->type_capacity = need;
         }
     }
-#define NEWLD(src) do { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[(src)]; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
+#define NEWLD(src) do { SpTIRInst ld_ = {0}; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[(src)]; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
                         ir->value_types[ld_.dst] = ld_.type; out[no++] = ld_; tmp[(src)] = ld_.dst; } while (0)
     for (size_t i = 0U; i < n; i++) {
         SpTIRInst in = ir->inst[i];
@@ -1085,7 +1087,7 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
                     for (size_t q = 0U; q < np; q++)
                         if (!done_[q] && out[pidx[q]].b < nv && spill[out[pidx[q]].b] && !tmp[out[pidx[q]].b]) NEWLD(out[pidx[q]].b);
                     for (size_t q = 0U; q < np; q++) {
-                        SpTIRInst st;
+                        SpTIRInst st = {0};
                         if (done_[q]) continue;
                         st.op = SP_TIR_STLOC; st.type = ir->value_types[out[pidx[q]].dst]; st.dst = SP_TIR_NO_VALUE; st.a = out[pidx[q]].dst;
                         st.b = (out[pidx[q]].b < nv && spill[out[pidx[q]].b]) ? tmp[out[pidx[q]].b] : out[pidx[q]].b; st.aux = 0U; st.imm = 0U;
@@ -1094,9 +1096,9 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
                     break;
                 }
                 {
-                    SpTIRInst st;
+                    SpTIRInst st = {0};
                     SpTIRValue src = out[pidx[pick]].b;
-                    if (src < nv && spill[src]) { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[src]; ld_.dst = ++ir->nvalues; ld_.a = src; ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U;
+                    if (src < nv && spill[src]) { SpTIRInst ld_ = {0}; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[src]; ld_.dst = ++ir->nvalues; ld_.a = src; ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U;
                                                   ir->value_types[ld_.dst] = ld_.type; out[no++] = ld_; src = ld_.dst; }
                     st.op = SP_TIR_STLOC; st.type = ir->value_types[out[pidx[pick]].dst]; st.dst = SP_TIR_NO_VALUE; st.a = out[pidx[pick]].dst; st.b = src; st.aux = 0U; st.imm = 0U;
                     out[no++] = st; done_[pick] = 1U; left--;
@@ -1156,7 +1158,7 @@ int sp_tir_store_plain(const SpTraceIR *ir, const SpTIRInst *in) {
     return 0;
 }
 
-int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
+int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
     const size_t n = ir->count, nv = (size_t)ir->nvalues + 1U;
     uint8_t *bad = (uint8_t *)calloc(nv, 1U), *spill = (uint8_t *)calloc(nv, 1U), *stuse = (uint8_t *)calloc(nv, 1U), *sink = (uint8_t *)calloc(nv, 1U);
     unsigned *nuse = (unsigned *)calloc(nv, sizeof *nuse);
@@ -1214,7 +1216,9 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
                               ((in->op == SP_TIR_FLOAD || in->op == SP_TIR_ALOAD) && in->type == SP_TIR_T_I64) ||
                               (in->type == SP_TIR_T_F64 && (in->op == SP_TIR_FADD || in->op == SP_TIR_FSUB || in->op == SP_TIR_FMUL || in->op == SP_TIR_FDIV || in->op == SP_TIR_FNEG || in->op == SP_TIR_FLOAD || in->op == SP_TIR_ALOAD));
             size_t end, span;
-            if (!ok_op || (in->type != SP_TIR_T_I64 && in->type != SP_TIR_T_F64) || in->dst == 0U || in->dst > ir->nvalues || bad[in->dst] || spill[in->dst]) continue;
+            const int ref_ok = refs && allow_move && in->type == SP_TIR_T_REF && (in->op == SP_TIR_FLOAD || in->op == SP_TIR_ALOAD || (in->op == SP_TIR_UCELL && in->b == 0U));
+            if ((!ok_op || (in->type != SP_TIR_T_I64 && in->type != SP_TIR_T_F64)) && !ref_ok) continue;
+            if (in->dst == 0U || in->dst > ir->nvalues || bad[in->dst] || spill[in->dst]) continue;
             end = stuse[in->dst] ? loop_idx : lastuse[in->dst];
             if (end <= i + 2U) continue;
             span = end - i;
@@ -1237,7 +1241,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
             ir->type_capacity = need;
         }
     }
-#define NEWLD2(src) do { SpTIRInst ld_; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[(src)]; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
+#define NEWLD2(src) do { SpTIRInst ld_ = {0}; ld_.op = SP_TIR_LDLOC; ld_.type = ir->value_types[(src)]; ld_.dst = ++ir->nvalues; ld_.a = (src); ld_.b = 0U; ld_.aux = 0U; ld_.imm = 0U; \
                          ir->value_types[ld_.dst] = ld_.type; out[no++] = ld_; tmp[(src)] = ld_.dst; } while (0)
     for (size_t i = 0U; i < n; i++) {
         SpTIRInst in = ir->inst[i];
@@ -1279,7 +1283,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want) {
         if (in.b != 0U && in.b < nv && spill[in.b]) { if (!tmp[in.b]) NEWLD2(in.b); in.b = tmp[in.b]; }
         out[no++] = in;
         if (in.dst != 0U && in.dst < nv && spill[in.dst]) {
-            SpTIRInst st;
+            SpTIRInst st = {0};
             st.op = SP_TIR_STLOC; st.type = ir->value_types[in.dst]; st.dst = SP_TIR_NO_VALUE; st.a = in.dst; st.b = in.dst; st.aux = 0U; st.imm = 0U;
             out[no++] = st;
         }
@@ -1741,6 +1745,12 @@ int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b) {
     if (!tir_value_type(ir, a, &ta) || ta != SP_TIR_T_REF || !tir_value_type(ir, b, &tb) || tb != SP_TIR_T_REF) return 0;
     return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, a, b, 5U, 0U, 0, NULL);
 }
+/* the other way round: deoptimise unless a and b are one object */
+int sp_tir_emit_eqguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b) {
+    if (!sp_tir_emit_neguard(ir, a, b)) return 0;
+    ir->inst[ir->count - 1U].imm = 1U;
+    return 1;
+}
 int sp_tir_emit_cguard(SpTraceIR *ir, SpTIRValue object, uint64_t cls) {
     SpTIRType t;
     if (!tir_value_type(ir, object, &t) || t != SP_TIR_T_REF) return 0;
@@ -2004,7 +2014,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             if (expected != SP_TIR_T_BOOL ||
                 !tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) ||
                 types[in->a] != SP_TIR_T_BOOL || in->aux == SP_TIR_NO_EXIT ||
-                in->imm > (uint64_t)(SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED)) {
+                in->imm > (uint64_t)(SP_TIR_GUARD_DEOPT | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY | SP_TIR_GUARD_PRED | SP_TIR_GUARD_LEAVE)) {
                 tir_error(message, message_size, "invalid guard condition or side-exit id");
                 goto done;
             }
@@ -2437,7 +2447,7 @@ static void tir_dead_alloc(SpTraceIR *ir, uint8_t *dup) {
     /* "a and b have the same class" where b is a fresh instance: a check against that class (both fresh: always true) */
     for (size_t i = 0U; i < ir->count; i++) {
         SpTIRInst *in = &ir->inst[i];
-        if (in->op != SP_TIR_CGUARD || dup[i] != 0U || in->b == SP_TIR_NO_VALUE || in->aux != 5U || in->b > ir->nvalues || fresh[in->b] == 0U) continue;
+        if (in->op != SP_TIR_CGUARD || dup[i] != 0U || in->b == SP_TIR_NO_VALUE || in->aux != 5U || in->imm != 0U || in->b > ir->nvalues || fresh[in->b] == 0U) continue;
         if (in->a <= ir->nvalues && fresh[in->a] != 0U) {
             if (fresh[in->a] == fresh[in->b]) dup[i] = 1U;
             continue;
@@ -2719,7 +2729,7 @@ int sp_tir_dump(const SpTraceIR *ir, FILE *out) {
             break;
         case SP_TIR_GUARD_TRUE:
             if (fprintf(out, " v%" PRIu32 " exit=%" PRIu32 "%s%s", in->a, in->aux,
-                        (in->imm & SP_TIR_GUARD_DEOPT) ? " deopt" : "", (in->imm & SP_TIR_GUARD_INVERT) ? " invert" : (in->imm & SP_TIR_GUARD_ENTRY) ? " entry" : (in->imm & SP_TIR_GUARD_PRED) ? " pred" : "") < 0) return 0;
+                        (in->imm & SP_TIR_GUARD_LEAVE) ? " leave" : (in->imm & SP_TIR_GUARD_DEOPT) ? " deopt" : "", (in->imm & SP_TIR_GUARD_INVERT) ? " invert" : (in->imm & SP_TIR_GUARD_ENTRY) ? " entry" : (in->imm & SP_TIR_GUARD_PRED) ? " pred" : "") < 0) return 0;
             break;
         case SP_TIR_LOOP:
             break;

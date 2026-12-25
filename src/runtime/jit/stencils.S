@@ -3637,23 +3637,53 @@ ST tr_tset_i
 
 # a deopt continues in the loop's next path variant when there is one (HQ = the trace's runtime cells; deopt_entry at +24): the frame
 # already holds the iteration-start state and the budget is stored, exactly as for the host
-ST tr_deopt_link                # H0 = offset of VM.trace_hops from the budget cell (r13): each hop costs one
+ST tr_deopt_link                # H0 = offset of VM.trace_hops from the budget cell (r13): each hop costs one; H1 .. H3: trace_k, trace_lleft, trace_round; H4: length of tr_prologue, H5: trace_key
     movabs $HQ,%r10
-    mov 24(%r10),%r10
+    mov (%r13),%rcx
+    mov H1(%r13),%eax
+    test %eax,%eax
+    jz 2f
+    movl $0,H1(%r13)
+    cmp %rcx,H2(%r13)
+    je 3f
+    cmp $24,%eax                # (TRACE_LINKS)
+    ja 7f
+    mov 32(%r10,%rax,8),%rdx    # a branch of the path went the other way: on in the variant that follows it there
+    test %rdx,%rdx
+    jz 5f
+    mov %rdx,%r10
+    jmp 4f
+2:  cmp %rcx,H2(%r13)
+    je 3f
+5:  mov %rcx,H2(%r13)           # something else did not hold: from now on this iteration goes round the chain, once
+    mov 32(%r10),%eax
+    mov %eax,H3(%r13)
+    jmp 6f
+7:  mov H5(%r13),%rdx           # another class, function, ... than expected: on in the variant for that one, if there is one
+    sub $25,%eax
+    imul $96,%eax,%eax          # (sizeof (TraceKeyed))
+    lea 232(%r10,%rax),%rax     # (offsetof (TraceRuntimeCells, keyed))
+    lea 96(%rax),%rsi
+8:  cmp %rdx,(%rax)
+    je 9f
+    add $16,%rax
+    cmp %rsi,%rax
+    jne 8b
+    jmp 5b
+9:  mov 8(%rax),%rdx
+    test %rdx,%rdx
+    jz 5b
+    mov %rdx,%r10
+    jmp 4f
+3:  decl H3(%r13)
+    jz 1f
+6:  mov 24(%r10),%r10
     test %r10,%r10
     jz 1f
-    cmpq $0,H0(%r13)
+4:  cmpq $0,H0(%r13)
     je 1f
     decq H0(%r13)
-    mov %r12,%rdi
-    mov %r13,%rsi
-    add $16,%rsp
-    pop %r15
-    pop %r14
-    pop %r13
-    pop %r12
-    pop %rbx
-    pop %rbp
+    add $H4,%r10                # the frame, r12 and r13 stay as they are
     jmp *%r10
 1:
 
