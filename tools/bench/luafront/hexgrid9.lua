@@ -1,0 +1,1 @@
+local dirs={{1,0},{1,-1},{0,-1},{-1,0},{-1,1},{0,1}} local n=0 for r=1,3000 do local q,rr=0,0 for i=1,60 do local d=dirs[(i*r)%6+1] q,rr=q+d[1],rr+d[2] local s=-q-rr n=n+(math.abs(q)+math.abs(rr)+math.abs(s))/2 end end print(n)

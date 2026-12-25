@@ -139,6 +139,7 @@ static void blacken(VM *vm, Obj *o) {
                 mark_val(vm, t->ents[i].val);
             }
         if (t->meta) mark_obj(vm, &t->meta->h);
+        if (t->list) mark_obj(vm, &t->list->h);
         break;
     }
     case T_FUNCTION: {
@@ -277,6 +278,7 @@ static void each_child(VM *vm, Obj *o, ChildFn f, void *ctx) {
         for (int64_t i = 0; i < t->nent; i++)
             if (t->ents[i].key.type != T_NIL) { f(vm, o, t->ents[i].key, ctx); f(vm, o, t->ents[i].val, ctx); }
         if (t->meta) f(vm, o, v_obj(T_TABLE, t->meta), ctx);
+        if (t->list) f(vm, o, v_obj(T_TABLE, t->list), ctx);
         break;
     }
     case T_FUNCTION: { SFunc *fn = (SFunc *)o; for (int i = 0; i < fn->nup; i++) f(vm, o, v_obj(T_CELL, fn->up[i]), ctx); break; }
@@ -540,6 +542,16 @@ void vm_gc_full(VM *vm) {
     vm_gc(vm);
 }
 
+void vm_leave(VM *vm) {
+#if defined(__SANITIZE_ADDRESS__)
+    vm_free(vm);
+#else
+    if (vm->gc_trace) { vm_free(vm); return; }
+    lib_ext_free(vm);
+    for (Obj *o = vm->objs; o != NULL; o = o->next)
+        if (o->type == T_NATIVE && ((SNativeObj *)o)->cls->release) ((SNativeObj *)o)->cls->release(((SNativeObj *)o)->data);
+#endif
+}
 void vm_free(VM *vm) {
     if (vm->gc_trace)
         (void)fprintf(stderr, "gc: %lu minor + %lu major collections, %.1f ms\n", vm->gc_minors, vm->gc_majors, vm->gc_trace_ms);

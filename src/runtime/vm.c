@@ -177,7 +177,7 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     if (vm->lua && ((a.type == T_TABLE && AS_TABLE(a)->meta) || (b.type == T_TABLE && AS_TABLE(b)->meta) || a.type == T_STRING || b.type == T_STRING || a.type == T_NIL || b.type == T_NIL)) return lua_arith(vm, op, a, b, out);
     if (op == OP_ADD && a.type == T_TABLE && b.type == T_TABLE) {   /* s + t: a new table, t's entries win */
         STable *x = AS_TABLE(a), *y = AS_TABLE(b);
-        STable *r = vm_new_table(vm, x->count + y->count);
+        STable *r = vm_new_table(vm, table_count(x) + table_count(y));
         SpValue k, v;
         int64_t cur = 0;
         if (r == NULL) return vm_set_error(vm, E_RUNTIME, "out of memory");

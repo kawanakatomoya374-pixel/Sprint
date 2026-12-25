@@ -1,0 +1,1 @@
+local P={} P.__index=P function P.new(x) return setmetatable({_x=x,_n=0},P) end function P:getX() return self._x end function P:setX(v) self._n=self._n+1 self._x=v return self end function P:inc() return self:setX(self:getX()+1) end local p=P.new(0) for i=1,2000000 do p:inc() end print(p:getX(),p._n)

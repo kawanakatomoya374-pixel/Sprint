@@ -1,0 +1,1 @@
+local bit=require('bit') local band,bor,bxor,lsh=bit.band,bit.bor,bit.bxor,bit.lshift local F={solid=1,water=2,ladder=4,spike=8} local t={} for i=1,1024 do t[i]=band(i*7,15) end local n=0 for r=1,400 do for i=1,1024 do local f=t[i] if band(f,F.solid)~=0 then n=n+1 elseif band(f,bor(F.water,F.spike))~=0 then n=n+2 end t[i]=bxor(f,lsh(1,r%4)) end end print(n)

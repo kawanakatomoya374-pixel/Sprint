@@ -1,0 +1,1 @@
+local s=string.rep('Hello, World! ',150) local n=0 for r=1,60 do local o={} for i=1,#s do local b=s:byte(i) if b>=97 and b<=122 then b=(b-97+r)%26+97 elseif b>=65 and b<=90 then b=(b-65+r)%26+65 end o[i]=string.char(b) end local z=table.concat(o) n=n+z:byte(5) end print(n)

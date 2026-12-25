@@ -1,0 +1,1 @@
+local txt=string.rep('the quick brown fox jumps over the lazy dog and runs away from the angry bear ',300) local n=0 for r=1,12 do local c={} for w in txt:gmatch('%a+') do c[w]=(c[w] or 0)+1 end for k,v in pairs(c) do n=n+v*#k end end print(n)

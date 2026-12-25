@@ -385,8 +385,6 @@ func co_create(f):
 func co_wrap(f):
     let co = co_create(f)
     return L.wrapped(func(...a): L.cogo(co, a))
-func co_status(co):
-    return coroutine.status(co)
 func co_running():
     return coroutine.current()
 
@@ -652,7 +650,7 @@ func setup():
     let bit = {"band": L.band, "bor": L.bor, "bxor": L.bxor, "bnot": L.bnot, "lshift": L.lshift, "rshift": L.rshift, "arshift": L.arshift, "rol": L.rol,
         "ror": L.ror, "tobit": L.tobit, "tohex": L.tohex, "bswap": L.bswap}
     G["bit"] = bit
-    G["coroutine"] = {"create": co_create, "resume": L.resume, "yield": L.yield, "wrap": co_wrap, "status": co_status, "running": co_running,
+    G["coroutine"] = {"create": co_create, "resume": L.resume, "yield": L.yield, "wrap": co_wrap, "status": L.costatus, "running": co_running,
         "isyieldable": func(): coroutine.current() != nil}
     G["os"] = {"time": o_time, "clock": o_clock, "date": o_date, "exit": o_exit, "getenv": o_getenv, "remove": o_remove, "difftime": func(a, b = 0): a - b, "tmpname": o_tmpname, "rename": o_rename,
         "execute": func(c = nil): 0 if c == nil else -1, "setlocale": func(l = nil, c = nil): "C" if l in [nil, "", "C"] else nil}

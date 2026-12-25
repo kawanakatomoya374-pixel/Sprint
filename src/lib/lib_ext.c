@@ -494,7 +494,7 @@ static int j_emit(VM *vm, JBuf *b, SpValue v, int indent, int depth) {
     case T_TABLE: {
         if (depth >= JSON_MAX_DEPTH) return vm_set_error(vm, E_VALUE, "json.stringify(): nesting too deep (cyclic?)");
         STable *t = AS_TABLE(v);
-        if (t->count == 0) { jb_put(vm, b, "{}", 2); return 0; }
+        if (table_count(t) == 0) { jb_put(vm, b, "{}", 2); return 0; }
         jb_put(vm, b, "{", 1);
         int64_t cur = 0;
         int first = 1;

@@ -1,0 +1,1 @@
+local function clamp(v,a,b) return v<a and a or v>b and b or v end local lut={} for i=0,255 do lut[i]=math.floor(clamp((i/255)^(1/2.2),0,1)*255+0.5) end local n=0 for r=1,80 do for i=0,9999 do n=n+lut[(i*r)%256] end end print(n)

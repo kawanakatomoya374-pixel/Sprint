@@ -72,8 +72,9 @@ typedef struct {
     size_t count, capacity, type_capacity;
     uint32_t nvalues;
     int body_started, terminated;
-    int recheck;     /* the entry's checks (from behind the PHIs) are made again after a table write took the long way (trace_table_runs) */
+    int recheck;     /* the entry's checks (from behind the PHIs) are made again after a table write took the long way (trace_table_runs); 1: also after a run's last entry went, 2: they do not depend on its length */
     uint32_t at;     /* what the next instructions get as theirs */
+    int (*shape_has)(uint64_t shape, uint64_t key);   /* is the key in that list of keys (TIR_TAB_SHAPE)? */
 } SpTraceIR;
 
 void sp_tir_init(SpTraceIR *ir);
@@ -154,6 +155,7 @@ int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *ou
 int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out);   /* UCELL with imm 1 and an I64 result: Lua's #t of a table without a metatable */
 /* the other checks on a table (UCELL with these imm values; pointers are aligned, so their low bits tell the kinds apart) */
 #define TIR_TAB_META 2U    /* dst = the metatable (deoptimises when there is none) */
+#define TIR_TAB_LIST 10U   /* dst = the table that holds the integer keys apart (deoptimises when there is none); once there, always the same one */
 #define TIR_TAB_SHAPE 1U   /* imm = TraceShape * | 1: the table has exactly these string keys; dst = its entry array */
 #define TIR_TAB_LACKS 4U   /* imm = SString * | 4: the table does not have this key; dst is of no use */
 #define TIR_TAB_ENTRY 3U   /* dst = the address of entry b (inside the table: tested before) */

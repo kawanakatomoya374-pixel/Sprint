@@ -1,0 +1,1 @@
+local function mx(...) local m=-1e9 for i=1,select('#',...) do local v=select(i,...) if v>m then m=v end end return m end local function mn(a,...) for _,v in ipairs{...} do if v<a then a=v end end return a end local s=0 for i=1,120000 do s=s+mx(i%7,i%5,i%3)+mn(i%11,i%4,i%9) end print(s)

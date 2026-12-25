@@ -1,0 +1,1 @@
+local src={} for i=1,400 do src[i]='key'..i..' = value'..(i*3) end src=table.concat(src,'\n') local n=0 for r=1,60 do local t={} for line in src:gmatch('[^\n]+') do local k,v=line:match('^(%w+)%s*=%s*(%w+)$') t[k]=v end for k,v in pairs(t) do n=n+#k+#v end end print(n)

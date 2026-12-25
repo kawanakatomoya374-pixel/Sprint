@@ -292,6 +292,22 @@ SFunc *lua_call_hook(const VM *vm, SpValue o) {
     return h.type == T_FUNCTION && AS_FUNC(h)->nat == NULL ? AS_FUNC(h) : NULL;
 }
 /* t[k] = v where k is absent and t has a metatable. 0 = done, 1 = error (or it takes Sprint code), -1 = store it as usual */
+const SFunc *lua_newindex_fn(VM *vm, SpValue *o, SpValue k) {
+    SpValue t = *o;
+    if (k.type != T_STRING && k.type != T_INT) return NULL;
+    for (int depth = 0; depth < 8 && t.type == T_TABLE && AS_TABLE(t)->meta != NULL; depth++) {
+        const SpValue h = mm(vm, t, MM_NEWINDEX);
+        if (h.type == T_NIL || (k.type == T_STRING ? table_find_sstr(AS_TABLE(t), AS_STR(k)) : table_find_int(AS_TABLE(t), k.as.i)) >= 0) return NULL;
+        if (h.type == T_FUNCTION) {
+            const Proto *const p = AS_FUNC(h)->proto;
+            if (p == NULL || p->nparams != 3 || p->nrequired != 3 || p->has_rest) return NULL;
+            *o = t;
+            return AS_FUNC(h);
+        }
+        t = h;
+    }
+    return NULL;
+}
 int lua_newindex(VM *vm, SpValue o, SpValue k, SpValue v) {
     for (int depth = 0; depth < 100; depth++) {
         if (o.type == T_TABLE) {
@@ -345,8 +361,7 @@ static int miss_in(VM *vm, SpValue *argv, SpValue *ret, int framed) {
 }
 static int l_miss(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return miss_in(vm, argv, ret, 1); }
 /* #t: the last entry is nearly always the last element; otherwise search for a border */
-static int64_t tlen(STable *t) {
-    if (t->run == 2U) return t->nent;   /* a list without holes: 1, 2, ... */
+static int64_t tlen_holes(STable *t) {
     while (t->nent > 0 && t->ents[t->nent - 1].key.type == T_NIL) t->nent--;
     if (t->nent == 0) return 0;
     const SpValue lk = t->ents[t->nent - 1].key;
@@ -360,12 +375,17 @@ static int64_t tlen(STable *t) {
     while (hi - lo > 1) { const int64_t m = lo + (hi - lo) / 2; if (table_find_int(t, m) >= 0) lo = m; else hi = m; }
     return lo;
 }
+static inline int64_t tlen(STable *t) {
+    t = SP_INTS(t);
+    return t->run == 2U ? t->nent : tlen_holes(t);   /* a list without holes: 1, 2, ... */
+}
 static int arg_tab(VM *vm, const char *fn, int argc, const SpValue *argv, int i, STable **out) {
     if (i >= argc || argv[i].type != T_TABLE) return badarg(vm, fn, i + 1, "table", i < argc ? argv[i] : none());
     *out = AS_TABLE(argv[i]);
     return 0;
 }
 static SpValue geti(const STable *t, int64_t i) {
+    t = SP_INTS(t);
     const int64_t e = table_find_int(t, i);
     return e >= 0 ? t->ents[e].val : v_nil();
 }
@@ -378,7 +398,7 @@ static int l_len(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 /* the entry of t[p] when t[p] .. t[n] lie in entries that follow each other (so their values can be moved without a search), or -1 */
-static int64_t block(const STable *t, int64_t p, int64_t n) {
+static int64_t block(const STable *t, int64_t p, int64_t n) {   /* (t: SP_INTS of the table) */
     const int64_t e = p <= n ? table_find_int(t, p) : -1;
     if (e < 0 || n - p >= t->nent - e) return -1;
     if (!table_run(t) && t->run == 0U) for (int64_t i = p + 1; i <= n; i++) { const TEntry *q = &t->ents[e + (i - p)]; if (q->key.type != T_INT || q->key.as.i != i) return -1; }
@@ -388,6 +408,7 @@ static int l_insert(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)ret;
     STable *t;
     if (arg_tab(vm, "insert", argc, argv, 0, &t)) return 1;
+    t = SP_INTS(t);
     const int64_t n = tlen(t);
     if (argc == 2 && n == t->nent && n < t->cap && n > 0 && t->run == 2U && argv[1].type != T_NIL) {   /* one more place in a list that has room */
         gc_wb(vm, &t->h, argv[1]);
@@ -403,6 +424,7 @@ static int l_insert(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (p > n + 1 || p < -1000) return seti(vm, t, p, argv[2]);
     if (p >= 1 && p < n) {   /* the last element makes the room; then values move, which are in the table already (nothing for the collector to note) */
         if (seti(vm, t, n + 1, geti(t, n))) return 1;
+        t = SP_INTS(t);
         const int64_t e = block(t, p, n);
         if (e >= 0) for (int64_t i = n - p; i > 0; i--) t->ents[e + i].val = t->ents[e + i - 1].val;
         else for (int64_t i = n - 1; i >= p; i--) if (seti(vm, t, i + 1, geti(t, i))) return 1;
@@ -414,6 +436,7 @@ static int l_insert(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int l_remove(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     STable *t;
     if (arg_tab(vm, "remove", argc, argv, 0, &t)) return 1;
+    t = SP_INTS(t);
     const int64_t n = tlen(t);
     int64_t p;
     if (argc == 1 && n > 0 && n == t->nent && t->run == 2U) {   /* the last one of a list */
@@ -438,6 +461,7 @@ static int l_unpack(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (arg_tab(vm, "unpack", argc, argv, 0, &t) || opt_int(vm, "unpack", argc, argv, 1, 1, &i)) return 1;
     if (opt_int(vm, "unpack", argc, argv, 2, argc > 2 && argv[2].type != T_NIL ? 0 : tlen(t), &j)) return 1;
     if (j >= i && (uint64_t)j - (uint64_t)i >= 100000U) return vm_set_error(vm, E_VALUE, "too many results to unpack");
+    t = SP_INTS(t);
     if (j >= i && j - i < 16) {
         SP_NOINIT SpValue b[16];
         const int64_t n = j - i + 1, at = t->run != 0U && t->run != SP_RUN_FAR ? i + 1 - (int64_t)t->run : -1;
@@ -590,6 +614,7 @@ static int l_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)ret;
     STable *t;
     if (arg_tab(vm, "sort", argc, argv, 0, &t)) return 1;
+    t = SP_INTS(t);
     const SpValue cmp = argc > 1 ? argv[1] : v_nil();
     if (cmp.type != T_NIL && cmp.type != T_FUNCTION) return badarg(vm, "sort", 2, "function", cmp);
     if (vm->in_pure && cmp.type != T_NIL) return 1;
@@ -640,6 +665,7 @@ static int l_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     free(at);
     return failed;
 }
+static int is_int_key(SpValue k) { int64_t i; return k.type == T_INT || (k.type == T_FLOAT && dbl_int(k.as.f, &i)); }
 /* next(t[, k]) -> [key, value] or nil. The place of the last answer is kept: the key may have been removed meanwhile */
 /* next(t, k): the key and the value behind k in kv, two nils at the end; not 0: an error */
 int lua_next_kv(VM *vm, int argc, SpValue *argv, SpValue *kv) {
@@ -647,10 +673,38 @@ int lua_next_kv(VM *vm, int argc, SpValue *argv, SpValue *kv) {
     int64_t c = 0;
     if (arg_tab(vm, "next", argc, argv, 0, &t)) return 1;
     t->h.xt = 1U;
+    if (t->list != NULL) t->list->h.xt = 1U;
     if (argc > 1 && argv[1].type != T_NIL) {
+        {   /* nearly always: the key the last next() of this table gave, and an entry behind it */
+            const int in_names = vm->lua_nc >= SP_NEXT_NAMES;
+            const STable *const u = t->list != NULL && !in_names ? t->list : t;
+            const int64_t at = in_names ? vm->lua_nc - SP_NEXT_NAMES : vm->lua_nc;
+            if (at > 0 && at < u->nent && u->ents[at].key.type != T_NIL && u->ents[at - 1].key.type == argv[1].type && u->ents[at - 1].key.as.i == argv[1].as.i && argv[1].type != T_FLOAT &&
+                (t->list != NULL || !in_names)) {
+                vm->lua_nk = kv[0] = u->ents[at].key;
+                kv[1] = u->ents[at].val;
+                vm->lua_nc++;
+                return 0;
+            }
+        }
+        if (t->list != NULL) {   /* the same with positions of table_next: the list's, then the names' */
+            const int64_t in_list = vm->lua_nc < SP_NEXT_NAMES;
+            const STable *const u = in_list ? t->list : t;
+            const int64_t at = in_list ? vm->lua_nc : vm->lua_nc - SP_NEXT_NAMES, base = in_list ? 0 : SP_NEXT_NAMES;
+            const int64_t q = at > 0 && at <= u->nent ? at - 1 : -1;
+            if (q >= 0 && sp_same(u->ents[q].key, argv[1])) c = q + 1 + base;
+            else if ((c = table_find_any(vm, t, argv[1]) + 1) == 0) {
+                if (!sp_same(vm->lua_nk, argv[1])) return vm_set_error(vm, E_KEY, "invalid key to 'next'");
+                if (q >= 0 && u->ents[q].key.type != T_NIL) return vm_set_error(vm, E_KEY, "invalid key to 'next'");
+                if (q < 0 && !(at > u->nent)) return vm_set_error(vm, E_KEY, "invalid key to 'next'");
+                c = q >= 0 ? q + 1 + base : in_list ? SP_NEXT_NAMES : SP_NEXT_NAMES + t->nent;
+            } else if (!is_int_key(argv[1])) c += SP_NEXT_NAMES;
+            goto from;
+        }
         const int64_t e = vm->lua_nc > 0 && vm->lua_nc <= t->nent ? vm->lua_nc - 1 : -1;
         if (e >= 0 && sp_same(t->ents[e].key, argv[1])) c = e + 1;
         else if ((c = table_find_any(vm, t, argv[1]) + 1) == 0) {
+            if (!sp_same(vm->lua_nk, argv[1])) return vm_set_error(vm, E_KEY, "invalid key to 'next'");
             if (e < 0 || t->ents[e].key.type != T_NIL) {
                 if (vm->lua_nc > t->nent) { kv[0] = kv[1] = v_nil(); return 0; }
                 return vm_set_error(vm, E_KEY, "invalid key to 'next'");
@@ -658,9 +712,11 @@ int lua_next_kv(VM *vm, int argc, SpValue *argv, SpValue *kv) {
             c = e + 1;
         }
     }
+from:
     c = table_next(t, c, &kv[0], &kv[1]);
     if (c < 0) { kv[0] = kv[1] = v_nil(); return 0; }
     vm->lua_nc = c;
+    vm->lua_nk = kv[0];
     return 0;
 }
 static int l_next(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -678,7 +734,7 @@ static int it_pairs(VM *vm, SIterator *it, SpValue out[2]) {
 }
 static int it_ipairs(VM *vm, SIterator *it, SpValue out[2]) {
     (void)vm;
-    const STable *t = AS_TABLE(it->held);
+    const STable *t = SP_INTS(AS_TABLE(it->held));
     const int64_t i = ++it->a;
     int64_t e = it->b;   /* the elements usually follow each other */
     if (!(e < t->nent && t->ents[e].key.type == T_INT && t->ents[e].key.as.i == i)) e = table_find_int(t, i);
@@ -691,9 +747,11 @@ static int it_ipairs(VM *vm, SIterator *it, SpValue out[2]) {
 static const IterClass pairs_class = {"pairs", 2, it_pairs}, ipairs_class = {"ipairs", 2, it_ipairs};
 int64_t lua_for_state(const SIterator *it) {
     if (it->a != 0 || it->done || it->held.type != T_TABLE) return 0;
-    return it->cls == &pairs_class ? LUA_FOR_PAIRS : it->cls == &ipairs_class ? LUA_FOR_IPAIRS : 0;
+    return it->cls == &pairs_class ? (AS_TABLE(it->held)->list != NULL ? LUA_FOR_PAIRS_LIST : LUA_FOR_PAIRS) : it->cls == &ipairs_class ? LUA_FOR_IPAIRS : 0;
 }
+SpValue lua_for_table(const SIterator *it, int64_t state) { return state == LUA_FOR_IPAIRS ? v_obj(T_TABLE, SP_INTS(AS_TABLE(it->held))) : it->held; }
 int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v) {
+    t = SP_INTS(t);
     int64_t e = cur;   /* the elements usually are the first entries, in order */
     if (!(e < t->nent && t->ents[e].key.type == T_INT && t->ents[e].key.as.i == cur + 1)) e = table_find_int(t, cur + 1);
     if (e < 0) return 0;
@@ -705,6 +763,7 @@ static int l_pairs(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     STable *t;
     if (arg_tab(vm, "for iterator", argc, argv, 0, &t)) return 1;
     t->h.xt = 1U;   /* positions in it are held from here on (table.c t_drop_first) */
+    if (t->list != NULL) t->list->h.xt = 1U;
     *ret = v_obj(T_ITERATOR, vm_new_iterator(vm, &pairs_class, argv[0], 0, 0, 0));
     return 0;
 }
@@ -723,6 +782,7 @@ static int l_inext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     else if (argv[1].type == T_FLOAT && !(argv[1].as.f > floor(argv[1].as.f)) && fabs(argv[1].as.f) < 9007199254740992.0) i = (int64_t)argv[1].as.f;
     else return vm_set_error(vm, E_TYPE, "bad argument #2 to 'ipairs' (number expected)");
     i = (int64_t)((uint64_t)i + 1U);
+    t = SP_INTS(t);
     const int64_t e = table_find_int(t, i);
     if (e < 0) return 0;
     const SpValue kv[2] = {v_int(i), t->ents[e].val};
@@ -1034,6 +1094,12 @@ static int l_cocreate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (!vm->lua_none) vm->lua_none = vm_new_array(vm, 0);
     if (argv[0].type != T_FUNCTION || AS_FUNC(argv[0])->nat || AS_FUNC(argv[0])->proto->ndefaults != 0) return 0;
     *ret = v_obj(T_COROUTINE, vm_new_coroutine(vm, AS_FUNC(argv[0]), 4096));
+    return 0;
+}
+static int l_costatus(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (argc < 1 || argv[0].type != T_COROUTINE) return vm_set_error(vm, E_TYPE, "bad argument #1 to 'status' (coroutine expected)");
+    const int st = AS_CO(argv[0])->status;
+    *ret = v_obj(T_STRING, vm->co_status_names[st >= CO_SUSPENDED && st <= CO_DEAD ? st : CO_DEAD]);
     return 0;
 }
 /* coroutine.resume(co, ...) */
@@ -2488,8 +2554,8 @@ const NativeDesc lib_lua_fns[] = {
     {"rep", 2, 3, l_rep}, {"scan", 5, 5, l_scan}, {"hex", 1, 1, l_hex}, {"find", 2, 4, l_find}, {"match", 2, 3, l_match}, {"gnext", 1, 1, l_gnext}, {"gstate", 2, 2, l_gstate}, {"gsub", 3, 4, l_gsub}, {"format", 1, -1, l_format},
     {"abs", 0, -1, l_mabs}, {"sqrt", 0, -1, l_msqrt}, {"sin", 0, -1, l_msin}, {"cos", 0, -1, l_mcos}, {"tan", 0, -1, l_mtan}, {"asin", 0, -1, l_masin}, {"acos", 0, -1, l_macos}, {"atan", 0, -1, l_matan}, {"exp", 0, -1, l_mexp}, {"log", 0, -1, l_mlog}, {"log10", 0, -1, l_mlog10}, {"sinh", 0, -1, l_msinh}, {"cosh", 0, -1, l_mcosh}, {"tanh", 0, -1, l_mtanh}, {"atan2", 0, -1, l_matan2}, {"deg", 0, -1, l_mdeg}, {"rad", 0, -1, l_mrad}, {"pow", 0, -1, l_mpow}, {"ldexp", 0, -1, l_mldexp}, {"frexp", 0, -1, l_mfrexp}, {"modf", 0, -1, l_mmodf}, {"max", 0, -1, l_mmax}, {"min", 0, -1, l_mmin}, {"len", 0, -1, l_slen},
     {"u8len", 1, 3, l_u8len}, {"u8codepoint", 1, 3, l_u8codepoint}, {"u8char", 0, -1, l_u8char}, {"u8offset", 1, 3, l_u8offset}, {"u8next", 1, 2, l_u8next},
-    {"sort", 1, 2, l_sort},
-    {"cocreate", 1, 1, l_cocreate}, {"resume", 1, -1, l_coresume}, {"yield", 0, -1, l_coyield}, {"cogo", 2, 2, l_cogo}, {"wrapped", 1, 1, l_wrapped}, {"copass", 1, 1, l_copass},
+    {"cocreate", 1, 1, l_cocreate}, {"costatus", 0, 1, l_costatus}, {"sort", 1, 2, l_sort},
+    {"resume", 1, -1, l_coresume}, {"yield", 0, -1, l_coyield}, {"cogo", 2, 2, l_cogo}, {"wrapped", 1, 1, l_wrapped}, {"copass", 1, 1, l_copass},
     {"fail", 0, 2, l_fail}, {"where", 0, 1, l_where}, {"enable", 1, 1, l_enable}, {"globals", 0, 0, l_globals}, {"put", 1, 1, l_put}, {"load", 4, 4, l_load},
     {NULL, 0, 0, NULL}};
 int lua_pure_native(const NativeDesc *d) {
@@ -2502,7 +2568,7 @@ int lua_co_yields(const NativeDesc *d) { return d->fn == l_coyield; }
 int lua_co_native(const NativeDesc *d) { return d->fn == l_coresume || d->fn == l_cogo; }
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
-        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_char, -1}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
+        {l_ext, 28}, {l_getmeta, 29}, {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_char, -1}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
         {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}, {l_insert, 24}, {l_type, 25}, {l_cat, -2}, {l_next, 26}, {l_random, -3}, {l_rawget, 27}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;

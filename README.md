@@ -319,7 +319,7 @@ total 12
   - 本物の LÖVE 11.5 の出力と並べて確かめた。違いが残るところ: スレッドは本当の並列ではなく順番に進む、残響エフェクトは近似、録音デバイスは無い、`ffi` と `socket` / `enet` は無い、MSAA とガンマ補正モードは無い、専有全画面はデスクトップ全画面と同じ扱い、画面を回す `displayrotated` などスマートフォン専用の出来事は起きない。実物のゲームコントローラーと Windows の音・ウィンドウ操作は未確認
   - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
 - **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致
-  - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文に変数名が入らない（`attempt to index a nil value (key 'x')`）、`pairs` は挿入順、`-0` になる整数の計算は `0`
+  - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文に変数名が入らない（`attempt to index a nil value (key 'x')`）、`pairs` は挿入順（x86-64 では、配列と名前付きの値が混ざった大きめの table は配列の部分が先）、`-0` になる整数の計算は `0`
   - 使えないもの: ffi、C module、`string.dump`、`newproxy` の型（表になる）、2段以上外側への `setfenv` / `getfenv`、ループの末尾か直後以外への `goto`、メタメソッド・`sort` の比較・`gsub` の関数の中での `yield`
   - 速さ: 12本の小さな試験では、LuaJIT より速いのは関数呼び出し・数値ループ・`pairs`・`gsub`・クロージャ・`sort`（0.4〜0.8倍の時間）。文字列はほぼ同じ、`math` は約1.2倍。遅いのはメソッド呼び出し（約1.5倍）、`ipairs`（約1.9倍）、表の読み書き（約2.8倍）、グローバル変数（約2.9倍）
 - **itertools / strutil**: 同梱module（Sprintで書かれバイナリに埋め込み）。`itertools` は `enumerate` `zip` `take`/`drop` `chunks` `windows` `flatten` `unique` `group_by` `partition` `sum` `min_by`/`max_by` `sort_by` など、`strutil` は `pad_left`/`pad_right`/`center` `title` `words` `truncate` `wrap` `indent` `reverse` など

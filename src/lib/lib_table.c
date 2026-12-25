@@ -13,7 +13,7 @@ static int t_keys(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (need_table(vm, argv[0])) return 1;
     STable *t = AS_TABLE(argv[0]);
-    SArray *a = vm_new_array(vm, t->count);
+    SArray *a = vm_new_array(vm, table_count(t));
     SpValue k;
     int64_t c = 0;
     while ((c = table_next(t, c, &k, NULL)) >= 0) (void)array_push(vm, a, k);
@@ -24,7 +24,7 @@ static int t_values(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (need_table(vm, argv[0])) return 1;
     STable *t = AS_TABLE(argv[0]);
-    SArray *a = vm_new_array(vm, t->count);
+    SArray *a = vm_new_array(vm, table_count(t));
     SpValue v;
     int64_t c = 0;
     while ((c = table_next(t, c, NULL, &v)) >= 0) (void)array_push(vm, a, v);
@@ -35,7 +35,7 @@ static int t_items(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (need_table(vm, argv[0])) return 1;
     STable *t = AS_TABLE(argv[0]);
-    SArray *a = vm_new_array(vm, t->count);
+    SArray *a = vm_new_array(vm, table_count(t));
     SpValue k, v;
     int64_t c = 0;
     while ((c = table_next(t, c, &k, &v)) >= 0) {
@@ -51,7 +51,7 @@ static int t_copy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (need_table(vm, argv[0])) return 1;
     STable *t = AS_TABLE(argv[0]);
-    STable *n = vm_new_table(vm, t->count);
+    STable *n = vm_new_table(vm, table_count(t));
     SpValue k, v;
     int64_t c = 0;
     while ((c = table_next(t, c, &k, &v)) >= 0)
@@ -74,12 +74,14 @@ static int t_clear(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
     if (need_table(vm, argv[0])) return 1;
     STable *t = AS_TABLE(argv[0]);
+again:
     for (int64_t i = 0; i < t->nent; i++) { t->ents[i].key = v_nil(); t->ents[i].val = v_nil(); }
-    if (t->idx) for (int64_t i = 0; i < (int64_t)t->idxcap; i++) t->idx[i] = -1;
+    if (t->idx) { for (int64_t i = 0; i < (int64_t)t->idxcap; i++) t->idx[i] = -1; t->iused = 0U; }
     t->nent = 0;
     t->run = 0U;
     t->count = 0;
     t->version++;
+    if (t->list != NULL) { t = t->list; goto again; }
     return 0;
 }
 static int t_reserve(VM *vm, int argc, SpValue *argv, SpValue *ret) {

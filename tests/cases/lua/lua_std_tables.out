@@ -102,7 +102,7 @@ select	false	bad argument #1 to '?' (number expected, got nil)
 next	true
 next	true	1	5
 next	true
-next	true
+next	false	invalid key to 'next'
 next	false	bad argument #1 to '?' (table expected, got no value)
 pairs	false	bad argument #1 to '?' (table expected, got nil)
 ipairs	false	bad argument #1 to '?' (table expected, got nil)
@@ -176,7 +176,7 @@ co	false	tests/cases/lua/lua_std_tables.lua:21: inco
 co	false	{1=5}
 co	true
 co	false	attempt to yield across C-call boundary
-co	false	expected a coroutine, not nil
+co	false	bad argument #1 to '?' (coroutine expected)
 co	false	cannot resume dead coroutine
 co	true	true	false	cannot resume running coroutine
 coin	true	thread	nil	true

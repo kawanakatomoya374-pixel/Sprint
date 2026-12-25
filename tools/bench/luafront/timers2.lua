@@ -1,0 +1,1 @@
+local T={} local now=0 local function after(d,f) local t={at=now+d,f=f} local i=#T while i>0 and T[i].at<t.at do T[i+1]=T[i] i=i-1 end T[i+1]=t end local c=0 local function tick() c=c+1 after(0.1+(c%7)*0.05,tick) end for i=1,20 do after(i*0.01,tick) end for f=1,20000 do now=now+0.016 while #T>0 and T[#T].at<=now do local t=T[#T] T[#T]=nil t.f() end end print(c,#T)

@@ -4575,6 +4575,14 @@ static int jh_tnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
         if (n == 2) dst[1] = v;
         return 1;
     }
+    if (st[2].as.i == LUA_FOR_PAIRS_LIST) {
+        SpValue v;
+        const int64_t nx = table_next(t, st[1].as.i, &dst[0], &v);
+        if (nx < 0) return 2;
+        st[1].as.i = nx;
+        if (n == 2) dst[1] = v;
+        return 1;
+    }
     if ((int64_t)t->version != st[2].as.i && st[2].as.i != LUA_FOR_PAIRS) return 0;   /* "modified during iteration": the interpreter reports it */
     const TEntry *e = t->ents;
     int64_t cur = st[1].as.i;
@@ -4623,7 +4631,7 @@ static int jh_fprep(VM *vm, const SpValue *ops, unsigned s, SpValue *dst) {
     if (vm->lua && it.type == T_ITERATOR) {
         const int64_t lf = lua_for_state(AS_ITER(it));
         if (lf == 0) return 0;
-        st[0] = AS_ITER(it)->held;
+        st[0] = lua_for_table(AS_ITER(it), lf);
         st[1] = v_int(0);
         st[2] = v_int(lf);
         return 1;
@@ -4642,16 +4650,17 @@ static int jh_fprep_lua(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
     if (ops[0].type == T_ITERATOR) {   /* L.known(...) */
         const int64_t lf = lua_for_state(AS_ITER(ops[0]));
         if (lf == 0) return 0;
-        st[0] = AS_ITER(ops[0])->held;
+        st[0] = lua_for_table(AS_ITER(ops[0]), lf);
         st[1] = v_int(0);
         st[2] = v_int(lf);
         return 1;
     }
     if (ops[0].type != T_TABLE) return jh_fprep(vm, ops, n & 0xffffU, dst);
-    if (!(n >> 16)) AS_TABLE(ops[0])->h.xt = 1U;   /* positions in it are held from here on (table.c t_drop_first) */
-    st[0] = ops[0];
+    STable *const t = AS_TABLE(ops[0]);
+    if (!(n >> 16)) { t->h.xt = 1U; if (t->list != NULL) t->list->h.xt = 1U; }   /* positions in it are held from here on (table.c t_drop_first) */
+    st[0] = n >> 16 ? v_obj(T_TABLE, SP_INTS(t)) : ops[0];
     st[1] = v_int(0);
-    st[2] = v_int(n >> 16 ? LUA_FOR_IPAIRS : LUA_FOR_PAIRS);
+    st[2] = v_int(n >> 16 ? LUA_FOR_IPAIRS : t->list != NULL ? LUA_FOR_PAIRS_LIST : LUA_FOR_PAIRS);
     return 1;
 }
 
@@ -4877,6 +4886,7 @@ static __attribute__((noinline)) int jh_getother(VM *vm, const STable *t, const 
     const int64_t e = other_find(vm, t, &kn);
     vm->lk_t = NULL;
     if (e < 0 && t->meta) return 0;
+    if (kn.type == T_INT) t = SP_INTS(t);
     *dst = e >= 0 ? t->ents[e].val : v_nil();
     return 1;
 }
@@ -4885,6 +4895,7 @@ static __attribute__((noinline)) int jh_setother(VM *vm, STable *t, const SpValu
     if (!other_key(k, &kn)) return 0;
     if (v->type != T_NIL) {
         const int64_t e = other_find(vm, t, &kn);
+        if (e >= 0 && kn.type == T_INT) t = SP_INTS(t);
         if (e >= 0) { gc_wb(vm, &t->h, *v); t->ents[e].val = *v; return 1; }
     }
     return table_set(vm, t, kn, *v) == 0;
@@ -4912,7 +4923,7 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
     if (k->type == T_FLOAT && o->type == T_TABLE && other_key(k, &whole)) k = &whole;
     switch (o->type) {
     case T_TABLE: {
-        const STable *t = AS_TABLE(*o);
+        const STable *t = k->type == T_INT ? SP_INTS(AS_TABLE(*o)) : AS_TABLE(*o);
         int64_t e;
         if (t == vm->lk_t && vm->lk_k == k->as.i && ((k->type == T_INT && vm->lk_ver == t->version) || (k->type == T_STRING && vm->lk_ver == ~t->version))) {
             r = vm->lk_e >= 0 ? t->ents[vm->lk_e].val : v_nil();   /* `k in t` or an earlier read has just searched for it */
@@ -5365,7 +5376,7 @@ static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn
         const STable *t = AS_TABLE(c);
         if (x.type == T_INT) {
             const int64_t e = table_find_int(t, x.as.i);
-            vm->lk_t = t; vm->lk_e = e; vm->lk_k = x.as.i; vm->lk_ver = t->version;
+            vm->lk_t = SP_INTS(t); vm->lk_e = e; vm->lk_k = x.as.i; vm->lk_ver = SP_INTS(t)->version;
             *dst = v_bool(e >= 0);
             return 1;
         }
@@ -5437,6 +5448,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
         if (__builtin_expect(t->meta != NULL, 0)) {   /* a Lua table with a metatable: __newindex may want the new key */
             const int64_t has = v->type == T_NIL ? -1 : k->type == T_STRING ? table_find_name(t, AS_STR(*k)) : k->type == T_INT ? table_find_int(t, k->as.i) : -1;
             if (has >= 0) {   /* no new key */
+                if (k->type == T_INT) t = SP_INTS(t);
                 gc_wb(vm, &t->h, *v);
                 t->ents[has].val = *v;
                 return 1;
@@ -5452,6 +5464,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
         SpValue whole;
         if (k->type == T_FLOAT && other_key(k, &whole)) k = &whole;
         if (k->type != T_STRING && k->type != T_INT) return jh_setother(vm, t, k, v);
+        if (k->type == T_INT) t = SP_INTS(t);
         if (v->type != T_NIL) {   /* the key is already there: overwrite the value in place (the common case of t[k] = t[k] + 1) */
             int64_t e;
             if (k->type == T_INT) {
@@ -5660,7 +5673,7 @@ static int run_set(JC *c, uint32_t next, int pa, const SString *name, int64_t he
     return 1;
 }
 /* is a table like this one worth the fast path? (no sample: likely) */
-static int run_sample(const Ent *e) { return !hint_table(e) || AS_TABLE(*e->hint)->run != 0U; }
+static int run_sample(const Ent *e) { return !hint_table(e) || SP_INTS(AS_TABLE(*e->hint))->run != 0U; }
 #endif
 static int do_get_index_h(JC *c, uint32_t pc) {
     int pb = c->dep - 1, pa = c->dep - 2;
@@ -5690,7 +5703,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
         }
         if (!rhint && hint_table(ha) && (hb->ty == TY_INT || (hb->ty == TY_UNK && hint_ty(hb->hint) == TY_INT))) {
             /* an integer key, a list kept in a table: what its first and its last entry both are */
-            const STable *ht = AS_TABLE(*ha->hint);
+            const STable *ht = SP_INTS(AS_TABLE(*ha->hint));
             if (ht->nent > 0 && ht->ents[0].key.type == T_INT && ht->ents[0].val.type != T_NIL && ht->ents[0].val.type == ht->ents[ht->nent - 1].val.type) rhint = &ht->ents[0].val;
         }
         if (c->vm->lua && ha->hint && (ha->hint->type == T_NATIVE || ha->hint->type == T_INSTANCE || ha->hint->type == T_STRING) && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING)
@@ -5758,8 +5771,53 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     return 1;
 }
 
+#if SP_JIT_X86
+/* Lua: argv[-1][argv[0]] = argv[1] where a function in __newindex may want it. 1: its call is laid out from argv[-1] on; 2: stored */
+static int jh_lua_newindex(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst; (void)fn; (void)argc; (void)want;
+    if (argv[-1].type != T_TABLE) return 0;
+    STable *const t = AS_TABLE(argv[-1]);
+    if (argv[0].type == T_STRING && argv[1].type != T_NIL) {
+        const int64_t e = table_find_sstr(t, AS_STR(argv[0]));
+        if (e >= 0) { gc_wb(vm, &t->h, argv[1]); t->ents[e].val = argv[1]; return 2; }
+    }
+    if (t->meta == NULL) return 0;
+    SpValue o = argv[-1];
+    const SFunc *const h = lua_newindex_fn(vm, &o, argv[0]);
+    if (h == NULL || h->proto->junit == NULL) return 0;
+    argv[-1] = o;
+    return lua_args_go(vm, h, argv, 2U, 1U, 0U);
+}
+/* does a table like the sample have a function there for new keys? */
+static int wants_newindex(const JC *c, const Ent *a) {
+    if (!c->vm->lua || c->cur_ic != 0 || !hint_table(a)) return 0;
+    const STable *const mt = AS_TABLE(*a->hint)->meta;
+    const int64_t e = mt != NULL && c->vm->lua_names[1] != NULL ? table_find_sstr(mt, c->vm->lua_names[1]) : -1;
+    return e >= 0 && mt->ents[e].val.type == T_FUNCTION;
+}
+static int do_newindex(JC *c, uint32_t pc) {
+    const int pa = c->dep - 3;
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    const int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = 0U;
+    const uint8_t two[3] = {0x83, 0xf8, 0x02};
+    size_t made = 0;
+    EM(ST_hnat, soff(c, c->dep), soff(c, pa + 1), 2, soff(c, c->dep), 0, (uint64_t)(uintptr_t)jh_lua_newindex);
+    if (!xput(c, two, 3) || !x_jl(c, 0x4, &made)) return 0;
+    EM(ST_ucall_v, soff(c, pa), FK_DROP, 0, 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + 1U));
+    x_land(c, made);
+    c->dep -= 3;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return after_call(c, pc + 1U);
+}
+#endif
 static int do_set_index_h(JC *c, uint32_t pc) {
     int pv = c->dep - 1, pi = c->dep - 2, pa = c->dep - 3;
+#if SP_JIT_X86
+    if (wants_newindex(c, &c->st[pa])) return do_newindex(c, pc);
+#endif
     /* the entry a constant string key sits at now (taken before the operands are materialized): the stencil re-checks it */
     int64_t he = -1;
     int skey = 0;

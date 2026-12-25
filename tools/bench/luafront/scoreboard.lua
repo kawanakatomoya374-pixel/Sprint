@@ -1,0 +1,1 @@
+local b={} local r=5 for i=1,3000 do r=(r*16807)%2147483647 local s=r%10000 local at=#b+1 for k=1,#b do if s>b[k].s then at=k break end end table.insert(b,at,{n='p'..i,s=s}) if #b>100 then b[101]=nil end end local t=0 for i,e in ipairs(b) do t=t+e.s*i end print(t)

@@ -127,7 +127,7 @@ static int n_len(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     switch (argv[0].type) {
     case T_STRING: *ret = v_int(AS_STR(argv[0])->len); return 0;
     case T_ARRAY: *ret = v_int(AS_ARRAY(argv[0])->len); return 0;
-    case T_TABLE: *ret = v_int(AS_TABLE(argv[0])->count); return 0;
+    case T_TABLE: *ret = v_int(table_count(AS_TABLE(argv[0]))); return 0;
     case T_NATIVE:
         if (typed_is(argv[0])) { *ret = v_int(typed_len(argv[0])); return 0; }
         return vm_set_error(vm, E_TYPE, "object of type '%s' has no len()", type_name(argv[0]));
@@ -449,7 +449,7 @@ static int n_delete(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int n_tomit(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argv[0].type != T_TABLE) return vm_set_error(vm, E_TYPE, "cannot destructure %s with a table pattern", type_name(argv[0]));
     STable *t = AS_TABLE(argv[0]);
-    STable *n = vm_new_table(vm, t->count);
+    STable *n = vm_new_table(vm, table_count(t));
     SpValue k, v;
     int64_t c = 0;
     while ((c = table_next(t, c, &k, &v)) >= 0) {
@@ -477,7 +477,7 @@ static int deep_eq(VM *vm, SpValue a, SpValue b, int depth, int *res) {
     if (a.type == T_TABLE && b.type == T_TABLE) {
         STable *x = AS_TABLE(a), *y = AS_TABLE(b);
         if (x == y) { *res = 1; return 0; }
-        if (x->count != y->count) { *res = 0; return 0; }
+        if (table_count(x) != table_count(y)) { *res = 0; return 0; }
         SpValue k, v, w;
         int64_t c = 0;
         while ((c = table_next(x, c, &k, &v)) >= 0) {

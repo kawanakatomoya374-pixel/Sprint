@@ -218,7 +218,18 @@ static void t_idx_insert_h(STable *t, int32_t e, uint64_t h) {
     uint64_t mask = (uint64_t)t->idxcap - 1;
     uint64_t i = h & mask;
     while (t->idx[i] >= 0) i = (i + 1) & mask;
+    if (t->idx[i] == -1) t->iused++;
     t->idx[i] = e;
+}
+/* the entry at this place of the index is taken out: a search stops here when nothing comes behind it, else it has to go on */
+static void t_idx_drop(STable *t, uint64_t i) {
+    const uint64_t mask = (uint64_t)t->idxcap - 1;
+    if (t->idx[(i + 1) & mask] != -1) { t->idx[i] = -2; return; }
+    do { t->idx[i] = -1; t->iused--; i = (i - 1) & mask; } while (t->idx[i] == -2);
+}
+/* the last entries are dead: their places are used again (unless a traversal holds a position in the table) */
+static inline void t_trim(STable *t) {
+    if (t->h.xt == 0U) while (t->nent > 0 && t->ents[t->nent - 1].key.type == T_NIL) t->nent--;
 }
 
 static void t_idx_insert(STable *t, int32_t e) {
@@ -232,7 +243,8 @@ static int64_t t_icap(int64_t cap) {
 }
 static void t_index_fill(STable *t) {
     for (int64_t i = 0; i < (int64_t)t->idxcap; i++) t->idx[i] = -1;
-    for (int64_t i = 0; i < t->nent; i++) t_idx_insert(t, (int32_t)i);
+    t->iused = 0U;
+    for (int64_t i = 0; i < t->nent; i++) if (t->ents[i].key.type != T_NIL) t_idx_insert(t, (int32_t)i);
 }
 /* a run gets its index */
 static void t_index(VM *vm, STable *t) {
@@ -243,6 +255,73 @@ static void t_index(VM *vm, STable *t) {
     t->run = 0U;
     t_index_fill(t);
 }
+#if SP_JIT_X86
+/* A Lua table with names and a list t[1 .. n] beyond a handful of entries (an object that is a stack, an array with its length in `n`): the entries
+ * with integer keys go to a table of their own, which is a run and stays as fast as a list alone; the names stay. Only done when the integer keys are
+ * such a list now; from then on every integer key goes there (SP_INTS), whatever becomes of the list. Compiled code of this machine knows about it. */
+static int t_split_at(VM *vm, STable *t, int64_t least) {
+    int64_t n = 0, first = 0;
+    if (!vm->lua || t->list != NULL || t->nent <= least) return 0;
+    for (int64_t i = 0; i < t->nent; i++) {
+        if (t->ents[i].key.type != T_INT) continue;
+        if (n == 0) { first = t->ents[i].key.as.i; if (first < 0 || first > 1) return 0; }
+        else if (t->ents[i].key.as.i != first + n) return 0;
+        n++;
+    }
+    const int64_t names = t->count - n;
+    if (n < least || names <= 0) return 0;
+    STable *const l = vm_new_table(vm, n * 2 > 16 ? n * 2 : 16);
+    const int64_t cap = names < 4 ? 4 : names <= TABLE_SMALL ? TABLE_SMALL : names * 2;
+    TEntry *const ne = vm_mem(vm, NULL, 0, (size_t)cap * sizeof(TEntry));
+    int64_t a = 0, b = 0;
+    for (int64_t i = 0; i < t->nent; i++) {
+        if (t->ents[i].key.type == T_NIL) continue;
+        if (t->ents[i].key.type == T_INT) l->ents[a++] = t->ents[i]; else ne[b++] = t->ents[i];
+    }
+    l->nent = l->count = n;
+    l->run = run_mark(first);
+    l->h.xt = t->h.xt;
+    t_unslide(t);
+    if (!table_inline(t)) vm_mem(vm, t->ents, (size_t)t->cap * sizeof(TEntry), 0);
+    if (t->idx) vm_mem(vm, t->idx, (size_t)t->idxcap * sizeof(int32_t), 0);
+    t->ents = ne;
+    t->cap = cap;
+    t->nent = t->count = names;
+    t->idx = NULL;
+    t->idxcap = 0U;
+    t->run = 0U;
+    t->version++;
+    if (cap > TABLE_SMALL) t_index(vm, t);
+    t->list = l;
+    gc_wb(vm, &t->h, v_obj(T_TABLE, l));
+    return 1;
+}
+static int t_split(VM *vm, STable *t) { return t_split_at(vm, t, 4); }
+/* a loop that is being compiled puts entries behind t[1] .. t[n] of a small table with names: now, so that the code knows the list. Only when the names come
+ * first: they keep their places. */
+int table_split_early(VM *vm, STable *t) {
+    int64_t e = 0;
+    while (e < t->nent && t->ents[e].key.type == T_STRING) e++;
+    for (int64_t i = e; i < t->nent; i++) if (t->ents[i].key.type != T_INT) return 0;
+    return t->nent <= TABLE_SMALL && t_split_at(vm, t, 1);
+}
+/* the same for a long run that gets a name */
+static int t_split_run(VM *vm, STable *t) {
+    if (!vm->lua || t->list != NULL || t->nent < 4 || t->run == 0U || t->ents[0].key.as.i < 0) return 0;
+    STable *const l = vm_new_table(vm, 0);
+    l->ents = t->ents; l->cap = t->cap; l->nent = t->nent; l->count = t->count; l->idxcap = t->idxcap; l->run = t->run; l->h.xt = t->h.xt; l->version = t->version;
+    t->ents = NULL; t->cap = 0; t->nent = 0; t->count = 0; t->idxcap = 0U; t->run = 0U;
+    t->ents = vm_mem(vm, NULL, 0, 4U * sizeof(TEntry));
+    t->cap = 4;
+    t->version++;
+    t->list = l;
+    gc_wb(vm, &t->h, v_obj(T_TABLE, l));
+    return 1;
+}
+#else
+static int t_split(VM *vm, STable *t) { (void)vm; (void)t; return 0; }
+static int t_split_run(VM *vm, STable *t) { (void)vm; (void)t; return 0; }
+#endif
 static int t_is_run(const TEntry *e, int64_t n) {   /* (dead entries do not count: the caller drops them) */
     while (n > 0 && e->key.type == T_NIL) { e++; n--; }
     if (n > 0 && (e[0].key.type != T_INT || e[0].key.as.i > INT64_MAX - INT32_MAX)) return 0;
@@ -275,15 +354,19 @@ static TEntry *t_new_front(VM *vm, STable *t, int64_t key) {
     return t->ents;
 }
 /* the place for a new entry with this key (known to be absent) */
-static TEntry *t_new_entry(VM *vm, STable *t, SpValue key) {
+static TEntry *t_new_entry(VM *vm, STable **tp, SpValue key) {
+    STable *t = *tp;
+    if (t->nent == t->cap && t->cap * 2 > TABLE_SMALL && !t_run(t) && t_split(vm, t) && key.type == T_INT) *tp = t = t->list;
     if (t->nent == t->cap && t->idx == NULL && (int64_t)t->idxcap * 2 >= t->nent && t->idxcap != 0) t_unslide(t);   /* a queue goes round in its place */
     if (t->nent == t->cap) {
         t_unslide(t);
         int64_t nc = t->count * 2 > t->cap ? (t->cap ? t->cap * 2 : 4) : (t->cap ? t->cap : 4);
         t_rebuild(vm, t, nc);
     }
+    if (t->idx && t->iused > t->idxcap / 4U * 3U) t_index_fill(t);   /* mostly places where entries were taken out: a search has to find an end */
     if (key.type == T_INT && vm->lua && t->run != 0U && t->idx == NULL && t->nent != 0 && t->nent == t->count && t->h.xt == 0U && key.as.i >= 0 && key.as.i == t->ents[0].key.as.i - 1)
         return t_new_front(vm, t, key.as.i);
+    if (t_run(t) && key.type != T_INT) (void)t_split_run(vm, t);
     if (t_run(t) && !(key.type == T_INT && (t->nent ? key.as.i == t->ents[0].key.as.i + t->nent : key.as.i <= INT64_MAX - INT32_MAX))) t_index(vm, t);
     if (t->run != 0U && !(key.type == T_INT && key.as.i == t->ents[0].key.as.i + t->nent)) t->run = 0U;
     return &t->ents[t->nent];
@@ -336,7 +419,7 @@ int table_reserve(VM *vm, STable *t, int64_t n) {
 
 int table_fill_list(VM *vm, STable *t, int64_t first, const SArray *a) {
     const int64_t n = a->len;
-    if (n <= 0 || n > INT32_MAX / 4 || t->nent != 0 || t->idx != NULL || t->idxcap != 0U || t->run != 0U || t->h.xt != 0U || first < 0 || first > INT32_MAX) return 0;
+    if (n <= 0 || n > INT32_MAX / 4 || t->list != NULL || t->nent != 0 || t->idx != NULL || t->idxcap != 0U || t->run != 0U || t->h.xt != 0U || first < 0 || first > INT32_MAX) return 0;
     for (int64_t k = 0; k < n; k++) if (array_get(a, k).type == T_NIL) return 0;
     if (n > t->cap || !t->ents) t_rebuild(vm, t, n < 4 ? 4 : n);
     TEntry *const e = t->ents;
@@ -355,6 +438,8 @@ int table_fill_list(VM *vm, STable *t, int64_t first, const SArray *a) {
 int table_get(VM *vm, STable *t, SpValue key, SpValue *out, int *found) {
     int64_t e;
     if (key.type == T_INT) {
+    as_int:
+        t = SP_INTS(t);
         e = t_find_int(t, key.as.i, hash_int(key.as.i), NULL);
         if (e >= 0) { *out = t->ents[e].val; if (found) *found = 1; }
         else { *out = v_nil(); if (found) *found = 0; }
@@ -364,6 +449,8 @@ int table_get(VM *vm, STable *t, SpValue key, SpValue *out, int *found) {
     if (key.type == T_STRING) {
         SString *s = AS_STR(key);
         e = t_find_sstr(t, s, str_hash(s), NULL, NULL);
+    } else if (key.type == T_INT) {
+        goto as_int;
     } else {
         e = t_find(t, key, hash_value(key), NULL);
     }
@@ -373,7 +460,7 @@ int table_get(VM *vm, STable *t, SpValue key, SpValue *out, int *found) {
 }
 
 /* the entry index of an integer key, or -1 (the JIT's table helpers) */
-int64_t table_find_int(const STable *t, int64_t k) { return t_find_int(t, k, hash_int(k), NULL); }
+int64_t table_find_int(const STable *t, int64_t k) { return t_find_int(SP_INTS(t), k, hash_int(k), NULL); }
 
 /* Same as table_get_str for a key that is already an SString. */
 int table_get_sstr(const STable *t, const SString *key, SpValue *out) {
@@ -383,6 +470,7 @@ int table_get_sstr(const STable *t, const SString *key, SpValue *out) {
     return 1;
 }
 static inline int64_t find_sstr_(const STable *t, const SString *key) {
+    if (key->hash != 0U && !(t->names & SP_NAME_BIT(key->hash))) return -1;   /* no key with such a hash was ever put in */
     /* most keys come from the program's text: the entry holds the very string object (interned; a string made a moment ago is in no table yet) */
     if (key->h.xt) {
         if (!t->idx) {
@@ -444,7 +532,7 @@ int table_set(VM *vm, STable *t, SpValue key, SpValue val) {
 }
 int64_t table_find_any(VM *vm, STable *t, SpValue key) {
     if (norm_key(vm, &key)) return -1;
-    if (key.type == T_INT) return t_find_int(t, key.as.i, hash_int(key.as.i), NULL);
+    if (key.type == T_INT) return t_find_int(SP_INTS(t), key.as.i, hash_int(key.as.i), NULL);
     if (key.type == T_STRING) return table_find_sstr(t, AS_STR(key));
     return t_find(t, key, hash_value(key), NULL);
 }
@@ -468,6 +556,9 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     uint64_t h;
     int64_t e;
     if (key.type == T_INT) {
+    as_int:
+        if (val.type != T_NIL) return !table_put_int(vm, t, key.as.i, val);
+        t = SP_INTS(t);
         h = hash_int(key.as.i);
         e = t_find_int(t, key.as.i, h, &slot);
     } else if (norm_key(vm, &key)) {
@@ -476,6 +567,8 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
         SString *s = AS_STR(key);
         e = t_find_sstr(t, s, str_hash(s), &slot, &h);
         if (e < 0 && val.type != T_NIL) t->names |= SP_NAME_BIT(str_hash(s));
+    } else if (key.type == T_INT) {
+        goto as_int;
     } else {
         h = hash_value(key);
         e = t_find(t, key, h, &slot);
@@ -490,8 +583,8 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
             }
             t->ents[e].key = v_nil();
             t->ents[e].val = v_nil();
-            if (t->idx) t->idx[slot] = -2;
             if (--t->count == 0 && t->idx == NULL && t->idxcap == 0) t->nent = 0;   /* emptied: the next entry is the first one again */
+            if (t->idx) { t_idx_drop(t, (uint64_t)slot); if (e == t->nent - 1) t_trim(t); }
             t->version++;
         }
         return 0;
@@ -499,7 +592,7 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     gc_wb(vm, &t->h, key);
     gc_wb(vm, &t->h, val);
     if (e >= 0) { t->ents[e].val = val; return 0; }
-    TEntry *const te = t_new_entry(vm, t, key);
+    TEntry *const te = t_new_entry(vm, &t, key);
     te->key = key;
     te->val = val;
     if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, h);
@@ -509,9 +602,44 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     return 0;
 }
 
+int table_put_int(VM *vm, STable *t, int64_t key, SpValue val) {
+    t = SP_INTS(t);
+    const uint64_t h = hash_int(key);
+    if (t->idx != NULL) {
+        const uint64_t mask = (uint64_t)t->idxcap - 1;
+        uint64_t i = h & mask, at = UINT64_MAX;   /* the first free place on the way */
+        for (;; i = (i + 1) & mask) {
+            const int32_t e = t->idx[i];
+            if (e >= 0) {
+                TEntry *const te = &t->ents[e];
+                if (te->key.type == T_INT && te->key.as.i == key) { gc_wb(vm, &t->h, val); te->val = val; return 1; }
+            } else {
+                if (at == UINT64_MAX) at = i;
+                if (e == -1) break;
+            }
+        }
+        if (t->nent < t->cap && t->iused <= t->idxcap / 4U * 3U && t->run == 0U) {
+            TEntry *const te = &t->ents[t->nent];
+            gc_wb(vm, &t->h, val);
+            te->key = v_int(key);
+            te->val = val;
+            if (t->idx[at] == -1) t->iused++;
+            t->idx[at] = (int32_t)t->nent++;
+            t->count++;
+            t->version++;
+            return 1;
+        }
+    } else {
+        const int64_t e = t_find_int(t, key, h, NULL);
+        if (e >= 0) { gc_wb(vm, &t->h, val); t->ents[e].val = val; return 1; }
+    }
+    table_insert_int_absent(vm, t, key, val);
+    return 1;
+}
 /* t[key] = nil for an integer key: the same as table_set without the generic key dispatch */
 void table_delete_int(VM *vm, STable *t, int64_t key) {
     int64_t slot = -1;
+    t = SP_INTS(t);
     int64_t e = t_find_int(t, key, hash_int(key), &slot);
     if (e < 0) return;
     if (t_run(t) || t->run != 0U) {
@@ -522,7 +650,7 @@ void table_delete_int(VM *vm, STable *t, int64_t key) {
     }
     t->ents[e].key = v_nil();
     t->ents[e].val = v_nil();
-    if (t->idx) t->idx[slot] = -2;
+    if (t->idx) { t_idx_drop(t, (uint64_t)slot); if (e == t->nent - 1) t_trim(t); }
     t->count--;
     t->version++;
 }
@@ -544,8 +672,9 @@ int table_delete_small(STable *t, const SString *key) {
 /* the tail of table_set for a new integer key: the JIT's helper has just searched for it and found nothing */
 void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val) {
     const SpValue k = v_int(key);
+    t = SP_INTS(t);
+    TEntry *const te = t_new_entry(vm, &t, k);
     gc_wb(vm, &t->h, val);
-    TEntry *const te = t_new_entry(vm, t, k);
     te->key = k;
     te->val = val;
     if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, hash_int(key));
@@ -561,7 +690,7 @@ void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val) {
     t->names |= SP_NAME_BIT(h32);
     gc_wb(vm, &t->h, k);
     gc_wb(vm, &t->h, val);
-    TEntry *const te = t_new_entry(vm, t, k);
+    TEntry *const te = t_new_entry(vm, &t, k);
     te->key = k;
     te->val = val;
     if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, mix64(h32));
@@ -640,6 +769,20 @@ void table_set_str(VM *vm, STable *t, const char *s, size_t len, SpValue v) {
 
 /* cursor iteration over live entries; returns next cursor or -1 at end */
 int64_t table_next(STable *t, int64_t cursor, SpValue *k, SpValue *v) {
+    if (t->list != NULL) {   /* the list first */
+        if (cursor < SP_NEXT_NAMES) {
+            const int64_t c = table_next(t->list, cursor, k, v);
+            if (c >= 0) return c;
+            cursor = SP_NEXT_NAMES;
+        }
+        for (cursor -= SP_NEXT_NAMES; cursor < t->nent; cursor++) {
+            if (t->ents[cursor].key.type == T_NIL) continue;
+            if (k) *k = t->ents[cursor].key;
+            if (v) *v = t->ents[cursor].val;
+            return cursor + 1 + SP_NEXT_NAMES;
+        }
+        return -1;
+    }
     while (cursor < t->nent) {
         if (t->ents[cursor].key.type != T_NIL) {
             if (k) *k = t->ents[cursor].key;

@@ -1,0 +1,1 @@
+local log=0 local function proxy(t) return setmetatable({},{__index=function(_,k) log=log+1 return t[k] end,__newindex=function(_,k,v) log=log+1 t[k]=v end}) end local r={a=1,b=2} local p=proxy(r) for i=1,300000 do p.a=p.a+p.b end print(r.a,log)

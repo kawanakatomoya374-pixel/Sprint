@@ -1,0 +1,1 @@
+local S={idle={ev={walk='move',hit='hurt'}},move={ev={stop='idle',hit='hurt'}},hurt={ev={heal='idle'}}} local seq={'walk','stop','hit','heal','walk','hit','walk','heal'} local st,n,c='idle',0,{idle=0,move=0,hurt=0} for i=1,1000000 do local nx=S[st].ev[seq[i%8+1]] if nx then st=nx n=n+1 end c[st]=c[st]+1 end print(n,c.idle,c.move,c.hurt)

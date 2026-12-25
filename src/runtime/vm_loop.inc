@@ -590,7 +590,7 @@ extern void opstat_note(unsigned op);
                 NEXT();
             } else if (sp[-2].type == T_TABLE && sp[-1].type == T_INT) {
                 /* integer key: straight into the probe, a missing key reads as nil */
-                const STable *gt = AS_TABLE(sp[-2]);
+                const STable *gt = SP_INTS(AS_TABLE(sp[-2]));
                 int64_t fe = table_find_int(gt, sp[-1].as.i);
                 vm->ihint = fe;
                 sp--; sp[-1] = fe >= 0 ? gt->ents[fe].val : v_nil();
@@ -636,7 +636,7 @@ extern void opstat_note(unsigned op);
                 if (fe >= 0) { gc_wb(vm, &st->h, sp[-1]); st->ents[fe].val = sp[-1]; sp -= 3; NEXT(); }
             } else if (sp[-3].type == T_TABLE && sp[-2].type == T_INT && sp[-1].type != T_NIL) {
                 /* overwrite of an existing integer key; a new key takes the general path */
-                STable *st = AS_TABLE(sp[-3]);
+                STable *st = SP_INTS(AS_TABLE(sp[-3]));
                 int64_t fe = vm->ihint;
                 if (!((uint64_t)fe < (uint64_t)st->nent && st->ents[fe].key.type == T_INT && st->ents[fe].key.as.i == sp[-2].as.i))
                     fe = table_find_int(st, sp[-2].as.i);
@@ -653,6 +653,15 @@ extern void opstat_note(unsigned op);
                 if (hf) {
                     if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); }
                     sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = v_obj(T_FUNCTION, hf); sp++;
+                    nargs = 3;
+                    call_kind = FK_DROP;
+                    goto do_call;
+                }
+            }
+            if (vm->lua && sp[-3].type == T_TABLE && AS_TABLE(sp[-3])->meta != NULL && sp + 8 <= vm->stack_end) {   /* a function in __newindex: called like any other */
+                const SFunc *const nf = lua_newindex_fn(vm, &sp[-3], sp[-2]);
+                if (nf != NULL) {
+                    sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = v_obj(T_FUNCTION, (void *)(uintptr_t)nf); sp++;
                     nargs = 3;
                     call_kind = FK_DROP;
                     goto do_call;
@@ -1064,7 +1073,7 @@ extern void opstat_note(unsigned op);
             }
             if (vm->lua && it.type == T_ITERATOR) {
                 const int64_t lf = lua_for_state(AS_ITER(it));
-                if (lf != 0) { base[s] = AS_ITER(it)->held; base[s + 1] = v_int(0); base[s + 2] = v_int(lf); break; }
+                if (lf != 0) { base[s] = lua_for_table(AS_ITER(it), lf); base[s + 1] = v_int(0); base[s + 2] = v_int(lf); break; }
             }
             base[s] = it;
             base[s + 1] = v_int(0);
@@ -1154,7 +1163,7 @@ extern void opstat_note(unsigned op);
                     if (n == 2) PUSH(iv);
                     break;
                 }
-                if ((int64_t)t->version != base[s + 2].as.i && base[s + 2].as.i != LUA_FOR_PAIRS) {
+                if ((int64_t)t->version != base[s + 2].as.i && base[s + 2].as.i != LUA_FOR_PAIRS && base[s + 2].as.i != LUA_FOR_PAIRS_LIST) {
                     (void)vm_set_error(vm, E_RUNTIME, "table was modified during iteration");
                     RAISE();
                 }

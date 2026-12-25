@@ -1,0 +1,1 @@
+local inv={} for i=1,60 do inv['item'..i]={n=i%9,w=i*0.5,tags={'a','b',i%2==0 and 'c' or 'd'}} end local function weight(inv,tag) local s=0 for name,it in pairs(inv) do for _,t in ipairs(it.tags) do if t==tag then s=s+it.n*it.w break end end end return s end local t=0 for r=1,4000 do t=t+weight(inv,r%2==0 and 'c' or 'a') end print(t)

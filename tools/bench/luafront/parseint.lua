@@ -1,0 +1,1 @@
+local s={} for i=1,3000 do s[i]=tostring(i*37%1000) end s=table.concat(s,',') local t=0 for r=1,30 do local n=0 for i=1,#s do local c=s:byte(i) if c==44 then t=t+n n=0 else n=n*10+c-48 end end t=t+n end print(t)

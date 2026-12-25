@@ -1,0 +1,1 @@
+local s=string.rep('aaaabbbccd',200) local n=0 for r=1,40 do local o={} local i=1 while i<=#s do local c=s:sub(i,i) local j=i while s:sub(j+1,j+1)==c do j=j+1 end o[#o+1]=c..(j-i+1) i=j+1 end local z=table.concat(o) n=n+#z end print(n)

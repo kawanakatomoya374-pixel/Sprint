@@ -1,0 +1,1 @@
+local function sp(t) local k={} for a in pairs(t) do k[#k+1]=a end table.sort(k) local i=0 return function() i=i+1 if k[i] then return k[i],t[k[i]] end end end local t={} for i=1,50 do t[string.char(97+i%26)..i]=i end local n=0 for r=1,1500 do for k,v in sp(t) do n=n+v*#k end end print(n)

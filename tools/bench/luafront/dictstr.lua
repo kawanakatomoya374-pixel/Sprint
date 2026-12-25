@@ -1,0 +1,1 @@
+local d={} for i=1,500 do d[#d+1]=('w%03d'):format(i*7%500) end local idx={} for i,w in ipairs(d) do idx[w]=i end local n=0 for r=1,400 do for i=1,#d do local w=d[i] if idx[w]==i then n=n+#w end end end print(n)

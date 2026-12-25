@@ -706,7 +706,7 @@ static int tir_base_kind(const SpTIRInst *d) {   /* what the address in a field 
     if (d == NULL || d->op != SP_TIR_UCELL) return TIR_BASE_OBJECT;
     if (d->imm == 0U) return TIR_BASE_CELL;
     if (d->imm > 7U && ((d->imm & 7U) == 0U || (d->imm & 7U) == TIR_TAB_SHAPE)) return TIR_BASE_ENTS;   /* both give the first entry's address */
-    return d->imm == TIR_TAB_META || d->imm == TIR_TAB_VERSION ? TIR_BASE_OBJECT : TIR_BASE_ENTRY;
+    return d->imm == TIR_TAB_META || d->imm == TIR_TAB_LIST || d->imm == TIR_TAB_VERSION ? TIR_BASE_OBJECT : TIR_BASE_ENTRY;
 }
 /* a write into an entry of a table: the types the value there may have had, a bit each (an entry the iteration has read as an integer is not one that
  * holds a table); 0 for any other write */
@@ -829,12 +829,17 @@ done:
  * a value written before straight to a later read of it, so two equal reads give one value).
  * Returns how many instructions moved or went, -1 on error. */
 /* may the write st touch what the read ld reads? (def: the instruction that made each value) */
-static int tir_field_alias(const SpTIRInst *ld, const SpTIRInst *st, SpTIRInst *const *def) {
+static int tir_field_alias(const SpTraceIR *ir, const SpTIRInst *ld, const SpTIRInst *st, SpTIRInst *const *def) {
     const SpTIRInst *dl = def[ld->a], *ds = def[st->a];
     const int kl = tir_base_kind(dl), ks = tir_base_kind(ds);
     if (st->imm & TIR_RAW) return (st->imm & TIR_ENT) != 0U && (kl == TIR_BASE_ENTS || kl == TIR_BASE_ENTRY);   /* foreign memory, or an entry of some table */
     if ((kl == TIR_BASE_CELL) != (ks == TIR_BASE_CELL) || (kl == TIR_BASE_OBJECT) != (ks == TIR_BASE_OBJECT)) return 0;
     if (kl == TIR_BASE_CELL) return 1;
+    if (kl == TIR_BASE_ENTS && ks == TIR_BASE_ENTS && dl->imm != ds->imm) {
+        const int ll = (dl->imm & 7U) == TIR_TAB_SHAPE, ls = (ds->imm & 7U) == TIR_TAB_SHAPE;
+        if (ll && ls) return 0;   /* two lists of keys (there is one record of each): two tables */
+        if (ll != ls && ir->shape_has != NULL && !ir->shape_has((ll ? dl : ds)->imm & ~UINT64_C(7), (ll ? ds : dl)->imm)) return 0;   /* the one has a key the other lacks */
+    }
     if (kl == TIR_BASE_ENTS && ks == TIR_BASE_ENTS) return ld->aux == (uint32_t)st->imm && (dl->imm == ds->imm || (dl->imm & 7U) != 0U || (ds->imm & 7U) != 0U);   /* the entry of a key is where that key is */
     if (kl == TIR_BASE_OBJECT) return ld->aux == (uint32_t)st->imm;
     return (ld->aux & 31U) == ((uint32_t)st->imm & 31U);
@@ -856,7 +861,7 @@ static int tir_stores_go_to_runs(const SpTraceIR *ir, size_t from) {
         if (st->imm & TIR_ST_NAME) return 0;
         for (size_t k = 0U; k < ir->count && !run; k++) {
             const SpTIRInst *g = &ir->inst[k];
-            run = g->op == SP_TIR_CGUARD && (g->aux == 7U || g->aux == 12U) && g->a == st->a;
+            run = (g->op == SP_TIR_CGUARD && (g->aux == 7U || g->aux == 12U) && g->a == st->a) || (g->op == SP_TIR_UCELL && g->imm == TIR_TAB_LIST && g->dst == st->a);
         }
         if (!run) return 0;
     }
@@ -902,11 +907,11 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
         }
         if (move[i] || !hoist || again || in->b != SP_TIR_NO_VALUE || !inv[in->a]) continue;
         const int apart = table_store && in->op == SP_TIR_UCELL && in->imm != 0U && tir_named(ir, last_phi, in->a) && tir_stores_go_to_runs(ir, last_phi);
-        if (in->op == SP_TIR_UCELL && in->imm != 0U && table_store && !apart && in->imm != TIR_TAB_META && ((in->imm & 7U) != TIR_TAB_LACKS || name_store)) stable = 0;   /* a table that grows moves its entries */
+        if (in->op == SP_TIR_UCELL && in->imm != 0U && table_store && !apart && in->imm != TIR_TAB_META && in->imm != TIR_TAB_LIST && ((in->imm & 7U) != TIR_TAB_LACKS || name_store)) stable = 0;   /* a table that grows moves its entries */
         if (in->op == SP_TIR_CGUARD && in->aux == 7U && (table_store || calls)) stable = 0;
-        if (in->op == SP_TIR_UCELL && (in->imm == 1U || in->imm == TIR_TAB_VERSION) && table_store && !apart) stable = 0;
+        if (in->op == SP_TIR_UCELL && (in->imm == 1U || in->imm == TIR_TAB_VERSION) && table_store) stable = 0;   /* (a table with names may keep the list apart that is written) */
         if (in->op == SP_TIR_FLOAD)
-            for (size_t k = last_phi + 1U; k < n && stable; k++) if (ir->inst[k].op == SP_TIR_FSTORE && tir_field_alias(in, &ir->inst[k], def)) stable = 0;
+            for (size_t k = last_phi + 1U; k < n && stable; k++) if (ir->inst[k].op == SP_TIR_FSTORE && tir_field_alias(ir, in, &ir->inst[k], def)) stable = 0;
         if (!stable) continue;
         move[i] = 1U;
         did++;
@@ -2884,7 +2889,7 @@ int sp_tir_dump(const SpTraceIR *ir, FILE *out) {
             if (fprintf(out, " v%" PRIu32 ".%s%" PRIu64 " = v%" PRIu32, in->a, in->imm & TIR_VIA_ENTS ? "ents." : "", in->imm & ~TIR_VIA_ENTS, in->aux) < 0) return 0;
             break;
         case SP_TIR_CGUARD:
-            if (fprintf(out, " v%" PRIu32 " class=%#" PRIx64, in->a, in->imm) < 0) return 0;
+            if (fprintf(out, " v%" PRIu32 " class=%#" PRIx64 " kind=%" PRIu32, in->a, in->imm, in->aux) < 0 || (in->b != SP_TIR_NO_VALUE && fprintf(out, " v%" PRIu32, in->b) < 0)) return 0;
             break;
         case SP_TIR_ASTORE:
             if (fprintf(out, " v%" PRIu32 "[v%" PRIu32 "] = v%" PRIu32, in->a, in->b, in->aux) < 0) return 0;

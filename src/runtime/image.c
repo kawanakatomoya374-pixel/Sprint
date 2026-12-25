@@ -205,8 +205,18 @@ static uint32_t r_u8(Rd *r) {
     if (r->pos + 1 > r->n) { r->bad = 1; return 0; }
     return r->p[r->pos++];
 }
-static uint32_t r_u16(Rd *r) { uint32_t a = r_u8(r); return a | (r_u8(r) << 8); }
-static uint32_t r_u32(Rd *r) { uint32_t a = r_u16(r); return a | (r_u16(r) << 16); }
+static uint32_t r_u16(Rd *r) {
+    if (r->n - r->pos < 2U) { r->bad = 1; r->pos = r->n; return 0; }
+    const uint8_t *const q = r->p + r->pos;
+    r->pos += 2U;
+    return (uint32_t)q[0] | (uint32_t)q[1] << 8;
+}
+static uint32_t r_u32(Rd *r) {
+    if (r->n - r->pos < 4U) { r->bad = 1; r->pos = r->n; return 0; }
+    const uint8_t *const q = r->p + r->pos;
+    r->pos += 4U;
+    return (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
+}
 static uint64_t r_u64(Rd *r) { uint64_t a = r_u32(r); return a | ((uint64_t)r_u32(r) << 32); }
 static const uint8_t *r_bytes(Rd *r, size_t n) {
     if (n > r->n - r->pos) { r->bad = 1; return NULL; }

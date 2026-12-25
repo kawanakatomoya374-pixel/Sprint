@@ -184,7 +184,7 @@ static int to_list(VM *vm, SpValue v, SpValue *out, int depth) {
         rc = to_list(vm, e, &c, depth + 1) || array_push(vm, r, c);
     }
     vm->sp = slot;
-    if (!rc && (r->len > 0 || v.type == T_ARRAY || AS_TABLE(v)->count == 0)) *out = v_obj(T_ARRAY, r);
+    if (!rc && (r->len > 0 || v.type == T_ARRAY || table_count(AS_TABLE(v)) == 0)) *out = v_obj(T_ARRAY, r);
     return rc;
 }
 static int l_list(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; return to_list(vm, argv[0], ret, 0); }

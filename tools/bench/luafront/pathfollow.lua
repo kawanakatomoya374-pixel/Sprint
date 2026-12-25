@@ -1,0 +1,1 @@
+local pts={} for i=1,40 do pts[i]={x=math.cos(i)*200,y=math.sin(i*1.3)*200} end local s=0 for a=1,60 do local x,y,k=0,0,1 for f=1,1500 do local p=pts[k] local dx,dy=p.x-x,p.y-y local d=math.sqrt(dx*dx+dy*dy) if d<4 then k=k%#pts+1 else x=x+dx/d*3 y=y+dy/d*3 end end s=s+x+y end print(string.format('%.3f',s))

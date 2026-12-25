@@ -1,0 +1,1 @@
+local q={} local function co(id) return coroutine.create(function() for i=1,30 do coroutine.yield(id+i) end return -1 end) end local s=0 for r=1,250 do for i=1,10 do q[#q+1]=co(i) end while #q>0 do local c=table.remove(q,1) local ok,v=coroutine.resume(c) if coroutine.status(c)~='dead' then s=s+v q[#q+1]=c end end end print(s)

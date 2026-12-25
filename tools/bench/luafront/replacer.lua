@@ -1,0 +1,1 @@
+local vars={name='Bob',hp='12',mp='7',zone='Cave'} local tpl='Hello $name, you have $hp HP and $mp MP in the $zone. $name!' local n=0 for i=1,20000 do local s=tpl:gsub('%$(%w+)',vars) n=n+#s end print(n)

@@ -1,0 +1,1 @@
+local function merge(a,b) local r={} for k,v in pairs(a) do r[k]=v end for k,v in pairs(b) do r[k]=v end return r end local d={w=800,h=600,full=false,vs=true,title='x'} local n=0 for i=1,60000 do local c=merge(d,{w=i,extra=1}) n=n+c.w+c.h+c.extra end print(n)

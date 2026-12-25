@@ -63,6 +63,7 @@ int main(void) {
     P("L_TAB_IDXCAP", offsetof(STable, idxcap));
     P("L_TAB_RUN", offsetof(STable, run));
     P("L_TAB_VERSION", offsetof(STable, version));
+    P("L_TAB_LIST", offsetof(STable, list));
     P("L_TAB_NAMES", offsetof(STable, names));
     P("L_VM_LKT", offsetof(VM, lk_t));
     P("L_VM_LKE", offsetof(VM, lk_e));

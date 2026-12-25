@@ -655,13 +655,13 @@ ST ucall
     UC_CHECKS H1
     UC_EFFECT H1, 0, $0, $0, HQ
 
-# the same after jh_lua_args, which has checked everything and has filled every local of the callee
+# the same after jh_lua_args, which has checked everything and has filled every local of the callee; H1: the frame's kind
 ST ucall_v
     mov H0+8(%r12),%rax
     mov L_SFUNC_PROTO(%rax),%rcx
     mov L_PROTO_JUNIT(%rcx),%rdx
     lea H0+16(%r12),%r8
-    UC_EFFECT 0x7fffffff, 0, $0, $0, HQ
+    UC_EFFECT 0x7fffffff, H1, $0, $0, HQ
 
 # the call of ucall where the callee is a compiled function with as many parameters as there are arguments; eax = 2: done, 0: nothing has happened (jh_lua_args)
 ST ucall_t
@@ -2354,7 +2354,7 @@ ST hget_tr                      # slot H0 <- table(H1)[int(H2)], then JIT_T
     jne 9f
     mov H1+8(%r12),%rdi
     mov H2+8(%r12),%rdx
-    movl L_TAB_RUN(%rdi),%ecx       # first key + 1; 0: no run, UINT32_MAX: a far one
+1:  movl L_TAB_RUN(%rdi),%ecx       # first key + 1; 0: no run, UINT32_MAX: a far one
     test %ecx,%ecx
     jle 7f
     inc %rdx
@@ -2370,19 +2370,22 @@ ST hget_tr                      # slot H0 <- table(H1)[int(H2)], then JIT_T
     mov %rax,H0(%r12)
     mov %rcx,H0+8(%r12)
     jmp JIT_T
-7:  je 9f
+7:  je 6f
     mov L_TAB_ENTS(%rdi),%rcx
     sub 8(%rcx),%rdx
     jmp 8b
+6:  mov L_TAB_LIST(%rdi),%rdi       # the list a table with names keeps apart
+    test %rdi,%rdi
+    jnz 1b
 9:
 
 ST hget_kr                      # slot H0 <- table(H1)[H2 - 1], then JIT_T
     cmpq $T_TABLE,H1(%r12)
     jne 9f
     mov H1+8(%r12),%rdi
-    movl L_TAB_RUN(%rdi),%ecx
+1:  movl L_TAB_RUN(%rdi),%ecx
     test %ecx,%ecx
-    jle 9f
+    jle 6f
     mov $H2,%edx
     sub %rcx,%rdx
     cmp L_TAB_NENT(%rdi),%rdx
@@ -2396,6 +2399,9 @@ ST hget_kr                      # slot H0 <- table(H1)[H2 - 1], then JIT_T
     mov %rax,H0(%r12)
     mov %rcx,H0+8(%r12)
     jmp JIT_T
+6:  mov L_TAB_LIST(%rdi),%rdi
+    test %rdi,%rdi
+    jnz 1b
 9:
 
 ST hset_tr                      # table(H1)[int(H2)] <- slot H3, then JIT_T
@@ -2405,7 +2411,7 @@ ST hset_tr                      # table(H1)[int(H2)] <- slot H3, then JIT_T
     jne 9f
     mov H1+8(%r12),%rdi
     mov H2+8(%r12),%r8
-    movl L_TAB_RUN(%rdi),%ecx
+1:  movl L_TAB_RUN(%rdi),%ecx
     test %ecx,%ecx
     jle 7f
     inc %r8
@@ -2434,9 +2440,26 @@ ST hset_tr                      # table(H1)[int(H2)] <- slot H3, then JIT_T
     mov %rax,16(%r8)
     mov %rax,24(%r8)
     jmp JIT_T
-7:  je 9f
+7:  je 3f
     mov L_TAB_ENTS(%rdi),%rcx
     sub 8(%rcx),%r8
+    jmp 8b
+3:  mov L_TAB_LIST(%rdi),%rcx       # the list a table with names keeps apart; one with a metatable may have a use for a new key
+    test %rcx,%rcx
+    jz 9f
+    cmpq $0,L_TAB_META(%rdi)
+    jne 2f
+    mov %rcx,%rdi
+    jmp 1b
+2:  movl L_TAB_RUN(%rcx),%eax
+    test %eax,%eax
+    jle 9f
+    lea 1(%r8),%rdx
+    sub %rax,%rdx
+    cmp L_TAB_NENT(%rcx),%rdx
+    jae 9f
+    mov %rcx,%rdi
+    mov %rdx,%r8
     jmp 8b
 5:  test %r8,%r8                    # or the first of several (t_drop_first)
     jnz 9f
@@ -2683,9 +2706,20 @@ ST hlen0                        # slot H0 <- length of the list H1 (a table with
     mov H1+8(%r12),%rdi
     mov L_TAB_NENT(%rdi),%rax
     test %rax,%rax
+    je 2f
+    cmpl $2,L_TAB_RUN(%rdi)
     je 1f
+2:  mov L_TAB_LIST(%rdi),%rdi       # no list, but it may be kept apart
+    test %rdi,%rdi
+    jz 3f
+    mov L_TAB_NENT(%rdi),%rax
+    test %rax,%rax
+    jz 1f
     cmpl $2,L_TAB_RUN(%rdi)
     jne 9f
+    jmp 1f
+3:  test %rax,%rax
+    jnz 9f
 1:  movq $T_INT,H0(%r12)
     mov %rax,H0+8(%r12)
     jmp JIT_T
@@ -2787,6 +2821,9 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     cmpq $T_INT,H2(%r12)
     jne 9f
     mov H1+8(%r12),%rdi
+    mov L_TAB_LIST(%rdi),%rcx       # the list a table with names keeps apart
+    test %rcx,%rcx
+    cmovnz %rcx,%rdi
     mov L_TAB_IDX(%rdi),%rsi
     mov H2+8(%r12),%rdx
     test %rsi,%rsi
@@ -2927,6 +2964,26 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     cmpq $0,H3(%r12)
     je 9f
     mov H1+8(%r12),%rdi
+    mov L_TAB_LIST(%rdi),%rcx       # (see hget_ti)
+    test %rcx,%rcx
+    jz 11f
+    cmpq $0,L_TAB_META(%rdi)        # (a new key may be one for __newindex)
+    jne 12f
+    mov %rcx,%rdi
+    jmp 11f
+12: mov %rcx,%rdi
+    mov H2+8(%r12),%rdx
+    cmpl $0,L_TAB_RUN(%rdi)
+    je 9f
+    mov L_TAB_ENTS(%rdi),%r8
+    mov %rdx,%rcx
+    sub 8(%r8),%rcx
+    cmp L_TAB_NENT(%rdi),%rcx
+    jae 9f
+    shl $5,%rcx
+    add %rcx,%r8
+    jmp 5f
+11:
     mov L_TAB_IDX(%rdi),%rsi
     mov H2+8(%r12),%rdx
     test %rsi,%rsi
@@ -3963,6 +4020,9 @@ ST tr_tget_i                    # HB2 = the type the value must have
     push %r11
     sub $8,%rsp
     mov 80(%rsp),%rdi
+    mov L_TAB_LIST(%rdi),%rcx
+    test %rcx,%rcx
+    cmovnz %rcx,%rdi
     mov 72(%rsp),%rdx
     mov L_TAB_IDX(%rdi),%rsi
     test %rsi,%rsi
@@ -4042,6 +4102,9 @@ ST tr_tget_x                    # the same for a float: the value goes to xmm0
     push %r11
     sub $8,%rsp
     mov 80(%rsp),%rdi
+    mov L_TAB_LIST(%rdi),%rcx
+    test %rcx,%rcx
+    cmovnz %rcx,%rdi
     mov 72(%rsp),%rdx
     mov L_TAB_IDX(%rdi),%rsi
     test %rsi,%rsi
@@ -4122,6 +4185,9 @@ ST tr_tset_i
     push %r9
     push %r11
     mov 80(%rsp),%rdi
+    mov L_TAB_LIST(%rdi),%rcx
+    test %rcx,%rcx
+    cmovnz %rcx,%rdi
     mov 72(%rsp),%rdx
     mov $1,%r10d
     mov L_TAB_IDX(%rdi),%rsi

@@ -268,6 +268,9 @@ typedef struct STable {
     uint64_t version;
     struct STable *meta; /* the metatable a Lua program gave it (lib_lua.c), NULL otherwise */
     uint32_t names; /* a bit for every string that was ever a key (table_name_bit): a name whose bit is off is not in the table */
+    uint32_t iused; /* places of idx that are not -1: an entry's number, or -2 where one was taken out. The index is made anew before they get too many (table.c) */
+    struct STable *list; /* a Lua table that has names as well as a list: the entries with integer keys are in this table of their own, all of them, from then on (table.c
+                          * t_split); NULL otherwise. Whoever looks for an integer key asks SP_INTS(t), and finds the entry's number in that table's entries */
 } STable;
 
 typedef struct SCell {
@@ -915,6 +918,7 @@ struct VM {
     void *pool_big[25];     /* the free lists of the blocks of 257 .. SP_POOL_BIG bytes */
     LuaRng lua_rng;
     uint32_t name_at[1024]; /* where the reads and writes of t.name in compiled code found the name last (by the place in the code): a guess, checked each time */
+    SpValue lua_nk;         /* the key the last next() gave: it may have been removed from the table since. Only compared, never looked into */
 };
 double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position (rng: the address of the LuaRng) */
 
@@ -923,6 +927,7 @@ double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position 
 void *vm_mem(VM *vm, void *p, size_t old, size_t nw);
 VM *vm_new(const Limits *lim, int caps);
 void vm_free(VM *vm);
+void vm_leave(VM *vm);   /* the process ends now: files and the like are closed, the memory is left to the system */
 void limits_default(Limits *l);
 
 /* objects */
@@ -942,6 +947,8 @@ static inline int array_inline(const SArray *a) { return a->h.icap != 0U && a->d
 static inline int table_inline(const STable *t) { return t->h.icap != 0U && t->ents == (const TEntry *)(const void *)(t + 1); }
 #define SP_RUN_FAR UINT32_MAX
 #define SP_TABLE_SMALL 8   /* up to this capacity a table's entries are scanned */
+#define SP_INTS(t) ((t)->list != NULL ? (t)->list : (t))
+static inline int64_t table_count(const STable *t) { return t->count + (t->list != NULL ? t->list->count : 0); }   /* the live entries */
 static inline int table_run(const STable *t) { return t->idx == NULL && t->cap > SP_TABLE_SMALL; }   /* consecutive integer keys, no index (table.c) */
 #ifndef SP_PACKED_ARRAYS
 #define SP_PACKED_ARRAYS 1   /* 1: bool / int / float arrays store 8-byte payloads (see SArray) */
@@ -1004,6 +1011,8 @@ SString *vm_concat_fast(VM *vm, const SpValue *ops, unsigned n); /* strings and 
 int table_set(VM *vm, STable *t, SpValue key, SpValue val); /* nil val deletes */
 void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val); /* val is not nil and the integer key is known not to be in t */
 void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val); /* the same for a string key */
+int table_split_early(VM *vm, STable *t);   /* a small Lua table with names and t[1 .. n] gets its STable.list; 1: done */
+int table_put_int(VM *vm, STable *t, int64_t key, SpValue val);   /* t[key] = val, not nil, no __newindex: with one search; 1 */
 void table_delete_int(VM *vm, STable *t, int64_t key);
 int table_delete_small(STable *t, const SString *key);   /* t[key] = nil */
 int table_init_small(STable *t, const SpValue *kv, unsigned n); /* table literal fast path; returns 1 if the general path is needed */
@@ -1025,6 +1034,7 @@ const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k);
 int lua_setindex_error(VM *vm, SpValue o, SpValue k);
 SFunc *lua_call_hook(const VM *vm, SpValue o);  /* that handler when it is a Lua function, or NULL */
 int lua_callee(VM *vm, SpValue *fv);             /* the __call handler of a table called like a function goes to *fv */
+const SFunc *lua_newindex_fn(VM *vm, SpValue *o, SpValue k);   /* the Lua function to call with (*o, k, v) for `o[k] = v`; NULL: the store is done another way */
 int lua_newindex(VM *vm, SpValue o, SpValue k, SpValue v);   /* a new key for a table with a metatable; -1 = store it as usual */
 int vm_where(const VM *vm, int level, const char **file, int *line);   /* the place the level-th innermost frame is at */
 int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val);
@@ -1044,8 +1054,11 @@ SFunc *lua_op_hook(const VM *vm, int op, SpValue a, SpValue b);
  * compiled code sees the table. pairs(t) allows changes on the way, ipairs(t) follows the keys 1, 2, ... */
 #define LUA_FOR_PAIRS (-1)
 #define LUA_FOR_IPAIRS (-2)
+#define LUA_FOR_PAIRS_LIST (-3)   /* pairs of a table that keeps its list apart: the state's position is table_next's, not an entry's number */
+#define SP_NEXT_NAMES (INT64_C(1) << 40)   /* table_next, such a table: the positions behind the list begin here */
 int lua_for_native(const NativeDesc *nd);         /* 1: the native pairs, 2: ipairs, 0: another one */
 int64_t lua_for_state(const SIterator *it);      /* LUA_FOR_PAIRS, LUA_FOR_IPAIRS or 0 (another iterator, or one already used) */
+SpValue lua_for_table(const SIterator *it, int64_t state);   /* the table such a loop goes through: ipairs takes the list a table keeps apart */
 int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v);   /* the element cur + 1; 0 = none */
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
 extern const NativeDesc lib_lua_fns[];

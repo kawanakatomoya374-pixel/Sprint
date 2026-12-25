@@ -54,6 +54,7 @@
 #define L_TAB_IDXCAP 60
 #define L_TAB_RUN 56
 #define L_TAB_VERSION 64
+#define L_TAB_LIST 88
 #define L_TAB_NAMES 80
 #define L_VM_LKT 30752
 #define L_VM_LKE 30760

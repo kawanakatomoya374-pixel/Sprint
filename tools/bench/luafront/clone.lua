@@ -1,0 +1,1 @@
+local function clone(o) if type(o)~='table' then return o end local r={} for k,v in pairs(o) do r[k]=clone(v) end return setmetatable(r,getmetatable(o)) end local o={a=1,b={c=2,d={3,4,5}},e='x',f={g={h=true}}} local n=0 for i=1,25000 do local c=clone(o) c.b.d[1]=i n=n+c.b.d[1]+c.a end print(n,o.b.d[1])

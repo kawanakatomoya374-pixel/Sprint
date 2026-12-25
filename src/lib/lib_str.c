@@ -428,7 +428,9 @@ const NativeDesc *lib_string_method(const SString *name) {
 int lib_string_method_id(const SString *name) {
     if (!name) return -1;
     int id = 0;
+    if (name->len < 4U || name->len > 16U) return -1;   /* trim .. */
     for (const NativeDesc *d = string_methods; d->name; d++, id++) {
+        if (d->name[0] != name->dp[0]) continue;
         size_t n = strlen(d->name);
         if (n == name->len && memcmp(d->name, name->dp, n) == 0) return id;
     }

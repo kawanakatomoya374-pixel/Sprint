@@ -245,8 +245,12 @@ static int cmd_file(const char *cmd, const char *program, int argc, char **argv)
         else if (st == RS_EXIT) rc = vm->exit_code;
         else { vm_print_uncaught(vm, o.json); rc = (int)st; }
     }
+#if defined(__SANITIZE_ADDRESS__)
     if (prog) program_free(prog);
     vm_free(vm);
+#else
+    vm_leave(vm);
+#endif
     return rc;
 }
 
