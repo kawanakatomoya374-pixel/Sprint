@@ -50,7 +50,8 @@
 #define L_TAB_META 72
 #define L_TAB_SMALL 8
 #define L_TAB_IDX 48
-#define L_TAB_IDXCAP 56
+#define L_TAB_IDXCAP 60
+#define L_TAB_RUN 56
 #define L_TAB_VERSION 64
 #define L_VM_LKT 30864
 #define L_VM_LKE 30872

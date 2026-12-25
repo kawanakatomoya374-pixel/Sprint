@@ -2243,7 +2243,7 @@ ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     mov %rax,%rcx
     shr $31,%rcx
     xor %rcx,%rax
-    mov L_TAB_IDXCAP(%rdi),%r9
+    movl L_TAB_IDXCAP(%rdi),%r9d
     dec %r9
     mov L_TAB_ENTS(%rdi),%r10
 8:  and %r9,%rax
@@ -2318,7 +2318,7 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     mov %rax,%rcx
     shr $32,%rcx
     xor %rcx,%rax
-    mov L_TAB_IDXCAP(%rdi),%r9
+    movl L_TAB_IDXCAP(%rdi),%r9d
     dec %r9
     and %r9,%rax
     mov L_TAB_ENTS(%rdi),%r10
@@ -2445,8 +2445,8 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
 6:  mov L_TAB_CAP(%rdi),%rax        # the key after the last one of a run with room: appended
     cmp %rax,%r9
     jae 9f
-    cmp $L_TAB_SMALL,%rax
-    jbe 9f
+    cmpl $0,L_TAB_RUN(%rdi)
+    je 9f
     cmpq $0,L_TAB_META(%rdi)
     jne 9f
     shl $5,%rcx
@@ -2463,7 +2463,7 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     mov %rax,%rcx
     shr $32,%rcx
     xor %rcx,%rax
-    mov L_TAB_IDXCAP(%rdi),%r9
+    movl L_TAB_IDXCAP(%rdi),%r9d
     dec %r9
     and %r9,%rax
     mov L_TAB_ENTS(%rdi),%r10
@@ -3475,7 +3475,7 @@ ST tr_tget_i                    # HB2 = the type the value must have
     mov %rax,%rcx
     shr $32,%rcx
     xor %rcx,%rax
-    mov L_TAB_IDXCAP(%rdi),%r9
+    movl L_TAB_IDXCAP(%rdi),%r9d
     dec %r9
     and %r9,%rax
     mov L_TAB_ENTS(%rdi),%r11
@@ -3554,7 +3554,7 @@ ST tr_tget_x                    # the same for a float: the value goes to xmm0
     mov %rax,%rcx
     shr $32,%rcx
     xor %rcx,%rax
-    mov L_TAB_IDXCAP(%rdi),%r9
+    movl L_TAB_IDXCAP(%rdi),%r9d
     dec %r9
     and %r9,%rax
     mov L_TAB_ENTS(%rdi),%r11
@@ -3635,7 +3635,7 @@ ST tr_tset_i
     mov %rax,%rcx
     shr $32,%rcx
     xor %rcx,%rax
-    mov L_TAB_IDXCAP(%rdi),%r9
+    movl L_TAB_IDXCAP(%rdi),%r9d
     dec %r9
     and %r9,%rax
     mov L_TAB_ENTS(%rdi),%r11

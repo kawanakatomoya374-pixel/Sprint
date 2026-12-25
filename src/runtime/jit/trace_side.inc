@@ -18,6 +18,8 @@ struct TraceSide {
     int32_t *slot;                                       /* per value: the slot of a loop-carried one, the scratch slot of a spilled one, -1 */
     uint16_t *tab;                                       /* hash table over the instructions (index + 1) */
     uint8_t *regs, *pinned;
+    uint32_t ent[24];                                    /* the instructions other traces enter this one at ... */
+    unsigned nent;                                       /* ... UINT_MAX: any */
     void *mem;
     size_t msize;
 };
@@ -76,6 +78,7 @@ static struct TraceSide *trace_side_new(const SpTraceIR *ir, const int32_t *phi_
             else if (in->op == SP_TIR_ALOAD && !(aux & 8U)) aux &= ~3U;
             else if (in->op == SP_TIR_UCELL && (imm & 7U) == 0U) b = 0U;
             h = trace_side_mix(trace_side_mix(h, aux), imm);
+            if (in->op == SP_TIR_ALOAD && (in->aux & TIR_AL_BASE)) h = trace_side_mix(h, (uint64_t)(uint32_t)in->d);
             h = trace_side_mix(h, in->a <= ir->nvalues ? vh[in->a] : in->a);
             h = trace_side_mix(h, b <= ir->nvalues ? vh[b] : b);
             if ((in->a != 0U && in->a <= ir->nvalues && vh[in->a] == 0U) || (b != 0U && b <= ir->nvalues && vh[b] == 0U)) h = 0U;
@@ -115,19 +118,27 @@ static int trace_side_clobbers(const SpTIRInst *in) {
     }
 }
 typedef struct { uint64_t h; uint8_t reg; int32_t slot; uint32_t inst; } SideLoc;   /* a value X still has: in a register (slot -1), or in a slot */
+/* Does X still have, at its instruction g, what it made at instruction d for the last time needed at `last`? Not when other traces enter it in between:
+ * they bring only what is needed from there on. */
+static int trace_side_kept(const struct TraceSide *x, uint32_t d, uint32_t last, uint32_t g) {
+    if (d < x->body) return 0;   /* made once, before the loop: its register has been used for other things since */
+    if (x->nent == UINT_MAX) return last >= g;
+    for (unsigned k = 0U; k < x->nent; k++) if (x->ent[k] <= g && d < x->ent[k] && last < x->ent[k]) return 0;
+    return 1;
+}
 /* what X has when it leaves at instruction g */
 static unsigned trace_side_have(const struct TraceSide *x, uint32_t g, SideLoc *out, unsigned cap) {
     SpTIRValue owner[32] = {0};
     unsigned n = 0U;
     for (uint32_t i = 0U; i < g; i++) {
         const SpTIRInst *in = &x->inst[i];
-        if (trace_side_clobbers(in)) for (unsigned r = 0U; r < 32U; r++) if (owner[r] != 0U && !x->pinned[owner[r]] && x->last[owner[r]] <= i) owner[r] = 0U;
+        if (i >= x->body && trace_side_clobbers(in)) for (unsigned r = 0U; r < 32U; r++) if (owner[r] != 0U && !x->pinned[owner[r]] && x->last[owner[r]] <= i) owner[r] = 0U;
         if (in->dst != 0U && in->dst <= x->nvalues && x->regs[in->dst] < 32U)   /* (a comparison may be nothing but the flags its guard looks at) */
             owner[x->regs[in->dst]] = in->op >= SP_TIR_ICMP_EQ && in->op <= SP_TIR_FCMP_GE ? 0U : in->dst;
-        if (in->op == SP_TIR_STLOC && in->a == in->b && in->a <= x->nvalues && x->slot[in->a] >= 0 && n < cap) out[n++] = (SideLoc){x->hash[x->def[in->a]], UINT8_MAX, x->slot[in->a], x->def[in->a]};
+        if (in->op == SP_TIR_STLOC && in->a == in->b && in->a <= x->nvalues && x->slot[in->a] >= 0 && n < cap && trace_side_kept(x, i, i, g)) out[n++] = (SideLoc){x->hash[x->def[in->a]], UINT8_MAX, x->slot[in->a], x->def[in->a]};
         if (in->op == SP_TIR_PHI && x->regs[in->dst] >= 32U && x->slot[in->dst] >= 0 && n < cap) out[n++] = (SideLoc){x->hash[i], UINT8_MAX, x->slot[in->dst], i};
     }
-    for (unsigned r = 0U; r < 32U && n < cap; r++) if (owner[r] != 0U) out[n++] = (SideLoc){x->hash[x->def[owner[r]]], (uint8_t)r, -1, x->def[owner[r]]};
+    for (unsigned r = 0U; r < 32U && n < cap; r++) if (owner[r] != 0U && (x->pinned[owner[r]] || trace_side_kept(x, x->def[owner[r]], x->last[owner[r]], g))) out[n++] = (SideLoc){x->hash[x->def[owner[r]]], (uint8_t)r, -1, x->def[owner[r]]};
     for (unsigned k = 0U; k < n; k++) for (unsigned q = k; q > 0U && out[q].slot < 0 && out[q - 1U].slot >= 0; q--) { const SideLoc t = out[q]; out[q] = out[q - 1U]; out[q - 1U] = t; }   /* registers first */
     return n;
 }
@@ -141,8 +152,9 @@ static int trace_side_far(TraceAsm *a, uint64_t to) {   /* mov r10, to ; jmp r10
 }
 /* From X, leaving at its instruction g, into V behind its instruction vg (the same place, the other way). The code goes to `fail` (with nothing changed) when a
  * slot only V keeps is not of the type it expects. 0: V cannot be entered there. */
-static int trace_side_enter(TraceAsm *a, const TraceRegion *xr, uint32_t g, const TraceRegion *vr, uint32_t vg, const SideLoc *have, unsigned nhave, uint64_t fail) {
-    const struct TraceSide *const x = xr->side, *const v = vr->side;
+static int trace_side_enter(TraceAsm *a, const TraceRegion *xr, uint32_t g, const TraceRegion *vr, uint32_t vg, const SideLoc *have, unsigned nhave, uint64_t fail, int say, int *news) {
+    const struct TraceSide *const x = xr->side;
+    struct TraceSide *const v = vr->side;
     uint32_t q = vg + 1U;
     uint8_t src[32], dst_of[32];
     unsigned nmem = 0U, nk = 0U, left = 0U;
@@ -272,7 +284,15 @@ again:
         for (unsigned k = 0U; k < nbad; k++) ta_jcc_close(a, bad[k]);
         if (!trace_side_far(a, fail)) return 0;
     }
-    if (trace_debug_env()) (void)fprintf(stderr, "trace-jit: side entry %u@%u -> %u@%u of %u (branch %u), %zu bytes\n", xr->slot, g, vr->slot, q, v->count, vg, a->len - start);
+    if (v->nent != UINT_MAX) {
+        unsigned k = 0U;
+        while (k < v->nent && v->ent[k] != q) k++;
+        if (k == v->nent) {
+            *news = 1;
+            if (k < sizeof v->ent / sizeof v->ent[0]) v->ent[v->nent++] = q; else v->nent = UINT_MAX;
+        }
+    }
+    if (say && trace_debug_env()) (void)fprintf(stderr, "trace-jit: side entry %u@%u -> %u@%u of %u (branch %u), %zu bytes\n", xr->slot, g, vr->slot, q, v->count, vg, a->len - start);
     return 1;
 }
 /* the side entries of a chain's traces (all of them again whenever the chain changes) */
@@ -286,6 +306,10 @@ static void trace_sides_build(TraceRegion **t, unsigned n) {
         s->mem = NULL;
     }
     if (n < 2U || (a = (TraceAsm *)calloc(1U, sizeof *a)) == NULL) return;
+    /* What a trace has when it leaves depends on where it can have been entered: until no new places come up nothing is published. */
+    for (unsigned i = 0U; i < n; i++) if (t[i]->side != NULL) t[i]->side->nent = 0U;
+    int last = 0, news = 0;
+    for (unsigned round = 0U; round < 8U; round++, news = 0) {
     for (unsigned i = 0U; i < n; i++) {
         struct TraceSide *const s = t[i]->side;
         size_t at[TRACE_LINKS + TRACE_KEYED];
@@ -298,6 +322,11 @@ static void trace_sides_build(TraceRegion **t, unsigned n) {
             unsigned nh, some = 0U;
             at[k] = SIZE_MAX;
             if (s->cont[k] == 0U) continue;
+            {   /* nothing the other way yet */
+                int to = k < TRACE_LINKS && t[i]->runtime.links[k] != NULL;
+                for (unsigned d = 0U; k >= TRACE_LINKS && d < TRACE_KEYS; d++) to |= t[i]->runtime.keyed[k - TRACE_LINKS].to[d].key != 0U;
+                if (!to) continue;
+            }
             nh = trace_side_have(s, s->from[k], have, 80U);
             for (unsigned x = 0U; x < n; x++) {
                 const TraceRegion *const v = t[x];
@@ -307,7 +336,7 @@ static void trace_sides_build(TraceRegion **t, unsigned n) {
                     for (unsigned c = 0U; c < v->nbr; c++) {
                         if (v->br[c].at != t[i]->br[k].at || v->br[c].before != t[i]->br[k].before || v->side->from[c] <= v->side->body) continue;
                         const size_t was = a->len;
-                        if (trace_side_enter(a, t[i], s->from[k], v, v->side->from[c], have, nh, fail)) some = 1U; else a->len = was;
+                        if (trace_side_enter(a, t[i], s->from[k], v, v->side->from[c], have, nh, fail, last, &news)) some = 1U; else a->len = was;
                         break;
                     }
                     break;
@@ -322,7 +351,7 @@ static void trace_sides_build(TraceRegion **t, unsigned n) {
                         size_t next = 0U;
                         if (h->at != g->at || h->before != g->before || h->nth != g->nth || h->aux != g->aux || h->key != key || v->side->from[TRACE_LINKS + c] <= v->side->body) continue;
                         if (ta_reg_imm(a, 10U, key) && ta_op_mem32(a, 0x39U, 10U, 13U, (uint32_t)((ptrdiff_t)offsetof(VM, trace_key) - (ptrdiff_t)offsetof(VM, ileft))) && ta_jcc_open(a, 0x85U, &next) &&
-                            trace_side_enter(a, t[i], s->from[k], v, v->side->from[TRACE_LINKS + c], have, nh, fail)) { ta_jcc_close(a, next); some = 1U; }
+                            trace_side_enter(a, t[i], s->from[k], v, v->side->from[TRACE_LINKS + c], have, nh, fail, last, &news)) { ta_jcc_close(a, next); some = 1U; }
                         else a->len = was;
                         break;
                     }
@@ -330,8 +359,12 @@ static void trace_sides_build(TraceRegion **t, unsigned n) {
             }
             if (some && trace_side_far(a, fail)) at[k] = start; else a->len = start;
         }
-        if (a->len == 0U || a->failed || (s->mem = jit_code_publish(a->bytes, a->len, &s->msize)) == NULL) continue;
+        if (!last || a->len == 0U || a->failed || (s->mem = jit_code_publish(a->bytes, a->len, &s->msize)) == NULL) continue;
         for (unsigned k = 0U; k < TRACE_LINKS + TRACE_KEYED; k++) if (at[k] != SIZE_MAX) __atomic_store_n(&t[i]->runtime.side[k], (uint64_t)(uintptr_t)s->mem + at[k], __ATOMIC_RELEASE);
+    }
+    if (last) break;
+    if (!news || round == 6U) last = 1;
+    if (news && round >= 5U) for (unsigned i = 0U; i < n; i++) if (t[i]->side != NULL) t[i]->side->nent = UINT_MAX;   /* (it does not settle: only what is needed anyway) */
     }
     free(a);
 }

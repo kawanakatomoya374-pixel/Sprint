@@ -263,7 +263,8 @@ typedef struct STable {
     int64_t cap;   /* entries capacity */
     TEntry *ents;
     int32_t *idx;
-    int64_t idxcap; /* power of two or 0; without an index: the places skipped before ents (table.c t_unslide) */
+    uint32_t run;   /* a table without an index, of any size, whose entries hold consecutive integer keys, none dead: the first key + 1 when that is 0 .. 100, SP_RUN_FAR for another first key; else 0 */
+    uint32_t idxcap; /* power of two or 0; without an index: the places skipped before ents (table.c t_unslide) */
     uint64_t version;
     struct STable *meta; /* the metatable a Lua program gave it (lib_lua.c), NULL otherwise */
 } STable;
@@ -902,6 +903,8 @@ struct VM {
     uint64_t jy[6];         /* compiled code at a call that may stop its coroutine: rsp, rbp, the address behind the call, r12, r13, r15 */
     struct JRegion *jit_act;   /* the region the interpreter entered last ... */
     SpValue *jit_abase;     /* ... and its frame's base */
+    int64_t trace_re;       /* a table write of the running trace took the long way: the checks made at the loop's entry are made again */
+    int late_err;           /* a function that compiled code called through a native (jh_luacall) failed: pend_* hold the error; the interpreter makes the call again and gets it */
 };
 
 
@@ -926,6 +929,7 @@ SArray *vm_new_array(VM *vm, int64_t cap);
 static inline int array_inline(const SArray *a) { return a->h.icap != 0U && a->data == (const void *)(a + 1); }
 /* a small table made with its final entry count keeps its entries inside the object block (STable + icap entries); a rebuild that grows it moves them out */
 static inline int table_inline(const STable *t) { return t->h.icap != 0U && t->ents == (const TEntry *)(const void *)(t + 1); }
+#define SP_RUN_FAR UINT32_MAX
 #define SP_TABLE_SMALL 8   /* up to this capacity a table's entries are scanned */
 static inline int table_run(const STable *t) { return t->idx == NULL && t->cap > SP_TABLE_SMALL; }   /* consecutive integer keys, no index (table.c) */
 #ifndef SP_PACKED_ARRAYS

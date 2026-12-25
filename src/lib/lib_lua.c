@@ -311,6 +311,7 @@ int lua_newindex(VM *vm, SpValue o, SpValue k, SpValue v) {
 /* miss(t, k): t[k] when the table itself has no such key */
 static int l_miss(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
+    if (__builtin_expect(vm->late_err, 0)) { vm->late_err = 0; return 1; }   /* this very call ran in compiled code (jh_luacall) */
     SpValue o = argv[0];
     for (int depth = 0; depth < 100; depth++) {
         if (o.type != T_TABLE) {
@@ -337,10 +338,10 @@ static int l_miss(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 /* #t: the last entry is nearly always the last element; otherwise search for a border */
 static int64_t tlen(STable *t) {
+    if (t->run == 2U) return t->nent;   /* a list without holes: 1, 2, ... */
     while (t->nent > 0 && t->ents[t->nent - 1].key.type == T_NIL) t->nent--;
     if (t->nent == 0) return 0;
     const SpValue lk = t->ents[t->nent - 1].key;
-    if (table_run(t) && t->ents[0].key.type == T_INT && t->ents[0].key.as.i == 1) return t->nent;   /* a list without holes: 1, 2, ... */
     if (lk.type == T_INT && lk.as.i > 0 && lk.as.i <= t->count && table_find_int(t, lk.as.i + 1) < 0) return lk.as.i;
     if (table_find_int(t, 1) < 0) return 0;
     int64_t lo = 1, hi = 2;
@@ -369,7 +370,7 @@ static int l_len(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int64_t block(const STable *t, int64_t p, int64_t n) {
     const int64_t e = p <= n ? table_find_int(t, p) : -1;
     if (e < 0 || n - p >= t->nent - e) return -1;
-    if (!table_run(t)) for (int64_t i = p + 1; i <= n; i++) { const TEntry *q = &t->ents[e + (i - p)]; if (q->key.type != T_INT || q->key.as.i != i) return -1; }
+    if (!table_run(t) && t->run == 0U) for (int64_t i = p + 1; i <= n; i++) { const TEntry *q = &t->ents[e + (i - p)]; if (q->key.type != T_INT || q->key.as.i != i) return -1; }
     return e;
 }
 static int l_insert(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -377,7 +378,7 @@ static int l_insert(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     STable *t;
     if (arg_tab(vm, "insert", argc, argv, 0, &t)) return 1;
     const int64_t n = tlen(t);
-    if (argc == 2 && n == t->nent && n < t->cap && n > 0 && table_run(t) && argv[1].type != T_NIL) {   /* one more place in a list that has room */
+    if (argc == 2 && n == t->nent && n < t->cap && n > 0 && t->run == 2U && argv[1].type != T_NIL) {   /* one more place in a list that has room */
         gc_wb(vm, &t->h, argv[1]);
         t->ents[n].key = v_int(n + 1);
         t->ents[n].val = argv[1];
@@ -404,11 +405,12 @@ static int l_remove(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (arg_tab(vm, "remove", argc, argv, 0, &t)) return 1;
     const int64_t n = tlen(t);
     int64_t p;
-    if (argc == 1 && n > 0 && n == t->nent && table_run(t)) {   /* the last one of a list */
+    if (argc == 1 && n > 0 && n == t->nent && t->run == 2U) {   /* the last one of a list */
         TEntry *const e = &t->ents[n - 1];
         *ret = e->val;
         e->key = e->val = v_nil();
-        t->nent--; t->count--; t->version++;
+        if (--t->nent == 0) t->run = 0U;
+        t->count--; t->version++;
         return 0;
     }
     if (opt_int(vm, "remove", argc, argv, 1, n, &p)) return 1;

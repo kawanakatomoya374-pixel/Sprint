@@ -563,7 +563,7 @@ static int ta64_tprobe(TraceAsm *a, uint8_t ra, uint8_t rb, size_t *slow, int st
     const unsigned t = R64(ra), k = R64(rb);
     if (!ta64_e(a, 0xF9400000u | ((L_TAB_IDX / 8U) << 10) | (t << 5) | S0)) return 0;                      /* ldr x16, [t, #idx] */
     *slow = a->len; if (!ta64_e(a, 0xB4000000u | S0)) return 0;                                              /* cbz x16, slow */
-    if (!ta64_e(a, 0xF9400000u | ((L_TAB_IDXCAP / 8U) << 10) | (t << 5) | 4U) || !ta64_e(a, 0xD1000400u | (4U << 5) | 4U) ||
+    if (!ta64_e(a, 0xB9400000u | ((L_TAB_IDXCAP / 4U) << 10) | (t << 5) | 4U) || !ta64_e(a, 0xD1000400u | (4U << 5) | 4U) ||
         !ta64_e(a, 0xF9400000u | ((L_TAB_ENTS / 8U) << 10) | (t << 5) | 12U) || !ta64_movi(a, S1, UINT64_C(0x9e3779b97f4a7c15)) ||
         !ta64_e(a, 0x9B007C00u | (k << 16) | (S1 << 5) | S1) || !ta64_e(a, 0xCA400000u | (S1 << 16) | (32U << 10) | (S1 << 5) | S1) ||
         !ta64_e(a, 0x8A000000u | (4U << 16) | (S1 << 5) | S1)) return 0;

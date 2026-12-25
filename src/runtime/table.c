@@ -72,10 +72,18 @@ STable *vm_new_table(VM *vm, int64_t cap) {
 /* A bigger table without an index is a run: no entry is dead and entry e holds the integer key ents[0].key + e, so a position is computed
  * instead of searched. The first change that breaks the run gives the table its index (t_index); a table with an index keeps it. */
 static inline int t_run(const STable *t) { return table_run(t); }
+static inline uint32_t run_mark(int64_t first) { return first >= 0 && first <= 100 ? (uint32_t)first + 1U : first <= INT64_MAX - INT32_MAX ? SP_RUN_FAR : 0U; }
+static void t_note(STable *t) {   /* sets t->run: the first entry is another one, or the table another kind of table */
+    const TEntry *const e = t->ents;
+    t->run = 0U;
+    if (t->idx != NULL || t->nent <= 0 || e[0].key.type != T_INT) return;
+    if (!t_run(t)) for (int64_t i = 1; i < t->nent; i++) if (e[i].key.type != T_INT || e[i].key.as.i != e[0].key.as.i + i) return;
+    t->run = run_mark(e[0].key.as.i);
+}
 /* A run that loses its first entry stays one: the entries begin one place later (a queue). While there is no index, idxcap counts the places
  * skipped at the front; h.xt != 0: a Lua traversal holds a position in the table, its entries stay where they are. */
 static void t_unslide(STable *t) {
-    const int64_t d = t->idx == NULL ? t->idxcap : 0;
+    const int64_t d = t->idx == NULL ? (int64_t)t->idxcap : 0;
     if (d == 0) return;
     memmove(t->ents - d, t->ents, (size_t)t->nent * sizeof(TEntry));
     t->ents -= d;
@@ -91,6 +99,7 @@ static int t_drop_first(STable *t) {
     t->nent--;
     t->count--;
     t->version++;
+    t->run = t->run <= 100U ? t->run + 1U : SP_RUN_FAR;
     return 1;
 }
 static int64_t t_find(const STable *t, SpValue k, uint64_t h, int64_t *slot_out) {
@@ -185,6 +194,7 @@ static inline int64_t t_find_int(const STable *t, int64_t k, uint64_t h, int64_t
             const uint64_t d = (uint64_t)k - (uint64_t)t->ents[0].key.as.i;
             return d < (uint64_t)t->nent ? (int64_t)d : -1;
         }
+        if (t->run != 0U) { const uint64_t d = (uint64_t)k - (uint64_t)t->ents[0].key.as.i; return d < (uint64_t)t->nent ? (int64_t)d : -1; }
         for (int64_t e = 0; e < t->nent; e++) if (t->ents[e].key.type == T_INT && t->ents[e].key.as.i == k) return e;
         return -1;
     }
@@ -221,7 +231,7 @@ static int64_t t_icap(int64_t cap) {
     return icap;
 }
 static void t_index_fill(STable *t) {
-    for (int64_t i = 0; i < t->idxcap; i++) t->idx[i] = -1;
+    for (int64_t i = 0; i < (int64_t)t->idxcap; i++) t->idx[i] = -1;
     for (int64_t i = 0; i < t->nent; i++) t_idx_insert(t, (int32_t)i);
 }
 /* a run gets its index */
@@ -229,7 +239,8 @@ static void t_index(VM *vm, STable *t) {
     t_unslide(t);
     const int64_t icap = t_icap(t->cap);
     t->idx = vm_mem(vm, NULL, 0, (size_t)icap * sizeof(int32_t));
-    t->idxcap = icap;
+    t->idxcap = (uint32_t)icap;
+    t->run = 0U;
     t_index_fill(t);
 }
 static int t_is_run(const TEntry *e, int64_t n) {   /* (dead entries do not count: the caller drops them) */
@@ -244,31 +255,33 @@ static int t_is_run(const TEntry *e, int64_t n) {   /* (dead entries do not coun
 }
 /* the place for a new entry with this key (known to be absent) */
 static TEntry *t_new_entry(VM *vm, STable *t, SpValue key) {
-    if (t->nent == t->cap && t->idx == NULL && t->idxcap * 2 >= t->nent && t->idxcap != 0) t_unslide(t);   /* a queue goes round in its place */
+    if (t->nent == t->cap && t->idx == NULL && (int64_t)t->idxcap * 2 >= t->nent && t->idxcap != 0) t_unslide(t);   /* a queue goes round in its place */
     if (t->nent == t->cap) {
         t_unslide(t);
         int64_t nc = t->count * 2 > t->cap ? (t->cap ? t->cap * 2 : 4) : (t->cap ? t->cap : 4);
         t_rebuild(vm, t, nc);
     }
     if (t_run(t) && !(key.type == T_INT && (t->nent ? key.as.i == t->ents[0].key.as.i + t->nent : key.as.i <= INT64_MAX - INT32_MAX))) t_index(vm, t);
+    if (t->run != 0U && !(key.type == T_INT && key.as.i == t->ents[0].key.as.i + t->nent)) t->run = 0U;
     return &t->ents[t->nent];
 }
 
 static void t_rebuild(VM *vm, STable *t, int64_t newcap) {
     t_unslide(t);
     t->h.xt = 0U;
-    if ((uint64_t)newcap > vm->lim.max_table_entries) vm_fatal(vm, RS_MEMORY, "table size limit exceeded");
+    if ((uint64_t)newcap > vm->lim.max_table_entries || newcap > INT64_C(1) << 30) vm_fatal(vm, RS_MEMORY, "table size limit exceeded");
     int64_t icap = 0;
     if (newcap > TABLE_SMALL) icap = t_icap(newcap);
     const int run = icap && !t->idx && (t_run(t) || t_is_run(t->ents, t->nent));
     if (run) icap = 0;
     int64_t n = 0;
-    if (t->ents && newcap == t->cap && t->nent != t->count && icap == t->idxcap) {
+    if (t->ents && newcap == t->cap && t->nent != t->count && icap == (int64_t)t->idxcap) {
         /* only dead entries to drop: compact the entry array and refill the index where they are (no allocation) */
         for (int64_t i = 0; i < t->nent; i++)
             if (t->ents[i].key.type != T_NIL) { if (n != i) t->ents[n] = t->ents[i]; n++; }
         t->nent = n;
         if (t->idx) t_index_fill(t);
+        t_note(t);
         return;
     }
     int32_t *ni = icap ? vm_mem(vm, NULL, 0, (size_t)icap * sizeof(int32_t)) : NULL;
@@ -287,8 +300,9 @@ static void t_rebuild(VM *vm, STable *t, int64_t newcap) {
     t->cap = newcap;
     t->nent = n;
     t->idx = ni;
-    t->idxcap = icap;
+    t->idxcap = (uint32_t)icap;
     if (ni) t_index_fill(t);
+    t_note(t);
 }
 
 int table_reserve(VM *vm, STable *t, int64_t n) {
@@ -419,9 +433,10 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     }
     if (val.type == T_NIL) { /* delete */
         if (e >= 0) {
-            if (t_run(t)) {
-                if (e == t->nent - 1) t->nent--;   /* off its end: still a run */
+            if (t_run(t) || t->run != 0U) {
+                if (e == t->nent - 1) { if (--t->nent == 0) t->run = 0U; }   /* off its end: still a run */
                 else if (e == 0 && t_drop_first(t)) return 0;
+                else if (!t_run(t)) t->run = 0U;   /* a small one: its entries are scanned from now on */
                 else { t_index(vm, t); e = t_find_int(t, key.as.i, h, &slot); }
             }
             t->ents[e].key = v_nil();
@@ -439,7 +454,7 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     te->key = key;
     te->val = val;
     if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, h);
-    t->nent++;
+    if (t->nent++ == 0 && t->ents[0].key.type == T_INT) t_note(t);
     t->count++;
     t->version++;
     return 0;
@@ -450,9 +465,10 @@ void table_delete_int(VM *vm, STable *t, int64_t key) {
     int64_t slot = -1;
     int64_t e = t_find_int(t, key, hash_int(key), &slot);
     if (e < 0) return;
-    if (t_run(t)) {
-        if (e == t->nent - 1) t->nent--;
+    if (t_run(t) || t->run != 0U) {
+        if (e == t->nent - 1) { if (--t->nent == 0) t->run = 0U; }
         else if (e == 0 && t_drop_first(t)) return;
+        else if (!t_run(t)) t->run = 0U;
         else { t_index(vm, t); e = t_find_int(t, key, hash_int(key), &slot); }
     }
     t->ents[e].key = v_nil();
@@ -470,7 +486,7 @@ void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val) {
     te->key = k;
     te->val = val;
     if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, hash_int(key));
-    t->nent++;
+    if (t->nent++ == 0 && t->ents[0].key.type == T_INT) t_note(t);
     t->count++;
     t->version++;
 }
@@ -485,7 +501,7 @@ void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val) {
     te->key = k;
     te->val = val;
     if (t->idx) t_idx_insert_h(t, (int32_t)t->nent, mix64(h32));
-    t->nent++;
+    if (t->nent++ == 0 && t->ents[0].key.type == T_INT) t_note(t);
     t->count++;
     t->version++;
 }
@@ -504,6 +520,7 @@ static int table_init_run(STable *t, const SpValue *kv, unsigned n) {   /* {1: a
     t->nent = n;
     t->count = n;
     t->version += n;
+    t_note(t);
     return 0;
 }
 int table_init_small(STable *t, const SpValue *kv, unsigned n) {
@@ -528,10 +545,12 @@ int table_init_small(STable *t, const SpValue *kv, unsigned n) {
         t->count++;
         t->version++;
     }
+    t_note(t);
     return 0;
 }
 
-/* table_init_small for keys the caller knows are distinct strings or integers (a literal's constant keys): no duplicate scan */
+/* table_init_small for keys the caller knows are distinct strings or integers (a literal's constant keys): no duplicate scan. The caller sets
+ * t->run when they are a run of at most TABLE_SMALL. */
 int table_init_distinct(STable *t, const SpValue *kv, unsigned n) {
     if (n > TABLE_SMALL) return table_init_run(t, kv, n);
     if (t->cap > TABLE_SMALL || t->idx != NULL || t->cap < (int64_t)n || t->nent != 0) return 1;

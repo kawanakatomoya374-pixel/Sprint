@@ -2021,7 +2021,8 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             break;
         case SP_TIR_ALOAD:
             if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
-                !tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != ((in->aux & 64U) ? SP_TIR_T_REF : SP_TIR_T_I64) ||
+                (!(in->b == SP_TIR_NO_VALUE && (in->aux & TIR_AL_BASE)) &&
+                 (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != ((in->aux & 64U) ? SP_TIR_T_REF : SP_TIR_T_I64))) ||
                 in->imm > 255U) {
                 tir_error(message, message_size, "invalid array load operands");
                 goto done;
@@ -2081,8 +2082,8 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             }
             break;
         case SP_TIR_CGUARD:
-            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != (in->aux == 3U ? SP_TIR_T_I64 : SP_TIR_T_REF) ||
-                (in->aux == 2U && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64)) ||
+            if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != (in->aux == 3U || in->aux == 11U ? SP_TIR_T_I64 : SP_TIR_T_REF) ||
+                ((in->aux == 2U || in->aux == 9U || (in->aux == 10U && in->b != SP_TIR_NO_VALUE)) && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64)) ||
                 (in->aux == 5U && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_REF))) {
                 tir_error(message, message_size, "invalid class guard operand");
                 goto done;
@@ -2090,7 +2091,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             break;
         case SP_TIR_ASTORE:
             if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
-                !tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64 ||
+                (!(in->b == SP_TIR_NO_VALUE && (in->imm & 3U) == 3U && (in->imm & TIR_ST_BASE)) && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64)) ||
                 !tir_value_defined_before(defs, in->aux, i, (size_t)ir->nvalues) || types[in->aux] != in->type) {
                 tir_error(message, message_size, "invalid array store operands");
                 goto done;
@@ -2386,20 +2387,25 @@ static void tir_cse(SpTraceIR *ir, uint8_t *dup, SpTIRValue *rep) {
         for (size_t i = 0U; i < ir->count; i++)
             if (ir->inst[i].op == SP_TIR_CONST_I64 && ir->inst[i].dst <= ir->nvalues) { isc[ir->inst[i].dst] = 1U; cvv[ir->inst[i].dst] = (int64_t)ir->inst[i].imm; }
 #define TIR_SAME(x, y) ((x) == (y) || (isc != NULL && (x) <= ir->nvalues && (y) <= ir->nvalues && isc[(x)] && isc[(y)] && cvv[(x)] == cvv[(y)]))
+    for (size_t i = body + 2U; i < ir->count; i++) {   /* a guard on a constant that holds */
+        const SpTIRInst *in = &ir->inst[i], *const d = &ir->inst[i - 1U];
+        if (in->op == SP_TIR_GUARD_TRUE && (in->imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_ENTRY)) == 0U && d->op == SP_TIR_CONST_BOOL && d->dst == in->a && (d->imm != 0U) != ((in->imm & SP_TIR_GUARD_INVERT) != 0U)) dup[i] = 1U;
+    }
     for (size_t i = 0U; i < ir->count; i++) {
         SpTIRInst *in = &ir->inst[i];
         if (in->a != SP_TIR_NO_VALUE && rep[in->a] != SP_TIR_NO_VALUE) in->a = rep[in->a];
         if (in->b != SP_TIR_NO_VALUE && rep[in->b] != SP_TIR_NO_VALUE && in->op != SP_TIR_PHI) in->b = rep[in->b];
         if (i < body || in->op == SP_TIR_CONST_I64 || in->op == SP_TIR_CONST_F64 || in->dst == SP_TIR_NO_VALUE) continue;
         if (in->op >= SP_TIR_ICMP_EQ && in->op <= SP_TIR_FCMP_GE && i + 1U < ir->count && ir->inst[i + 1U].op == SP_TIR_GUARD_TRUE &&
-            ir->inst[i + 1U].a == in->dst && (ir->inst[i + 1U].imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY)) == 0U) {
+            ir->inst[i + 1U].a == in->dst && (ir->inst[i + 1U].imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_ENTRY)) == 0U) {
+            const uint64_t inv = ir->inst[i + 1U].imm & SP_TIR_GUARD_INVERT;
             /* a check that repeats an earlier one over the same values (the tag / bounds test of a second access to the same view): the
              * earlier guard already left the trace if it failed, so the pair is dropped (the straight-line trace runs the first one first) */
             for (size_t j = body; j + 1U < i; j++) {
                 const SpTIRInst *o = &ir->inst[j];
                 if (dup[j] != 0U || o->op != in->op || o->dst == SP_TIR_NO_VALUE) continue;
                 const SpTIRInst *g = &ir->inst[j + 1U];
-                if (g->op != SP_TIR_GUARD_TRUE || g->a != o->dst || (g->imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY)) != 0U || dup[j + 1U] != 0U) continue;
+                if (g->op != SP_TIR_GUARD_TRUE || g->a != o->dst || (g->imm & (SP_TIR_GUARD_PRED | SP_TIR_GUARD_INVERT | SP_TIR_GUARD_ENTRY)) != inv || dup[j + 1U] != 0U) continue;
                 if (TIR_SAME(o->a, in->a) && TIR_SAME(o->b, in->b)) {
                     dup[i] = 1U;
                     dup[i + 1U] = 1U;
@@ -2416,7 +2422,7 @@ static void tir_cse(SpTraceIR *ir, uint8_t *dup, SpTIRValue *rep) {
             const SpTIRInst *o = &ir->inst[j];
             if (fld && ((o->op == SP_TIR_FSTORE && !(o->imm & TIR_RAW)) || o->op == SP_TIR_LEAFCALL || o->op == SP_TIR_FFCALL)) break;   /* raw (ffi) stores write foreign memory, not object fields */
             if (in->op == SP_TIR_ALOAD && (((o->op == SP_TIR_ASTORE || o->op == SP_TIR_FSTORE) && !tab) || o->op == SP_TIR_LEAFCALL || o->op == SP_TIR_FFCALL)) break;   /* a store may change what a later load sees */
-            if (dup[j] != 0U || o->op != in->op || o->type != in->type || o->imm != in->imm || o->aux != in->aux || o->dst == SP_TIR_NO_VALUE) continue;
+            if (dup[j] != 0U || o->op != in->op || o->type != in->type || o->imm != in->imm || o->aux != in->aux || o->dst == SP_TIR_NO_VALUE || (tab && (in->aux & TIR_AL_BASE) != 0U && o->d != in->d)) continue;
             if ((TIR_SAME(o->a, in->a) && TIR_SAME(o->b, in->b)) || (tir_cse_commutes(in->op) && TIR_SAME(o->a, in->b) && TIR_SAME(o->b, in->a))) {
                 dup[i] = 1U;
                 rep[in->dst] = o->dst;

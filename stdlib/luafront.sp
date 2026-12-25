@@ -1446,8 +1446,8 @@ class Gen:
             let u = self.tmp()
             self.emit(f"let {u} = {x}")
             vs.append(u)
-        for i, t in ts:
-            self.emit(f"{t} = {vs[i]}")
+        for i in range(len(ts) - 1, -1, -1):   # the last one first, as Lua does it: a, a = 1, 2 leaves 1
+            self.emit(f"{ts[i]} = {vs[i]}")
     func numeric(self, s, stats, i):
         let v = s.a
         let step = 1

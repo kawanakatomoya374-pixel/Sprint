@@ -60,6 +60,9 @@ typedef struct {
 
 /* ASTORE: imm & 3 is the kind (0 boxed, 1 append, 2 packed); the high bits mark checks proven once at the loop entry */
 #define TIR_ST_RANGE 0x100U   /* the index is in range (a range loop's bound was checked against the array length) */
+#define TIR_ST_BASE 0x400U    /* kind 3: a is a run's address (TIR_TAB_RUN), the key b + d is inside (checked at the entry) */
+#define TIR_ST_RUN 0x800U     /* kind 3: the table is a run, its first key is imm >> 16 */
+#define TIR_AL_BASE 0x80000000U   /* ALOAD: a is a run's address, the key b + d is inside */
 #define TIR_ST_TAG 0x200U     /* the array's note equals the stored type (checked at the entry) */
 
 typedef struct {
@@ -68,6 +71,7 @@ typedef struct {
     size_t count, capacity, type_capacity;
     uint32_t nvalues;
     int body_started, terminated;
+    int recheck;     /* the entry's checks (from behind the PHIs) are made again after a table write took the long way (trace_table_runs) */
     uint32_t at;     /* what the next instructions get as theirs */
 } SpTraceIR;
 
@@ -145,6 +149,8 @@ int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out);   /* UCE
 #define TIR_TAB_SHAPE 1U   /* imm = TraceShape * | 1: the table has exactly these string keys; dst = its entry array */
 #define TIR_TAB_LACKS 4U   /* imm = SString * | 4: the table does not have this key; dst is of no use */
 #define TIR_TAB_ENTRY 3U   /* dst = the address of entry b (inside the table: tested before) */
+#define TIR_TAB_RUN 6U     /* dst = the address of a run's entries less `aux` (its first key) entries; deoptimises when the table is no such run */
+#define TIR_TAB_ADDR 7U    /* dst = the address of the entry with the key b, a = the address TIR_TAB_RUN gave (before the loop) */
 #define TIR_TAB_VERSION 5U /* I64: the table's version */
 int sp_tir_emit_tentry(SpTraceIR *ir, SpTIRValue table, SpTIRValue at, SpTIRValue *out);
 int sp_tir_emit_tcount(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out);   /* ALEN aux 1: how many entries the table has, deleted ones included */

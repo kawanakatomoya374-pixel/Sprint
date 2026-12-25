@@ -377,7 +377,7 @@ typedef struct {
     const SpValue **lhint;               /* per-leader hints of the stack entries (LH_MAX deep): kept when every edge into the join agrees on the type */
     int *lmap, nl;                       /* pc - hdr -> leader index or -1 */
     uint8_t *isins;                      /* pc - hdr -> instruction start */
-    uint8_t *rnext_unit;                 /* per RANGE_NEXT: proved constant positive unit step during this walk */
+    uint8_t *rnext_unit;                 /* per RANGE_NEXT: proved constant positive unit step during this walk; per RANGE_PREP: a constant start that is not negative */
     Ent *st;
     int dep, stcap;
     uint8_t *cb;
@@ -403,6 +403,7 @@ typedef struct {
     int tk, tt, xe;                      /* branch / guard target for the next stencil */
     int pin;                             /* local mirrored in rbp (payload word; memory stays authoritative), or -1 */
     int pin_fuse;                        /* fuse_store may write straight into the pinned local (only int arithmetic syncs rbp) */
+    int pin_rs;                          /* pin_nonneg: the state of the loop's range, looked at on entry too (-1: none) */
     int pin_nonneg;                      /* pinned local is non-negative throughout this region (entry-guarded positive unit range) */
     int reg_on;                          /* register temporaries enabled (SPRINT_JIT_REGS=0 turns them off) */
     struct { int k, reg, x, up, ty; } lc[8];     /* locals whose payload is also held in a register (memory stays authoritative: write-through) */
@@ -436,6 +437,7 @@ typedef struct {
     int npl, pl_cur;
     int ixc_a, ixc_i, ixc_ty;                   /* `a[i] op= v`: the array and index locals whose bounds and element type the read just checked ... */
     uint32_t ixc_end;                    /* ... valid for the SET_INDEX at this pc (0: none) */
+    int32_t nat_want;                    /* emit_nat_h: what the helper gets as `want` (0: the result's type) */
     unsigned fixmask;                    /* xmm registers reserved for the active loop's mirrors */
     int afl;                             /* AArch64 raw layer: kind of the last flag-setting instruction ('I' integer, 'M' imul, 'F' fcmp) */
     int apk, ape, apr, apb;              /* AArch64 raw layer: an instruction waiting for its immediate */
@@ -1337,9 +1339,10 @@ static int arith_reg(JC *c, int op, int pa, int pb, int fl) {
     return 1;
 }
 
-/* Prove that the pinned local is written only by the yield value of positive unit-step ranges.
+/* Prove that the pinned local is written only by the yield value of positive unit-step ranges that begin at 0 or above: a range set up in
+ * the region starts with such a constant, the one the region is the loop of (*state: its state's slot) is looked at on entry.
  * Called after the first analysis walk, when rstep[] contains the region's inferred range steps. */
-static int pin_is_positive_unit_range(const JC *c) {
+static int pin_is_positive_unit_range(const JC *c, int *state) {
     if (c->pin < 0 || !c->rnext_unit) return 0;
     int writes = 0;
     for (uint32_t pc = c->hdr; pc < c->end;) {
@@ -1347,6 +1350,18 @@ static int pin_is_positive_unit_range(const JC *c) {
         if (len <= 0) return 0;
         if (op == OP_STORE_LOCAL && len == 3 && rd16(c->code + pc + 1) == (unsigned)c->pin) {
             if (pc < 7 || c->code[pc - 7] != OP_RANGE_NEXT || !c->rnext_unit[pc - 7 - c->hdr]) return 0;
+            const unsigned rs = rd16(c->code + pc - 6U);
+            int inside = 0;
+            for (uint32_t q = c->hdr; q < c->end;) {
+                const int ql = op_len(c->code[q]);
+                if (ql <= 0) return 0;
+                if (c->code[q] == OP_RANGE_PREP && rd16(c->code + q + 1) == rs) { if (!c->rnext_unit[q - c->hdr]) return 0; inside = 1; }
+                q += (uint32_t)ql;
+            }
+            if (!inside) {
+                if (pc - 7 != c->hdr) return 0;
+                *state = (int)rs;
+            }
             writes++;
         }
         pc += (uint32_t)len;
@@ -2484,6 +2499,29 @@ static int jh_luamiss(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
     }
     return jh_lua(vm, argv, argc, dst, fn, want);
 }
+/* L.miss where __index is a function: it runs in a loop of its own, the code here goes on (want >> 8: the pc behind the call). An error is
+ * kept for the interpreter, which makes the call again (late_err): the function must not run twice. */
+static int jh_luacall(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (vm->cur_co != NULL || vm->native_depth >= vm->max_reentry / 2) return jh_luamiss(vm, argv, argc, dst, fn, 0xffU);   /* (a coroutine's stack can move) */
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    void *const rsp = vm->jit_rsp;
+    const int fmax = vm->jit_fmax, code = vm->pend_code;
+    const SpValue po = vm->pend_obj;
+    Frame *const flim = vm->jit_flim, *const f = &vm->frames[vm->nframes - 1];
+    SpValue *const sp = vm->sp;
+    SpValue r = v_nil();
+    f->pc = f->fn->proto->code + (want >> 8);
+    const int failed = fn(vm, (int)argc, argv, &r);
+    vm->sp = sp;
+    vm->jit_rsp = rsp;
+    vm->jit_fmax = fmax;
+    vm->jit_flim = flim;
+    if (failed) { vm->late_err = 1; return 0; }
+    vm->pend_code = code;
+    vm->pend_obj = po;
+    *dst = r;
+    return 1;
+}
 static int jh_luabyte(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_luaone(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2967,6 +3005,13 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
         /* for k, v in pairs(t): no iterator is made, FOR_PREP right behind gets the table itself */
         if (m != 0 && c->code[pc] == OP_INVOKE && c->code[pc + 4U] == OP_FOR_PREP && c->cur_ic == 0) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lfor);
         const int lk = lua_trace_native(nd);
+        if (lk == 4 && argc == 2 && c->cur_ic == 0 && c->code[pc] == OP_INVOKE && pc < 1U << 20 && c->p->jit && c->p->jit->cfb && c->p->jit->cfb[pc] >= 4U) {   /* this code was left here: a function */
+            const uint32_t next = pc + (uint32_t)op_len(OP_INVOKE);
+            c->nat_want = (int32_t)(next << 8 | 0xffU);
+            const int ok = emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_luacall);
+            c->nat_want = 0;
+            return ok && after_call(c, next);
+        }
         return emit_nat_h(c, pc, pf, argc, nd, rty, rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
     }
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
@@ -2976,7 +3021,7 @@ static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
     c->hq2 = (uint64_t)(uintptr_t)nd->fn;
-    EM(HAVE_FMOD && argc == 2 && c->vm->lua && lua_trace_native(nd) == 22 ? ST_hleq : ST_hnat, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), rty == TY_UNK ? 0xff : (int32_t)tag_of(rty), (uint64_t)(uintptr_t)helper);
+    EM(HAVE_FMOD && argc == 2 && c->vm->lua && lua_trace_native(nd) == 22 ? ST_hleq : ST_hnat, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), c->nat_want ? c->nat_want : rty == TY_UNK ? 0xff : (int32_t)tag_of(rty), (uint64_t)(uintptr_t)helper);
     c->dep -= argc + 1;
     Ent *r = push(c, EK_MEM, rty, 0);
     if (!r) return 0;
@@ -4967,10 +5012,12 @@ static int jh_newarr(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
 static int jh_newtable(VM *vm, const SpValue *ops, unsigned n2, SpValue *dst) {
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
     const int distinct = (n2 & 0x10000U) != 0U;   /* constant, pairwise different keys (checked when compiled) */
+    const unsigned run = n2 >> 24;   /* constant keys that follow each other: the first one + 1 */
     n2 &= 0xffffU;
     const unsigned n = n2 / 2;
     STable *t = vm_new_table(vm, (int64_t)n);
     if (distinct ? table_init_distinct(t, ops, n) : table_init_small(t, ops, n)) {
+        t->run = 0;
         t->nent = 0; t->count = 0;
         for (unsigned i = 0; i < n; i++) {
             const int pc = vm->pend_code;
@@ -4978,6 +5025,7 @@ static int jh_newtable(VM *vm, const SpValue *ops, unsigned n2, SpValue *dst) {
             if (table_set(vm, t, ops[2 * i], ops[2 * i + 1])) { vm->pend_code = pc; vm->pend_obj = po; return 0; }
         }
     }
+    else if (run != 0U) t->run = run;
     *dst = v_obj(T_TABLE, t);
     return 1;
 }
@@ -5352,11 +5400,14 @@ static int do_newtable(JC *c, uint32_t pc) {
             if (a.type == T_INT ? a.as.i == b.as.i : (AS_STR(a)->len == AS_STR(b)->len && memcmp(AS_STR(a)->dp, AS_STR(b)->dp, AS_STR(a)->len) == 0)) distinct = 0;
         }
     }
+    int64_t run = 0;   /* the keys are k, k + 1, ... with k in 0 .. 100: k + 1 (STable.run) */
+    if (distinct && c->kt[c->st[p0].idx].type == T_INT && c->kt[c->st[p0].idx].as.i >= 0 && c->kt[c->st[p0].idx].as.i <= 100) run = c->kt[c->st[p0].idx].as.i + 1;
+    for (int i = 1; i < n && run != 0; i++) if (c->kt[c->st[p0 + 2 * i].idx].type != T_INT || c->kt[c->st[p0 + 2 * i].idx].as.i != run - 1 + i) run = 0;
     if (!flush_regs(c)) return 0;
     if (!flush_from(c, c->d0, c->dep)) return 0;
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-    EM(ST_hconcat, soff(c, p0), soff(c, p0), 2 * n | (distinct ? 0x10000 : 0), soff(c, c->dep), 0, (uint64_t)(uintptr_t)jh_newtable);
+    EM(ST_hconcat, soff(c, p0), soff(c, p0), 2 * n | (distinct ? 0x10000 : 0) | (int)run << 24, soff(c, c->dep), 0, (uint64_t)(uintptr_t)jh_newtable);
     c->dep -= 2 * n;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;
@@ -5907,6 +5958,7 @@ static int do_range_prep(JC *c, uint32_t pc) {
         if (!need(c, pa + i, TY_INT)) FAIL("range arguments");
     Ent *st = &c->st[pa + 2];
     if (s < 256) c->rstep[s] = 3;
+    if (c->rnext_unit && c->cur_ic == 0 && pc >= c->hdr && pc < c->end) c->rnext_unit[pc - c->hdr] = (uint8_t)(c->st[pa].kind == EK_K && c->kt[c->st[pa].idx].as.i >= 0);   /* begins at 0 or above */
     if (st->kind == EK_K) {
         int64_t sv = c->kt[st->idx].as.i;
         if (sv == 0) FAIL("zero step");
@@ -6894,7 +6946,8 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
             /* Some loop bodies overwrite a local before reading it, so the normal liveness pass need not guard its
              * incoming tag. The pinned mirror relies on an integer payload at entry; make that precondition explicit. */
             c->vlive[c->pin] = 1;
-            if (pin_is_positive_unit_range(c)) {
+            c->pin_rs = -1;
+            if (pin_is_positive_unit_range(c, &c->pin_rs)) {
                 c->pin_nonneg = 1;
                 for (int round = 0;; round++) {
                     if (round > 16) { c->why = "nonnegative pin fixpoint"; goto done; }
@@ -6940,7 +6993,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
             }
         }
     }
-    if (eok && c->pin_nonneg) eok = em(c, ST_gnonneg, c->pin * 16, 0, 0, 0, 0, 0);
+    if (eok && c->pin_nonneg) eok = em(c, ST_gnonneg, c->pin * 16, 0, 0, 0, 0, 0) && (c->pin_rs < 0 || em(c, ST_gnonneg, c->pin_rs * 16, 0, 0, 0, 0, 0));
     for (int si = 0; eok && si < 256; si++)
         if (c->eg[si]) eok = em(c, ST_gimm, (si + 2) * 16, c->egv[si], 0, 0, 0, 0);
     if (eok && c->pin >= 0) { c->xe = -1; eok = em(c, ST_ldp, c->pin * 16, 0, 0, 0, 0, 0); }

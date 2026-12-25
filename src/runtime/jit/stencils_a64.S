@@ -1890,7 +1890,7 @@ ST slen                                 // slot H0 <- len(string slot H1); anyth
     movk x4, #0x9e37, lsl #48
     mul x4, x3, x4
     eor x4, x4, x4, lsr #32
-    ldr x5, [x1, #L_TAB_IDXCAP]
+    ldr w5, [x1, #L_TAB_IDXCAP]
     sub x5, x5, #1
     and x4, x4, x5
     ldr x6, [x1, #L_TAB_ENTS]

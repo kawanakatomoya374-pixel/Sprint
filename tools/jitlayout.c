@@ -60,6 +60,7 @@ int main(void) {
     P("L_TAB_SMALL", SP_TABLE_SMALL);
     P("L_TAB_IDX", offsetof(STable, idx));
     P("L_TAB_IDXCAP", offsetof(STable, idxcap));
+    P("L_TAB_RUN", offsetof(STable, run));
     P("L_TAB_VERSION", offsetof(STable, version));
     P("L_VM_LKT", offsetof(VM, lk_t));
     P("L_VM_LKE", offsetof(VM, lk_e));
