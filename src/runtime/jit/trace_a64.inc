@@ -208,6 +208,7 @@ static int ta_reg_mov(TraceAsm *a, uint8_t dst, uint8_t src) {
     return ta64_e(a, 0xAA0003E0u | (R64(src) << 16) | R64(dst));
 }
 static int ta_mov32(TraceAsm *a, uint8_t dst, uint8_t src) { return ta64_e(a, 0x2A0003E0u | (R64(src) << 16) | R64(dst)); }
+static int ta_movs32(TraceAsm *a, uint8_t dst, uint8_t src) { return ta64_e(a, 0x93407C00u | (R64(src) << 5) | R64(dst)); }   /* sxtw */
 static int ta_reg_imm(TraceAsm *a, uint8_t dst, uint64_t value) { return ta64_movi(a, R64(dst), value); }
 static int ta64_alu(TraceAsm *a, unsigned op, unsigned d, unsigned n, unsigned m) {   /* op: x86 opcode */
     uint32_t base;
@@ -522,7 +523,7 @@ static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) {   /* r10 = a new instanc
         if (!ta64_e(a, 0xA9400000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
     return ta64_e(a, 0x910183FFu) && ta64_e(a, 0xAA0003E0u | (S0 << 16) | 10U) && ta64_e(a, 0xEA00001Fu | (10U << 16) | (10U << 5));   /* add sp ; mov x10, x16 ; tst x10, x10 */
 }
-static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls) { return ta_new_inst_raw(a, cls) && ta_jcc(a, 0x84U, TA_DEOPT) && ta_reg_mov(a, dst, 10U); }
+static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls, int table) { (void)table; return ta_new_inst_raw(a, cls) && ta_reg_mov(a, dst, 10U); }
 #define TA64_HAVE_ta_new_inst 1
 #define TA64_HAVE_ta_new_inst_raw 1
 static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {   /* r10 = fn(vm, &frame[slot], tag) */

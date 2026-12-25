@@ -440,6 +440,7 @@ struct Proto {
     uint8_t trace_any;     /* at least one TraceJIT trace was compiled for this function */
     uint8_t defk_state;    /* 0 = not analysed, 1 = every default argument is a literal (defk holds them), 2 = not */
     SpValue *defk;         /* the literal defaults, one per optional parameter (see proto_const_defaults) */
+    uint8_t lua;           /* translated from Lua, where an integer and a float of the same value are the same number */
 };
 
 /* fills Proto.cfast / cneed on a function's first call from the interpreter (the fields are derived from nparams, nrequired, has_rest, ndefaults, nlocals and
@@ -979,6 +980,8 @@ int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -
 int lua_pure_native(const NativeDesc *d);
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
+const SString *lua_op_name(const VM *vm, int op);
+SFunc *lua_op_hook(const VM *vm, int op, SpValue a, SpValue b);
 /* pairs(t) and ipairs(t) in a for-in: the loop state is that of a table loop (table, position, version) with one of these as the version, so
  * compiled code sees the table. pairs(t) allows changes on the way, ipairs(t) follows the keys 1, 2, ... */
 #define LUA_FOR_PAIRS (-1)

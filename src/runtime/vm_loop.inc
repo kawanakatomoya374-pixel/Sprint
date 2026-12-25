@@ -47,6 +47,14 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
                 nargs = 2; \
                 goto do_call; \
             } \
+        } else if (vm->lua && (a.type == T_TABLE || b.type == T_TABLE)) { \
+            SFunc *hf_ = lua_op_hook(vm, (OP), a, b); \
+            if (hf_) { \
+                if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); } \
+                sp[0] = b; sp[-1] = a; sp[-2] = v_obj(T_FUNCTION, hf_); sp++; \
+                nargs = 2; \
+                goto do_call; \
+            } \
         } \
     } while (0)
 /* compiled code came back because a trace inside it wants another path recorded (jh_trace): this very turn of the loop takes that path */

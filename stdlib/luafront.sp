@@ -263,7 +263,7 @@ func number(t, name, line):
     if v == nil:
         syntax_error(name, line, f"malformed number near '{t}'")
     if type(v) == "int":
-        return to_string(v)
+        return to_string(v) if v <= 9007199254740992 else f"{to_string(v)}.0"
     if s.starts_with("0x"):
         return L.format("%.17g", v)
     if s.starts_with("."):
@@ -279,6 +279,17 @@ func number(t, name, line):
 func clean(name):
     let r = L.gsub(name, "[^%w_]", "_")[0]
     return r if L.size(r) < 40 else L.sub(r, 1, 40)
+
+# A large factor is written as a float: the product may pass 2^53, from where on Lua's numbers are rounded and Sprint's integers are not (home-made
+# random numbers, x * 1103515245 + 12345, depend on it). A local variable that starts with such a number counts as well.
+func as_float(n):
+    let x = n
+    while x.k == "par":
+        x = x.a
+    if x.k == "loc" and x.a.val != nil:
+        x = x.a.val
+    if x.k == "num" and len(x.a) >= 8 and L.find(x.a, "^%-?%d+$") != nil and (len(x.a) > 9 or to_int(x.a) >= 16777216 or to_int(x.a) <= -16777216):
+        x.a = f"{x.a}.0"
 
 class Parser:
     let ks = []
@@ -677,7 +688,11 @@ class Parser:
                 return e
             line = self.ls[self.p]
             self.p += 1
-            e = N("bin", line, op, e, self.expr(pr[1]))
+            let r = self.expr(pr[1])
+            if op == "*":
+                as_float(e)
+                as_float(r)
+            e = N("bin", line, op, e, r)
 
 func quoted(s):
     if L.find(s, "[%c\"\\]") == nil and not high(s):
@@ -787,7 +802,7 @@ class Gen:
         if n.k != "call":
             return false
         let s = self.std(n.a)
-        if s == "select" and len(n.b) > 0 and n.b[0].k == "str":
+        if s == "select" and len(n.b) > 0 and n.b[0].k == "str" and n.b[0].a == "#":
             return false
         if s != nil:
             if STD[s] != nil:
@@ -829,6 +844,8 @@ class Gen:
                     return "M.inf"
                 return self.index(self.ex(n.a), self.ex(n.b))
             case "call" | "meth":
+                if n.k == "call" and len(n.b) == 2 and n.b[1].k == "va" and self.several(n) and self.std(n.a) == "select":
+                    return f"L.pick(va{n.b[1].a.id}, {self.ex(n.b[0])})"
                 let c = self.call(n)
                 return f"L.one({c})" if self.several(n) else c
             case "un":
@@ -961,6 +978,8 @@ class Gen:
         let s = self.std(n.a)
         let args = n.b
         if s == "select" and len(args) == 2 and args[1].k == "va":
+            if args[0].k == "str" and args[0].a == "#":
+                return f"len(va{args[1].a.id})"
             return f"L.select({self.ex(args[0])}, va{args[1].a.id})"
         if s == "math.pow" and len(args) == 2:
             return f"({self.ex(args[0])} ** {self.ex(args[1])})"
@@ -1306,6 +1325,7 @@ export func translate(src, name, as_function = false, env = 0):
                 for es in f.rets:
                     if len(es) > 1 or (len(es) == 1 and g.several(es[0])):
                         f.multi = true
+                        f.name = f"{f.name}_m"          # l_load (lib_lua.c) reads this off
                         changed = true
     let n = len(main.body)
     let ends = n > 0 and main.body[n - 1].k == "ret"

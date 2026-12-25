@@ -99,11 +99,13 @@ int sp_tir_emit_fstore(SpTraceIR *ir, SpTIRValue object, uint32_t slot, SpTIRVal
 /* Raw memory (ffi views): an FLOAD / FSTORE whose imm has TIR_RAW set. The address is an I64 value (not an instance), the low byte of imm is the
  * ffi type code (lib_ffi.c: 1 i8, 2 u8, 3 i16, 4 u16, 5 i32, 6 u32, 7 i64, 8 u64, 9 f32, 10 f64, 11 pointer); the loaded / stored value is I64
  * (integers, pointers) or F64. No checks: the bounds and the view's layout are guarded by ordinary guards before it. */
-#define TIR_RAW 0x100U
+#define TIR_NUM 0x80U   /* beside the tag T_FLOAT of an FLOAD / ALOAD: an integer is taken too, as a float (Lua code has one kind of number) */
+#define TIR_RAW (UINT64_C(1) << 40)
 int sp_tir_emit_rload(SpTraceIR *ir, SpTIRType type, unsigned tc, SpTIRValue addr, SpTIRValue *out);
 int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue value);
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
 int sp_tir_hoist_loads(SpTraceIR *ir);
+int sp_tir_hoist_walks(SpTraceIR *ir, int hoist);
 int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);

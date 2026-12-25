@@ -1,0 +1,17 @@
+carried	(500,250) true
+identity	(-7,300) 300 (1,1) (299,299) 300
+sides	(3,4) 300
+readback	(300,600) 45270400
+alias	-40400 (-400,2) (-400,2) (199,1)
+ctor	135750 300
+keys	a,m,z 300 300
+newindex	300 452100
+classes	35278
+replaced	(199,9)
+mixed	120600
+spread	1038750
+error	false string 250 250 (250,250)
+queue	154227 19 nil 481
+wide	307 318 1
+bits	196809728 -2134780103 -2147483648 15 -2147483648
+bytes	15498 1092

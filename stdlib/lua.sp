@@ -406,21 +406,19 @@ func co_create(f):
     if L.type(f) != "function":
         fail(f"bad argument #1 to 'create' (function expected, got {L.type(f)})")
     return coroutine.create(func(): co_body(f))
-func co_step(co, a):
-    if L.type(co) != "thread":
-        fail(f"bad argument #1 to 'resume' (coroutine expected)")
-    let s = coroutine.status(co)
-    if s != "suspended":
-        L.fail(f"cannot resume {'dead' if s == 'dead' else 'running' if s == 'running' else 'non-suspended'} coroutine", 0)
-    box = a
-    let r = coroutine.resume(co)
-    while pass_on != nil and r == pass_on:           # a thread of the love module that waits inside a coroutine of its own: everything around it waits too
+func co_wait(co, r):
+    while r == pass_on:           # a thread of the love module that waits inside a coroutine of its own: everything around it waits too
         yield r
-        r = coroutine.resume(co)
+        r = L.go(co)
     return r
 func co_resume(co, ...a):
+    if L.type(co) != "thread":
+        fail("bad argument #1 to 'resume' (coroutine expected)")
     try:
-        let r = co_step(co, a)
+        box = a
+        let r = L.go(co)
+        if pass_on != nil:
+            r = co_wait(co, r)
         return [true, ...L.mv(r)]
     catch e:
         return [false, L.errval(e)]
@@ -433,7 +431,11 @@ func co_yield(...a):
     return r
 func co_wrap(f):
     let co = co_create(f)
-    return func(...a): co_step(co, a)
+    func go(...a):
+        box = a
+        let r = L.go(co)
+        return r if pass_on == nil else co_wait(co, r)
+    return go
 func co_status(co):
     return coroutine.status(co)
 func co_running():

@@ -270,12 +270,12 @@ static void make_dirs(char *path) {
 static int cmd_lua(int love, int argc, char **argv) {
     int n = 0, i = 0;
     char dir[1024], rd[1100], save[1024] = "", sr[1100], sw[1100];
-    static char window[] = "--allow-window", rnd[] = "--allow-random", name_love[] = "<love>", name_lua[] = "<lua>";
+    static char window[] = "--allow-window", rnd[] = "--allow-random", heap[] = "--max-heap", heap_n[] = "2147483648", name_love[] = "<love>", name_lua[] = "<lua>";
     while (i < argc && argv[i][0] == '-' && argv[i][1]) i += (strcmp(argv[i], "--max-heap") == 0 || strcmp(argv[i], "--max-instr") == 0 || strcmp(argv[i], "--max-runtime-ms") == 0) ? 2 : 1;
     if (i >= argc) return usage(stderr);
     struct stat st;
     if (stat(argv[i], &st) != 0) { (void)fprintf(stderr, "sprint: cannot read '%s'\n", argv[i]); return 3; }
-    char **av = malloc(((size_t)argc + 10) * sizeof *av);
+    char **av = malloc(((size_t)argc + 12) * sizeof *av);
     if (!av) return 5;
     dir_of(dir, sizeof dir, argv[i], love && is_directory(argv[i]));
     (void)snprintf(rd, sizeof rd, "--allow-read=%s", dir);
@@ -296,6 +296,8 @@ static int cmd_lua(int love, int argc, char **argv) {
         }
     }
     av[n++] = rd;
+    av[n++] = heap;                  /* what LuaJIT may use; an option given by the user comes later and wins */
+    av[n++] = heap_n;
     for (int k = 0; k < i; k++) av[n++] = argv[k];
     av[n++] = love ? name_love : name_lua;
     if (love) av[n++] = save;

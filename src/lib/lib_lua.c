@@ -132,6 +132,17 @@ static int arg_str(VM *vm, const char *fn, int argc, SpValue *argv, int i, SStri
 }
 
 /* ---- the VM's hooks (sp.h) -------------------------------------------------------------------------------------------- */
+static int mm_op(int op) {
+    return op == OP_ADD ? MM_ADD : op == OP_SUB ? MM_SUB : op == OP_MUL ? MM_MUL : op == OP_DIV ? MM_DIV : op == OP_FLOOR_DIV ? MM_IDIV : op == OP_MOD ? MM_MOD : MM_POW;
+}
+const SString *lua_op_name(const VM *vm, int op) { return vm->lua_names[mm_op(op)]; }
+/* the Lua function behind `a op b` when the VM can call it with a frame of its own (it gives one value), or NULL */
+SFunc *lua_op_hook(const VM *vm, int op, SpValue a, SpValue b) {
+    SpValue h = mm(vm, a, mm_op(op));
+    if (h.type == T_NIL) h = mm(vm, b, mm_op(op));
+    if (h.type != T_FUNCTION || AS_FUNC(h)->nat != NULL || AS_FUNC(h)->proto->lua != 2) return NULL;
+    return AS_FUNC(h);
+}
 int lua_arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     SpValue x, y;
     if (to_num(a, &x) && to_num(b, &y)) {
@@ -155,7 +166,7 @@ int lua_arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         *out = v_float(r);
         return 0;
     }
-    const int m = op == OP_ADD ? MM_ADD : op == OP_SUB ? MM_SUB : op == OP_MUL ? MM_MUL : op == OP_DIV ? MM_DIV : op == OP_FLOOR_DIV ? MM_IDIV : op == OP_MOD ? MM_MOD : MM_POW;
+    const int m = mm_op(op);
     SpValue h = mm(vm, a, m);
     if (h.type == T_NIL) h = mm(vm, b, m);
     if (h.type != T_NIL) {
@@ -433,6 +444,22 @@ static int l_select(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (n < 0) n += a->len + 1;
     if (n < 1) return vm_set_error(vm, E_VALUE, "bad argument #1 to 'select' (index out of range)");
     *ret = v_obj(T_ARRAY, array_slice(vm, a, n - 1 > a->len ? a->len : n - 1, a->len));
+    return 0;
+}
+/* pick(v, n): (select(n, ...)), one value and no new array */
+static int l_pick(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    int64_t n;
+    if (argv[0].type != T_ARRAY) return vm_set_error(vm, E_TYPE, "pick needs an array");
+    const int64_t len = AS_ARRAY(argv[0])->len;
+    if (argv[1].type == T_INT) n = argv[1].as.i;
+    else {
+        SpValue a[2] = {argv[1], argv[0]};
+        if (is_str(argv[1]) && AS_STR(argv[1])->len == 1 && AS_STR(argv[1])->dp[0] == '#') { *ret = v_int(len); return 0; }
+        if (arg_int(vm, "select", argc, a, 0, &n)) return 1;
+    }
+    if (n < 0) n += len + 1;
+    if (n < 1) return vm_set_error(vm, E_VALUE, "bad argument #1 to 'select' (index out of range)");
+    *ret = n <= len ? array_get(AS_ARRAY(argv[0]), n - 1) : v_nil();
     return 0;
 }
 static int l_concat(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -849,6 +876,21 @@ static int l_errval(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         p[0] = head;
     }
     return l_cat(vm, 2, p, ret);
+}
+/* go(co): coroutine.resume with Lua's messages */
+static int l_cogo(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_COROUTINE) return vm_set_error(vm, E_TYPE, "bad argument #1 to 'resume' (coroutine expected)");
+    SCoroutine *co = AS_CO(argv[0]);
+    if (co->status != CO_SUSPENDED) {
+        const char *m = co->status == CO_DEAD ? "cannot resume dead coroutine" : co->status == CO_RUNNING ? "cannot resume running coroutine" : "cannot resume non-suspended coroutine";
+        SpValue a[2] = {vstr(vm, m, strlen(m)), v_int(0)};
+        return l_fail(vm, 2, a, ret);
+    }
+    co->resume_for = 0;
+    vm->sw_co = co;
+    vm->sw_kind = SW_RESUME;
+    return 2;
 }
 /* where(level) -> "file:line:" of a caller */
 static int l_where(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -1746,6 +1788,8 @@ static int l_load(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     for (int i = p0; i < pg->nprotos; i++) {
         Proto *p = pg->protos[i];
         if (pg->mods[p->mod].entry_proto != i && strcmp(pg->mods[p->mod].name, name) != 0) continue;   /* a Sprint module the code imported */
+        const size_t nl = p->name ? strlen(p->name) : 0U;
+        p->lua = nl > 2U && strcmp(p->name + nl - 2U, "_m") == 0 ? 1 : 2;   /* 2: it returns one value, never a list of several */
         for (int k = 0; k < p->nlines; k++) {
             const int l = p->lines[k].line;
             if (l >= 1 && l <= map->len && array_get(map, l - 1).type == T_INT) { p->lines[k].line = (int)array_get(map, l - 1).as.i; p->lines[k].col = 1; }
@@ -1762,7 +1806,7 @@ const NativeDesc lib_lua_fns[] = {
     /* compiled code may call everything up to `sort`: a failing call has changed nothing */
     {"miss", 2, 2, l_miss}, {"one", 1, 1, l_one}, {"cat", 1, -1, l_cat}, {"eq", 2, 2, l_eq}, {"size", 1, 1, l_len}, {"nth", 2, 2, l_nth}, {"mv", 1, 1, l_mv},
     {"insert", 2, 3, l_insert}, {"remove", 1, 2, l_remove}, {"unpack", 1, 3, l_unpack}, {"concat", 1, 4, l_concat},
-    {"ext", 3, 3, l_ext}, {"join", 1, -1, l_join}, {"arr", 1, 1, l_arr}, {"select", 2, 2, l_select},
+    {"ext", 3, 3, l_ext}, {"join", 1, -1, l_join}, {"arr", 1, 1, l_arr}, {"select", 2, 2, l_select}, {"pick", 2, 2, l_pick}, {"go", 1, 1, l_cogo},
     {"next", 1, 2, l_next}, {"pairs", 1, 1, l_pairs}, {"ipairs", 1, 1, l_ipairs},
     {"rawget", 2, 2, l_rawget}, {"rawset", 3, 3, l_rawset}, {"rawequal", 2, 2, l_rawequal}, {"setmetatable", 2, 2, l_setmeta}, {"getmetatable", 1, 1, l_getmeta},
     {"type", 1, 1, l_type}, {"tostring", 1, 1, l_tostring}, {"tonumber", 1, 2, l_tonumber}, {"errval", 1, 1, l_errval},
@@ -1781,5 +1825,11 @@ int lua_pure_native(const NativeDesc *d) {
     for (const NativeDesc *q = lib_lua_fns; q->name; q++) { if (q == d) return 1; if (q->fn == l_sort) return 0; }
     return 0;
 }
-int lua_trace_native(const NativeDesc *d) { return d->fn == l_one ? 1 : d->fn == l_len ? 2 : d->fn == l_floor ? 3 : d->fn == l_miss ? 4 : 0; }
+int lua_trace_native(const NativeDesc *d) {
+    static const struct { NativeFn fn; int as; } known[] = {
+        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
+        {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}};
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
+    return 0;
+}
 int64_t lua_table_len(STable *t) { return tlen(t); }
