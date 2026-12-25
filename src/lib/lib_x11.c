@@ -9,6 +9,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700 /* shmget and friends */
 #include "sp.h"
+#include "canvas.h"
 #include <stdlib.h>
 #include <string.h>
 #include <locale.h>
@@ -110,6 +111,10 @@ typedef struct XWin {
     int last_x, last_y, last_btn, clicks;
     XID cur[NCUR];
     int cur_id;
+    int loose, least_w, least_h, full, grab, relative, rel_x, rel_y, shown, fresh, focused;     /* see x11_ctl.inc */
+    XID picture, hidden, drag_from;
+    char **dropped;
+    int ndropped;
 } XWin;
 
 static const NativeClass xwin_class;
@@ -117,7 +122,7 @@ static const NativeClass xwin_class;
 /* ---- Xlib constants ------------------------------------------------------------------------- */
 enum {
     EV_KEY_PRESS = 2, EV_KEY_RELEASE = 3, EV_FOCUS_IN = 9, EV_FOCUS_OUT = 10, EV_BUTTON_PRESS = 4, EV_BUTTON_RELEASE = 5, EV_MOTION = 6, EV_EXPOSE = 12,
-    EV_SELECTION_CLEAR = 29, EV_SELECTION_REQUEST = 30, EV_SELECTION_NOTIFY = 31, EV_CLIENT_MESSAGE = 33
+    EV_ENTER = 7, EV_LEAVE = 8, EV_UNMAP = 18, EV_MAP = 19, EV_CONFIGURE = 22, EV_SELECTION_CLEAR = 29, EV_SELECTION_REQUEST = 30, EV_SELECTION_NOTIFY = 31, EV_CLIENT_MESSAGE = 33
 };
 enum { MASK_SHIFT = 1, MASK_CONTROL = 4, MASK_ALT = 8 };
 static const long EVENT_MASK = (1L << 0) | (1L << 2) | (1L << 3) | (1L << 6) | (1L << 15) | (1L << 21);
@@ -233,12 +238,18 @@ static void win_free(XWin *w) {
         if (w->im) (void)w->x.XCloseIM(w->im);
         for (int i = 0; i < NCUR; i++)
             if (w->cur[i]) (void)w->x.XFreeCursor(w->dpy, w->cur[i]);
+        if (w->picture) (void)w->x.XFreeCursor(w->dpy, w->picture);
+        if (w->hidden) (void)w->x.XFreeCursor(w->dpy, w->hidden);
         frame_free(w);
         if (w->gc) (void)w->x.XFreeGC(w->dpy, w->gc);
         if (w->win) (void)w->x.XDestroyWindow(w->dpy, w->win);
         (void)w->x.XCloseDisplay(w->dpy);
     }
     free(w->clip);
+    for (int i = 0; i < w->ndropped; i++) free(w->dropped[i]);
+    free(w->dropped);
+    w->dropped = NULL;
+    w->ndropped = 0;
     w->dpy = NULL; w->img = NULL; w->gc = NULL; w->ic = NULL; w->im = NULL; w->buf = NULL; w->clip = NULL; w->win = 0;
     w->open = 0;
 }
@@ -404,11 +415,11 @@ static const char *raw_name(unsigned long ks, char *one) {
         {0x20, "space"}, {0xff08, "backspace"}, {0xff09, "tab"}, {0xff0d, "return"}, {0xff1b, "escape"}, {0xffff, "delete"}, {0xff63, "insert"},
         {0xff50, "home"}, {0xff57, "end"}, {0xff55, "pageup"}, {0xff56, "pagedown"}, {0xff51, "left"}, {0xff52, "up"}, {0xff53, "right"},
         {0xff54, "down"}, {0xffe1, "lshift"}, {0xffe2, "rshift"}, {0xffe3, "lctrl"}, {0xffe4, "rctrl"}, {0xffe9, "lalt"}, {0xffea, "ralt"},
-        {0xfe03, "ralt"}, {0xffeb, "lgui"}, {0xffec, "rgui"}, {0xffe5, "capslock"}, {0xff7f, "numlock"}, {0xff13, "pause"}, {0xff61, "printscreen"},
+        {0xfe03, "ralt"}, {0xff14, "scrolllock"}, {0xffbd, "kp="}, {0xffeb, "lgui"}, {0xffec, "rgui"}, {0xffe5, "capslock"}, {0xff7f, "numlock"}, {0xff13, "pause"}, {0xff61, "printscreen"},
         {0xff67, "menu"}, {0xff8d, "kpenter"}, {0xffaa, "kp*"}, {0xffab, "kp+"}, {0xffad, "kp-"}, {0xffae, "kp."}, {0xff9f, "kp."}, {0xffaf, "kp/"},
         {0xff95, "kp7"}, {0xff97, "kp8"}, {0xff9a, "kp9"}, {0xff96, "kp4"}, {0xff9d, "kp5"}, {0xff98, "kp6"}, {0xff9c, "kp1"}, {0xff99, "kp2"},
         {0xff9b, "kp3"}, {0xff9e, "kp0"}};
-    static const char *const fk[12] = {"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"};
+    static const char *const fk[24] = {"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24"};
     if (ks > 0x20 && ks < 0x7f) {
         one[0] = (char)(ks >= 'A' && ks <= 'Z' ? ks - 'A' + 'a' : ks);
         one[1] = 0;
@@ -416,7 +427,7 @@ static const char *raw_name(unsigned long ks, char *one) {
     }
     for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) if (m[i].ks == ks) return m[i].name;
     if (ks >= 0xffb0 && ks <= 0xffb9) { memcpy(one, "kp0", 4); one[2] = (char)('0' + (int)(ks - 0xffb0)); return one; }
-    if (ks >= 0xffbe && ks <= 0xffc9) return fk[ks - 0xffbe];
+    if (ks >= 0xffbe && ks <= 0xffd5) return fk[ks - 0xffbe];
     return "unknown";
 }
 static void raw_key(VM *vm, XWin *w, const long *e, SArray *out, int down) {
@@ -440,6 +451,8 @@ static void raw_key(VM *vm, XWin *w, const long *e, SArray *out, int down) {
     if (down) table_set_str(vm, t, "repeat", 6, v_bool(rep));
 }
 
+#include "x11_ctl.inc"
+
 /* ---- methods ---------------------------------------------------------------------------------- */
 /* poll(timeout_ms): wait up to timeout for X traffic, return the gui events that arrived */
 static int xm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -458,6 +471,19 @@ static int xm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     STable *last_move = NULL;
     int64_t pushed = 0;
+    if (w->raw && w->fresh) {       /* what happened before anybody looked */
+        int x, y;
+        w->fresh = 0;
+        table_set_str(vm, new_event(vm, out, "visible"), "on", 2, v_bool(1));
+        if (pointer_at(w, &x, &y)) {
+            table_set_str(vm, new_event(vm, out, "mouse_over"), "on", 2, v_bool(1));
+            STable *t = new_event(vm, out, "mouse_move");
+            set_int(vm, t, "x", x);
+            set_int(vm, t, "y", y);
+        }
+        if (has_focus(w)) { w->focused = 1; table_set_str(vm, new_event(vm, out, "focus"), "on", 2, v_bool(1)); }
+        (void)w->x.XSync(w->dpy, 0);
+    }
     while (w->x.XPending(w->dpy) > 0) {
         long e[24];
         (void)w->x.XNextEvent(w->dpy, e);
@@ -472,6 +498,25 @@ static int xm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             handle_key(vm, w, e, out);
             break;
         case EV_MOTION:
+            if (w->relative) {      /* the pointer is held in the middle: how far it went */
+                const int dx = ex - w->rel_x, dy = ey - w->rel_y;
+                last_move = NULL;
+                if (!dx && !dy) break;
+                STable *t = new_event(vm, out, "mouse_move");
+                set_int(vm, t, "dx", dx);
+                set_int(vm, t, "dy", dy);
+                w->rel_x = ex;
+                w->rel_y = ey;
+                if (abs(ex - w->w / 2) > w->w / 4 || abs(ey - w->h / 2) > w->h / 4) {
+                    w->rel_x = w->w / 2;
+                    w->rel_y = w->h / 2;
+                    warp(w, w->rel_x, w->rel_y);
+                    (void)w->x.XSync(w->dpy, 0);
+                    long gone[24];      /* what it did before the jump would count twice */
+                    while (w->x.XCheckTypedWindowEvent(w->dpy, w->win, EV_MOTION, gone)) if (ev_i32(gone, 64) == w->rel_x && ev_i32(gone, 68) == w->rel_y) break;
+                }
+                break;
+            }
             if (last_move) {
                 set_int(vm, last_move, "x", ex);
                 set_int(vm, last_move, "y", ey);
@@ -494,7 +539,16 @@ static int xm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
                     set_int(vm, t, "y", ey);
                     set_int(vm, t, "dy", b == 5 ? 1 : -1);
                 }
-            } else if (b >= 1 && b <= 3) {
+            } else if (b == 6 || b == 7) {
+                if (type == EV_BUTTON_PRESS && w->raw) {
+                    STable *t = new_event(vm, out, "wheel");
+                    set_int(vm, t, "x", ex);
+                    set_int(vm, t, "y", ey);
+                    set_int(vm, t, "dy", 0);
+                    set_int(vm, t, "dx", b == 7 ? 1 : -1);
+                }
+            } else if ((b >= 1 && b <= 3) || (w->raw && b >= 8)) {
+                if (b >= 8) b -= 4;
                 STable *t = new_event(vm, out, type == EV_BUTTON_PRESS ? "mouse_down" : "mouse_up");
                 set_int(vm, t, "x", ex);
                 set_int(vm, t, "y", ey);
@@ -515,14 +569,46 @@ static int xm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             break;
         case EV_FOCUS_IN:
         case EV_FOCUS_OUT:
-            if (w->raw) {
+            if (w->raw && w->focused != (type == EV_FOCUS_IN)) {
                 STable *t = new_event(vm, out, "focus");
+                w->focused = type == EV_FOCUS_IN;
                 last_move = NULL;
                 table_set_str(vm, t, "on", 2, v_bool(type == EV_FOCUS_IN));
                 if (type == EV_FOCUS_OUT) memset(w->held, 0, sizeof w->held);
             }
             break;
+        case EV_CONFIGURE: {
+            int W = ev_i32(e, 56), H = ev_i32(e, 60);
+            if (w->raw) window_size(w, &W, &H);        /* the event may be older than what the program has asked for since */
+            if (w->raw && (W != w->w || H != w->h)) {
+                STable *t = new_event(vm, out, "resize");
+                last_move = NULL;
+                set_position(vm, t, "w", W);
+                set_position(vm, t, "h", H);
+            }
+            break;
+        }
+        case EV_ENTER:
+        case EV_LEAVE:
+            if (w->raw && ev_i32(e, 80) == 0) {
+                last_move = NULL;
+                table_set_str(vm, new_event(vm, out, "mouse_over"), "on", 2, v_bool(type == EV_ENTER));
+            }
+            break;
+        case EV_MAP:
+        case EV_UNMAP:
+            if (w->raw && w->shown != (type == EV_MAP)) {
+                w->shown = type == EV_MAP;
+                last_move = NULL;
+                table_set_str(vm, new_event(vm, out, "visible"), "on", 2, v_bool(w->shown));
+            }
+            break;
+        case EV_SELECTION_NOTIFY:
+            last_move = NULL;
+            drag_data(vm, w, e, out);
+            break;
         case EV_CLIENT_MESSAGE:
+            if (w->raw) drag_message(w, e);
             if (ev_u64(e, 56) == w->a_delete) {
                 last_move = NULL;
                 (void)new_event(vm, out, "quit");
@@ -570,16 +656,6 @@ static int xm_present(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
-static void fixed_size(XWin *w, int W, int H) {   /* a fixed-size window: the canvas has one size */
-    long hints[10];
-    memset(hints, 0, sizeof hints);
-    int32_t wh[2] = {(int32_t)W, (int32_t)H};
-    uint64_t flags = 16 | 32; /* PMinSize | PMaxSize */
-    memcpy((char *)hints, &flags, 8);
-    memcpy((char *)hints + 24, wh, 8);
-    memcpy((char *)hints + 32, wh, 8);
-    w->x.XSetWMNormalHints(w->dpy, w->win, hints);
-}
 /* resize(w, h): the program gives the window (and the frames it will present) another size */
 static int xm_resize(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
@@ -591,7 +667,7 @@ static int xm_resize(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (!w->x.XResizeWindow) return vm_set_error(vm, E_RUNTIME, "this libX11 cannot resize windows");
     frame_free(w);
     if (!frame_alloc(w, (int)W, (int)H)) { win_free(w); return vm_set_error(vm, E_MEMORY, "out of memory"); }
-    fixed_size(w, (int)W, (int)H);
+    size_hints(w);
     (void)w->x.XResizeWindow(w->dpy, w->win, (unsigned)W, (unsigned)H);
     (void)w->x.XFlush(w->dpy);
     return 0;
@@ -604,7 +680,13 @@ static int xm_set_raw(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     w->raw = sp_truthy(argv[1]);
     memset(w->held, 0, sizeof w->held);
     if (w->raw && w->x.XkbSetDetectableAutoRepeat) (void)w->x.XkbSetDetectableAutoRepeat(w->dpy, 1, NULL);
-    (void)w->x.XSelectInput(w->dpy, w->win, w->raw ? EVENT_MASK | (1L << 1) : EVENT_MASK);
+    (void)w->x.XSelectInput(w->dpy, w->win, w->raw ? EVENT_MASK | (1L << 1) | (1L << 4) | (1L << 5) | (1L << 17) : EVENT_MASK);
+    if (w->raw) {      /* files may be dropped on it */
+        const unsigned long version = 5;
+        w->shown = w->fresh = 1;
+        w->focused = 0;
+        (void)w->x.XChangeProperty(w->dpy, w->win, atom(w, "XdndAware"), 4 /* XA_ATOM */, 32, 0, (const unsigned char *)&version, 1);
+    }
     return 0;
 }
 
@@ -627,15 +709,14 @@ static int xm_set_cursor(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argv[1].type != T_STRING) return vm_set_error(vm, E_TYPE, "cursor name must be a string");
     static const struct { const char *name; unsigned shape; } map[NCUR] = {
         {"arrow", 68}, {"ibeam", 152}, {"hand", 60}, {"grab", 58}, {"move", 52}, {"resize_h", 108},
-        {"resize_v", 116}, {"crosshair", 34}, {"wait", 150}, {"no", 0}, {"none", 68}, {"default", 68}};
+        {"resize_v", 116}, {"crosshair", 34}, {"wait", 150}, {"no", 24}, {"none", 0}, {"default", 68}};
     int id = 0;
     for (int i = 0; i < NCUR; i++)
         if (strcmp(map[i].name, AS_STR(argv[1])->dp) == 0) { id = i; break; }
     if (id == w->cur_id && w->cur[id]) return 0;
-    if (!w->cur[id]) w->cur[id] = w->x.XCreateFontCursor(w->dpy, map[id].shape);
-    (void)w->x.XDefineCursor(w->dpy, w->win, w->cur[id]);
-    (void)w->x.XFlush(w->dpy);
+    if (!w->cur[id]) w->cur[id] = map[id].shape ? w->x.XCreateFontCursor(w->dpy, map[id].shape) : no_pointer(w);
     w->cur_id = id;
+    show_pointer(w);
     return 0;
 }
 
@@ -700,7 +781,7 @@ static int xm_close(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 static const NativeDesc xwin_methods[] = {
     {"poll", 2, 2, xm_poll}, {"present", 2, 6, xm_present}, {"resize", 3, 3, xm_resize}, {"set_raw", 2, 2, xm_set_raw}, {"set_title", 2, 2, xm_set_title},
-    {"set_cursor", 2, 2, xm_set_cursor}, {"set_clipboard", 2, 2, xm_set_clipboard},
+    {"set_cursor", 2, 2, xm_set_cursor}, {"ctl", 2, 5, xm_ctl}, {"set_clipboard", 2, 2, xm_set_clipboard},
     {"get_clipboard", 1, 1, xm_get_clipboard}, {"close", 1, 1, xm_close}, {NULL, 0, 0, NULL}};
 static const NativeClass xwin_class = {"x11_window", xwin_methods, xwin_release, NULL};
 
@@ -754,7 +835,7 @@ static int x_open(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     w->a_net_name = w->x.XInternAtom(w->dpy, "_NET_WM_NAME", 0);
     w->a_text = 31; /* XA_STRING */
     (void)w->x.XSetWMProtocols(w->dpy, w->win, &w->a_delete, 1);
-    fixed_size(w, (int)W, (int)H);
+    size_hints(w);
     if (have_im) {
         if (!setlocale(LC_CTYPE, "")) (void)setlocale(LC_CTYPE, "C.UTF-8");
         (void)w->x.XSetLocaleModifiers("");

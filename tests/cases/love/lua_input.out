@@ -1,0 +1,87 @@
+vis	true	true
+vis	true
+vis	true	false
+vis	false	bad argument #1 to '?' (boolean expected, got no value)
+g	true	false
+g	false	bad argument #1 to '?' (boolean expected, got no value)
+r	true	false
+r	true	true
+r	true	true
+r	true	true
+r	false	bad argument #1 to '?' (boolean expected, got no value)
+p	false	bad argument #2 to '?' (number expected, got no value)
+x	false	bad argument #1 to '?' (number expected, got no value)
+y	false	bad argument #1 to '?' (number expected, got string)
+down	true	false
+down	true	false
+down	true	false
+down	false	bad argument #1 to '?' (number expected, got string)
+down	true	false
+cs	true	true
+cur	true
+arrow	true	arrow	Cursor	true
+ibeam	true	ibeam	Cursor	true
+wait	true	wait	Cursor	true
+crosshair	true	crosshair	Cursor	true
+waitarrow	true	waitarrow	Cursor	true
+sizenwse	true	sizenwse	Cursor	true
+sizenesw	true	sizenesw	Cursor	true
+sizewe	true	sizewe	Cursor	true
+sizens	true	sizens	Cursor	true
+sizeall	true	sizeall	Cursor	true
+no	true	no	Cursor	true
+hand	true	hand	Cursor	true
+sc	false	Invalid system cursor type: zz
+sc	false	bad argument #1 to '?' (string expected, got no value)
+nc	true	image	true
+nc	false	Cannot create cursor: Cursor hot spot doesn't lie within cursor
+nc	false	bad argument #1 to '?' (ImageData expected, got no value)
+nc	false	Could not open file nope.png. Does not exist.
+sc	false	bad argument #1 to '?' (Cursor expected, got number)
+sc	true
+cur	true
+--sys
+os	true	Linux
+pc	true	number
+pw	true	unknown
+url	false	bad argument #1 to '?' (string expected, got no value)
+vib	true
+vib	false	bad argument #1 to '?' (number expected, got string)
+bg	true	false
+clip	false	bad argument #1 to '?' (string expected, got no value)
+--touch
+t	true	{}
+t	false	bad argument #1 to '?' (touch id expected, got number)
+t	false	bad argument #1 to '?' (touch id expected, got no value)
+t	false	bad argument #1 to '?' (touch id expected, got table)
+--timer
+sl	false	bad argument #1 to '?' (number expected, got no value)
+sl	false	bad argument #1 to '?' (number expected, got string)
+sl	true
+fps	true	number	number	number	number	number
+--event
+push	false	bad argument #1 to '?' (string expected, got no value)
+push	true	true
+push	false	Argument 2 can't be stored safely
+Expected boolean, number, string or userdata.
+push	true	true
+push	true	true
+poll	true	{1={1=foo,2=1,3=a,4=true},2={1=3},3={1=baz}}
+wait	true	q1	7
+quit	true	true
+quit	true	true
+poll	true	{1=quitzz,2=quit3}
+push	false	Argument 2 can't be stored safely
+Expected boolean, number, string or userdata.
+poll_i	true	function
+quit	true	true
+nh	false	[love "callbacks.lua"]:54: Unknown event: foo
+hv	true	true
+hv	true	false
+hv	true	true
+hv	true	false
+hv	false	bad argument #1 to '?' (number expected, got no value)
+clip	true
+clip	true	abc é
+clip	true
+clip	true	12

@@ -964,7 +964,9 @@ int lib_io_fail(VM *vm, int err, const char *op, const char *path);
 extern const NativeDesc lib_gfx_fns[];
 /* Lua's rules for what fails in Sprint (lib_lua.c); only consulted when vm->lua is set. 0 = done, 1 = error pending */
 int lua_arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out);
-int lua_compare(VM *vm, SpValue a, SpValue b);   /* -1, 0, 1; 2 = error pending */
+int lua_pick(VM *vm, int argc, SpValue *argv, SpValue *ret, int which);
+int lua_need_num(VM *vm, SpValue v, const char *what, double *out);
+int lua_order(VM *vm, int op, SpValue a, SpValue b);   /* 0, 1; 2 = error pending */
 int lua_neg(VM *vm, SpValue a, SpValue *out);
 int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out);
 const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k);

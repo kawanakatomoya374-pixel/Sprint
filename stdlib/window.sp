@@ -59,6 +59,9 @@ export class Backend:
     # also report key_down {key, code, repeat} / key_up {key, code} under the keys' own names, and focus {on}
     func set_raw(self, on):
         return nil
+    # what games ask of a window ("full", "move", "icon", ...; see src/lib/x11_ctl.inc); nil where it means nothing
+    func ctl(self, what, ...a):
+        return nil
     func close(self):
         self.closed = true
 
@@ -154,6 +157,8 @@ export class Native extends Backend:
         self.win.resize(w, h)
     override func set_raw(self, on):
         self.win.set_raw(on)
+    override func ctl(self, what, ...a):
+        return self.win.ctl(what, ...a)
     override func close(self):
         if not self.closed:
             self.win.close()

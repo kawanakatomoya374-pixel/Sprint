@@ -1,0 +1,38 @@
+nofile	false	Could not open file nope.ogv. Does not exist.
+notvid	false	Invalid video file, video is not theora
+audio	false	Video had no audio track
+set	false	bad argument #2 to newVideo (expected table)
+Video	true	48	34
+Source	nil	VideoStream	a.ogv
+20	12	40	24
+linear	linear	1
+nearest	nearest	1
+filter	false	Invalid filter mode 'bad', expected one of: 'none', 'linear', 'nearest'
+before	0,0,0 0,0,0 0,0,0	daf2f3d61714d1ce2d18e17a0d00f545
+15	true	true	0.25
+a	6,8,0 2,0,254 255,0,0	175466f92e55947ff96058274fc9414a
+b	8,0,5 241,240,114 254,255,235	71e8a53e865edf3202860bb96e66e968
+30	true	true	0.50
+a	6,8,0 2,0,254 255,0,0	4257ff6a34b0e9cfc6dc6ce77687d47d
+b	8,0,5 241,240,114 254,255,254	cb543e590912eac16aa0c12bc7ca7660
+45	true	true	0.75
+a	6,8,0 2,0,254 250,0,0	61cad4c1e590087aa7707e5e3d9efa1d
+b	8,0,5 241,240,114 255,255,254	d9a7e12dd04850aef0364876525a85ad
+60	true	false	0.30
+a	6,8,0 2,0,254 248,0,0	3cfdaeab572f7951cb5cad365bcc84ab
+b	8,0,5 241,240,114 255,255,254	d9a7e12dd04850aef0364876525a85ad
+75	true	false	0.30
+a	6,8,0 2,0,254 246,0,0	d617ddf89eab1540b65ec9099d67a3c8
+b	8,0,5 241,240,114 255,255,254	d9a7e12dd04850aef0364876525a85ad
+90	true	true	0.47
+a	6,8,0 2,0,254 255,0,0	f7bf52ab030eccfb22283598250e0e49
+b	8,0,5 241,240,114 253,255,246	98bce9efb0102cdb27d07620b6b2b899
+true
+shader	5,8,0 114,241,240 246,253,255	5e89a54bca64b6116232136c76b80082
+105	true	false	1.27
+a	6,8,0 2,0,254 246,0,0	d617ddf89eab1540b65ec9099d67a3c8
+b	8,0,5 241,240,114 253,255,246	98bce9efb0102cdb27d07620b6b2b899
+120	true	false	1.52
+a	6,8,0 2,0,254 248,0,0	3cfdaeab572f7951cb5cad365bcc84ab
+b	8,0,5 241,240,114 253,255,246	98bce9efb0102cdb27d07620b6b2b899
+true	false

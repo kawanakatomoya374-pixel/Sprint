@@ -1,0 +1,1916 @@
+math.floor1	true	0
+math.floor2	true	0
+math.floor3	true	1
+math.floor4	true	-1
+math.floor5	true	2
+math.floor6	true	-3
+math.floor7	true	1e+15
+math.floor8	true	1e+16
+math.floor9	true	1e+100
+math.floor10	true	9.007199254741e+15
+math.floor11	true	2147483648
+math.floor12	true	-2147483648
+math.floor13	true	inf
+math.floor14	true	-inf
+math.floor15	true	nan
+math.floor16	true	10
+math.floor17	true	31
+math.floor18	true	7
+math.floor19	false	bad argument #1 to '?' (number expected, got string)
+math.floor20	false	bad argument #1 to '?' (number expected, got string)
+math.floor21	false	bad argument #1 to '?' (number expected, got boolean)
+math.floor22	false	bad argument #1 to '?' (number expected, got table)
+math.floor	false	bad argument #1 to '?' (number expected, got no value)
+math.ceil1	true	0
+math.ceil2	true	0
+math.ceil3	true	1
+math.ceil4	true	-1
+math.ceil5	true	3
+math.ceil6	true	-2
+math.ceil7	true	1e+15
+math.ceil8	true	1e+16
+math.ceil9	true	1e+100
+math.ceil10	true	9.007199254741e+15
+math.ceil11	true	2147483648
+math.ceil12	true	-2147483648
+math.ceil13	true	inf
+math.ceil14	true	-inf
+math.ceil15	true	nan
+math.ceil16	true	10
+math.ceil17	true	31
+math.ceil18	true	7
+math.ceil19	false	bad argument #1 to '?' (number expected, got string)
+math.ceil20	false	bad argument #1 to '?' (number expected, got string)
+math.ceil21	false	bad argument #1 to '?' (number expected, got boolean)
+math.ceil22	false	bad argument #1 to '?' (number expected, got table)
+math.ceil	false	bad argument #1 to '?' (number expected, got no value)
+math.abs1	true	0
+math.abs2	true	0
+math.abs3	true	1
+math.abs4	true	1
+math.abs5	true	2.5
+math.abs6	true	2.5
+math.abs7	true	1e+15
+math.abs8	true	1e+16
+math.abs9	true	1e+100
+math.abs10	true	9.007199254741e+15
+math.abs11	true	2147483648
+math.abs12	true	2147483648
+math.abs13	true	inf
+math.abs14	true	inf
+math.abs15	true	nan
+math.abs16	true	10
+math.abs17	true	31
+math.abs18	true	7
+math.abs19	false	bad argument #1 to '?' (number expected, got string)
+math.abs20	false	bad argument #1 to '?' (number expected, got string)
+math.abs21	false	bad argument #1 to '?' (number expected, got boolean)
+math.abs22	false	bad argument #1 to '?' (number expected, got table)
+math.abs	false	bad argument #1 to '?' (number expected, got no value)
+math.sqrt1	true	0
+math.sqrt2	true	-0
+math.sqrt3	true	1
+math.sqrt4	true	nan
+math.sqrt5	true	1.5811388300842
+math.sqrt6	true	nan
+math.sqrt7	true	31622776.601684
+math.sqrt8	true	100000000
+math.sqrt9	true	1e+50
+math.sqrt10	true	94906265.624252
+math.sqrt11	true	46340.950011842
+math.sqrt12	true	nan
+math.sqrt13	true	inf
+math.sqrt14	true	nan
+math.sqrt15	true	nan
+math.sqrt16	true	3.1622776601684
+math.sqrt17	true	5.56776436283
+math.sqrt18	true	2.6457513110646
+math.sqrt19	false	bad argument #1 to '?' (number expected, got string)
+math.sqrt20	false	bad argument #1 to '?' (number expected, got string)
+math.sqrt21	false	bad argument #1 to '?' (number expected, got boolean)
+math.sqrt22	false	bad argument #1 to '?' (number expected, got table)
+math.sqrt	false	bad argument #1 to '?' (number expected, got no value)
+math.sin1	true	0
+math.sin2	true	-0
+math.sin3	true	0.8414709848079
+math.sin4	true	-0.8414709848079
+math.sin5	true	0.59847214410396
+math.sin6	true	-0.59847214410396
+math.sin7	true	0.85827279317024
+math.sin8	true	0.77968800660698
+math.sin9	true	-0.38063773100503
+math.sin10	true	-0.84892596481465
+math.sin11	true	-0.97131017579294
+math.sin12	true	0.97131017579294
+math.sin13	true	nan
+math.sin14	true	nan
+math.sin15	true	nan
+math.sin16	true	-0.54402111088937
+math.sin17	true	-0.40403764532307
+math.sin18	true	0.65698659871879
+math.sin19	false	bad argument #1 to '?' (number expected, got string)
+math.sin20	false	bad argument #1 to '?' (number expected, got string)
+math.sin21	false	bad argument #1 to '?' (number expected, got boolean)
+math.sin22	false	bad argument #1 to '?' (number expected, got table)
+math.sin	false	bad argument #1 to '?' (number expected, got no value)
+math.cos1	true	1
+math.cos2	true	1
+math.cos3	true	0.54030230586814
+math.cos4	true	0.54030230586814
+math.cos5	true	-0.80114361554693
+math.cos6	true	-0.80114361554693
+math.cos7	true	-0.51319373778697
+math.cos8	true	-0.62616819813309
+math.cos9	true	0.92472423875193
+math.cos10	true	-0.52851178441309
+math.cos11	true	0.2378161945728
+math.cos12	true	0.2378161945728
+math.cos13	true	nan
+math.cos14	true	nan
+math.cos15	true	nan
+math.cos16	true	-0.83907152907645
+math.cos17	true	0.91474235780453
+math.cos18	true	0.7539022543433
+math.cos19	false	bad argument #1 to '?' (number expected, got string)
+math.cos20	false	bad argument #1 to '?' (number expected, got string)
+math.cos21	false	bad argument #1 to '?' (number expected, got boolean)
+math.cos22	false	bad argument #1 to '?' (number expected, got table)
+math.cos	false	bad argument #1 to '?' (number expected, got no value)
+math.tan1	true	0
+math.tan2	true	-0
+math.tan3	true	1.5574077246549
+math.tan4	true	-1.5574077246549
+math.tan5	true	-0.74702229723866
+math.tan6	true	0.74702229723866
+math.tan7	true	-1.6724147821276
+math.tan8	true	-1.2451734357184
+math.tan9	true	-0.41162296288325
+math.tan10	true	1.6062574002156
+math.tan11	true	-4.0842894552986
+math.tan12	true	4.0842894552986
+math.tan13	true	nan
+math.tan14	true	nan
+math.tan15	true	nan
+math.tan16	true	0.64836082745909
+math.tan17	true	-0.4416955680207
+math.tan18	true	0.87144798272432
+math.tan19	false	bad argument #1 to '?' (number expected, got string)
+math.tan20	false	bad argument #1 to '?' (number expected, got string)
+math.tan21	false	bad argument #1 to '?' (number expected, got boolean)
+math.tan22	false	bad argument #1 to '?' (number expected, got table)
+math.tan	false	bad argument #1 to '?' (number expected, got no value)
+math.asin1	true	0
+math.asin2	true	-0
+math.asin3	true	1.5707963267949
+math.asin4	true	-1.5707963267949
+math.asin5	true	nan
+math.asin6	true	nan
+math.asin7	true	nan
+math.asin8	true	nan
+math.asin9	true	nan
+math.asin10	true	nan
+math.asin11	true	nan
+math.asin12	true	nan
+math.asin13	true	nan
+math.asin14	true	nan
+math.asin15	true	nan
+math.asin16	true	nan
+math.asin17	true	nan
+math.asin18	true	nan
+math.asin19	false	bad argument #1 to '?' (number expected, got string)
+math.asin20	false	bad argument #1 to '?' (number expected, got string)
+math.asin21	false	bad argument #1 to '?' (number expected, got boolean)
+math.asin22	false	bad argument #1 to '?' (number expected, got table)
+math.asin	false	bad argument #1 to '?' (number expected, got no value)
+math.acos1	true	1.5707963267949
+math.acos2	true	1.5707963267949
+math.acos3	true	0
+math.acos4	true	3.1415926535898
+math.acos5	true	nan
+math.acos6	true	nan
+math.acos7	true	nan
+math.acos8	true	nan
+math.acos9	true	nan
+math.acos10	true	nan
+math.acos11	true	nan
+math.acos12	true	nan
+math.acos13	true	nan
+math.acos14	true	nan
+math.acos15	true	nan
+math.acos16	true	nan
+math.acos17	true	nan
+math.acos18	true	nan
+math.acos19	false	bad argument #1 to '?' (number expected, got string)
+math.acos20	false	bad argument #1 to '?' (number expected, got string)
+math.acos21	false	bad argument #1 to '?' (number expected, got boolean)
+math.acos22	false	bad argument #1 to '?' (number expected, got table)
+math.acos	false	bad argument #1 to '?' (number expected, got no value)
+math.atan1	true	0
+math.atan2	true	-0
+math.atan3	true	0.78539816339745
+math.atan4	true	-0.78539816339745
+math.atan5	true	1.1902899496825
+math.atan6	true	-1.1902899496825
+math.atan7	true	1.5707963267949
+math.atan8	true	1.5707963267949
+math.atan9	true	1.5707963267949
+math.atan10	true	1.5707963267949
+math.atan11	true	1.5707963263292
+math.atan12	true	-1.5707963263292
+math.atan13	true	1.5707963267949
+math.atan14	true	-1.5707963267949
+math.atan15	true	nan
+math.atan16	true	1.4711276743037
+math.atan17	true	1.5385494443596
+math.atan18	true	1.4288992721907
+math.atan19	false	bad argument #1 to '?' (number expected, got string)
+math.atan20	false	bad argument #1 to '?' (number expected, got string)
+math.atan21	false	bad argument #1 to '?' (number expected, got boolean)
+math.atan22	false	bad argument #1 to '?' (number expected, got table)
+math.atan	false	bad argument #1 to '?' (number expected, got no value)
+math.exp1	true	1
+math.exp2	true	1
+math.exp3	true	2.718281828459
+math.exp4	true	0.36787944117144
+math.exp5	true	12.182493960703
+math.exp6	true	0.082084998623899
+math.exp7	true	inf
+math.exp8	true	inf
+math.exp9	true	inf
+math.exp10	true	inf
+math.exp11	true	inf
+math.exp12	true	0
+math.exp13	true	inf
+math.exp14	true	0
+math.exp15	true	nan
+math.exp16	true	22026.465794807
+math.exp17	true	29048849665247
+math.exp18	true	1096.6331584285
+math.exp19	false	bad argument #1 to '?' (number expected, got string)
+math.exp20	false	bad argument #1 to '?' (number expected, got string)
+math.exp21	false	bad argument #1 to '?' (number expected, got boolean)
+math.exp22	false	bad argument #1 to '?' (number expected, got table)
+math.exp	false	bad argument #1 to '?' (number expected, got no value)
+math.log1	true	-inf
+math.log2	true	-inf
+math.log3	true	0
+math.log4	true	nan
+math.log5	true	0.91629073187416
+math.log6	true	nan
+math.log7	true	34.538776394911
+math.log8	true	36.841361487905
+math.log9	true	230.2585092994
+math.log10	true	36.736800569677
+math.log11	true	21.487562597358
+math.log12	true	nan
+math.log13	true	inf
+math.log14	true	nan
+math.log15	true	nan
+math.log16	true	2.302585092994
+math.log17	true	3.4339872044851
+math.log18	true	1.9459101490553
+math.log19	false	bad argument #1 to '?' (number expected, got string)
+math.log20	false	bad argument #1 to '?' (number expected, got string)
+math.log21	false	bad argument #1 to '?' (number expected, got boolean)
+math.log22	false	bad argument #1 to '?' (number expected, got table)
+math.log	false	bad argument #1 to '?' (number expected, got no value)
+math.log101	true	-inf
+math.log102	true	-inf
+math.log103	true	0
+math.log104	true	nan
+math.log105	true	0.39794000867204
+math.log106	true	nan
+math.log107	true	15
+math.log108	true	16
+math.log109	true	100
+math.log1010	true	15.954589770191
+math.log1011	true	9.3319298655834
+math.log1012	true	nan
+math.log1013	true	inf
+math.log1014	true	nan
+math.log1015	true	nan
+math.log1016	true	1
+math.log1017	true	1.4913616938343
+math.log1018	true	0.84509804001426
+math.log1019	false	bad argument #1 to '?' (number expected, got string)
+math.log1020	false	bad argument #1 to '?' (number expected, got string)
+math.log1021	false	bad argument #1 to '?' (number expected, got boolean)
+math.log1022	false	bad argument #1 to '?' (number expected, got table)
+math.log10	false	bad argument #1 to '?' (number expected, got no value)
+math.sinh1	true	0
+math.sinh2	true	-0
+math.sinh3	true	1.1752011936438
+math.sinh4	true	-1.1752011936438
+math.sinh5	true	6.0502044810398
+math.sinh6	true	-6.0502044810398
+math.sinh7	true	inf
+math.sinh8	true	inf
+math.sinh9	true	inf
+math.sinh10	true	inf
+math.sinh11	true	inf
+math.sinh12	true	-inf
+math.sinh13	true	inf
+math.sinh14	true	-inf
+math.sinh15	true	nan
+math.sinh16	true	11013.232874703
+math.sinh17	true	14524424832624
+math.sinh18	true	548.31612327325
+math.sinh19	false	bad argument #1 to '?' (number expected, got string)
+math.sinh20	false	bad argument #1 to '?' (number expected, got string)
+math.sinh21	false	bad argument #1 to '?' (number expected, got boolean)
+math.sinh22	false	bad argument #1 to '?' (number expected, got table)
+math.sinh	false	bad argument #1 to '?' (number expected, got no value)
+math.cosh1	true	1
+math.cosh2	true	1
+math.cosh3	true	1.5430806348152
+math.cosh4	true	1.5430806348152
+math.cosh5	true	6.1322894796637
+math.cosh6	true	6.1322894796637
+math.cosh7	true	inf
+math.cosh8	true	inf
+math.cosh9	true	inf
+math.cosh10	true	inf
+math.cosh11	true	inf
+math.cosh12	true	inf
+math.cosh13	true	inf
+math.cosh14	true	inf
+math.cosh15	true	nan
+math.cosh16	true	11013.232920103
+math.cosh17	true	14524424832624
+math.cosh18	true	548.31703515521
+math.cosh19	false	bad argument #1 to '?' (number expected, got string)
+math.cosh20	false	bad argument #1 to '?' (number expected, got string)
+math.cosh21	false	bad argument #1 to '?' (number expected, got boolean)
+math.cosh22	false	bad argument #1 to '?' (number expected, got table)
+math.cosh	false	bad argument #1 to '?' (number expected, got no value)
+math.tanh1	true	0
+math.tanh2	true	-0
+math.tanh3	true	0.76159415595576
+math.tanh4	true	-0.76159415595576
+math.tanh5	true	0.98661429815143
+math.tanh6	true	-0.98661429815143
+math.tanh7	true	1
+math.tanh8	true	1
+math.tanh9	true	1
+math.tanh10	true	1
+math.tanh11	true	1
+math.tanh12	true	-1
+math.tanh13	true	1
+math.tanh14	true	-1
+math.tanh15	true	nan
+math.tanh16	true	0.99999999587769
+math.tanh17	true	1
+math.tanh18	true	0.99999833694394
+math.tanh19	false	bad argument #1 to '?' (number expected, got string)
+math.tanh20	false	bad argument #1 to '?' (number expected, got string)
+math.tanh21	false	bad argument #1 to '?' (number expected, got boolean)
+math.tanh22	false	bad argument #1 to '?' (number expected, got table)
+math.tanh	false	bad argument #1 to '?' (number expected, got no value)
+math.deg1	true	0
+math.deg2	true	-0
+math.deg3	true	57.295779513082
+math.deg4	true	-57.295779513082
+math.deg5	true	143.23944878271
+math.deg6	true	-143.23944878271
+math.deg7	true	5.7295779513082e+16
+math.deg8	true	5.7295779513082e+17
+math.deg9	true	5.7295779513082e+101
+math.deg10	true	5.1607450253004e+17
+math.deg11	true	123041749603.76
+math.deg12	true	-123041749603.76
+math.deg13	true	inf
+math.deg14	true	-inf
+math.deg15	true	nan
+math.deg16	true	572.95779513082
+math.deg17	true	1776.1691649056
+math.deg18	true	401.07045659158
+math.deg19	false	bad argument #1 to '?' (number expected, got string)
+math.deg20	false	bad argument #1 to '?' (number expected, got string)
+math.deg21	false	bad argument #1 to '?' (number expected, got boolean)
+math.deg22	false	bad argument #1 to '?' (number expected, got table)
+math.deg	false	bad argument #1 to '?' (number expected, got no value)
+math.rad1	true	0
+math.rad2	true	-0
+math.rad3	true	0.017453292519943
+math.rad4	true	-0.017453292519943
+math.rad5	true	0.043633231299858
+math.rad6	true	-0.043633231299858
+math.rad7	true	17453292519943
+math.rad8	true	1.7453292519943e+14
+math.rad9	true	1.7453292519943e+98
+math.rad10	true	1.5720528337841e+14
+math.rad11	true	37480660.290339
+math.rad12	true	-37480660.290339
+math.rad13	true	inf
+math.rad14	true	-inf
+math.rad15	true	nan
+math.rad16	true	0.17453292519943
+math.rad17	true	0.54105206811824
+math.rad18	true	0.1221730476396
+math.rad19	false	bad argument #1 to '?' (number expected, got string)
+math.rad20	false	bad argument #1 to '?' (number expected, got string)
+math.rad21	false	bad argument #1 to '?' (number expected, got boolean)
+math.rad22	false	bad argument #1 to '?' (number expected, got table)
+math.rad	false	bad argument #1 to '?' (number expected, got no value)
+math.frexp1	true	0	0
+math.frexp2	true	-0	0
+math.frexp3	true	0.5	1
+math.frexp4	true	-0.5	1
+math.frexp5	true	0.625	2
+math.frexp6	true	-0.625	2
+math.frexp7	true	0.88817841970013	50
+math.frexp8	true	0.55511151231258	54
+math.frexp9	true	0.57149369564114	333
+math.frexp10	true	0.5	54
+math.frexp11	true	0.5	32
+math.frexp12	true	-0.5	32
+math.frexp13	true	inf	0
+math.frexp14	true	-inf	0
+math.frexp15	true	nan	0
+math.frexp16	true	0.625	4
+math.frexp17	true	0.96875	5
+math.frexp18	true	0.875	3
+math.frexp19	false	bad argument #1 to '?' (number expected, got string)
+math.frexp20	false	bad argument #1 to '?' (number expected, got string)
+math.frexp21	false	bad argument #1 to '?' (number expected, got boolean)
+math.frexp22	false	bad argument #1 to '?' (number expected, got table)
+math.frexp	false	bad argument #1 to '?' (number expected, got no value)
+math.modf1	true	0	0
+math.modf2	true	0	-0
+math.modf3	true	1	0
+math.modf4	true	-1	-0
+math.modf5	true	2	0.5
+math.modf6	true	-2	-0.5
+math.modf7	true	1e+15	0
+math.modf8	true	1e+16	0
+math.modf9	true	1e+100	0
+math.modf10	true	9.007199254741e+15	0
+math.modf11	true	2147483648	0
+math.modf12	true	-2147483648	-0
+math.modf13	true	inf	0
+math.modf14	true	-inf	-0
+math.modf15	true	nan	nan
+math.modf16	true	10	0
+math.modf17	true	31	0
+math.modf18	true	7	0
+math.modf19	false	bad argument #1 to '?' (number expected, got string)
+math.modf20	false	bad argument #1 to '?' (number expected, got string)
+math.modf21	false	bad argument #1 to '?' (number expected, got boolean)
+math.modf22	false	bad argument #1 to '?' (number expected, got table)
+math.modf	false	bad argument #1 to '?' (number expected, got no value)
+math.fmod1/0	true	nan
+math.fmod1/1	true	0
+math.fmod1/-1	true	0
+math.fmod1/3	true	0
+math.fmod1/-3	true	0
+math.fmod1/0.5	true	0
+math.fmod1/inf	true	0
+math.fmod1/2	true	0
+math.fmod2/0	true	nan
+math.fmod2/1	true	-0
+math.fmod2/-1	true	-0
+math.fmod2/3	true	-0
+math.fmod2/-3	true	-0
+math.fmod2/0.5	true	-0
+math.fmod2/inf	true	-0
+math.fmod2/2	true	-0
+math.fmod3/0	true	nan
+math.fmod3/1	true	0
+math.fmod3/-1	true	0
+math.fmod3/3	true	1
+math.fmod3/-3	true	1
+math.fmod3/0.5	true	0
+math.fmod3/inf	true	1
+math.fmod3/2	true	1
+math.fmod4/0	true	nan
+math.fmod4/1	true	0
+math.fmod4/-1	true	-0
+math.fmod4/3	true	-1
+math.fmod4/-3	true	-1
+math.fmod4/0.5	true	-0
+math.fmod4/inf	true	-1
+math.fmod4/2	true	-1
+math.fmod5/0	true	nan
+math.fmod5/1	true	0.5
+math.fmod5/-1	true	0.5
+math.fmod5/3	true	2.5
+math.fmod5/-3	true	2.5
+math.fmod5/0.5	true	0
+math.fmod5/inf	true	2.5
+math.fmod5/2	true	0.5
+math.fmod6/0	true	nan
+math.fmod6/1	true	-0.5
+math.fmod6/-1	true	-0.5
+math.fmod6/3	true	-2.5
+math.fmod6/-3	true	-2.5
+math.fmod6/0.5	true	-0
+math.fmod6/inf	true	-2.5
+math.fmod6/2	true	-0.5
+math.fmod7/0	true	nan
+math.fmod7/1	true	0
+math.fmod7/-1	true	0
+math.fmod7/3	true	1
+math.fmod7/-3	true	1
+math.fmod7/0.5	true	0
+math.fmod7/inf	true	1e+15
+math.fmod7/2	true	0
+math.fmod8/0	true	nan
+math.fmod8/1	true	0
+math.fmod8/-1	true	0
+math.fmod8/3	true	1
+math.fmod8/-3	true	1
+math.fmod8/0.5	true	0
+math.fmod8/inf	true	1e+16
+math.fmod8/2	true	0
+math.fmod9/0	true	nan
+math.fmod9/1	true	0
+math.fmod9/-1	true	0
+math.fmod9/3	true	1
+math.fmod9/-3	true	1
+math.fmod9/0.5	true	0
+math.fmod9/inf	true	1e+100
+math.fmod9/2	true	0
+math.fmod10/0	true	nan
+math.fmod10/1	true	0
+math.fmod10/-1	true	0
+math.fmod10/3	true	2
+math.fmod10/-3	true	2
+math.fmod10/0.5	true	0
+math.fmod10/inf	true	9.007199254741e+15
+math.fmod10/2	true	0
+math.fmod11/0	true	nan
+math.fmod11/1	true	0
+math.fmod11/-1	true	0
+math.fmod11/3	true	2
+math.fmod11/-3	true	2
+math.fmod11/0.5	true	0
+math.fmod11/inf	true	2147483648
+math.fmod11/2	true	0
+math.fmod12/0	true	nan
+math.fmod12/1	true	0
+math.fmod12/-1	true	-0
+math.fmod12/3	true	-2
+math.fmod12/-3	true	-2
+math.fmod12/0.5	true	-0
+math.fmod12/inf	true	-2147483648
+math.fmod12/2	true	0
+math.fmod13/0	true	nan
+math.fmod13/1	true	nan
+math.fmod13/-1	true	nan
+math.fmod13/3	true	nan
+math.fmod13/-3	true	nan
+math.fmod13/0.5	true	nan
+math.fmod13/inf	true	nan
+math.fmod13/2	true	nan
+math.fmod14/0	true	nan
+math.fmod14/1	true	nan
+math.fmod14/-1	true	nan
+math.fmod14/3	true	nan
+math.fmod14/-3	true	nan
+math.fmod14/0.5	true	nan
+math.fmod14/inf	true	nan
+math.fmod14/2	true	nan
+math.fmod15/0	true	nan
+math.fmod15/1	true	nan
+math.fmod15/-1	true	nan
+math.fmod15/3	true	nan
+math.fmod15/-3	true	nan
+math.fmod15/0.5	true	nan
+math.fmod15/inf	true	nan
+math.fmod15/2	true	nan
+math.fmod16/0	true	nan
+math.fmod16/1	true	0
+math.fmod16/-1	true	0
+math.fmod16/3	true	1
+math.fmod16/-3	true	1
+math.fmod16/0.5	true	0
+math.fmod16/inf	true	10
+math.fmod16/2	true	0
+math.fmod17/0	true	nan
+math.fmod17/1	true	0
+math.fmod17/-1	true	0
+math.fmod17/3	true	1
+math.fmod17/-3	true	1
+math.fmod17/0.5	true	0
+math.fmod17/inf	true	31
+math.fmod17/2	true	1
+fmod	false	bad argument #1 to '?' (number expected, got no value)
+fmod	false	bad argument #2 to '?' (number expected, got no value)
+math.pow1/0	true	1
+math.pow1/1	true	0
+math.pow1/-1	true	inf
+math.pow1/3	true	0
+math.pow1/-3	true	inf
+math.pow1/0.5	true	0
+math.pow1/inf	true	0
+math.pow1/2	true	0
+math.pow2/0	true	1
+math.pow2/1	true	-0
+math.pow2/-1	true	-inf
+math.pow2/3	true	-0
+math.pow2/-3	true	-inf
+math.pow2/0.5	true	0
+math.pow2/inf	true	0
+math.pow2/2	true	0
+math.pow3/0	true	1
+math.pow3/1	true	1
+math.pow3/-1	true	1
+math.pow3/3	true	1
+math.pow3/-3	true	1
+math.pow3/0.5	true	1
+math.pow3/inf	true	1
+math.pow3/2	true	1
+math.pow4/0	true	1
+math.pow4/1	true	-1
+math.pow4/-1	true	-1
+math.pow4/3	true	-1
+math.pow4/-3	true	-1
+math.pow4/0.5	true	nan
+math.pow4/inf	true	1
+math.pow4/2	true	1
+math.pow5/0	true	1
+math.pow5/1	true	2.5
+math.pow5/-1	true	0.4
+math.pow5/3	true	15.625
+math.pow5/-3	true	0.064
+math.pow5/0.5	true	1.5811388300842
+math.pow5/inf	true	inf
+math.pow5/2	true	6.25
+math.pow6/0	true	1
+math.pow6/1	true	-2.5
+math.pow6/-1	true	-0.4
+math.pow6/3	true	-15.625
+math.pow6/-3	true	-0.064
+math.pow6/0.5	true	nan
+math.pow6/inf	true	inf
+math.pow6/2	true	6.25
+math.pow7/0	true	1
+math.pow7/1	true	1e+15
+math.pow7/-1	true	1e-15
+math.pow7/3	true	1e+45
+math.pow7/-3	true	1e-45
+math.pow7/0.5	true	31622776.601684
+math.pow7/inf	true	inf
+math.pow7/2	true	1e+30
+math.pow8/0	true	1
+math.pow8/1	true	1e+16
+math.pow8/-1	true	1e-16
+math.pow8/3	true	1e+48
+math.pow8/-3	true	1e-48
+math.pow8/0.5	true	100000000
+math.pow8/inf	true	inf
+math.pow8/2	true	1e+32
+math.pow9/0	true	1
+math.pow9/1	true	1e+100
+math.pow9/-1	true	1e-100
+math.pow9/3	true	1e+300
+math.pow9/-3	true	1e-300
+math.pow9/0.5	true	1e+50
+math.pow9/inf	true	inf
+math.pow9/2	true	1e+200
+math.pow10/0	true	1
+math.pow10/1	true	9.007199254741e+15
+math.pow10/-1	true	1.1102230246252e-16
+math.pow10/3	true	7.3075081866545e+47
+math.pow10/-3	true	1.3684555315672e-48
+math.pow10/0.5	true	94906265.624252
+math.pow10/inf	true	inf
+math.pow10/2	true	8.1129638414607e+31
+math.pow11/0	true	1
+math.pow11/1	true	2147483648
+math.pow11/-1	true	4.6566128730774e-10
+math.pow11/3	true	9.903520314283e+27
+math.pow11/-3	true	1.0097419586829e-28
+math.pow11/0.5	true	46340.950011842
+math.pow11/inf	true	inf
+math.pow11/2	true	4.6116860184274e+18
+math.pow12/0	true	1
+math.pow12/1	true	-2147483648
+math.pow12/-1	true	-4.6566128730774e-10
+math.pow12/3	true	-9.903520314283e+27
+math.pow12/-3	true	-1.0097419586829e-28
+math.pow12/0.5	true	nan
+math.pow12/inf	true	inf
+math.pow12/2	true	4.6116860184274e+18
+math.pow13/0	true	1
+math.pow13/1	true	inf
+math.pow13/-1	true	0
+math.pow13/3	true	inf
+math.pow13/-3	true	0
+math.pow13/0.5	true	inf
+math.pow13/inf	true	inf
+math.pow13/2	true	inf
+math.pow14/0	true	1
+math.pow14/1	true	-inf
+math.pow14/-1	true	-0
+math.pow14/3	true	-inf
+math.pow14/-3	true	-0
+math.pow14/0.5	true	inf
+math.pow14/inf	true	inf
+math.pow14/2	true	inf
+math.pow15/0	true	1
+math.pow15/1	true	nan
+math.pow15/-1	true	nan
+math.pow15/3	true	nan
+math.pow15/-3	true	nan
+math.pow15/0.5	true	nan
+math.pow15/inf	true	nan
+math.pow15/2	true	nan
+math.pow16/0	true	1
+math.pow16/1	true	10
+math.pow16/-1	true	0.1
+math.pow16/3	true	1000
+math.pow16/-3	true	0.001
+math.pow16/0.5	true	3.1622776601684
+math.pow16/inf	true	inf
+math.pow16/2	true	100
+math.pow17/0	true	1
+math.pow17/1	true	31
+math.pow17/-1	true	0.032258064516129
+math.pow17/3	true	29791
+math.pow17/-3	true	3.3567184720218e-05
+math.pow17/0.5	true	5.56776436283
+math.pow17/inf	true	inf
+math.pow17/2	true	961
+pow	false	bad argument #1 to '?' (number expected, got no value)
+pow	false	bad argument #2 to '?' (number expected, got no value)
+math.atan21/0	true	0
+math.atan21/1	true	0
+math.atan21/-1	true	3.1415926535898
+math.atan21/3	true	0
+math.atan21/-3	true	3.1415926535898
+math.atan21/0.5	true	0
+math.atan21/inf	true	0
+math.atan21/2	true	0
+math.atan22/0	true	-0
+math.atan22/1	true	-0
+math.atan22/-1	true	-3.1415926535898
+math.atan22/3	true	-0
+math.atan22/-3	true	-3.1415926535898
+math.atan22/0.5	true	-0
+math.atan22/inf	true	-0
+math.atan22/2	true	-0
+math.atan23/0	true	1.5707963267949
+math.atan23/1	true	0.78539816339745
+math.atan23/-1	true	2.3561944901923
+math.atan23/3	true	0.32175055439664
+math.atan23/-3	true	2.8198420991932
+math.atan23/0.5	true	1.1071487177941
+math.atan23/inf	true	0
+math.atan23/2	true	0.46364760900081
+math.atan24/0	true	-1.5707963267949
+math.atan24/1	true	-0.78539816339745
+math.atan24/-1	true	-2.3561944901923
+math.atan24/3	true	-0.32175055439664
+math.atan24/-3	true	-2.8198420991932
+math.atan24/0.5	true	-1.1071487177941
+math.atan24/inf	true	-0
+math.atan24/2	true	-0.46364760900081
+math.atan25/0	true	1.5707963267949
+math.atan25/1	true	1.1902899496825
+math.atan25/-1	true	1.9513027039073
+math.atan25/3	true	0.6947382761967
+math.atan25/-3	true	2.4468543773931
+math.atan25/0.5	true	1.373400766945
+math.atan25/inf	true	0
+math.atan25/2	true	0.89605538457134
+math.atan26/0	true	-1.5707963267949
+math.atan26/1	true	-1.1902899496825
+math.atan26/-1	true	-1.9513027039073
+math.atan26/3	true	-0.6947382761967
+math.atan26/-3	true	-2.4468543773931
+math.atan26/0.5	true	-1.373400766945
+math.atan26/inf	true	-0
+math.atan26/2	true	-0.89605538457134
+math.atan27/0	true	1.5707963267949
+math.atan27/1	true	1.5707963267949
+math.atan27/-1	true	1.5707963267949
+math.atan27/3	true	1.5707963267949
+math.atan27/-3	true	1.5707963267949
+math.atan27/0.5	true	1.5707963267949
+math.atan27/inf	true	0
+math.atan27/2	true	1.5707963267949
+math.atan28/0	true	1.5707963267949
+math.atan28/1	true	1.5707963267949
+math.atan28/-1	true	1.5707963267949
+math.atan28/3	true	1.5707963267949
+math.atan28/-3	true	1.5707963267949
+math.atan28/0.5	true	1.5707963267949
+math.atan28/inf	true	0
+math.atan28/2	true	1.5707963267949
+math.atan29/0	true	1.5707963267949
+math.atan29/1	true	1.5707963267949
+math.atan29/-1	true	1.5707963267949
+math.atan29/3	true	1.5707963267949
+math.atan29/-3	true	1.5707963267949
+math.atan29/0.5	true	1.5707963267949
+math.atan29/inf	true	0
+math.atan29/2	true	1.5707963267949
+math.atan210/0	true	1.5707963267949
+math.atan210/1	true	1.5707963267949
+math.atan210/-1	true	1.5707963267949
+math.atan210/3	true	1.5707963267949
+math.atan210/-3	true	1.5707963267949
+math.atan210/0.5	true	1.5707963267949
+math.atan210/inf	true	0
+math.atan210/2	true	1.5707963267949
+math.atan211/0	true	1.5707963267949
+math.atan211/1	true	1.5707963263292
+math.atan211/-1	true	1.5707963272606
+math.atan211/3	true	1.5707963253979
+math.atan211/-3	true	1.5707963281919
+math.atan211/0.5	true	1.5707963265621
+math.atan211/inf	true	0
+math.atan211/2	true	1.5707963258636
+math.atan212/0	true	-1.5707963267949
+math.atan212/1	true	-1.5707963263292
+math.atan212/-1	true	-1.5707963272606
+math.atan212/3	true	-1.5707963253979
+math.atan212/-3	true	-1.5707963281919
+math.atan212/0.5	true	-1.5707963265621
+math.atan212/inf	true	-0
+math.atan212/2	true	-1.5707963258636
+math.atan213/0	true	1.5707963267949
+math.atan213/1	true	1.5707963267949
+math.atan213/-1	true	1.5707963267949
+math.atan213/3	true	1.5707963267949
+math.atan213/-3	true	1.5707963267949
+math.atan213/0.5	true	1.5707963267949
+math.atan213/inf	true	0.78539816339745
+math.atan213/2	true	1.5707963267949
+math.atan214/0	true	-1.5707963267949
+math.atan214/1	true	-1.5707963267949
+math.atan214/-1	true	-1.5707963267949
+math.atan214/3	true	-1.5707963267949
+math.atan214/-3	true	-1.5707963267949
+math.atan214/0.5	true	-1.5707963267949
+math.atan214/inf	true	-0.78539816339745
+math.atan214/2	true	-1.5707963267949
+math.atan215/0	true	nan
+math.atan215/1	true	nan
+math.atan215/-1	true	nan
+math.atan215/3	true	nan
+math.atan215/-3	true	nan
+math.atan215/0.5	true	nan
+math.atan215/inf	true	nan
+math.atan215/2	true	nan
+math.atan216/0	true	1.5707963267949
+math.atan216/1	true	1.4711276743037
+math.atan216/-1	true	1.6704649792861
+math.atan216/3	true	1.279339532317
+math.atan216/-3	true	1.8622531212728
+math.atan216/0.5	true	1.520837931073
+math.atan216/inf	true	0
+math.atan216/2	true	1.373400766945
+math.atan217/0	true	1.5707963267949
+math.atan217/1	true	1.5385494443596
+math.atan217/-1	true	1.6030432092302
+math.atan217/3	true	1.4743225516123
+math.atan217/-3	true	1.6672701019775
+math.atan217/0.5	true	1.5546686929513
+math.atan217/inf	true	0
+math.atan217/2	true	1.5063694873693
+atan2	false	bad argument #1 to '?' (number expected, got no value)
+atan2	false	bad argument #2 to '?' (number expected, got no value)
+math.ldexp1/0	true	0
+math.ldexp1/1	true	0
+math.ldexp1/-1	true	0
+math.ldexp1/3	true	0
+math.ldexp1/-3	true	0
+math.ldexp1/0.5	true	0
+math.ldexp1/inf	true	0
+math.ldexp1/2	true	0
+math.ldexp2/0	true	-0
+math.ldexp2/1	true	-0
+math.ldexp2/-1	true	-0
+math.ldexp2/3	true	-0
+math.ldexp2/-3	true	-0
+math.ldexp2/0.5	true	-0
+math.ldexp2/inf	true	-0
+math.ldexp2/2	true	-0
+math.ldexp3/0	true	1
+math.ldexp3/1	true	2
+math.ldexp3/-1	true	0.5
+math.ldexp3/3	true	8
+math.ldexp3/-3	true	0.125
+math.ldexp3/0.5	true	1
+math.ldexp3/inf	true	inf
+math.ldexp3/2	true	4
+math.ldexp4/0	true	-1
+math.ldexp4/1	true	-2
+math.ldexp4/-1	true	-0.5
+math.ldexp4/3	true	-8
+math.ldexp4/-3	true	-0.125
+math.ldexp4/0.5	true	-1
+math.ldexp4/inf	true	-inf
+math.ldexp4/2	true	-4
+math.ldexp5/0	true	2.5
+math.ldexp5/1	true	5
+math.ldexp5/-1	true	1.25
+math.ldexp5/3	true	20
+math.ldexp5/-3	true	0.3125
+math.ldexp5/0.5	true	2.5
+math.ldexp5/inf	true	inf
+math.ldexp5/2	true	10
+math.ldexp6/0	true	-2.5
+math.ldexp6/1	true	-5
+math.ldexp6/-1	true	-1.25
+math.ldexp6/3	true	-20
+math.ldexp6/-3	true	-0.3125
+math.ldexp6/0.5	true	-2.5
+math.ldexp6/inf	true	-inf
+math.ldexp6/2	true	-10
+math.ldexp7/0	true	1e+15
+math.ldexp7/1	true	2e+15
+math.ldexp7/-1	true	5e+14
+math.ldexp7/3	true	8e+15
+math.ldexp7/-3	true	1.25e+14
+math.ldexp7/0.5	true	1e+15
+math.ldexp7/inf	true	inf
+math.ldexp7/2	true	4e+15
+math.ldexp8/0	true	1e+16
+math.ldexp8/1	true	2e+16
+math.ldexp8/-1	true	5e+15
+math.ldexp8/3	true	8e+16
+math.ldexp8/-3	true	1.25e+15
+math.ldexp8/0.5	true	1e+16
+math.ldexp8/inf	true	inf
+math.ldexp8/2	true	4e+16
+math.ldexp9/0	true	1e+100
+math.ldexp9/1	true	2e+100
+math.ldexp9/-1	true	5e+99
+math.ldexp9/3	true	8e+100
+math.ldexp9/-3	true	1.25e+99
+math.ldexp9/0.5	true	1e+100
+math.ldexp9/inf	true	inf
+math.ldexp9/2	true	4e+100
+math.ldexp10/0	true	9.007199254741e+15
+math.ldexp10/1	true	1.8014398509482e+16
+math.ldexp10/-1	true	4.5035996273705e+15
+math.ldexp10/3	true	7.2057594037928e+16
+math.ldexp10/-3	true	1.1258999068426e+15
+math.ldexp10/0.5	true	9.007199254741e+15
+math.ldexp10/inf	true	inf
+math.ldexp10/2	true	3.6028797018964e+16
+math.ldexp11/0	true	2147483648
+math.ldexp11/1	true	4294967296
+math.ldexp11/-1	true	1073741824
+math.ldexp11/3	true	17179869184
+math.ldexp11/-3	true	268435456
+math.ldexp11/0.5	true	2147483648
+math.ldexp11/inf	true	inf
+math.ldexp11/2	true	8589934592
+math.ldexp12/0	true	-2147483648
+math.ldexp12/1	true	-4294967296
+math.ldexp12/-1	true	-1073741824
+math.ldexp12/3	true	-17179869184
+math.ldexp12/-3	true	-268435456
+math.ldexp12/0.5	true	-2147483648
+math.ldexp12/inf	true	-inf
+math.ldexp12/2	true	-8589934592
+math.ldexp13/0	true	inf
+math.ldexp13/1	true	inf
+math.ldexp13/-1	true	inf
+math.ldexp13/3	true	inf
+math.ldexp13/-3	true	inf
+math.ldexp13/0.5	true	inf
+math.ldexp13/inf	true	inf
+math.ldexp13/2	true	inf
+math.ldexp14/0	true	-inf
+math.ldexp14/1	true	-inf
+math.ldexp14/-1	true	-inf
+math.ldexp14/3	true	-inf
+math.ldexp14/-3	true	-inf
+math.ldexp14/0.5	true	-inf
+math.ldexp14/inf	true	-inf
+math.ldexp14/2	true	-inf
+math.ldexp15/0	true	nan
+math.ldexp15/1	true	nan
+math.ldexp15/-1	true	nan
+math.ldexp15/3	true	nan
+math.ldexp15/-3	true	nan
+math.ldexp15/0.5	true	nan
+math.ldexp15/inf	true	nan
+math.ldexp15/2	true	nan
+math.ldexp16/0	true	10
+math.ldexp16/1	true	20
+math.ldexp16/-1	true	5
+math.ldexp16/3	true	80
+math.ldexp16/-3	true	1.25
+math.ldexp16/0.5	true	10
+math.ldexp16/inf	true	inf
+math.ldexp16/2	true	40
+math.ldexp17/0	true	31
+math.ldexp17/1	true	62
+math.ldexp17/-1	true	15.5
+math.ldexp17/3	true	248
+math.ldexp17/-3	true	3.875
+math.ldexp17/0.5	true	31
+math.ldexp17/inf	true	inf
+math.ldexp17/2	true	124
+ldexp	false	bad argument #1 to '?' (number expected, got no value)
+ldexp	false	bad argument #2 to '?' (number expected, got no value)
+math.max1/0	true	0
+math.max1/1	true	1
+math.max1/-1	true	0
+math.max1/3	true	3
+math.max1/-3	true	0
+math.max1/0.5	true	0.5
+math.max1/inf	true	inf
+math.max1/2	true	2
+math.max2/0	true	0
+math.max2/1	true	1
+math.max2/-1	true	-0
+math.max2/3	true	3
+math.max2/-3	true	-0
+math.max2/0.5	true	0.5
+math.max2/inf	true	inf
+math.max2/2	true	2
+math.max3/0	true	1
+math.max3/1	true	1
+math.max3/-1	true	1
+math.max3/3	true	3
+math.max3/-3	true	1
+math.max3/0.5	true	1
+math.max3/inf	true	inf
+math.max3/2	true	2
+math.max4/0	true	0
+math.max4/1	true	1
+math.max4/-1	true	-1
+math.max4/3	true	3
+math.max4/-3	true	-1
+math.max4/0.5	true	0.5
+math.max4/inf	true	inf
+math.max4/2	true	2
+math.max5/0	true	2.5
+math.max5/1	true	2.5
+math.max5/-1	true	2.5
+math.max5/3	true	3
+math.max5/-3	true	2.5
+math.max5/0.5	true	2.5
+math.max5/inf	true	inf
+math.max5/2	true	2.5
+math.max6/0	true	0
+math.max6/1	true	1
+math.max6/-1	true	-1
+math.max6/3	true	3
+math.max6/-3	true	-2.5
+math.max6/0.5	true	0.5
+math.max6/inf	true	inf
+math.max6/2	true	2
+math.max7/0	true	1e+15
+math.max7/1	true	1e+15
+math.max7/-1	true	1e+15
+math.max7/3	true	1e+15
+math.max7/-3	true	1e+15
+math.max7/0.5	true	1e+15
+math.max7/inf	true	inf
+math.max7/2	true	1e+15
+math.max8/0	true	1e+16
+math.max8/1	true	1e+16
+math.max8/-1	true	1e+16
+math.max8/3	true	1e+16
+math.max8/-3	true	1e+16
+math.max8/0.5	true	1e+16
+math.max8/inf	true	inf
+math.max8/2	true	1e+16
+math.max9/0	true	1e+100
+math.max9/1	true	1e+100
+math.max9/-1	true	1e+100
+math.max9/3	true	1e+100
+math.max9/-3	true	1e+100
+math.max9/0.5	true	1e+100
+math.max9/inf	true	inf
+math.max9/2	true	1e+100
+math.max10/0	true	9.007199254741e+15
+math.max10/1	true	9.007199254741e+15
+math.max10/-1	true	9.007199254741e+15
+math.max10/3	true	9.007199254741e+15
+math.max10/-3	true	9.007199254741e+15
+math.max10/0.5	true	9.007199254741e+15
+math.max10/inf	true	inf
+math.max10/2	true	9.007199254741e+15
+math.max11/0	true	2147483648
+math.max11/1	true	2147483648
+math.max11/-1	true	2147483648
+math.max11/3	true	2147483648
+math.max11/-3	true	2147483648
+math.max11/0.5	true	2147483648
+math.max11/inf	true	inf
+math.max11/2	true	2147483648
+math.max12/0	true	0
+math.max12/1	true	1
+math.max12/-1	true	-1
+math.max12/3	true	3
+math.max12/-3	true	-3
+math.max12/0.5	true	0.5
+math.max12/inf	true	inf
+math.max12/2	true	2
+math.max13/0	true	inf
+math.max13/1	true	inf
+math.max13/-1	true	inf
+math.max13/3	true	inf
+math.max13/-3	true	inf
+math.max13/0.5	true	inf
+math.max13/inf	true	inf
+math.max13/2	true	inf
+math.max14/0	true	0
+math.max14/1	true	1
+math.max14/-1	true	-1
+math.max14/3	true	3
+math.max14/-3	true	-3
+math.max14/0.5	true	0.5
+math.max14/inf	true	inf
+math.max14/2	true	2
+math.max15/0	true	0
+math.max15/1	true	1
+math.max15/-1	true	-1
+math.max15/3	true	3
+math.max15/-3	true	-3
+math.max15/0.5	true	0.5
+math.max15/inf	true	inf
+math.max15/2	true	2
+math.max16/0	true	10
+math.max16/1	true	10
+math.max16/-1	true	10
+math.max16/3	true	10
+math.max16/-3	true	10
+math.max16/0.5	true	10
+math.max16/inf	true	inf
+math.max16/2	true	10
+math.max17/0	true	31
+math.max17/1	true	31
+math.max17/-1	true	31
+math.max17/3	true	31
+math.max17/-3	true	31
+math.max17/0.5	true	31
+math.max17/inf	true	inf
+math.max17/2	true	31
+max	false	bad argument #1 to '?' (number expected, got no value)
+max	true	1
+math.min1/0	true	0
+math.min1/1	true	0
+math.min1/-1	true	-1
+math.min1/3	true	0
+math.min1/-3	true	-3
+math.min1/0.5	true	0
+math.min1/inf	true	0
+math.min1/2	true	0
+math.min2/0	true	0
+math.min2/1	true	-0
+math.min2/-1	true	-1
+math.min2/3	true	-0
+math.min2/-3	true	-3
+math.min2/0.5	true	-0
+math.min2/inf	true	-0
+math.min2/2	true	-0
+math.min3/0	true	0
+math.min3/1	true	1
+math.min3/-1	true	-1
+math.min3/3	true	1
+math.min3/-3	true	-3
+math.min3/0.5	true	0.5
+math.min3/inf	true	1
+math.min3/2	true	1
+math.min4/0	true	-1
+math.min4/1	true	-1
+math.min4/-1	true	-1
+math.min4/3	true	-1
+math.min4/-3	true	-3
+math.min4/0.5	true	-1
+math.min4/inf	true	-1
+math.min4/2	true	-1
+math.min5/0	true	0
+math.min5/1	true	1
+math.min5/-1	true	-1
+math.min5/3	true	2.5
+math.min5/-3	true	-3
+math.min5/0.5	true	0.5
+math.min5/inf	true	2.5
+math.min5/2	true	2
+math.min6/0	true	-2.5
+math.min6/1	true	-2.5
+math.min6/-1	true	-2.5
+math.min6/3	true	-2.5
+math.min6/-3	true	-3
+math.min6/0.5	true	-2.5
+math.min6/inf	true	-2.5
+math.min6/2	true	-2.5
+math.min7/0	true	0
+math.min7/1	true	1
+math.min7/-1	true	-1
+math.min7/3	true	3
+math.min7/-3	true	-3
+math.min7/0.5	true	0.5
+math.min7/inf	true	1e+15
+math.min7/2	true	2
+math.min8/0	true	0
+math.min8/1	true	1
+math.min8/-1	true	-1
+math.min8/3	true	3
+math.min8/-3	true	-3
+math.min8/0.5	true	0.5
+math.min8/inf	true	1e+16
+math.min8/2	true	2
+math.min9/0	true	0
+math.min9/1	true	1
+math.min9/-1	true	-1
+math.min9/3	true	3
+math.min9/-3	true	-3
+math.min9/0.5	true	0.5
+math.min9/inf	true	1e+100
+math.min9/2	true	2
+math.min10/0	true	0
+math.min10/1	true	1
+math.min10/-1	true	-1
+math.min10/3	true	3
+math.min10/-3	true	-3
+math.min10/0.5	true	0.5
+math.min10/inf	true	9.007199254741e+15
+math.min10/2	true	2
+math.min11/0	true	0
+math.min11/1	true	1
+math.min11/-1	true	-1
+math.min11/3	true	3
+math.min11/-3	true	-3
+math.min11/0.5	true	0.5
+math.min11/inf	true	2147483648
+math.min11/2	true	2
+math.min12/0	true	-2147483648
+math.min12/1	true	-2147483648
+math.min12/-1	true	-2147483648
+math.min12/3	true	-2147483648
+math.min12/-3	true	-2147483648
+math.min12/0.5	true	-2147483648
+math.min12/inf	true	-2147483648
+math.min12/2	true	-2147483648
+math.min13/0	true	0
+math.min13/1	true	1
+math.min13/-1	true	-1
+math.min13/3	true	3
+math.min13/-3	true	-3
+math.min13/0.5	true	0.5
+math.min13/inf	true	inf
+math.min13/2	true	2
+math.min14/0	true	-inf
+math.min14/1	true	-inf
+math.min14/-1	true	-inf
+math.min14/3	true	-inf
+math.min14/-3	true	-inf
+math.min14/0.5	true	-inf
+math.min14/inf	true	-inf
+math.min14/2	true	-inf
+math.min15/0	true	0
+math.min15/1	true	1
+math.min15/-1	true	-1
+math.min15/3	true	3
+math.min15/-3	true	-3
+math.min15/0.5	true	0.5
+math.min15/inf	true	inf
+math.min15/2	true	2
+math.min16/0	true	0
+math.min16/1	true	1
+math.min16/-1	true	-1
+math.min16/3	true	3
+math.min16/-3	true	-3
+math.min16/0.5	true	0.5
+math.min16/inf	true	10
+math.min16/2	true	2
+math.min17/0	true	0
+math.min17/1	true	1
+math.min17/-1	true	-1
+math.min17/3	true	3
+math.min17/-3	true	-3
+math.min17/0.5	true	0.5
+math.min17/inf	true	31
+math.min17/2	true	2
+min	false	bad argument #1 to '?' (number expected, got no value)
+min	true	1
+tostring1	true	0
+tonumber1	true	0
+tonumber1b2	true	0
+tonumber1b8	true	0
+tonumber1b10	true	0
+tonumber1b16	true	0
+tonumber1b36	true	0
+tonumber1b37	false	bad argument #2 to '?' (base out of range)
+tonumber1b1	false	bad argument #2 to '?' (base out of range)
+tostring2	true	-0
+tonumber2	true	-0
+tonumber2b2	true	0
+tonumber2b8	true	0
+tonumber2b10	true	-0
+tonumber2b16	true	0
+tonumber2b36	true	0
+tonumber2b37	false	bad argument #2 to '?' (base out of range)
+tonumber2b1	false	bad argument #2 to '?' (base out of range)
+tostring3	true	1
+tonumber3	true	1
+tonumber3b2	true	1
+tonumber3b8	true	1
+tonumber3b10	true	1
+tonumber3b16	true	1
+tonumber3b36	true	1
+tonumber3b37	false	bad argument #2 to '?' (base out of range)
+tonumber3b1	false	bad argument #2 to '?' (base out of range)
+tostring4	true	-1
+tonumber4	true	-1
+tonumber4b2	true	-1
+tonumber4b8	true	-1
+tonumber4b10	true	-1
+tonumber4b16	true	-1
+tonumber4b36	true	-1
+tonumber4b37	false	bad argument #2 to '?' (base out of range)
+tonumber4b1	false	bad argument #2 to '?' (base out of range)
+tostring5	true	2.5
+tonumber5	true	2.5
+tonumber5b2	true
+tonumber5b8	true
+tonumber5b10	true	2.5
+tonumber5b16	true
+tonumber5b36	true
+tonumber5b37	false	bad argument #2 to '?' (base out of range)
+tonumber5b1	false	bad argument #2 to '?' (base out of range)
+tostring6	true	-2.5
+tonumber6	true	-2.5
+tonumber6b2	true
+tonumber6b8	true
+tonumber6b10	true	-2.5
+tonumber6b16	true
+tonumber6b36	true
+tonumber6b37	false	bad argument #2 to '?' (base out of range)
+tonumber6b1	false	bad argument #2 to '?' (base out of range)
+tostring7	true	1e+15
+tonumber7	true	1e+15
+tonumber7b2	true
+tonumber7b8	true
+tonumber7b10	true	1e+15
+tonumber7b16	true
+tonumber7b36	true
+tonumber7b37	false	bad argument #2 to '?' (base out of range)
+tonumber7b1	false	bad argument #2 to '?' (base out of range)
+tostring8	true	1e+16
+tonumber8	true	1e+16
+tonumber8b2	true
+tonumber8b8	true
+tonumber8b10	true	1e+16
+tonumber8b16	true
+tonumber8b36	true
+tonumber8b37	false	bad argument #2 to '?' (base out of range)
+tonumber8b1	false	bad argument #2 to '?' (base out of range)
+tostring9	true	1e+100
+tonumber9	true	1e+100
+tonumber9b2	true
+tonumber9b8	true
+tonumber9b10	true	1e+100
+tonumber9b16	true
+tonumber9b36	true
+tonumber9b37	false	bad argument #2 to '?' (base out of range)
+tonumber9b1	false	bad argument #2 to '?' (base out of range)
+tostring10	true	9.007199254741e+15
+tonumber10	true	9.007199254741e+15
+tonumber10b2	true
+tonumber10b8	true
+tonumber10b10	true	9.007199254741e+15
+tonumber10b16	true
+tonumber10b36	true
+tonumber10b37	false	bad argument #2 to '?' (base out of range)
+tonumber10b1	false	bad argument #2 to '?' (base out of range)
+tostring11	true	2147483648
+tonumber11	true	2147483648
+tonumber11b2	true
+tonumber11b8	true
+tonumber11b10	true	2147483648
+tonumber11b16	true	142929835592
+tonumber11b36	true	2.0626997282655e+14
+tonumber11b37	false	bad argument #2 to '?' (base out of range)
+tonumber11b1	false	bad argument #2 to '?' (base out of range)
+tostring12	true	-2147483648
+tonumber12	true	-2147483648
+tonumber12b2	true
+tonumber12b8	true
+tonumber12b10	true	-2147483648
+tonumber12b16	true	-142929835592
+tonumber12b36	true	-2.0626997282655e+14
+tonumber12b37	false	bad argument #2 to '?' (base out of range)
+tonumber12b1	false	bad argument #2 to '?' (base out of range)
+tostring13	true	inf
+tonumber13	true	inf
+tonumber13b2	true
+tonumber13b8	true
+tonumber13b10	true	inf
+tonumber13b16	true
+tonumber13b36	true	24171
+tonumber13b37	false	bad argument #2 to '?' (base out of range)
+tonumber13b1	false	bad argument #2 to '?' (base out of range)
+tostring14	true	-inf
+tonumber14	true	-inf
+tonumber14b2	true
+tonumber14b8	true
+tonumber14b10	true	-inf
+tonumber14b16	true
+tonumber14b36	true	-24171
+tonumber14b37	false	bad argument #2 to '?' (base out of range)
+tonumber14b1	false	bad argument #2 to '?' (base out of range)
+tostring15	true	nan
+tonumber15	true	nan
+tonumber15b2	true
+tonumber15b8	true
+tonumber15b10	true	nan
+tonumber15b16	true
+tonumber15b36	true	30191
+tonumber15b37	false	bad argument #2 to '?' (base out of range)
+tonumber15b1	false	bad argument #2 to '?' (base out of range)
+tostring16	true	10
+tonumber16	true	10
+tonumber16b2	true	2
+tonumber16b8	true	8
+tonumber16b10	true	10
+tonumber16b16	true	16
+tonumber16b36	true	36
+tonumber16b37	false	bad argument #2 to '?' (base out of range)
+tonumber16b1	false	bad argument #2 to '?' (base out of range)
+tostring17	true	ADDR
+tonumber17	true	31
+tonumber17b2	true
+tonumber17b8	true
+tonumber17b10	true	31
+tonumber17b16	true	31
+tonumber17b36	true	42819
+tonumber17b37	false	bad argument #2 to '?' (base out of range)
+tonumber17b1	false	bad argument #2 to '?' (base out of range)
+tostring18	true	 7 
+tonumber18	true	7
+tonumber18b2	true
+tonumber18b8	true	7
+tonumber18b10	true	7
+tonumber18b16	true	7
+tonumber18b36	true	7
+tonumber18b37	false	bad argument #2 to '?' (base out of range)
+tonumber18b1	false	bad argument #2 to '?' (base out of range)
+tostring19	true	abc
+tonumber19	true
+tonumber19b2	true
+tonumber19b8	true
+tonumber19b10	true
+tonumber19b16	true	2748
+tonumber19b36	true	13368
+tonumber19b37	false	bad argument #2 to '?' (base out of range)
+tonumber19b1	false	bad argument #2 to '?' (base out of range)
+tostring20	true	
+tonumber20	true
+tonumber20b2	true
+tonumber20b8	true
+tonumber20b10	true
+tonumber20b16	true
+tonumber20b36	true
+tonumber20b37	false	bad argument #2 to '?' (base out of range)
+tonumber20b1	false	bad argument #2 to '?' (base out of range)
+tostring21	true	true
+tonumber21	true
+tonumber21b2	false	bad argument #1 to '?' (string expected, got boolean)
+tonumber21b8	false	bad argument #1 to '?' (string expected, got boolean)
+tonumber21b10	true
+tonumber21b16	false	bad argument #1 to '?' (string expected, got boolean)
+tonumber21b36	false	bad argument #1 to '?' (string expected, got boolean)
+tonumber21b37	false	bad argument #1 to '?' (string expected, got boolean)
+tonumber21b1	false	bad argument #1 to '?' (string expected, got boolean)
+tostring22	true	table: ADDR
+tonumber22	true
+tonumber22b2	false	bad argument #1 to '?' (string expected, got table)
+tonumber22b8	false	bad argument #1 to '?' (string expected, got table)
+tonumber22b10	true
+tonumber22b16	false	bad argument #1 to '?' (string expected, got table)
+tonumber22b36	false	bad argument #1 to '?' (string expected, got table)
+tonumber22b37	false	bad argument #1 to '?' (string expected, got table)
+tonumber22b1	false	bad argument #1 to '?' (string expected, got table)
+tn:1e	true
+tn16:1e	true	30
+tn36:1e	true	50
+tn:0x	true
+tn16:0x	true
+tn36:0x	true	33
+tn:0x.8p1	true	1
+tn16:0x.8p1	true
+tn36:0x.8p1	true
+tn:1e5	true	100000
+tn16:1e5	true	485
+tn36:1e5	true	1805
+tn:  0x10  	true	16
+tn16:  0x10  	true	16
+tn36:  0x10  	true	42804
+tn:1 2	true
+tn16:1 2	true
+tn36:1 2	true
+tn:1.	true	1
+tn16:1.	true
+tn36:1.	true
+tn:..5	true
+tn16:..5	true
+tn36:..5	true
+tn:.5	true	0.5
+tn16:.5	true
+tn36:.5	true
+tn:5e+3	true	5000
+tn16:5e+3	true
+tn36:5e+3	true
+tn:5e-3	true	0.005
+tn16:5e-3	true
+tn36:5e-3	true
+tn:inf	true
+tn16:inf	true
+tn36:inf	true	24171
+tn:nan	true
+tn16:nan	true
+tn36:nan	true	30191
+tn:0b101	true
+tn16:0b101	true	45313
+tn36:0b101	true	514513
+tn:1_000	true
+tn16:1_000	true
+tn36:1_000	true
+tn:0x1p4	true	16
+tn16:0x1p4	true
+tn36:0x1p4	true	1541848
+tn:-0x10	true	-16
+tn16:-0x10	true	-16
+tn36:-0x10	true	-42804
+tn:- 1	true
+tn16:- 1	true
+tn36:- 1	true
+tn:+5	true	5
+tn16:+5	true
+tn36:+5	true
+tn:1e400	true	inf
+tn16:1e400	true	123904
+tn36:1e400	true	2337984
+tn:9007199254740993	true	9.007199254741e+15
+tn16:9007199254740993	true	1.0378291982571e+19
+tn36:9007199254740993	true	1.9896986116032e+24
+tn:123456789012345678901234567890	true	1.2345678901235e+29
+tn16:123456789012345678901234567890	true	9.4522879687365e+34
+tn36:123456789012345678901234567890	true	1.4362876794324e+45
+tn:0xffffffffffffffff	true	1.844674407371e+19
+tn16:0xffffffffffffffff	true	1.844674407371e+19
+tn36:0xffffffffffffffff	true	2.6604667138964e+26
+tn:z	true
+tn16:z	true
+tn36:z	true	35
+tn:ZZ	true
+tn16:ZZ	true
+tn36:ZZ	true	1295
+bit.band	true	0
+bit.band3	true	0
+bit.band	true	1
+bit.band3	true	1
+bit.band	true	252645135
+bit.band3	true	1
+bit.band	true	15
+bit.band3	true	1
+bit.band	true	0
+bit.band3	true	0
+bit.band	true	0
+bit.band3	true	0
+bit.band	true	5
+bit.band3	true	1
+bit.band	true	252645130
+bit.band3	true	0
+bit.band	true	2
+bit.band3	true	0
+bit.band	true	67502080
+bit.band3	true	0
+bit.band	false	bad argument #1 to '?' (number expected, got no value)
+bit.bor	true	252645135
+bit.bor3	true	7
+bit.bor	true	252645135
+bit.bor3	true	7
+bit.bor	true	-1
+bit.bor3	true	-1
+bit.bor	true	252645375
+bit.bor3	true	255
+bit.bor	true	-1894838513
+bit.bor3	true	-2147483641
+bit.bor	true	252645135
+bit.bor3	true	7
+bit.bor	true	252645135
+bit.bor3	true	7
+bit.bor	true	-1
+bit.bor3	true	-1
+bit.bor	true	252645135
+bit.bor3	true	7
+bit.bor	true	-1345351921
+bit.bor3	true	-1530494969
+bit.bor	false	bad argument #1 to '?' (number expected, got no value)
+bit.bxor	true	252645135
+bit.bxor3	true	6
+bit.bxor	true	252645134
+bit.bxor3	true	7
+bit.bxor	true	-252645136
+bit.bxor3	true	-7
+bit.bxor	true	252645360
+bit.bxor3	true	249
+bit.bxor	true	-1894838513
+bit.bxor3	true	-2147483642
+bit.bxor	true	252645135
+bit.bxor3	true	6
+bit.bxor	true	252645130
+bit.bxor3	true	3
+bit.bxor	true	-252645131
+bit.bxor3	true	-4
+bit.bxor	true	252645133
+bit.bxor3	true	4
+bit.bxor	true	-1412854001
+bit.bxor3	true	-1530494970
+bit.bxor	false	bad argument #1 to '?' (number expected, got no value)
+bit.lshift1/0	true	1
+bit.lshift1/1	true	2
+bit.lshift1/4	true	16
+bit.lshift1/31	true	-2147483648
+bit.lshift1/32	true	1
+bit.lshift1/33	true	2
+bit.lshift1/-1	true	-2147483648
+bit.lshift-1/0	true	-1
+bit.lshift-1/1	true	-2
+bit.lshift-1/4	true	-16
+bit.lshift-1/31	true	-2147483648
+bit.lshift-1/32	true	-1
+bit.lshift-1/33	true	-2
+bit.lshift-1/-1	true	-2147483648
+bit.lshift255/0	true	255
+bit.lshift255/1	true	510
+bit.lshift255/4	true	4080
+bit.lshift255/31	true	-2147483648
+bit.lshift255/32	true	255
+bit.lshift255/33	true	510
+bit.lshift255/-1	true	-2147483648
+bit.lshift2147483648/0	true	-2147483648
+bit.lshift2147483648/1	true	0
+bit.lshift2147483648/4	true	0
+bit.lshift2147483648/31	true	0
+bit.lshift2147483648/32	true	-2147483648
+bit.lshift2147483648/33	true	0
+bit.lshift2147483648/-1	true	0
+bit.lshift305419896/0	true	305419896
+bit.lshift305419896/1	true	610839792
+bit.lshift305419896/4	true	591751040
+bit.lshift305419896/31	true	0
+bit.lshift305419896/32	true	305419896
+bit.lshift305419896/33	true	610839792
+bit.lshift305419896/-1	true	0
+bit.lshift-305419896/0	true	-305419896
+bit.lshift-305419896/1	true	-610839792
+bit.lshift-305419896/4	true	-591751040
+bit.lshift-305419896/31	true	0
+bit.lshift-305419896/32	true	-305419896
+bit.lshift-305419896/33	true	-610839792
+bit.lshift-305419896/-1	true	0
+bit.rshift1/0	true	1
+bit.rshift1/1	true	0
+bit.rshift1/4	true	0
+bit.rshift1/31	true	0
+bit.rshift1/32	true	1
+bit.rshift1/33	true	0
+bit.rshift1/-1	true	0
+bit.rshift-1/0	true	-1
+bit.rshift-1/1	true	2147483647
+bit.rshift-1/4	true	268435455
+bit.rshift-1/31	true	1
+bit.rshift-1/32	true	-1
+bit.rshift-1/33	true	2147483647
+bit.rshift-1/-1	true	1
+bit.rshift255/0	true	255
+bit.rshift255/1	true	127
+bit.rshift255/4	true	15
+bit.rshift255/31	true	0
+bit.rshift255/32	true	255
+bit.rshift255/33	true	127
+bit.rshift255/-1	true	0
+bit.rshift2147483648/0	true	-2147483648
+bit.rshift2147483648/1	true	1073741824
+bit.rshift2147483648/4	true	134217728
+bit.rshift2147483648/31	true	1
+bit.rshift2147483648/32	true	-2147483648
+bit.rshift2147483648/33	true	1073741824
+bit.rshift2147483648/-1	true	1
+bit.rshift305419896/0	true	305419896
+bit.rshift305419896/1	true	152709948
+bit.rshift305419896/4	true	19088743
+bit.rshift305419896/31	true	0
+bit.rshift305419896/32	true	305419896
+bit.rshift305419896/33	true	152709948
+bit.rshift305419896/-1	true	0
+bit.rshift-305419896/0	true	-305419896
+bit.rshift-305419896/1	true	1994773700
+bit.rshift-305419896/4	true	249346712
+bit.rshift-305419896/31	true	1
+bit.rshift-305419896/32	true	-305419896
+bit.rshift-305419896/33	true	1994773700
+bit.rshift-305419896/-1	true	1
+bit.arshift1/0	true	1
+bit.arshift1/1	true	0
+bit.arshift1/4	true	0
+bit.arshift1/31	true	0
+bit.arshift1/32	true	1
+bit.arshift1/33	true	0
+bit.arshift1/-1	true	0
+bit.arshift-1/0	true	-1
+bit.arshift-1/1	true	-1
+bit.arshift-1/4	true	-1
+bit.arshift-1/31	true	-1
+bit.arshift-1/32	true	-1
+bit.arshift-1/33	true	-1
+bit.arshift-1/-1	true	-1
+bit.arshift255/0	true	255
+bit.arshift255/1	true	127
+bit.arshift255/4	true	15
+bit.arshift255/31	true	0
+bit.arshift255/32	true	255
+bit.arshift255/33	true	127
+bit.arshift255/-1	true	0
+bit.arshift2147483648/0	true	-2147483648
+bit.arshift2147483648/1	true	-1073741824
+bit.arshift2147483648/4	true	-134217728
+bit.arshift2147483648/31	true	-1
+bit.arshift2147483648/32	true	-2147483648
+bit.arshift2147483648/33	true	-1073741824
+bit.arshift2147483648/-1	true	-1
+bit.arshift305419896/0	true	305419896
+bit.arshift305419896/1	true	152709948
+bit.arshift305419896/4	true	19088743
+bit.arshift305419896/31	true	0
+bit.arshift305419896/32	true	305419896
+bit.arshift305419896/33	true	152709948
+bit.arshift305419896/-1	true	0
+bit.arshift-305419896/0	true	-305419896
+bit.arshift-305419896/1	true	-152709948
+bit.arshift-305419896/4	true	-19088744
+bit.arshift-305419896/31	true	-1
+bit.arshift-305419896/32	true	-305419896
+bit.arshift-305419896/33	true	-152709948
+bit.arshift-305419896/-1	true	-1
+bit.rol1/0	true	1
+bit.rol1/1	true	2
+bit.rol1/4	true	16
+bit.rol1/31	true	-2147483648
+bit.rol1/32	true	1
+bit.rol1/33	true	2
+bit.rol1/-1	true	-2147483648
+bit.rol-1/0	true	-1
+bit.rol-1/1	true	-1
+bit.rol-1/4	true	-1
+bit.rol-1/31	true	-1
+bit.rol-1/32	true	-1
+bit.rol-1/33	true	-1
+bit.rol-1/-1	true	-1
+bit.rol255/0	true	255
+bit.rol255/1	true	510
+bit.rol255/4	true	4080
+bit.rol255/31	true	-2147483521
+bit.rol255/32	true	255
+bit.rol255/33	true	510
+bit.rol255/-1	true	-2147483521
+bit.rol2147483648/0	true	-2147483648
+bit.rol2147483648/1	true	1
+bit.rol2147483648/4	true	8
+bit.rol2147483648/31	true	1073741824
+bit.rol2147483648/32	true	-2147483648
+bit.rol2147483648/33	true	1
+bit.rol2147483648/-1	true	1073741824
+bit.rol305419896/0	true	305419896
+bit.rol305419896/1	true	610839792
+bit.rol305419896/4	true	591751041
+bit.rol305419896/31	true	152709948
+bit.rol305419896/32	true	305419896
+bit.rol305419896/33	true	610839792
+bit.rol305419896/-1	true	152709948
+bit.rol-305419896/0	true	-305419896
+bit.rol-305419896/1	true	-610839791
+bit.rol-305419896/4	true	-591751026
+bit.rol-305419896/31	true	1994773700
+bit.rol-305419896/32	true	-305419896
+bit.rol-305419896/33	true	-610839791
+bit.rol-305419896/-1	true	1994773700
+bit.ror1/0	true	1
+bit.ror1/1	true	-2147483648
+bit.ror1/4	true	268435456
+bit.ror1/31	true	2
+bit.ror1/32	true	1
+bit.ror1/33	true	-2147483648
+bit.ror1/-1	true	2
+bit.ror-1/0	true	-1
+bit.ror-1/1	true	-1
+bit.ror-1/4	true	-1
+bit.ror-1/31	true	-1
+bit.ror-1/32	true	-1
+bit.ror-1/33	true	-1
+bit.ror-1/-1	true	-1
+bit.ror255/0	true	255
+bit.ror255/1	true	-2147483521
+bit.ror255/4	true	-268435441
+bit.ror255/31	true	510
+bit.ror255/32	true	255
+bit.ror255/33	true	-2147483521
+bit.ror255/-1	true	510
+bit.ror2147483648/0	true	-2147483648
+bit.ror2147483648/1	true	1073741824
+bit.ror2147483648/4	true	134217728
+bit.ror2147483648/31	true	1
+bit.ror2147483648/32	true	-2147483648
+bit.ror2147483648/33	true	1073741824
+bit.ror2147483648/-1	true	1
+bit.ror305419896/0	true	305419896
+bit.ror305419896/1	true	152709948
+bit.ror305419896/4	true	-2128394905
+bit.ror305419896/31	true	610839792
+bit.ror305419896/32	true	305419896
+bit.ror305419896/33	true	152709948
+bit.ror305419896/-1	true	610839792
+bit.ror-305419896/0	true	-305419896
+bit.ror-305419896/1	true	1994773700
+bit.ror-305419896/4	true	-1898136936
+bit.ror-305419896/31	true	-610839791
+bit.ror-305419896/32	true	-305419896
+bit.ror-305419896/33	true	1994773700
+bit.ror-305419896/-1	true	-610839791
+bnot	true	-1
+bswap	true	0
+tobit	true	0
+tohex	true	0
+tohex	true	0000
+tohex	true	00000000
+tohex	true	0000
+tohex	true	00000000
+tohex	true	
+tohex	true	00000000
+tohex	true	00000000
+bnot	true	-2
+bswap	true	16777216
+tobit	true	1
+tohex	true	1
+tohex	true	0001
+tohex	true	00000001
+tohex	true	0001
+tohex	true	00000001
+tohex	true	
+tohex	true	00000001
+tohex	true	00000001
+bnot	true	0
+bswap	true	-1
+tobit	true	-1
+tohex	true	f
+tohex	true	ffff
+tohex	true	ffffffff
+tohex	true	FFFF
+tohex	true	FFFFFFFF
+tohex	true	
+tohex	true	ffffffff
+tohex	true	ffffffff
+bnot	true	-256
+bswap	true	-16777216
+tobit	true	255
+tohex	true	f
+tohex	true	00ff
+tohex	true	000000ff
+tohex	true	00FF
+tohex	true	000000FF
+tohex	true	
+tohex	true	000000ff
+tohex	true	000000ff
+bnot	true	-305419897
+bswap	true	2018915346
+tobit	true	305419896
+tohex	true	8
+tohex	true	5678
+tohex	true	12345678
+tohex	true	5678
+tohex	true	12345678
+tohex	true	
+tohex	true	12345678
+tohex	true	12345678
+bnot	true	-2
+bswap	true	16777216
+tobit	true	1
+tohex	true	1
+tohex	true	0001
+tohex	true	00000001
+tohex	true	0001
+tohex	true	00000001
+tohex	true	
+tohex	true	00000001
+tohex	true	00000001
+bnot	true	-13
+bswap	true	201326592
+tobit	true	12
+tohex	true	c
+tohex	true	000c
+tohex	true	0000000c
+tohex	true	000C
+tohex	true	0000000C
+tohex	true	
+tohex	true	0000000c
+tohex	true	0000000c
+bit	false	bad argument #1 to '?' (number expected, got string)
+bit	false	bad argument #1 to '?' (number expected, got table)
+bit	false	bad argument #1 to '?' (number expected, got no value)
+inf	-inf	true	1e+15	1e+14	123456789012	0.1	0.33333333333333	100	inf	9.2233720368548e+18	-9.2233720368548e+18	2	1	-1	1.5	0.5	6	5	inf	1.5	2	inf	1.4142135623731	0.5
+true	false	true	false	true	true	15	12	10	1.5x	-0	0

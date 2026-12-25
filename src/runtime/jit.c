@@ -438,6 +438,8 @@ typedef struct {
     char whybuf[48];
 } JC;
 
+/* is there a table to look at behind the guess? (a loop variable's guess may be the type alone) */
+static int hint_table(const Ent *e) { return e->hint && e->hint->type == T_TABLE && e->hint->as.o; }
 static const SpValue *call_result_hint(const JC *c, uint32_t next_pc) {
     const struct JitProto *jp = c->p->jit;
     if (jp && jp->rfb && next_pc < c->p->code_len) {
@@ -2054,7 +2056,7 @@ static int do_member_dyn(JC *c, uint32_t pc, int set) {
     const int pa = c->dep - 1 - set, pv = c->dep - 1;
     const SpValue *rhint = NULL;
     int64_t he = -1;
-    if (c->st[pa].hint && c->st[pa].hint->type == T_TABLE) {
+    if (hint_table(&c->st[pa])) {
         const STable *ht = AS_TABLE(*c->st[pa].hint);
         he = table_find_sstr(ht, AS_STR(key));
         if (he >= 0 && !set) rhint = &ht->ents[he].val;
@@ -4621,16 +4623,16 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     int skey = 0;
     {
         const Ent *ha = &c->st[pa], *hb = &c->st[pb];
-        if (ha->hint && ha->hint->type == T_TABLE && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING) {
+        if (hint_table(ha) && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING) {
             const STable *ht = AS_TABLE(*ha->hint);
             he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
             if (he >= 0) rhint = &ht->ents[he].val;
-        } else if (ha->hint && ha->hint->type == T_TABLE && hb->hint && hb->hint->type == T_STRING) {   /* a variable key: any value of the table is the guess */
+        } else if (hint_table(ha) && hb->hint && hb->hint->type == T_STRING) {   /* a variable key: any value of the table is the guess */
             const STable *ht = AS_TABLE(*ha->hint);
             skey = 1;
             for (int64_t e = 0; e < ht->nent && !rhint; e++) if (ht->ents[e].key.type == T_STRING && ht->ents[e].val.type != T_NIL) rhint = &ht->ents[e].val;
         }
-        if (!rhint && ha->hint && ha->hint->type == T_TABLE && (hb->ty == TY_INT || (hb->ty == TY_UNK && hint_ty(hb->hint) == TY_INT))) {
+        if (!rhint && hint_table(ha) && (hb->ty == TY_INT || (hb->ty == TY_UNK && hint_ty(hb->hint) == TY_INT))) {
             /* an integer key, a list kept in a table: what its first and its last entry both are */
             const STable *ht = AS_TABLE(*ha->hint);
             if (ht->nent > 0 && ht->ents[0].key.type == T_INT && ht->ents[0].val.type != T_NIL && ht->ents[0].val.type == ht->ents[ht->nent - 1].val.type) rhint = &ht->ents[0].val;
@@ -4673,7 +4675,7 @@ static int do_set_index_h(JC *c) {
     {
         const Ent *ha = &c->st[pa], *hi = &c->st[pi];
         skey = hi->hint && hi->hint->type == T_STRING;
-        if (ha->hint && ha->hint->type == T_TABLE && hi->kind == EK_K && c->kt[hi->idx].type == T_STRING)
+        if (hint_table(ha) && hi->kind == EK_K && c->kt[hi->idx].type == T_STRING)
             he = table_find_sstr(AS_TABLE(*ha->hint), AS_STR(c->kt[hi->idx]));
     }
     if (!flush_regs(c)) return 0;

@@ -600,6 +600,9 @@ export class File extends Base:
         return true
     func getBuffer(self):
         return self.buffer
+# the window itself reads what was dropped on it, whatever directories the program may use; it does so for no other file
+func dropped_bytes(path):
+    return (win.ctl("dropped", path) if win != nil else nil) ?? fs.read_bytes(path)
 class DroppedFile extends File:
     let path = ""
     override func init(self, path):
@@ -613,7 +616,7 @@ class DroppedFile extends File:
         if self.mode != "c":
             return false
         if mode == "r":
-            self.data = fs.read_bytes(self.path)
+            self.data = dropped_bytes(self.path)
         elif mode == "w":
             fs.write_bytes(self.path, typed.u8(0))
         self.at = 0
@@ -625,7 +628,7 @@ class DroppedFile extends File:
         fs.append_file(self.path, _ldata.text(octets(s, n)))
         return true
     override func getSize(self):
-        return fs.stat(self.path)[1]
+        return len(self.data if self.data != nil else dropped_bytes(self.path))
     override func lines(self):
         return line_reader(fs.read_bytes(self.path), self)
 # the lines of some bytes, without their ends: an array, or for Lua a function that gives one after the other

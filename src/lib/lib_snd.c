@@ -7,13 +7,14 @@
  *   source(bytes or decoder, rate, bits, channels, buffers) -> source; bytes nil: one that is fed by queue
  *   source: play pause stop playing valid seek(offset, in samples?) tell(in samples?) length() set(what, typed.f64) queue(bytes, from, count)
  *           free() clone() loop(on) filter(kind, gain, low, high) send(slot, effect or -1, kind, gain, low, high)
- *   video(bytes) -> an Ogg file's Theora video or nil: info() -> [width, height, frames, rate over, rate under], frame(k) -> typed.u8 of RGBA
+ *   video(bytes) -> an Ogg file's Theora video or nil: info() -> [width, height, frames, rate over, rate under], frame(k, canvas, smooth) paints it, plane(k, i) -> typed.u8
  *   listener(what, typed.f64), effect(slot, kind, volume, typed.f64), device() -> bool, tick(seconds), voices(), quiet(), record(on) -> typed.u8 or nil */
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
 #include "../sp.h"
 #include "snd_dec.inc"
+#include "canvas.h"
 #include "snd_theora.inc"
 #if defined(__wasm__)
 #define SND_THREAD 0
@@ -883,14 +884,28 @@ static int v_info(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     for (int i = 0; i < 5; i++) if (array_push(vm, a, v[i])) return 1;
     return 0;
 }
+/* frame(k, canvas, smooth): paints it; plane(k, 0..2): the bytes of Y, Cb or Cr */
 static int v_frame(VM *vm, int argc, SpValue *argv, SpValue *ret) {
-    (void)argc;
+    (void)argc; (void)ret;
     Theo *t = ((VidObj *)AS_NATIVE(argv[0])->data)->t;
+    Canvas *c = canvas_peek(argv[2]);
+    if (!c || c->w != t->pw || c->h != t->ph) return vm_set_error(vm, E_VALUE, "expected a canvas of %d x %d", t->pw, t->ph);
     const int64_t k = whole(argv[1]);
     theo_go(t, k < 0 ? 0 : k > t->npack ? t->npack : (int)k);
-    *ret = typed_u8_new_nz(vm, (size_t)t->pw * (size_t)t->ph * 4);
+    if (!theo_paint(t, c->px, sp_truthy(argv[3]))) return oom(vm);
+    return 0;
+}
+static int v_plane(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    Theo *t = ((VidObj *)AS_NATIVE(argv[0])->data)->t;
+    const int64_t k = whole(argv[1]), i = whole(argv[2]);
+    if (i < 0 || i > 2) return vm_set_error(vm, E_INDEX, "no such plane");
+    theo_go(t, k < 0 ? 0 : k > t->npack ? t->npack : (int)k);
+    const TView v = theo_view(t, (int)i);
+    *ret = typed_u8_new_nz(vm, (size_t)v.w * (size_t)v.h);
     if (ret->type != T_NATIVE) return oom(vm);
-    theo_rgba(t, typed_u8_data(*ret));
+    uint8_t *to = typed_u8_data(*ret);
+    for (int y = 0; y < v.h; y++) memcpy(to + (size_t)y * (size_t)v.w, v.top - (size_t)y * v.stride, (size_t)v.w);
     return 0;
 }
 static int f_cast(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* the same bytes as typed.i16 or typed.u8 */
@@ -910,7 +925,7 @@ static const NativeDesc src_methods[] = {
     {"play", 1, 1, s_play}, {"pause", 1, 1, s_pause}, {"stop", 1, 1, s_stop}, {"playing", 1, 1, s_playing}, {"valid", 1, 1, s_valid}, {"free", 1, 1, s_free}, {"loop", 2, 2, s_loop},
     {"tell", 1, 2, s_tell}, {"length", 1, 1, s_length}, {"seek", 2, 3, s_seek}, {"set", 3, 3, s_set}, {"queue", 4, 4, s_queue}, {"filter", 5, 5, s_filter}, {"send", 7, 7, s_send},
     {"clone", 1, 1, s_clone}, {NULL, 0, 0, NULL}};
-static const NativeDesc vid_methods[] = {{"info", 1, 1, v_info}, {"frame", 2, 2, v_frame}, {NULL, 0, 0, NULL}};
+static const NativeDesc vid_methods[] = {{"info", 1, 1, v_info}, {"frame", 4, 4, v_frame}, {"plane", 3, 3, v_plane}, {NULL, 0, 0, NULL}};
 const NativeClass snd_vid_class = {"video stream", vid_methods, vidobj_release, NULL};
 const NativeClass snd_dec_class = {"sound decoder", dec_methods, decobj_release, NULL}, snd_src_class = {"sound source", src_methods, srcobj_release, NULL};
 const NativeDesc lib_snd_fns[] = {

@@ -300,7 +300,9 @@ static int cmd_lua(int love, int argc, char **argv) {
     av[n++] = love ? name_love : name_lua;
     if (love) av[n++] = save;
     for (; i < argc; i++) av[n++] = argv[i];
-    const int rc = cmd_file("run", love ? "import lovelua\nlovelua.main()\n" : "import lua\nlua.main()\n", n, av);
+    int rc;
+    do rc = cmd_file("run", love ? "import lovelua\nlovelua.main()\n" : "import lua\nlua.main()\n", n, av);
+    while (love && rc == 213);       /* love.event.quit("restart") */
     free(av);
     return rc;
 }

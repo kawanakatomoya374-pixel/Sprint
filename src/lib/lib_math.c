@@ -68,10 +68,11 @@ static int m_abs(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int cmp_pick(VM *vm, int argc, SpValue *argv, SpValue *ret, int want_max) {
     SpValue best = argv[0];
     for (int i = 0; i < argc; i++)
-        if (!IS_NUM(argv[i])) return vm_set_error(vm, E_TYPE, "min()/max() require numbers, not %s", type_name(argv[i]));
+        if (!IS_NUM(argv[i])) return vm->lua ? lua_pick(vm, argc, argv, ret, want_max) : vm_set_error(vm, E_TYPE, "min()/max() require numbers, not %s", type_name(argv[i]));
     for (int i = 1; i < argc; i++) {
         int un;
         int c = num_cmp(argv[i], best, &un);
+        if (un && vm->lua) return lua_pick(vm, argc, argv, ret, want_max);
         if (un) { *ret = v_float((double)NAN); return 0; }
         if (want_max ? c > 0 : c < 0) best = argv[i];
     }

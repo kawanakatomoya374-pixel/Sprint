@@ -7,7 +7,7 @@ batch 12
 frame 1 892955872585259748
 down left false
 text x
-move 30 40 30 40
+move 30 40 0 0
 press 31 41 1 true
 release 31 41 1
 wheel -1

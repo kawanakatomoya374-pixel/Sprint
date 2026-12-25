@@ -7,7 +7,7 @@
 #
 # The source is translated to Sprint (luafront) and compiled like any other module, so it runs at Sprint's speed. Numbers are Sprint's int and
 # float: an integer result beyond 64 bits becomes a float. Several return values reach Sprint as an array.
-# Not supported: setfenv (except on a function that load or loadstring gave), string.dump, the ffi and C modules, goto other than to the end of a loop (continue) or right behind it, and a
+# Not supported: setfenv and getfenv with a level of 2 or more, string.dump, the ffi and C modules, goto other than to the end of a loop (continue) or right behind it, and a
 # coroutine that yields inside a metamethod, a sort comparison or a gsub function. There is no bytecode and no debug.sethook.
 import _lua as L
 import _love
@@ -24,7 +24,8 @@ import time
 let strings = {}
 export let G = L.enable(strings)
 let modules = 0
-let last_trace = ""
+let U8_PATTERN = L.char(91, 0, 45, 0x7f, 0xc2, 45, 0xf4, 93, 91, 0x80, 45, 0xbf, 93, 42)
+let last_trace = nil
 let envs = {}          # function of a loaded chunk -> [setter of its globals, its globals]
 let box = nil
 let pass_on = nil      # what a coroutine yields to stop everything around it as well
@@ -43,10 +44,15 @@ func fail(msg):
     throw error("LuaError", msg)
 
 # compiles Lua source. As a function: nothing runs yet, the function is returned; otherwise the chunk runs now and its value is returned
+# (with env 1 or 2: [the function, a function that changes its globals])
 func build(src, name, as_function, env = 0):
     let r = luafront.translate(src, name, as_function, env)
     modules += 1
     let v = L.load(r[0], f"lua_chunk_{modules}", name, r[1])
+    if r[3]:
+        v[1]([set_cell, new_module, note_env], G)
+        v = v[0]()
+        return [v, nil] if env > 0 else v if as_function else v()
     if r[2] and not as_function:
         return v()
     return v
@@ -63,10 +69,29 @@ export func run_file(path):
 # the Lua value of a caught error, and a text for people
 export func error_value(e):
     return L.errval(e)
+# an error with just this text
+export func raise(msg):
+    L.fail(msg, 0)
+# while an error is handled debug.traceback() tells where it happened, otherwise where the program is; nil: handled
+export func set_trace(e):
+    last_trace = e.trace if e != nil else nil
+# a trace of Sprint, whose last line is the innermost call, as Lua writes one; the parts of the library that runs the code are left out
+func lua_trace(text):
+    let out = []
+    for l in text.split("\n"):
+        let m = L.match(l, "^%s*(.-):(%d+):%d+ in (.*)$")
+        if type(m) != "array" or m[0].starts_with("<std>") or m[0].starts_with("<lua>") or m[0].starts_with("<love>") or m[0].starts_with("[love "):
+            continue
+        let name = L.match(m[2], "^(.-)_%d+$") ?? m[2]
+        out.append(f"\n\t{m[0]}:{m[1]}: in " .. ("main chunk" if name == "<module>" or name == "chunk" else f"function '{name}'"))
+    out.reverse()
+    return out.join("")
+export func type_name(v):
+    return "no value" if v == nil else L.type(v)
 export func error_text(e):
     let v = L.errval(e)
     let s = L.tostring(v) if type(v) != "table" else to_string(L.tostring(v))
-    return f"{s}\n\nstack traceback:\n{e.trace}"
+    return f"{s}\nstack traceback:{lua_trace(e.trace)}"
 
 # the command line: sprint lua FILE [ARGS...]
 export func main():
@@ -96,7 +121,6 @@ func b_pcall(f, ...a):
         let r = f(...a)
         return [true, ...L.mv(r)]
     catch e:
-        last_trace = e.trace
         return [false, L.errval(e)]
 func b_xpcall(f, h, ...a):
     try:
@@ -104,7 +128,8 @@ func b_xpcall(f, h, ...a):
         return [true, ...L.mv(r)]
     catch e:
         last_trace = e.trace
-        return [false, ...L.mv(h(L.errval(e)))]
+        defer set_trace(nil)
+        return [false, L.one(h(L.errval(e)))]
 func b_select(n, ...a):
     return L.select(n, a)
 func b_pairs(t):
@@ -119,7 +144,7 @@ func b_ipairs(t):
         fail(f"bad argument #1 to 'ipairs' (table expected, got {L.type(t)})")
     return [inext, t, 0]
 func b_load(f, name = nil, mode = nil, env = nil):
-    let s = f
+    let s = to_string(f) if type(f) in ["int", "float"] else f
     if L.type(f) == "function":
         let parts = []
         while true:
@@ -128,6 +153,8 @@ func b_load(f, name = nil, mode = nil, env = nil):
                 break
             parts.append(p)
         s = parts.join("")
+    elif type(s) != "string":
+        fail(f"bad argument #1 to 'load' (function expected, got {type_name(f)})")
     let n = name ?? s
     if n.starts_with("@") or n.starts_with("="):
         n = n.slice(1, len(n))
@@ -135,7 +162,8 @@ func b_load(f, name = nil, mode = nil, env = nil):
         n = f"[string \"{L.sub(L.gsub(n, '\n.*', '...')[0], 1, 40)}\"]"
     try:
         let r = build(s, n, true, 1 if env == nil else 2)
-        envs[r[0]] = [r[1], G]
+        if r[1] != nil:
+            envs[r[0]] = [r[1], G]
         return r[0] if env == nil else b_setfenv(r[0], env)
     catch e:
         return [nil, L.errval(e)]
@@ -153,33 +181,59 @@ func require_in(E, name):
     let v = loaded[name]
     if v != nil:
         return v
-    let pre = E["package"]["preload"][name]
-    let r = nil
-    if pre != nil:
-        r = L.one(pre(name))
-    else:
-        let p = name.replace(".", "/")
-        let found = nil
-        let tried = []
-        for q in E["package"]["path"].split(";"):
-            let path = q.replace("?", p)
-            let s = readers[0](path)
-            if s != nil:
-                found = [path, s]
-                break
-            tried.append(f"\n\tno file '{path}'")
-        if found == nil:
-            fail(f"module '{name}' not found:\n\tno field package.preload['{name}']{tried.join('')}")
-        r = L.one(build(found[1], found[0], false) if E == G else load_in(E, found[1], found[0])(name))
-    if r != nil:
-        loaded[name] = r
-    elif loaded[name] == nil:
-        loaded[name] = true
-    return loaded[name]
+    let tried = []
+    for k, f in L.pairs(E["package"]["loaders"]):
+        let v = f(name)
+        let f1 = L.one(v)
+        if L.type(f1) == "function":
+            let extra = L.nth(v, 1)
+            let r = L.one(f1(name, extra) if extra != nil else f1(name))
+            if r != nil:
+                loaded[name] = r
+            elif loaded[name] == nil:
+                loaded[name] = true
+            return loaded[name]
+        if type(f1) == "string":
+            tried.append(f1)
+    fail(f"module '{name}' not found:{tried.join('')}")
+func from_preload(E):
+    return func(name): E["package"]["preload"][name] ?? f"\n\tno field package.preload['{name}']"
+func search(path, name, sep = ".", rep = "/"):
+    let p = to_string(name) if sep == "" else to_string(name).replace(sep, rep)
+    let tried = []
+    for q in path.split(";"):
+        let at = q.replace("?", p)
+        if readers[0](at) != nil:
+            return at
+        tried.append(f"\n\tno file '{at}'")
+    return [nil, tried.join("")]
+func from_files(E):
+    func loader(name):
+        let r = search(E["package"]["path"], name)
+        if type(r) == "array":
+            return r[1]
+        let s = readers[0](r)
+        return compile(s, r) if E == G else load_in(E, s, r)
+    return loader
+# what `package` holds beside `loaded`
+func package_of(E, loaded, path):
+    let P = {"loaded": loaded, "preload": {}, "path": path, "cpath": "", "config": "/\n;\n?\n!\n-\n", "seeall": see_all, "searchpath": search,
+        "loadlib": func(...a): [nil, "dynamic libraries not enabled; check your Lua installation", "absent"]}
+    P["loaders"] = {1: from_preload(E), 2: from_files(E)}
+    P["preload"]["table.new"] = func(...a): t_new
+    P["preload"]["table.clear"] = func(...a): t_clear
+    P["preload"]["utf8"] = func(...a): {"char": L.u8char, "charpattern": U8_PATTERN, "codepoint": L.u8codepoint, "codes": u_codes, "len": L.u8len, "offset": L.u8offset}
+    loaded["package"] = P
+    E["package"] = P
+func u_codes(s = nil):
+    if type(s) not in ["string", "int", "float"]:
+        fail(f"bad argument #1 to 'codes' (string expected, got {type_name(s)})")
+    return [L.u8next, s, 0]
 # a function of the source whose globals are those of the state E
 export func load_in(E, src, name):
     let r = build(src, name, true, 2)
-    envs[r[0]] = [r[1], G]
+    if r[1] != nil:
+        envs[r[0]] = [r[1], G]
     return b_setfenv(r[0], E)
 # the globals of another Lua state: the library as it was at the start, a package.loaded of its own, nothing of what the program has defined.
 # hook(name) is asked first by its require
@@ -196,16 +250,13 @@ export func new_state(hook = nil):
     let loaded = {"_G": E}
     for k in ["string", "table", "math", "coroutine", "os", "io", "debug", "bit", "jit"]:
         loaded[k] = E[k]
-    loaded["table.new"] = t_new
-    loaded["table.clear"] = t_clear
-    E["package"] = {"loaded": loaded, "preload": {}, "path": G["package"]["path"], "cpath": "", "config": "/\n;\n?\n!\n-\n"}
-    loaded["package"] = E["package"]
+    package_of(E, loaded, G["package"]["path"])
     E["require"] = func(name): own_require(E, name, hook)
     E["load"] = func(f, name = nil, mode = nil, env = nil): b_load(f, name, mode, env ?? E)
     E["loadstring"] = E["load"]
     E["loadfile"] = func(path): file_in(E, path)
     E["dofile"] = func(path): run_in(E, path)
-    E["getfenv"] = func(f = nil): envs[f][1] if L.type(f) == "function" and envs[f] != nil else E
+    E["getfenv"] = func(f = nil): envs[f][^1] if L.type(f) == "function" and envs[f] != nil else E
     return E
 func own_require(E, name, hook):
     let v = hook(E, name) if hook != nil else nil
@@ -226,73 +277,94 @@ func b_collect(what = "collect", arg = nil):
     return 0
 func b_setfenv(f, env):
     let e = envs[f] if L.type(f) == "function" else nil
+    if f == 0:
+        fail("setfenv(0, ...) is not supported")
     if e == nil:
-        fail("setfenv works only on a function that load or loadstring gave")
+        fail("setfenv works only on functions of code that uses setfenv, or that load or loadstring gave")
+    if len(e) == 1:
+        set_cell(e, env)
+        return f
     e[0](env)
     e[1] = env
     return f
 func b_getfenv(f = nil):
-    return envs[f][1] if L.type(f) == "function" and envs[f] != nil else G
+    let e = envs[f] if L.type(f) == "function" else nil
+    return e[^1] if e != nil else G
+
+# Code that uses setfenv, getfenv or module keeps the globals of every function in a cell of its own, [table]
+func set_cell(cell, env):
+    if L.type(env) != "table":
+        fail(f"bad argument #2 to 'setfenv' (table expected, got {type_name(env)})")
+    cell[0] = env
+func last_dot(s):
+    let i = len(s) - 1
+    while i >= 0 and s[i] != 46:
+        i -= 1
+    return i
+func note_env(f, cell):
+    envs[f] = cell
+# module(name, ...): the running chunk's globals become the table of that module
+func new_module(cell, name, ...how):
+    let loaded = G["package"]["loaded"]
+    let m = loaded[name]
+    if L.type(m) != "table":
+        let t = G
+        let parts = to_string(name).split(".")
+        for i, p in parts:
+            if L.type(t[p]) != "table":
+                if t[p] != nil:
+                    fail(f"name conflict for module '{name}'")
+                t[p] = {}
+            t = t[p]
+        m = t
+        loaded[name] = m
+    if m["_NAME"] == nil:
+        m["_M"] = m
+        m["_NAME"] = name
+        let i = last_dot(name)
+        m["_PACKAGE"] = name.slice(0, i + 1) if i >= 0 else ""
+    cell[0] = m
+    for f in how:
+        f(m)
+# a table takes the place of Lua's empty userdata: it can have a metatable, which is what it is for
+func new_proxy(how = nil):
+    let p = {}
+    if how == true:
+        L.setmetatable(p, {})
+    elif how != nil and how != false:
+        L.setmetatable(p, L.getmetatable(how))
+    return p
+func see_all(m):
+    L.setmetatable(m, {"__index": G}) if L.getmetatable(m) == nil else L.rawset(L.getmetatable(m), "__index", G)
 
 # ---- math, table, string ----------------------------------------------------
-func m_max(a, ...r):
-    for x in r:
-        if x > a:
-            a = x
-    return a
-func m_min(a, ...r):
-    for x in r:
-        if x < a:
-            a = x
-    return a
+
+
 func m_random(a = nil, b = nil):
     let r = _love.rand(rng)
     if a == nil:
         return r
     let lo = 1 if b == nil else L.iceil(a)
     let hi = L.ifloor(a if b == nil else b)
-    if lo > hi:
-        fail(f"bad argument #{1 if b == nil else 2} to 'random' (interval is empty)")
     return lo + L.ifloor(r * (hi - lo + 1))
 func m_randomseed(x = 0):
     let v = L.ifloor((x ?? 0) + 0)
     v = v if type(v) == "int" else 0
     rng[0] = _love.seed(v & 0xffffffff, v >> 32 & 0xffffffff)
-func m_modf(x):
-    let i = L.ifloor(x) if x >= 0 else L.iceil(x)
-    return [i, 0.0 if mth.is_inf(x) else x - i]
-func m_log(x, base = nil):
-    if base == nil:
-        return mth.log(x)
-    if base == 10:
-        return m_log10(x)
-    return mth.log(x) / mth.log(base)
-func m_log10(x):
-    let r = mth.log(x) / 2.302585092994046
-    let n = mth.round(r) if r > -300 and r < 300 else 0
-    return n + 0.0 if n >= 0 and 10.0 ** n == x else r
-func m_frexp(x):
-    if x == 0 or mth.is_inf(x) or mth.is_nan(x):
-        return [x, 0]
-    let e = 0
-    let m = x + 0.0
-    while mth.abs(m) >= 1:
-        m /= 2.0
-        e += 1
-    while mth.abs(m) < 0.5:
-        m *= 2.0
-        e -= 1
-    return [m, e]
+
+
+
+
+func t_getn(t):
+    if L.type(t) != "table":
+        fail(f"bad argument #1 to 'getn' (table expected, got {type_name(t)})")
+    return L.size(t)
 func t_maxn(t):
     let n = 0
     for k, v in L.pairs(t):
         if L.type(k) == "number" and k > n:
             n = k
     return n
-func t_pack(...a):
-    let t = L.ext({}, 1, a)
-    t["n"] = len(a)
-    return t
 func t_foreach(t, f):
     for k, v in L.pairs(t):
         let r = L.one(f(k, v))
@@ -317,8 +389,11 @@ func t_new(a = 0, h = 0):
 func t_clear(t):
     for k, v in L.pairs(t):
         t[k] = nil
-func s_gmatch(s, p):
-    let state = [L.tostring(s), p, 0]
+func s_gmatch(s = nil, p = nil):
+    for i, v in [s, p]:
+        if type(v) not in ["string", "int", "float"]:
+            fail(f"bad argument #{i + 1} to 'gmatch' (string expected, got {type_name(v)})")
+    let state = [L.tostring(s), L.tostring(p), 0]
     return func(): L.gnext(state)
 
 # ---- coroutines -------------------------------------------------------------
@@ -336,7 +411,7 @@ func co_step(co, a):
         fail(f"bad argument #1 to 'resume' (coroutine expected)")
     let s = coroutine.status(co)
     if s != "suspended":
-        fail(f"cannot resume {'dead' if s == 'dead' else 'non-suspended'} coroutine")
+        L.fail(f"cannot resume {'dead' if s == 'dead' else 'running' if s == 'running' else 'non-suspended'} coroutine", 0)
     box = a
     let r = coroutine.resume(co)
     while pass_on != nil and r == pass_on:           # a thread of the love module that waits inside a coroutine of its own: everything around it waits too
@@ -348,11 +423,10 @@ func co_resume(co, ...a):
         let r = co_step(co, a)
         return [true, ...L.mv(r)]
     catch e:
-        last_trace = e.trace
         return [false, L.errval(e)]
 func co_yield(...a):
     if coroutine.current() == nil:
-        fail("attempt to yield from outside a coroutine")
+        L.fail("attempt to yield across C-call boundary", 0)
     yield a
     let r = box
     box = nil
@@ -369,6 +443,9 @@ func co_running():
 func o_time(t = nil):
     if t == nil:
         return L.ifloor(time.now())
+    for k in ["day", "month", "year"]:
+        if t[k] == nil:
+            fail(f"field '{k}' missing in date table")
     let d = datecal.to_days([L.ifloor(t["year"]), 1, 1])
     let m = L.ifloor(t["month"]) - 1
     d = datecal.to_days([L.ifloor(t["year"]) + m // 12, m % 12 + 1, 1]) + L.ifloor(t["day"]) - 1
@@ -421,6 +498,34 @@ func o_date(f = nil, t = nil):   # the clock has no time zone: local time is UTC
                 return MONTHS[d[1] - 1].slice(0, 3)
             case "j":
                 return L.format("%03d", yd + 1)
+            case "w":
+                return to_string(wd)
+            case "U":
+                return two((yd + 7 - wd) // 7)
+            case "W":
+                return two((yd + 7 - (wd + 6) % 7) // 7)
+            case "e":
+                return L.format("%2d", d[2])
+            case "D":
+                return f"{two(d[1])}/{two(d[2])}/{two(d[0] % 100)}"
+            case "F":
+                return f"{d[0]}-{two(d[1])}-{two(d[2])}"
+            case "T":
+                return f"{two(h)}:{two(mi)}:{two(r % 60)}"
+            case "R":
+                return f"{two(h)}:{two(mi)}"
+            case "h":
+                return MONTHS[d[1] - 1].slice(0, 3)
+            case "Z":
+                return "UTC"
+            case "z":
+                return "+0000"
+            case "s":
+                return to_string(s)
+            case "n":
+                return "\n"
+            case "t":
+                return "\t"
             case "x" | "D":
                 return f"{two(d[1])}/{two(d[2])}/{two(d[0] % 100)}"
             case "X" | "T":
@@ -445,6 +550,17 @@ func o_remove(p):
         return true
     catch e:
         return [nil, f"{p}: {e.message}"]
+let tmps = 0
+func o_tmpname():
+    tmps += 1
+    return f"/tmp/lua_{tmps}"
+func o_rename(a, b):
+    try:
+        fs.write_bytes(b, fs.read_bytes(a))
+        fs.remove(a)
+        return true
+    catch e:
+        return [nil, f"{a}: {e.message}", 13]
 func o_getenv(n):
     return nil
 
@@ -546,7 +662,15 @@ func i_lines(path):
     return LuaFile(path, s).lines()
 
 func d_traceback(msg = nil, level = nil):
-    return f"{'' if msg == nil else L.tostring(msg)}\nstack traceback:\n{last_trace}"
+    if msg != nil and type(msg) not in ["string", "int", "float"]:
+        return msg
+    let t = last_trace
+    if t == nil:
+        try:
+            fail("")
+        catch e:
+            t = e.trace
+    return f"{'' if msg == nil else L.tostring(msg) .. '\n'}stack traceback:{lua_trace(t)}"
 func d_getinfo(f = 1, what = nil):
     if L.type(f) == "function":
         return {"what": "Lua", "source": "?", "short_src": "?", "currentline": -1, "func": f}
@@ -557,42 +681,41 @@ func d_getinfo(f = 1, what = nil):
 
 
 func setup():
-    for k, v in {"sub": L.sub, "byte": L.byte, "char": L.char, "upper": L.upper, "lower": L.lower, "reverse": L.reverse, "rep": L.rep, "len": L.size,
+    for k, v in {"sub": L.sub, "byte": L.byte, "char": L.char, "upper": L.upper, "lower": L.lower, "reverse": L.reverse, "rep": L.rep, "len": L.len,
         "find": L.find, "match": L.match, "gmatch": s_gmatch, "gsub": L.gsub, "format": L.format}:
         strings[k] = v
     let g = {"_VERSION": "Lua 5.1", "print": b_print, "type": L.type, "tostring": L.tostring, "tonumber": L.tonumber, "assert": b_assert, "error": L.fail,
         "pcall": b_pcall, "xpcall": b_xpcall, "select": b_select, "pairs": b_pairs, "ipairs": b_ipairs, "next": L.next, "rawget": L.rawget,
-        "rawset": L.rawset, "rawequal": L.rawequal, "rawlen": L.size, "setmetatable": L.setmetatable, "getmetatable": L.getmetatable, "unpack": L.unpack,
+        "rawset": L.rawset, "rawequal": L.rawequal, "setmetatable": L.setmetatable, "getmetatable": L.getmetatable, "unpack": L.unpack,
         "load": b_load, "loadstring": b_load, "loadfile": b_loadfile, "dofile": b_dofile, "require": b_require, "collectgarbage": b_collect,
-        "setfenv": b_setfenv, "getfenv": b_getfenv, "string": strings}
+        "setfenv": b_setfenv, "getfenv": b_getfenv, "module": func(...a): fail("module can only be called by its name, from Lua code"),
+        "gcinfo": func(): L.ifloor(b_collect("count")), "newproxy": new_proxy, "string": strings}
     for k, v in g:
         G[k] = v
     G["_G"] = G
-    G["table"] = {"insert": L.insert, "remove": L.remove, "concat": L.concat, "sort": L.sort, "unpack": L.unpack, "maxn": t_maxn, "getn": L.size, "pack": t_pack,
+    G["table"] = {"insert": L.insert, "remove": L.remove, "concat": L.concat, "sort": L.sort, "maxn": t_maxn, "getn": t_getn,
         "foreach": t_foreach, "foreachi": t_foreachi, "move": t_move}
-    G["math"] = {"floor": L.ifloor, "ceil": L.iceil, "abs": mth.abs, "sqrt": mth.sqrt, "sin": mth.sin, "cos": mth.cos, "tan": mth.tan, "asin": mth.asin,
-        "acos": mth.acos, "atan": mth.atan, "atan2": mth.atan2, "exp": mth.exp, "log": m_log, "log10": m_log10, "max": m_max, "min": m_min, "fmod": L.fmod,
-        "mod": L.fmod, "modf": m_modf, "frexp": m_frexp, "ldexp": func(m, e): m * 2.0 ** e, "pow": func(a, b): a ** b, "pi": mth.pi, "huge": mth.inf,
-        "random": m_random, "randomseed": m_randomseed, "deg": func(x): x * 57.29577951308232, "rad": func(x): x * 0.017453292519943295,
-        "sinh": func(x): (mth.exp(x) - mth.exp(-x)) / 2.0, "cosh": func(x): (mth.exp(x) + mth.exp(-x)) / 2.0,
-        "tanh": func(x): 1.0 if x > 20 else -1.0 if x < -20 else (mth.exp(x) - mth.exp(-x)) / (mth.exp(x) + mth.exp(-x))}
+    G["math"] = {"floor": L.ifloor, "ceil": L.iceil, "fmod": L.fmod, "mod": L.fmod, "pi": mth.pi, "huge": mth.inf, "random": m_random, "randomseed": m_randomseed,
+        "abs": L.abs, "sqrt": L.sqrt, "sin": L.sin, "cos": L.cos, "tan": L.tan, "asin": L.asin, "acos": L.acos, "atan": L.atan, "exp": L.exp, "log": L.log, "log10": L.log10, "sinh": L.sinh,
+        "cosh": L.cosh, "tanh": L.tanh, "atan2": L.atan2, "deg": L.deg, "rad": L.rad, "pow": L.pow, "ldexp": L.ldexp, "frexp": L.frexp, "modf": L.modf, "max": L.max, "min": L.min}
     let bit = {"band": L.band, "bor": L.bor, "bxor": L.bxor, "bnot": L.bnot, "lshift": L.lshift, "rshift": L.rshift, "arshift": L.arshift, "rol": L.rol,
         "ror": L.ror, "tobit": L.tobit, "tohex": L.tohex, "bswap": L.bswap}
     G["bit"] = bit
     G["coroutine"] = {"create": co_create, "resume": co_resume, "yield": co_yield, "wrap": co_wrap, "status": co_status, "running": co_running,
         "isyieldable": func(): coroutine.current() != nil}
-    G["os"] = {"time": o_time, "clock": o_clock, "date": o_date, "exit": o_exit, "getenv": o_getenv, "remove": o_remove, "difftime": func(a, b): a - b}
+    G["os"] = {"time": o_time, "clock": o_clock, "date": o_date, "exit": o_exit, "getenv": o_getenv, "remove": o_remove, "difftime": func(a, b = 0): a - b, "tmpname": o_tmpname, "rename": o_rename,
+        "execute": func(c = nil): 0 if c == nil else -1, "setlocale": func(l = nil, c = nil): "C" if l in [nil, "", "C"] else nil}
     G["io"] = {"write": i_write, "read": i_read, "open": i_open, "lines": i_lines, "stdout": stdout, "stderr": stdout}
     G["debug"] = {"traceback": d_traceback, "getinfo": d_getinfo, "getlocal": func(...a): nil, "sethook": func(...a): nil, "gethook": func(...a): nil,
         "getmetatable": L.getmetatable, "setmetatable": L.setmetatable}
     let jit = {"version": "LuaJIT 2.1 (Sprint)", "version_num": 20100, "os": "Linux", "arch": "x64", "status": func(): true, "on": func(...a): nil,
         "off": func(...a): nil, "flush": func(...a): nil, "opt": {"start": func(...a): nil}}
     G["jit"] = jit
-    let loaded = {"_G": G, "bit": bit, "jit": jit, "table.new": t_new, "table.clear": t_clear}
+    let loaded = {"_G": G, "bit": bit, "jit": jit}
     for k in ["string", "table", "math", "coroutine", "os", "io", "debug"]:
         loaded[k] = G[k]
-    G["package"] = {"loaded": loaded, "preload": {}, "path": "?.lua;?/init.lua", "cpath": "", "config": "/\n;\n?\n!\n-\n"}
-    loaded["package"] = G["package"]
+    loaded["jit.opt"] = jit["opt"]
+    package_of(G, loaded, "?.lua;?/init.lua")
     for k, v in G:
         if k != "_G" and k != "package":
             fresh[k] = v

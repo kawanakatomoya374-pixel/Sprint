@@ -27,6 +27,7 @@ int need_str(VM *vm, SpValue v, const char *what) {
 int need_num(VM *vm, SpValue v, const char *what, double *out) {
     if (v.type == T_INT) *out = (double)v.as.i;
     else if (v.type == T_FLOAT) *out = v.as.f;
+    else if (vm->lua) return lua_need_num(vm, v, what, out);
     else return vm_set_error(vm, E_TYPE, "%s must be a number, not %s", what, type_name(v));
     return 0;
 }

@@ -39,7 +39,7 @@ false	msg
 table
 false	L62: lvl1
 3	false	HE
-false	bad argument #1 to '?' (value expected)
+false	bad argument #1 to '?' (string expected, got no value)
 false	tests/cases/lua/lua_core.lua:64: attempt to get length of a nil value
 false	tests/cases/lua/lua_core.lua:64: attempt to compare two table values
 false	tests/cases/lua/lua_core.lua:64: attempt to compare number with string
@@ -52,7 +52,7 @@ true
 true	3
 suspended	true	20
 true	7	fin
-dead	false	tests/cases/lua/lua_core.lua:69: cannot resume dead coroutine
+dead	false	cannot resume dead coroutine
 1,2,3,
 false	in co
 2	nil	2	1

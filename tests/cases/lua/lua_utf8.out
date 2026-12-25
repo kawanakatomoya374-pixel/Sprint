@@ -1,0 +1,127 @@
+len	true 0 nil nil nil nil nil nil
+cp	true nil nil nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true nil nil nil nil nil nil nil
+off-1	true nil nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true nil nil nil nil nil nil nil
+off3	true nil nil nil nil nil nil nil
+codes	true  nil nil nil nil nil nil
+pat	true  nil nil nil nil nil nil
+len	true 3 nil nil nil nil nil nil
+cp	true 97 98 99 nil nil nil nil
+off-3	true 1 nil nil nil nil nil nil
+off-2	true 2 nil nil nil nil nil nil
+off-1	true 3 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 2 nil nil nil nil nil nil
+off3	true 3 nil nil nil nil nil nil
+codes	true 1:97,2:98,3:99 nil nil nil nil nil nil
+pat	true 1,1,1 nil nil nil nil nil nil
+len	true 5 nil nil nil nil nil nil
+cp	true 104 233 108 108 111 nil nil
+off-3	true 4 nil nil nil nil nil nil
+off-2	true 5 nil nil nil nil nil nil
+off-1	true 6 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 2 nil nil nil nil nil nil
+off3	true 4 nil nil nil nil nil nil
+codes	true 1:104,2:233,4:108,5:108,6:111 nil nil nil nil nil nil
+pat	true 1,2,1,1,1 nil nil nil nil nil nil
+len	true 3 nil nil nil nil nil nil
+cp	true 26085 26412 35486 nil nil nil nil
+off-3	true 1 nil nil nil nil nil nil
+off-2	true 4 nil nil nil nil nil nil
+off-1	true 7 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 4 nil nil nil nil nil nil
+off3	true 7 nil nil nil nil nil nil
+codes	true 1:26085,4:26412,7:35486 nil nil nil nil nil nil
+pat	true 3,3,3 nil nil nil nil nil nil
+len	true 2 nil nil nil nil nil nil
+cp	true 128512 120 nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true 1 nil nil nil nil nil nil
+off-1	true 5 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 5 nil nil nil nil nil nil
+off3	true 6 nil nil nil nil nil nil
+codes	true 1:128512,5:120 nil nil nil nil nil nil
+pat	true 4,1 nil nil nil nil nil nil
+len	true nil 1 nil nil nil nil nil
+cp	false invalid UTF-8 code nil nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true nil nil nil nil nil nil nil
+off-1	true 1 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 2 nil nil nil nil nil nil
+off3	true nil nil nil nil nil nil nil
+codes	false tests/cases/lua/lua_utf8.lua:5: invalid UTF-8 code nil nil nil nil nil nil
+pat	true  nil nil nil nil nil nil
+len	true nil 2 nil nil nil nil nil
+cp	false invalid UTF-8 code nil nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true nil nil nil nil nil nil nil
+off-1	true 1 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 3 nil nil nil nil nil nil
+off3	true nil nil nil nil nil nil nil
+codes	false tests/cases/lua/lua_utf8.lua:5: invalid UTF-8 code nil nil nil nil nil nil
+pat	true 2 nil nil nil nil nil nil
+len	true nil 1 nil nil nil nil nil
+cp	false invalid UTF-8 code nil nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true nil nil nil nil nil nil nil
+off-1	true 1 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 3 nil nil nil nil nil nil
+off3	true nil nil nil nil nil nil nil
+codes	false tests/cases/lua/lua_utf8.lua:5: invalid UTF-8 code nil nil nil nil nil nil
+pat	true  nil nil nil nil nil nil
+len	true 1 nil nil nil nil nil nil
+cp	true 55296 nil nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true nil nil nil nil nil nil nil
+off-1	true 1 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 4 nil nil nil nil nil nil
+off3	true nil nil nil nil nil nil nil
+codes	true 1:55296 nil nil nil nil nil nil
+pat	true 3 nil nil nil nil nil nil
+len	true nil 1 nil nil nil nil nil
+cp	false invalid UTF-8 code nil nil nil nil nil nil
+off-3	true nil nil nil nil nil nil nil
+off-2	true nil nil nil nil nil nil nil
+off-1	true 1 nil nil nil nil nil nil
+off0	true 1 nil nil nil nil nil nil
+off1	true 1 nil nil nil nil nil nil
+off2	true 5 nil nil nil nil nil nil
+off3	true nil nil nil nil nil nil nil
+codes	false tests/cases/lua/lua_utf8.lua:5: invalid UTF-8 code nil nil nil nil nil nil
+pat	true 4 nil nil nil nil nil nil
+ch	true Hä€􏿿 nil nil nil nil nil nil
+ch	true  nil nil nil nil nil nil
+ch	false bad argument #1 to '?' (value out of range) nil nil nil nil nil nil
+ch	false bad argument #1 to '?' (number expected, got string) nil nil nil nil nil nil
+ch	false bad argument #1 to '?' (value out of range) nil nil nil nil nil nil
+l	false bad argument #2 to '?' (initial position out of string) nil nil nil nil nil nil
+l	true 0 nil nil nil nil nil nil
+l	false bad argument #3 to '?' (final position out of string) nil nil nil nil nil nil
+l	true 2 nil nil nil nil nil nil
+l	false bad argument #1 to '?' (string expected, got no value) nil nil nil nil nil nil
+l	true nil 3 nil nil nil nil nil
+o	false bad argument #3 to '?' (position out of range) nil nil nil nil nil nil
+o	false initial position is a continuation byte nil nil nil nil nil nil
+c	false bad argument #3 to '?' (out of range) nil nil nil nil nil nil
+c	false bad argument #2 to '?' (out of range) nil nil nil nil nil nil
+c	false bad argument #3 to '?' (out of range) nil nil nil nil nil nil
+c	false bad argument #1 to '?' (string expected, got no value) nil nil nil nil nil nil

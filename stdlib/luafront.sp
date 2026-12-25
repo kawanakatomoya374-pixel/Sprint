@@ -720,6 +720,10 @@ func high(s):
 func is_atom(s):   # code that may be written twice
     return L.find(s, "^[%w_]+$") != nil or L.find(s, "^\"[^\"\\]*\"$") != nil or L.find(s, "^%-%d+$") != nil
 
+# the libraries and functions that are there from the start: reading them needs no look at the metatable of the globals
+const KNOWN = {string: true, table: true, math: true, coroutine: true, os: true, io: true, debug: true, bit: true, jit: true, package: true, love: true, print: true, "type": true, tostring: true,
+    tonumber: true, "assert": true, error: true, pcall: true, xpcall: true, select: true, pairs: true, ipairs: true, next: true, rawget: true, rawset: true, rawequal: true, setmetatable: true,
+    getmetatable: true, unpack: true, load: true, loadstring: true, dofile: true, require: true, collectgarbage: true, _G: true}
 class Gen:
     let name = ""
     let out = []
@@ -731,6 +735,8 @@ class Gen:
     let gset = {}
     let loops = []
     let own_env = false     # the globals are a table given by the caller: nothing is known about them
+    let cells = false       # every function has its own variable for the table of its globals (setfenv, module): E<id>[0]
+    let G = "G"             # the globals of the function being written
     let top = false     # statements of the main chunk run as module code
     func init(self, name, gset):
         self.name = name
@@ -804,7 +810,9 @@ class Gen:
                 let v = n.a
                 return v.fun.name if v.fun != nil and not v.set else v.name
             case "glob":
-                return f"G[\"{n.a}\"]"
+                if not self.own_env and KNOWN[n.a] and not self.gset[n.a]:
+                    return f"G[\"{n.a}\"]"
+                return f"({self.G}[\"{n.a}\"] ?? L.miss({self.G}, \"{n.a}\"))"
             case "va":
                 return f"L.one(va{n.a.id})"
             case "par":
@@ -958,6 +966,14 @@ class Gen:
             return f"({self.ex(args[0])} ** {self.ex(args[1])})"
         if s == "math.log" and len(args) == 1:
             return f"G[\"math\"][\"log\"]({self.ex(args[0])})"
+        if self.cells and n.a.k == "glob":
+            let own = self.G[:len(self.G) - 3]
+            if n.a.a == "setfenv" and len(args) == 2 and args[0].k == "num" and args[0].a == "1":
+                return f"H[0]({own}, {self.ex(args[1])})"
+            if n.a.a == "getfenv" and (len(args) == 0 or args[0].k == "num" and args[0].a == "1"):
+                return self.G
+            if n.a.a == "module":
+                return f"H[1]({[own, ...self.arglist(args)].join(', ')})"
         let d = STD[s] if s != nil else nil
         if d != nil and len(args) >= d[1] and (d[2] < 0 or len(args) <= d[2]):
             # table.insert(t, f()) takes one value of f: more would be a mistake, and the usual call need not build an argument array
@@ -980,8 +996,15 @@ class Gen:
         let ps = [v.name for v in f.params]
         if f.vararg:
             ps.append(f"...va{f.id}")
+        let g = self.G
+        if self.cells:
+            self.emit(f"let E{f.id} = [{g}]")
+            self.G = f"E{f.id}[0]"
         self.emit(f"func {f.name}({ps.join(', ')}):")
         self.body(f.body)
+        if self.cells:
+            self.G = g
+            self.emit(f"H[2]({f.name}, E{f.id})")
         self.fs = fs
         self.top = top
         self.loops = loops
@@ -1155,7 +1178,7 @@ class Gen:
         if t.k == "loc":
             return t.a.name
         if t.k == "glob":
-            return f"G[\"{t.a}\"]"
+            return f"{self.G}[\"{t.a}\"]"
         let o = self.ex(t.a)
         let k = self.ex(t.b)
         if fixed:   # evaluated before any of the assignments
@@ -1261,12 +1284,19 @@ class Gen:
         self.body(s.c)
         self.loops.pop()
 
+# does the code use setfenv, getfenv or module?
+func changes_env(ps):
+    for i, v in ps.vs:
+        if ps.ks[i] == "name" and (v == "setfenv" or v == "getfenv" or v == "module" and (ps.ks[i + 1] == "(" or ps.ks[i + 1] == "str")):
+            return true
+    return false
 # env: 1 = the chunk's table of globals can be changed later: put() gets [function, setter]; 2 = it will be, so `print` or `math.floor` may be anything
 export func translate(src, name, as_function = false, env = 0):
     let ps = Parser(src, name)
     let main = ps.chunk()
     let g = Gen(name, ps.gset)
-    g.own_env = env == 2
+    let cells = changes_env(ps)
+    g.own_env = env == 2 or cells
     # which functions can give several values: from "none" upwards until nothing changes
     let changed = true
     while changed:
@@ -1283,6 +1313,20 @@ export func translate(src, name, as_function = false, env = 0):
     g.emit("import _lua as L")
     g.emit("import math as M")
     g.emit("let G = L.globals()")
+    if cells:
+        main.name = "chunk"
+        g.emit("let H = []")
+        g.emit("func set_env(h, g):")
+        g.emit("    H = h")
+        g.emit("    G = g")
+        g.emit("func make():")
+        g.ind = 1
+        g.cells = true
+        g.function(main)
+        g.emit("return chunk")
+        g.ind = 0
+        g.emit("L.put([make, set_env])")
+        return [f"{g.out.join('\n')}\n", g.map, true, true]
     if as_function or len(main.rets) > (1 if ends else 0):
         main.name = "chunk"
         g.function(main)
@@ -1290,9 +1334,9 @@ export func translate(src, name, as_function = false, env = 0):
             g.emit("func set_globals(t):")
             g.emit("    G = t")
         g.emit("L.put(chunk)" if env == 0 else "L.put([chunk, set_globals])")
-        return [f"{g.out.join('\n')}\n", g.map, true]
+        return [f"{g.out.join('\n')}\n", g.map, true, false]
     g.fs = main
     g.top = true
     g.emit("let va0 = []")
     g.block(main.body)
-    return [f"{g.out.join('\n')}\n", g.map, false]
+    return [f"{g.out.join('\n')}\n", g.map, false, false]

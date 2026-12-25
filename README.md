@@ -315,11 +315,12 @@ total 12
 - **gui の当たり判定とポインタ**（2.6）: `shape_ellipse/round/polygon/mask`、`set_through`、`Widget.pointer`、`App.show_cursor`（ソフトウェアポインタ）。
 - **love**: LÖVE 11 の API を Sprint から使うmodule。ウィンドウ、毎フレームのコールバック、変形・半透明・画像・フォント・SpriteBatch・Mesh・ParticleSystem・Canvas の描画（ソフトウェア描画）、キーボードとマウス、`love.math` / `love.filesystem` など。`love.run({draw: draw}, {width: 640, height: 480})`
 - **lovelua**: Lua で書かれた LÖVE のゲームを動かす（`sprint love`）。`conf.lua`、`require`、`.love` ファイル、独自の `love.run` に対応。例は `examples/love/breakout`。確認に使った実際のゲームは「Mr. Rescue」1本（ランダム操作で3000フレームを3回、エラーなし、768x600 で1フレーム平均 4〜7 ms）
-  - 使えないもの: シェーダー、ステンシル、スレッド、動画、ジョイスティック。**音は出ない**（再生中かどうかや長さは答える）
+  - LÖVE 11.5 のモジュールは全部ある: シェーダー（GLSL を翻訳して CPU で実行）、ステンシルと深度、`love.physics`（Box2D 相当を自作）、音（WAV / Ogg Vorbis / MP3 / FLAC の再生、エフェクト）、動画（Ogg Theora）、スレッド、ジョイスティック、圧縮テクスチャ、ウィンドウの操作（全画面・大きさ変更・アイコン・カーソル・相対マウス・ファイルのドロップ）、LÖVE と同じ既定の `love.run` / `love.handlers` / エラー画面 / `love.event.quit("restart")`
+  - 本物の LÖVE 11.5 の出力と並べて確かめた。違いが残るところ: スレッドは本当の並列ではなく順番に進む、残響エフェクトは近似、録音デバイスは無い、`ffi` と `socket` / `enet` は無い、MSAA とガンマ補正モードは無い、専有全画面はデスクトップ全画面と同じ扱い、画面を回す `displayrotated` などスマートフォン専用の出来事は起きない。実物のゲームコントローラーと Windows の音・ウィンドウ操作は未確認
   - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
 - **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致
-  - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文の言い回し、`pairs` は挿入順
-  - 使えないもの: ffi、C module、`string.dump`、`load` で作った関数以外への `setfenv`、ループの末尾か直後以外への `goto`、メタメソッド・`sort` の比較・`gsub` の関数の中での `yield`
+  - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文に変数名が入らない（`attempt to index a nil value (key 'x')`）、`pairs` は挿入順、`-0` になる整数の計算は `0`
+  - 使えないもの: ffi、C module、`string.dump`、`newproxy` の型（表になる）、2段以上外側への `setfenv` / `getfenv`、ループの末尾か直後以外への `goto`、メタメソッド・`sort` の比較・`gsub` の関数の中での `yield`
   - 速さ: 12本の小さな試験では、LuaJIT より速いのは関数呼び出し・数値ループ・`pairs`・`gsub`・クロージャ・`sort`（0.4〜0.8倍の時間）。文字列はほぼ同じ、`math` は約1.2倍。遅いのはメソッド呼び出し（約1.5倍）、`ipairs`（約1.9倍）、表の読み書き（約2.8倍）、グローバル変数（約2.9倍）
 - **itertools / strutil**: 同梱module（Sprintで書かれバイナリに埋め込み）。`itertools` は `enumerate` `zip` `take`/`drop` `chunks` `windows` `flatten` `unique` `group_by` `partition` `sum` `min_by`/`max_by` `sort_by` など、`strutil` は `pad_left`/`pad_right`/`center` `title` `words` `truncate` `wrap` `indent` `reverse` など
 - **ffi**: 同梱module。Cの共有ライブラリ（`extern "C"` のC++も）を `ffi.open(nil).fn("sqrt", "double sqrt(double)")(2.0)`（または `ffi.cdef` で宣言して `bind`）のように呼べる。構造体・配列・コールバック（Sprint関数をqsortなどへ渡す）に対応。型安全の外にあるため `--allow-ffi` が必要で `--allow-all` には含まれず、`--deterministic` では使えない。x86-64 / AArch64 のみ（整数6・浮動小数8引数まで。構造体の値渡し/返却は x86-64 で16バイト以下＋大きい構造体の返却に対応）。`examples/ffi/ffi_demo.sp` 参照

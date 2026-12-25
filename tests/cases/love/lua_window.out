@@ -1,0 +1,339 @@
+mode	true	800	600	{borderless=false,centered=true,depth=0,display=1,fullscreen=false,fullscreentype=desktop,highdpi=false,minheight=1,minwidth=1,msaa=0,refreshrate=0,resizable=false,stencil=true,usedpiscale=true,vsync=1,x=560,y=240}
+set	true	true
+mode	true	400	300	{borderless=false,centered=true,depth=0,display=1,fullscreen=false,fullscreentype=desktop,highdpi=false,minheight=40,minwidth=50,msaa=0,refreshrate=0,resizable=true,stencil=true,usedpiscale=true,vsync=0,x=760,y=390}
+upd	true	true
+mode	true	420	310	{borderless=false,centered=true,depth=0,display=1,fullscreen=false,fullscreentype=desktop,highdpi=false,minheight=40,minwidth=50,msaa=0,refreshrate=0,resizable=false,stencil=true,usedpiscale=true,vsync=0,x=750,y=385}
+bad	false	bad argument #1 to '?' (number expected, got no value)
+bad	false	bad argument #1 to '?' (number expected, got string)
+bad	false	bad argument #3 to '?' (table expected, got number)
+bad	false	Invalid fullscreen type 'x', expected one of: 'exclusive', 'desktop'
+bad	false	Invalid window setting: zz
+bad	true	true
+title	true	Untitled
+t	true
+t	true	héllo
+t	false	bad argument #1 to '?' (string expected, got no value)
+t	true
+t	true	5
+full	true	false	desktop
+fm	true	{1={height=1080,width=1920},2={height=720,width=1280},3={height=600,width=800}}
+fm	true	{}
+dd	true	1920	1080
+dd	true	0	0
+dn	false	bad argument #1 to '?' (number expected, got no value)
+dn	true	screen
+dn	false	Invalid display index: 4
+dc	true	1
+or	true	unknown
+ndpi	true	1
+dpi	true	1
+safe	true	0	0	300	200
+tp	true	3	4
+tp	true	3
+tp	false	bad argument #1 to '?' (number expected, got no value)
+fp	true	3.5	4
+fp	false	bad argument #1 to '?' (number expected, got string)
+open	true	true
+vis	true	true
+min	true	false
+max	true	false
+foc	true	true
+mf	true	true
+icon	true
+icon	true	true
+icon	true	true	ImageData
+icon	false	bad argument #1 to '?' (ImageData expected, got no value)
+icon	false	bad argument #1 to '?' (ImageData expected, got number)
+vs	true	0
+vs	true
+vs	true	1
+vs	false	bad argument #1 to '?' (number expected, got string)
+ds	true	false
+ds	true
+ds	true	true
+ds	true
+ds	true	false
+ds	false	bad argument #1 to '?' (boolean expected, got no value)
+pos	true
+pos	true	30	40	1
+pos	false	bad argument #2 to '?' (number expected, got no value)
+pos	true
+fs	false	bad argument #1 to '?' (boolean expected, got no value)
+fs	false	Invalid fullscreen type 'zz', expected one of: 'exclusive', 'desktop'
+mb	false	bad argument #1 to '?' (string expected, got no value)
+mb	false	Invalid messagebox type 'zz', expected one of: 'error', 'warning', 'info'
+mb	false	Must have at least one messagebox button.
+ra	true
+mm	true
+mm	true
+--kb
+down	true	false
+down	true	false
+down	true	false
+down	false	Invalid key constant: zz
+down	false	Invalid key constant: zz
+down	true	false
+down	true	false
+sc	true	false
+sc	false	Invalid scancode: zz
+sc	true	false
+rep	true	false
+rep	true
+rep	true	true
+rep	false	bad argument #1 to '?' (boolean expected, got no value)
+rep	true	true
+ti	true	true
+ti	true
+ti	true	false
+ti	true
+ti	false	bad argument #4 to '?' (number expected, got no value)
+ti	false	bad argument #1 to '?' (boolean expected, got no value)
+sk	true	false
+a	true	a
+a	true	a
+z	true	z
+z	true	z
+1	true	1
+1	true	1
+0	true	0
+0	true	0
+return	true	return
+return	true	return
+escape	true	escape
+escape	true	escape
+space	true	space
+space	true	space
+tab	true	tab
+tab	true	tab
+-	true	-
+-	true	-
+=	true	=
+=	true	=
+[	true	[
+[	true	[
+]	true	]
+]	true	]
+\	true	\
+\	true	\
+nonus#	true	#
+nonus#	false	main.lua:16: Invalid key constant: nonus#
+;	true	;
+;	true	;
+'	true	'
+'	true	'
+`	true	`
+`	true	`
+,	true	,
+,	true	,
+.	true	.
+.	true	.
+/	true	/
+/	true	/
+capslock	true	capslock
+capslock	true	capslock
+f1	true	f1
+f1	true	f1
+f12	true	f12
+f12	true	f12
+f24	true	f24
+f24	true	f24
+printscreen	true	printscreen
+printscreen	true	printscreen
+scrolllock	true	scrolllock
+scrolllock	true	scrolllock
+pause	true	pause
+pause	true	pause
+insert	true	insert
+insert	true	insert
+home	true	home
+home	true	home
+pageup	true	pageup
+pageup	true	pageup
+delete	true	delete
+delete	true	delete
+end	true	end
+end	true	end
+pagedown	true	pagedown
+pagedown	true	pagedown
+right	true	right
+right	true	right
+left	true	left
+left	true	left
+down	true	down
+down	true	down
+up	true	up
+up	true	up
+numlock	true	numlock
+numlock	true	numlock
+kp/	true	kp/
+kp/	true	kp/
+kp*	true	kp*
+kp*	true	kp*
+kp-	true	kp-
+kp-	true	kp-
+kp+	true	kp+
+kp+	true	kp+
+kpenter	true	kpenter
+kpenter	true	kpenter
+kp1	true	kp1
+kp1	true	kp1
+kp0	true	kp0
+kp0	true	kp0
+kp.	true	kp.
+kp.	true	kp.
+nonusbackslash	true	<
+nonusbackslash	false	main.lua:16: Invalid key constant: nonusbackslash
+application	true	application
+application	true	application
+power	true	power
+power	true	power
+kp=	true	kp=
+kp=	true	kp=
+lctrl	true	lctrl
+lctrl	true	lctrl
+lshift	true	lshift
+lshift	true	lshift
+lalt	true	lalt
+lalt	true	lalt
+lgui	true	lgui
+lgui	true	lgui
+rctrl	true	rctrl
+rctrl	true	rctrl
+rshift	true	rshift
+rshift	true	rshift
+ralt	true	ralt
+ralt	true	ralt
+rgui	true	rgui
+rgui	true	rgui
+mode	true	unknown
+mode	true	unknown
+audionext	true	audionext
+audionext	true	audionext
+audioprev	true	audioprev
+audioprev	true	audioprev
+audiostop	true	audiostop
+audiostop	true	audiostop
+audioplay	true	audioplay
+audioplay	true	audioplay
+audiomute	true	audiomute
+audiomute	true	audiomute
+mediaselect	true	mediaselect
+mediaselect	true	mediaselect
+www	true	www
+www	true	www
+mail	true	mail
+mail	true	mail
+calculator	true	calculator
+calculator	true	calculator
+computer	true	computer
+computer	true	computer
+acsearch	true	appsearch
+acsearch	false	main.lua:16: Invalid key constant: acsearch
+achome	true	apphome
+achome	false	main.lua:16: Invalid key constant: achome
+acback	true	appback
+acback	false	main.lua:16: Invalid key constant: acback
+acforward	true	appforward
+acforward	false	main.lua:16: Invalid key constant: acforward
+acstop	true	appstop
+acstop	false	main.lua:16: Invalid key constant: acstop
+acrefresh	true	apprefresh
+acrefresh	false	main.lua:16: Invalid key constant: acrefresh
+acbookmarks	true	appbookmarks
+acbookmarks	false	main.lua:16: Invalid key constant: acbookmarks
+brightnessdown	true	brightnessdown
+brightnessdown	true	brightnessdown
+brightnessup	true	brightnessup
+brightnessup	true	brightnessup
+displayswitch	true	displayswitch
+displayswitch	true	displayswitch
+kbdillumtoggle	true	kbdillumtoggle
+kbdillumtoggle	true	kbdillumtoggle
+kbdillumdown	true	kbdillumdown
+kbdillumdown	true	kbdillumdown
+kbdillumup	true	kbdillumup
+kbdillumup	true	kbdillumup
+eject	true	eject
+eject	true	eject
+sleep	true	sleep
+sleep	true	sleep
+app1	true	unknown
+app1	false	main.lua:16: Invalid key constant: app1
+app2	true	unknown
+app2	false	main.lua:16: Invalid key constant: app2
+undo	true	undo
+undo	true	undo
+cut	true	cut
+cut	true	cut
+copy	true	copy
+copy	true	copy
+paste	true	paste
+paste	true	paste
+find	true	find
+find	true	find
+mute	true	mute
+mute	true	mute
+volumeup	true	volumeup
+volumeup	true	volumeup
+volumedown	true	volumedown
+volumedown	true	volumedown
+help	true	help
+help	true	help
+menu	true	menu
+menu	true	menu
+select	true	select
+select	true	select
+stop	true	stop
+stop	true	stop
+again	true	again
+again	true	again
+kp,	true	kp,
+kp,	true	kp,
+alterase	true	alterase
+alterase	true	alterase
+sysreq	true	sysreq
+sysreq	true	sysreq
+cancel	true	cancel
+cancel	true	cancel
+clear	true	clear
+clear	true	clear
+prior	true	prior
+prior	true	prior
+return2	true	return2
+return2	true	return2
+separator	true	separator
+separator	true	separator
+out	true	out
+out	true	out
+oper	true	oper
+oper	true	oper
+clearagain	true	clearagain
+clearagain	true	clearagain
+thsousandsseparator	true	thsousandsseparator
+thsousandsseparator	true	thsousandsseparator
+decimalseparator	true	decimalseparator
+decimalseparator	true	decimalseparator
+currencyunit	true	currencyunit
+currencyunit	true	currencyunit
+currencysubunit	true	currencysubunit
+currencysubunit	true	currencysubunit
+unknown	true	unknown
+unknown	true	unknown
+international1	true	unknown
+international1	false	main.lua:16: Invalid key constant: international1
+lang1	true	unknown
+lang1	false	main.lua:16: Invalid key constant: lang1
+backspace	true	backspace
+backspace	true	backspace
+kpenter	true	kpenter
+kpenter	true	kpenter
+ä	false	main.lua:16: Invalid scancode: ä
+ä	false	main.lua:16: Invalid key constant: ä
+!	false	main.lua:16: Invalid scancode: !
+!	true	unknown
+currency	false	main.lua:16: Invalid scancode: currency
+currency	false	main.lua:16: Invalid key constant: currency
+	false	main.lua:16: Invalid scancode: 
+	false	main.lua:16: Invalid key constant: 
+k	false	bad argument #1 to '?' (string expected, got no value)
+k	false	bad argument #1 to '?' (string expected, got table)

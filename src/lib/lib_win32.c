@@ -26,11 +26,13 @@ const NativeDesc lib_win32_fns[] = {{"open", 3, 3, w32_unsupported}, {NULL, 0, 0
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include "canvas.h"
 #undef near       /* a leftover of 16-bit Windows in some headers */
 
 /* queued event: a small tagged record; dicts are built in poll() where the VM is available */
 typedef struct WEv {
-    int kind; /* 1 move, 2 down, 3 up, 4 wheel, 5 key, 6 text, 7 quit, 8 key_down, 9 key_up, 10 focus (dy: 1 = gained; for 8: a repeat) */
+    int kind; /* 1 move, 2 down, 3 up, 4 wheel, 5 key, 6 text, 7 quit, 8 key_down, 9 key_up, 10 focus (dy: 1 = gained; for 8: a repeat),
+               * 11 resize (x, y), 12 pointer over it (dy), 13 visible (dy), 14 dropped file (x: its number), 15 how far the pointer went (x, y) */
     int x, y, button, clicks, dy;
     char mods[24];
     char text[64]; /* key name or UTF-8 text */
@@ -50,6 +52,12 @@ typedef struct W32 {
     wchar_t high_surrogate;
     int moved_in_queue;
     int raw;                /* set_raw: key_down / key_up / focus events as well */
+    int loose, bare, full, least_w, least_h, grab, relative, over;     /* see win32_ctl.inc */
+    RECT before;
+    HICON icon;
+    HCURSOR picture;
+    wchar_t **dropped;
+    int ndropped;
 } W32;
 
 static const NativeClass w32_class;
@@ -102,7 +110,7 @@ static void raw_name(WPARAM vk, LPARAM lp, char *out, size_t cap) {
         {VK_SPACE, "space"}, {VK_BACK, "backspace"}, {VK_TAB, "tab"}, {VK_ESCAPE, "escape"}, {VK_DELETE, "delete"}, {VK_INSERT, "insert"},
         {VK_HOME, "home"}, {VK_END, "end"}, {VK_PRIOR, "pageup"}, {VK_NEXT, "pagedown"}, {VK_LEFT, "left"}, {VK_UP, "up"}, {VK_RIGHT, "right"},
         {VK_DOWN, "down"}, {VK_LWIN, "lgui"}, {VK_RWIN, "rgui"}, {VK_CAPITAL, "capslock"}, {VK_NUMLOCK, "numlock"}, {VK_PAUSE, "pause"},
-        {VK_SNAPSHOT, "printscreen"}, {VK_APPS, "menu"}, {VK_MULTIPLY, "kp*"}, {VK_ADD, "kp+"}, {VK_SUBTRACT, "kp-"}, {VK_DECIMAL, "kp."},
+        {VK_SCROLL, "scrolllock"}, {VK_SNAPSHOT, "printscreen"}, {VK_APPS, "menu"}, {VK_MULTIPLY, "kp*"}, {VK_ADD, "kp+"}, {VK_SUBTRACT, "kp-"}, {VK_DECIMAL, "kp."},
         {VK_DIVIDE, "kp/"}};
     const int ext = (int)(lp >> 24 & 1);
     const char *name = NULL;
@@ -112,7 +120,7 @@ static void raw_name(WPARAM vk, LPARAM lp, char *out, size_t cap) {
     else if (vk == VK_MENU) name = ext ? "ralt" : "lalt";
     else if (vk == VK_SHIFT) name = MapVirtualKeyW((UINT)(lp >> 16 & 0xff), MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? "rshift" : "lshift";
     if (name) (void)snprintf(out, cap, "%s", name);
-    else if (vk >= VK_F1 && vk <= VK_F12) (void)snprintf(out, cap, "f%d", (int)(vk - VK_F1) + 1);
+    else if (vk >= VK_F1 && vk <= VK_F24) (void)snprintf(out, cap, "f%d", (int)(vk - VK_F1) + 1);
     else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) (void)snprintf(out, cap, "kp%d", (int)(vk - VK_NUMPAD0));
     else {
         const UINT c = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0xffff;   /* the character without modifiers */
@@ -124,6 +132,10 @@ static void raw_name(WPARAM vk, LPARAM lp, char *out, size_t cap) {
 static int utf16_to_utf8(const wchar_t *src, int n, char *dst, int cap) {
     return WideCharToMultiByte(CP_UTF8, 0, src, n, dst, cap, NULL, NULL);
 }
+
+static SpValue vstr(VM *vm, const char *s, size_t n) { return v_obj(T_STRING, vm_new_string(vm, s, n)); }
+static W32 *self_win(VM *vm, SpValue v, int need_open);
+#include "win32_ctl.inc"
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     W32 *w = (W32 *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -143,9 +155,63 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
     case WM_SETFOCUS: case WM_KILLFOCUS:
-        if (w->raw) { e.kind = 10; e.dy = msg == WM_SETFOCUS; push(w, &e); }
+        if (w->raw) { e.kind = 10; e.dy = msg == WM_SETFOCUS; push(w, &e); hold_pointer(w); }
         break;
+    case WM_SIZE:
+        if (!w->raw) break;
+        if (wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && HIWORD(lp) > 0 && (LOWORD(lp) != w->w || HIWORD(lp) != w->h)) { e.kind = 11; e.x = LOWORD(lp); e.y = HIWORD(lp); push(w, &e); }
+        hold_pointer(w);
+        break;
+    case WM_MOVE: hold_pointer(w); break;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO mm;
+        if (!w->raw || w->full) break;
+        RECT r = {0, 0, w->least_w > 1 ? w->least_w : 1, w->least_h > 1 ? w->least_h : 1};
+        AdjustWindowRect(&r, win_style(w), FALSE);
+        memcpy(&mm, (const void *)lp, sizeof mm);
+        mm.ptMinTrackSize.x = r.right - r.left;
+        mm.ptMinTrackSize.y = r.bottom - r.top;
+        memcpy((void *)lp, &mm, sizeof mm);
+        return 0;
+    }
+    case WM_SHOWWINDOW:
+        if (w->raw) { e.kind = 13; e.dy = wp != 0; push(w, &e); }
+        break;
+    case WM_MOUSELEAVE:
+        w->over = 0;
+        if (w->raw) { e.kind = 12; push(w, &e); }
+        return 0;
+    case WM_DROPFILES:
+        dropped_files(w, (HDROP)wp);
+        return 0;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        if (!w->raw) break;
+        e.kind = msg == WM_XBUTTONDOWN ? 2 : 3; e.x = GET_X_LPARAM(lp); e.y = GET_Y_LPARAM(lp); e.button = 3 + GET_XBUTTON_WPARAM(wp); e.clicks = 1;
+        push(w, &e);
+        return TRUE;
+    case WM_MOUSEHWHEEL:
+        if (!w->raw) break;
+        e.kind = 4; e.button = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1;
+        push(w, &e);
+        return 0;
     case WM_MOUSEMOVE:
+        if (w->raw && !w->over) {
+            TRACKMOUSEEVENT tm = {sizeof tm, TME_LEAVE, hwnd, 0};
+            w->over = 1;
+            (void)TrackMouseEvent(&tm);
+            e.kind = 12; e.dy = 1;
+            push(w, &e);
+            memset(&e, 0, sizeof e);
+        }
+        if (w->relative) {
+            POINT p;
+            e.kind = 15; e.x = GET_X_LPARAM(lp) - w->w / 2; e.y = GET_Y_LPARAM(lp) - w->h / 2;
+            if (!e.x && !e.y) return 0;
+            push(w, &e);
+            centre(w, &p);
+            (void)SetCursorPos(p.x, p.y);
+            return 0;
+        }
         e.kind = 1; e.x = GET_X_LPARAM(lp); e.y = GET_Y_LPARAM(lp);
         if (w->qn > 0 && w->q[w->qn - 1].kind == 1) { w->q[w->qn - 1].x = e.x; w->q[w->qn - 1].y = e.y; return 0; }
         push(w, &e);
@@ -224,6 +290,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         push(w, &e);
         return 0; /* the program decides (window.run closes the window on "quit") */
     case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && w->relative) { SetCursor(NULL); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT && w->picture && w->cur_id != CUR_NONE) { SetCursor(w->picture); return TRUE; }
         if (LOWORD(lp) == HTCLIENT && w->cur_id == CUR_NONE) { SetCursor(NULL); return TRUE; }
         if (LOWORD(lp) == HTCLIENT && w->cur[w->cur_id]) { SetCursor(w->cur[w->cur_id]); return TRUE; }
         break;
@@ -259,6 +327,14 @@ static void w32_release(void *self) {
         DestroyWindow(w->hwnd);
     }
     free(w->buf);
+    for (int i = 0; i < w->ndropped; i++) free(w->dropped[i]);
+    free(w->dropped);
+    w->dropped = NULL;
+    w->ndropped = 0;
+    if (w->icon) (void)DestroyIcon(w->icon);
+    if (w->picture) (void)DestroyCursor(w->picture);
+    w->icon = NULL;
+    w->picture = NULL;
     w->hwnd = NULL;
     w->buf = NULL;
     w->open = 0;
@@ -277,7 +353,6 @@ static W32 *self_win(VM *vm, SpValue v, int need_open) {
     return w;
 }
 
-static SpValue vstr(VM *vm, const char *s, size_t n) { return v_obj(T_STRING, vm_new_string(vm, s, n)); }
 static void set_int(VM *vm, STable *t, const char *k, int64_t v) { table_set_str(vm, t, k, strlen(k), v_int(v)); }
 static void set_str(VM *vm, STable *t, const char *k, const char *s, size_t n) {
     SpValue sv = vstr(vm, s, n);
@@ -319,7 +394,7 @@ static int wm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             set_str(vm, t, "mods", e->mods, strlen(e->mods));
             if (e->kind == 2) set_int(vm, t, "clicks", e->clicks);
             break;
-        case 4: t = new_event(vm, out, "wheel"); set_int(vm, t, "x", e->x); set_int(vm, t, "y", e->y); set_int(vm, t, "dy", e->dy); break;
+        case 4: t = new_event(vm, out, "wheel"); set_int(vm, t, "x", e->x); set_int(vm, t, "y", e->y); set_int(vm, t, "dy", e->dy); if (e->button) set_int(vm, t, "dx", e->button); break;
         case 5: t = new_event(vm, out, "key"); set_str(vm, t, "key", e->text, strlen(e->text)); break;
         case 6: t = new_event(vm, out, "text"); set_str(vm, t, "text", e->text, strlen(e->text)); break;
         case 7: (void)new_event(vm, out, "quit"); break;
@@ -330,6 +405,20 @@ static int wm_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             if (e->kind == 8) table_set_str(vm, t, "repeat", 6, v_bool(e->dy));
             break;
         case 10: t = new_event(vm, out, "focus"); table_set_str(vm, t, "on", 2, v_bool(e->dy)); break;
+        case 11: t = new_event(vm, out, "resize"); set_int(vm, t, "w", e->x); set_int(vm, t, "h", e->y); break;
+        case 12: t = new_event(vm, out, "mouse_over"); table_set_str(vm, t, "on", 2, v_bool(e->dy)); break;
+        case 13: t = new_event(vm, out, "visible"); table_set_str(vm, t, "on", 2, v_bool(e->dy)); break;
+        case 14: {
+            int n = 0;
+            char *u = narrow(w->dropped[e->x], &n);
+            const DWORD at = GetFileAttributesW(w->dropped[e->x]);
+            t = new_event(vm, out, "drop");
+            set_str(vm, t, "path", u ? u : "", u ? (size_t)n : 0);
+            table_set_str(vm, t, "directory", 9, v_bool(at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)));
+            free(u);
+            break;
+        }
+        case 15: t = new_event(vm, out, "mouse_move"); set_int(vm, t, "dx", e->x); set_int(vm, t, "dy", e->y); break;
         default: break;
         }
     }
@@ -376,7 +465,15 @@ static int wm_set_raw(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
     W32 *w = self_win(vm, argv[0], 1);
     if (!w) return 1;
+    if (!w->raw && sp_truthy(argv[1])) {        /* what happened before anybody looked */
+        WEv e;
+        memset(&e, 0, sizeof e);
+        e.dy = 1;
+        e.kind = 13; push(w, &e);
+        if (GetFocus() == w->hwnd) { e.kind = 10; push(w, &e); }
+    }
     w->raw = sp_truthy(argv[1]);
+    DragAcceptFiles(w->hwnd, w->raw);
     return 0;
 }
 
@@ -470,7 +567,7 @@ static int wm_close(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 static const NativeDesc w32_methods[] = {
     {"poll", 2, 2, wm_poll}, {"present", 2, 2, wm_present}, {"set_title", 2, 2, wm_set_title},
-    {"resize", 3, 3, wm_resize}, {"set_raw", 2, 2, wm_set_raw}, {"set_cursor", 2, 2, wm_set_cursor}, {"set_clipboard", 2, 2, wm_set_clipboard},
+    {"resize", 3, 3, wm_resize}, {"set_raw", 2, 2, wm_set_raw}, {"set_cursor", 2, 2, wm_set_cursor}, {"ctl", 2, 5, wm_ctl}, {"set_clipboard", 2, 2, wm_set_clipboard},
     {"get_clipboard", 1, 1, wm_get_clipboard}, {"close", 1, 1, wm_close}, {NULL, 0, 0, NULL}};
 static const NativeClass w32_class = {"win32_window", w32_methods, w32_release, NULL};
 

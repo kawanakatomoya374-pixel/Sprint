@@ -1,0 +1,14 @@
+1	2
+nil	1	nil
+miss foo
+new	bar
+3
+nil
+5	5	true
+9
+9
+miss q
+false	bad argument #2 to '?' (table expected, got number)
+new	my
+hi my.mod my.	table
+3	3

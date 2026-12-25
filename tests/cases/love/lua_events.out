@@ -1,0 +1,24 @@
+run
+load	2	one	one	b.c	/x/.	a	-3
+focus	true
+mousefocus	true
+visible	true
+resize	640	360
+mousemoved	5	6	0	0	false
+mousemoved	7	9	2	3	false
+wheelmoved	2	1
+mousepressed	7	9	4	false	1
+mousereleased	7	9	4	false	1
+touchpressed	4	10	20	0	0	0.5
+keypressed	application	application	false
+keyreleased	application	application
+640	10	20
+touchmoved	4	11	22	1	2	1
+touchreleased	4	11	22	0	0	1
+displayrotated	1	landscape
+filedropped	DroppedFile	tests/cases/love/events/drop.txt	true	dropped text
+	13
+directorydropped	/some/dir
+zork	own	1	nil	nil	nil	nil	nil
+false	[love "callbacks.lua"]:54: Unknown event: nothing
+7

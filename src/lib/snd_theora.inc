@@ -473,28 +473,58 @@ static void theo_go(Theo *t, int k) {
     for (; from <= k; from++) theo_frame(t, from);
     t->cur = k;
 }
-/* the picture as LÖVE's shader for videos makes it: colour planes smoothed, then BT.601 */
-static void theo_rgba(const Theo *t, uint8_t *out) {
-    const uint8_t *f = t->pix + (size_t)t->last * t->frame_size;
-    const int half_w = t->fmt != 3, half_h = t->fmt == 0, cw = half_w ? t->pw / 2 : t->pw, ch = half_h ? t->ph / 2 : t->ph, ox = half_w ? t->px / 2 : t->px, oy = half_h ? t->py / 2 : t->py;
-    for (int y = 0; y < t->ph; y++) {
-        const uint8_t *row = f + (size_t)(t->p[0].h - 1 - t->py - y) * (size_t)t->p[0].w + t->px;
-        const float fy = ((float)y + 0.5f) * (float)ch / (float)t->ph - 0.5f, ky = floorf(fy), wy = fy - ky;
-        const int y0 = (int)ky < 0 ? 0 : (int)ky, y1 = (int)ky + 1 >= ch ? ch - 1 : (int)ky + 1;
-        for (int x = 0; x < t->pw; x++) {
-            const float fx = ((float)x + 0.5f) * (float)cw / (float)t->pw - 0.5f, kx = floorf(fx), wx = fx - kx;
-            const int x0 = (int)kx < 0 ? 0 : (int)kx, x1 = (int)kx + 1 >= cw ? cw - 1 : (int)kx + 1;
-            float c[2];
-            for (int i = 0; i < 2; i++) {
-                const TPlane *p = &t->p[1 + i];
-                const uint8_t *q = f + t->plane_at[1 + i], *a = q + (size_t)(p->h - 1 - oy - y0) * (size_t)p->w + ox, *b = q + (size_t)(p->h - 1 - oy - y1) * (size_t)p->w + ox;
-                c[i] = cw > 0 && ch > 0 ? (((float)a[x0] * (1 - wx) + (float)a[x1] * wx) * (1 - wy) + ((float)b[x0] * (1 - wx) + (float)b[x1] * wx) * wy) / 255.0f : 0.5f;
+/* the visible part of a plane: its first pixel at the top left; the row below is a stride back */
+typedef struct { const uint8_t *top; int w, h; size_t stride; } TView;
+static TView theo_view(const Theo *t, int i) {
+    const TPlane *p = &t->p[i];
+    const int half_w = i && t->fmt != 3, half_h = i && t->fmt == 0, x = half_w ? t->px / 2 : t->px, y = half_h ? t->py / 2 : t->py;
+    const TView v = {t->pix + (size_t)t->last * t->frame_size + t->plane_at[i] + (size_t)(p->h - 1 - y) * (size_t)p->w + x, half_w ? t->pw / 2 : t->pw, half_h ? t->ph / 2 : t->ph, (size_t)p->w};
+    return v;
+}
+/* where pixel i of n falls in a row of m: two neighbours and the weight of the second, of 256 */
+typedef struct { int a, b, w; } TAt;
+static TAt theo_at(int i, int n, int m, int smooth) {
+    TAt r = {0, 0, 0};
+    if (n == m) { r.a = r.b = i; return r; }
+    if (!smooth) { r.a = r.b = (int)(((int64_t)2 * i + 1) * m / (2 * (int64_t)n)); return r; }
+    const int64_t f = (((int64_t)2 * i + 1) * m * 256 + n) / (2 * (int64_t)n) - 128;
+    r.a = f < 0 ? 0 : (int)(f >> 8);
+    r.w = f < 0 ? 0 : (int)(f & 255);
+    r.b = r.a + 1 < m ? r.a + 1 : m - 1;
+    if (r.a >= m) r.a = m - 1;
+    return r;
+}
+/* the picture as LÖVE's shader for videos makes it: BT.601, the colour planes stretched over the other; pixels are 0xAARRGGBB */
+static int theo_paint(const Theo *t, uint32_t *out, int smooth) {
+    const TView y = theo_view(t, 0), u = theo_view(t, 1), v = theo_view(t, 2);
+    if (u.w < 1 || u.h < 1) { memset(out, 0, (size_t)t->pw * (size_t)t->ph * 4); return 1; }
+    TAt *at = malloc((size_t)t->pw * sizeof *at);
+    int32_t *row = malloc((size_t)t->pw * 2 * sizeof *row);
+    if (!at || !row) { free(at); free(row); return 0; }
+    for (int x = 0; x < t->pw; x++) at[x] = theo_at(x, t->pw, u.w, smooth);
+    for (int j = 0; j < t->ph; j++) {
+        const TAt r = theo_at(j, t->ph, u.h, smooth);
+        for (int c = 0; c < 2; c++) {
+            const uint8_t *top = c ? v.top : u.top, *a = top - (size_t)r.a * u.stride, *b = top - (size_t)r.b * u.stride;
+            int32_t *to = row + (size_t)c * (size_t)t->pw;
+            if (t->pw == u.w) for (int x = 0; x < t->pw; x++) to[x] = (a[x] * (256 - r.w) + b[x] * r.w) * 256 - 128 * 65536;
+            else for (int x = 0; x < t->pw; x++) {
+                const TAt q = at[x];
+                to[x] = (a[q.a] * (256 - q.w) + a[q.b] * q.w) * (256 - r.w) + (b[q.a] * (256 - q.w) + b[q.b] * q.w) * r.w - 128 * 65536;
             }
-            const float yy = 1.164f * ((float)row[x] / 255.0f - 0.0627451017f), u = c[0] - 0.501960814f, v = c[1] - 0.501960814f;
-            const float rgb[3] = {yy + 1.596f * v, yy - 0.391f * u - 0.813f * v, yy + 2.018f * u};
-            for (int i = 0; i < 3; i++) out[i] = (uint8_t)(rgb[i] <= 0 ? 0 : rgb[i] >= 1 ? 255 : (int)(rgb[i] * 255.0f + 0.5f));
-            out[3] = 255;
-            out += 4;
+        }
+        const uint8_t *l = y.top - (size_t)j * y.stride;
+        const int32_t *cb = row, *cr = row + t->pw;
+        for (int x = 0; x < t->pw; x++) {       /* 14 bits of fraction */
+            const int yy = (l[x] - 16) * 19071 + 8192, p = cb[x] >> 6, q = cr[x] >> 6;
+            int rr = (yy + (int)((int64_t)q * 26149 >> 10)) >> 14, gg = (yy - (int)(((int64_t)p * 6406 + (int64_t)q * 13320) >> 10)) >> 14, bb = (yy + (int)((int64_t)p * 33063 >> 10)) >> 14;
+            rr = rr < 0 ? 0 : rr > 255 ? 255 : rr;
+            gg = gg < 0 ? 0 : gg > 255 ? 255 : gg;
+            bb = bb < 0 ? 0 : bb > 255 ? 255 : bb;
+            *out++ = 0xff000000u | (uint32_t)rr << 16 | (uint32_t)gg << 8 | (uint32_t)bb;
         }
     }
+    free(at);
+    free(row);
+    return 1;
 }

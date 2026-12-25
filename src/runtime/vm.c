@@ -210,6 +210,7 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
         int rc = inst_binop(vm, op, a, b, out);
         if (rc >= 0) return rc;
     }
+    if (vm->lua) return lua_arith(vm, op, a, b, out);
     return vm_set_error(vm, E_TYPE, "unsupported operand types for %s: %s and %s", op_sym(op),
                         type_name(a), type_name(b));
 }
@@ -246,7 +247,6 @@ static int compare(VM *vm, SpValue a, SpValue b, int *unordered) {
         if (c != 0) return c < 0 ? -1 : 1;
         return x->len < y->len ? -1 : x->len > y->len;
     }
-    if (vm->lua) return lua_compare(vm, a, b);
     (void)vm_set_error(vm, E_TYPE, "cannot compare %s with %s", type_name(a), type_name(b));
     return 2;
 }

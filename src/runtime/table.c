@@ -46,7 +46,7 @@ static int norm_key(VM *vm, SpValue *k) {
     if (k->type == T_NIL) return vm_set_error(vm, E_TYPE, "table key cannot be nil");
     if (k->type == T_FLOAT) {
         double f = k->as.f;
-        if (isnan(f)) return vm_set_error(vm, E_VALUE, "table key cannot be NaN");
+        if (isnan(f)) return vm_set_error(vm, E_VALUE, vm->lua ? "table index is NaN" : "table key cannot be NaN");
         if (sp_feq(f, floor(f)) && f >= -9223372036854775808.0 && f < 9223372036854775808.0)
             *k = v_int((int64_t)f);
     }

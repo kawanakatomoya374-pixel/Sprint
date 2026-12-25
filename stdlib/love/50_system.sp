@@ -40,99 +40,32 @@ func t_step():
     return delta
 export const timer = {getTime: now, getDelta: () => delta, getFPS: () => fps, getAverageDelta: () => 1.0 / fps if fps > 0 else delta, step: t_step}
 
-export const system = {
-    getOS: () => "Windows" if sysm.platform == "windows" else "OS X" if sysm.platform == "macos" else "Linux", getProcessorCount: () => 1,
-    getClipboardText: () => win.get_clipboard() if win != nil else "", setClipboardText: s => win.set_clipboard(s) if win != nil else nil,
-    openURL: u => false, getPowerInfo: () => ["unknown", nil, nil], vibrate: (...a) => nil, hasBackgroundMusic: () => false}
-
-# ---- input and window -------------------------------------------------------
-
-func k_isDown(...k):
-    for name in flat(k):
-        if name in keys:
-            return true
-    return false
-export const keyboard = {isDown: k_isDown, isScancodeDown: k_isDown, setKeyRepeat: on => set_repeat(on), hasKeyRepeat: () => key_repeat, setTextInput: (on, ...a) => set_text_input(on), hasTextInput: () => text_input,
-    getKeyFromScancode: k => k, getScancodeFromKey: k => k, hasScreenKeyboard: () => false}
-func set_repeat(on):
-    key_repeat = on
-func set_text_input(on):
-    text_input = on
-func m_isDown(...b):
-    for n in flat(b):
-        if n in buttons:
-            return true
-    return false
-func m_setPosition(x, y):
-    mouse_x = to_int(x)
-    mouse_y = to_int(y)
-func m_setVisible(on):
-    mouse_visible = on
-    if win != nil:
-        win.set_cursor("arrow" if on else "none")
-export class Cursor extends Base:
-    let shape = "arrow"
-    func init(self, shape):
-        self.shape = shape
-    func getType(self):
-        return self.shape
-    override func kinds(self):
-        return ["Cursor", "Object"]
-func m_setCursor(c = nil):
-    cursor = c
-    if win != nil and mouse_visible:
-        let shape = "arrow" if c == nil else c.shape
-        win.set_cursor({"arrow": "arrow", "ibeam": "ibeam", "wait": "wait", "waitarrow": "wait", "crosshair": "crosshair", "sizewe": "resize_h", "sizens": "resize_v", "sizeall": "move", "no": "no", "hand": "hand"}[shape] ?? "arrow")
-func set_grabbed(on):
-    mouse_grabbed = on
-func set_relative(on):
-    mouse_relative = on
-export const mouse = {
-    getPosition: () => [mouse_x, mouse_y], getX: () => mouse_x, getY: () => mouse_y, isDown: m_isDown, setPosition: m_setPosition, setX: x => m_setPosition(x, mouse_y), setY: y => m_setPosition(mouse_x, y),
-    setVisible: m_setVisible, isVisible: () => mouse_visible, setGrabbed: set_grabbed, isGrabbed: () => mouse_grabbed, setRelativeMode: set_relative, getRelativeMode: () => mouse_relative,
-    newCursor: (...a) => Cursor("arrow"), getSystemCursor: s => Cursor(s), setCursor: m_setCursor, getCursor: () => cursor, isCursorSupported: () => true}
-
-func w_setMode(w, h, f = nil):
-    let ww = to_int(w)
-    let hh = to_int(h)
-    if ww == 0 or hh == 0:
-        ww = screen.width()
-        hh = screen.height()
-    if f != nil:
-        flags = f
-    if ww != screen.width() or hh != screen.height():
-        screen = gfx.canvas(ww, hh)
-        if win != nil:
-            win.resize(ww, hh)
-    mat = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-    scissor = nil
-    retarget()
-    return true
-func w_title(s):
-    caption = s
-    if win != nil:
-        win.set_title(s)
-func w_flags():
-    let out = {fullscreen: false, fullscreentype: "desktop", vsync: 1, msaa: 0, resizable: false, borderless: false, centered: true, display: 1, minwidth: 1, minheight: 1, highdpi: false, refreshrate: 60, x: 0, y: 0}
-    for k, v in flags:
-        out[k] = v
-    return out
-export const window = {
-    setMode: w_setMode, updateMode: (w, h, f = nil) => w_setMode(w, h, f), getMode: () => [screen.width(), screen.height(), w_flags()], setTitle: w_title, getTitle: () => caption,
-    setFullscreen: (on, how = nil) => false, getFullscreen: () => [false, "desktop"], getFullscreenModes: (d = 1) => listed([{width: 800, height: 600}, {width: 1280, height: 720}, {width: 1920, height: 1080}]),
-    getDesktopDimensions: (d = 1) => [1920, 1080], getDisplayCount: () => 1, getDisplayName: (d = 1) => "display", isOpen: () => win != nil, close: () => quit_now(), hasFocus: () => focused, hasMouseFocus: () => focused,
-    isVisible: () => true, isMinimized: () => false, isMaximized: () => false, minimize: () => nil, maximize: () => nil, restore: () => nil, requestAttention: (...a) => nil,
-    setIcon: d => true, getIcon: () => nil, setPosition: (...a) => nil, getPosition: () => [0, 0, 1], setVSync: v => nil, getVSync: () => 1, getDPIScale: () => 1.0, toPixels: (...v) => v, fromPixels: (...v) => v,
-    setDisplaySleepEnabled: on => nil, isDisplaySleepEnabled: () => true, showMessageBox: (...a) => box(a)}
-func box(a):
-    print(to_string(a[0]) .. ": " .. to_string(a[1]))
-    return true
-
 # ---- events and the frame loop ----------------------------------------------
 func quit_now():
     running = false
+func e_push(name = nil, ...a):
+    name = need_name(name, 1, "push")
+    for i, v in a:
+        if v == nil:           # what follows does not count
+            a = a[:i]
+            break
+        if not storable(v):
+            fail(f"Argument {i + 2} can't be stored safely\nExpected boolean, number, string or userdata.")
+    queue.append([name] + a)
+    return true
+func storable(v):
+    let t = type(v)
+    if t == "table" and not is_instance(v, Base):
+        for k, x in v:
+            if not storable(k) or not storable(x):
+                return false
+        return true
+    return t != "function" and t != "closure" and t != "class"
+func e_quit(...a):
+    queue.append(["quit"] + (a if len(a) > 0 else [0]))
+    return true
 export const event = {
-    push: (name, ...a) => queue.append([name] + a), quit: (code = 0) => queue.append(["quit", code]), clear: () => queue.clear(), pump: () => nil,
+    push: e_push, quit: e_quit, clear: () => queue.clear(), pump: () => nil,
     poll: () => take_queue(), wait: () => take_queue()}
 func take_queue():
     let q = queue
@@ -145,14 +78,21 @@ export const physics = {
     newRevoluteJoint: _phys.newRevoluteJoint, newPrismaticJoint: _phys.newPrismaticJoint, newPulleyJoint: _phys.newPulleyJoint, newGearJoint: _phys.newGearJoint, newFrictionJoint: _phys.newFrictionJoint,
     newWeldJoint: _phys.newWeldJoint, newWheelJoint: _phys.newWheelJoint, newRopeJoint: _phys.newRopeJoint, newMotorJoint: _phys.newMotorJoint, getDistance: _phys.getDistance,
     getMeter: _phys.getMeter, setMeter: _phys.setMeter}
-export const touch = {getTouches: () => listed([]), getPosition: id => [0, 0], getPressure: id => 1.0}
 
 # a program with a frame loop of its own (Lua's love.run) takes the events one by one instead
 let gather = false
+# dispatcher(name) -> the function for an event whose handler the program has replaced or added itself (Lua's love.handlers), or nil
+let dispatcher = nil
+export func set_dispatcher(f):
+    dispatcher = f
 func call(name, args):
     if gather:
         queue.append([name] + args)
         return nil
+    if dispatcher != nil:
+        let own = dispatcher(name)
+        if own != nil:
+            return _love.call(own, args)
     let f = callbacks[name]
     if f != nil:
         return _love.call(f, args)
@@ -162,25 +102,39 @@ func deliver(ev):
     match ev["type"]:
         case "key_down":
             let rep = ev["repeat"] ?? false
-            keys[ev["key"]] = true
+            let k = key_named(ev["key"])
+            let sc = scancode_of(ev, k)
+            keys[k] = true
+            scans[sc] = true
             if not rep or key_repeat:
-                call("keypressed", [ev["key"], ev["key"], rep])
+                call("keypressed", [k, sc, rep])
         case "key_up":
-            if ev["key"] in keys:
-                delete(keys, ev["key"])
-            call("keyreleased", [ev["key"], ev["key"]])
+            let k = key_named(ev["key"])
+            let sc = scancode_of(ev, k)
+            if k in keys:
+                delete(keys, k)
+            if sc in scans:
+                delete(scans, sc)
+            call("keyreleased", [k, sc])
         case "text":
             if text_input:
                 call("textinput", [ev["text"]])
         case "mouse_move":
-            let dx = ev["x"] - mouse_x
-            let dy = ev["y"] - mouse_y
-            mouse_x = ev["x"]
-            mouse_y = ev["y"]
+            let dx = ev["dx"]
+            let dy = ev["dy"]
+            if dx != nil:          # relative mode: how far the mouse went
+                mouse_x = clamped(mouse_x + dx, 0, screen.width() - 1)
+                mouse_y = clamped(mouse_y + dy, 0, screen.height() - 1)
+            else:
+                dx = ev["x"] - mouse_x if mouse_met else 0
+                dy = ev["y"] - mouse_y if mouse_met else 0
+                mouse_met = true
+                mouse_x = ev["x"]
+                mouse_y = ev["y"]
             call("mousemoved", [mouse_x, mouse_y, dx, dy, false])
         case "mouse_down" | "mouse_up":
             let down = ev["type"] == "mouse_down"
-            let b = [1, 3, 2][ev["button"] - 1]       # LÖVE numbers the right button 2, the middle one 3
+            let b = [1, 3, 2, 4, 5][min2(ev["button"], 5) - 1]       # LÖVE numbers the right button 2, the middle one 3
             mouse_x = ev["x"]
             mouse_y = ev["y"]
             if down:
@@ -189,14 +143,39 @@ func deliver(ev):
                 delete(buttons, b)
             call("mousepressed" if down else "mousereleased", [mouse_x, mouse_y, b, false, ev["clicks"] ?? 1])
         case "wheel":
-            call("wheelmoved", [0, -ev["dy"]])
+            call("wheelmoved", [ev["dx"] ?? 0, -ev["dy"]])
         case "focus":
             focused = ev["on"]
             if not focused:
                 for k in table.keys(keys):
                     delete(keys, k)
                     call("keyreleased", [k, k])
+                table.clear(scans)
             call("focus", [focused])
+        case "mouse_over":
+            hovered = ev["on"]
+            call("mousefocus", [hovered])
+        case "visible":
+            seen = ev["on"]
+            call("visible", [seen])
+        case "resize":
+            if ev["w"] != screen.width() or ev["h"] != screen.height():
+                win.ctl("fit", ev["w"], ev["h"])
+                win.width = ev["w"]
+                win.height = ev["h"]
+                new_screen(ev["w"], ev["h"])
+                call("resize", [ev["w"], ev["h"]])
+        case "drop":
+            if ev["directory"]:
+                call("directorydropped", [ev["path"]])
+            else:
+                call("filedropped", [DroppedFile(ev["path"])])
+        case "touch":
+            touch_event(ev)
+        case "displayrotated":
+            call("displayrotated", [1, ev["orientation"]])
+        case "lowmemory":
+            call("lowmemory", [])
         case "joystick":
             j_deliver(ev["event"])
         case "quit":
@@ -206,10 +185,12 @@ func deliver(ev):
 func drain():
     while len(queue) > 0:
         let q = queue.remove_at(0)
+        if len(q) == 0 or q[0] == nil:
+            continue
         if q[0] == "quit":
             let stay = call("quit", [])
             if stay == nil or stay == false:
-                exit_code = q[1] if len(q) > 1 and type(q[1]) == "int" else 0
+                exit_code = q[1] if len(q) > 1 and type(q[1]) in ["int", "string"] else 0
                 running = false
                 return
         else:
@@ -243,6 +224,7 @@ func shoot(how):
 # open(options) only opens the window (run does it otherwise), so that load-time code can ask for its size and draw on canvases
 export func open(options = nil):
     let o = options ?? {}
+    flags = read_flags(o["flags"], FLAGS)
     if "source" in o:
         files.set_source(o.source)
     if "save" in o:
@@ -252,12 +234,18 @@ export func open(options = nil):
     let backend = o["backend"] ?? "native"
     screen = gfx.canvas(o["width"] ?? 800, o["height"] ?? 600)
     retarget()
-    win = winlib.open(screen.width(), screen.height(), caption, backend)
-    win.set_raw(true)
-    if not mouse_visible:
-        win.set_cursor("none")
-    real = win.live
+    real = backend != "headless"
+    focused = not real
+    hovered = not real
     started = time.monotonic() if real else 0.0
+    if "windowless" not in o:          # (love.window.setMode opens it later)
+        win = winlib.open(screen.width(), screen.height(), caption, backend)
+        win.set_raw(true)
+        show_cursor()
+        if flags.fullscreen:
+            set_window(screen.width(), screen.height(), flags)
+        else:
+            apply_flags(true, nil, screen.width(), screen.height())
     clock = 0.0
     snd_at = 0.0
     delta = 0.0
@@ -267,7 +255,7 @@ export func run(what = nil, options = nil):
     let o = options ?? {}
     for k, v in what ?? {}:
         callbacks[k] = v
-    if win == nil:
+    if win == nil and "windowless" not in o:
         open(o)
     let step = o["dt"] ?? 1.0 / 60.0
     let limit = o["frames"] ?? -1
@@ -277,24 +265,21 @@ export func run(what = nil, options = nil):
     defer finish()
     # one frame's events: into the callbacks, or (gather) into the queue
     func pump():
-        if real:
-            win.set_wait(0)
-        else:
-            win.feed_all(script[n] ?? [])
         gather = true
-        for ev in win.poll():
+        for ev in polled(script, n):
             if ev["type"] != "tick":
                 deliver(ev)
         j_poll()
         gather = false
         turns()
-        if win.closed or not running:
+        if win != nil and win.closed or not running:
             queue.append(["quit", 0])
     func present():
         for how in pending_shots:
             shoot(how)
         pending_shots.clear()
-        win.present(screen)
+        if win != nil:
+            win.present(screen)
         if on_frame != nil:
             on_frame(n, screen)
         n += 1
@@ -303,27 +288,59 @@ export func run(what = nil, options = nil):
             clock += step
         if limit >= 0 and n > limit:
             running = false
-    if "loop" in o:      # loop(pump, present) returns a function that is called until it gives a number, or the function's end
-        n = 1
-        let body = o["loop"](pump, present)
+    # f(pump, present) returns a function that is called until it gives a number
+    func own_loop(f):
+        n = max2(n, 1)
+        let body = f(pump, present)
+        if type(body) in ["int", "float"]:
+            return to_int(body)
+        if type(body) == "string":
+            return body
         if type(body) != "function":
             return exit_code
         while running:
             let r = body()
-            if r != nil:
-                return r if type(r) == "int" else 0
+            if type(r) == "array":
+                r = r[0]
+            if r != nil and r != false:
+                return to_int(r) if type(r) in ["int", "float"] else r if type(r) == "string" else 0
         return exit_code
+    func count(k):
+        n += k
+        return n
+    func usual_loop():
+        return frames(o, step, limit, script, on_frame, () => n, func(): count(1))
+    func whole_run():
+        if "before" in o:
+            o["before"]()
+        let own = o["loop"]() if "loop" in o else nil
+        return own_loop(own) if own != nil else usual_loop()
+    if "on_error" not in o:
+        return whole_run()
+    try:
+        return whole_run()
+    catch e:
+        running = true
+        let r = own_loop(func(a, b): o["on_error"](e, a, b))
+        return 1 if r == 0 else r
+# the events since the last frame; script: {frame: events} of a headless run
+func polled(script, n):
+    if win == nil:
+        return []
+    if real:
+        win.set_wait(0)
+    else:
+        win.feed_all(script[n] ?? [])
+    return win.poll()
+# the frame loop of a program that has none of its own; count() is the number of the frame that begins
+func frames(o, step, limit, script, on_frame, at, count):
     call("load", [listed(o["args"] ?? [])])
     if real:
         t_step()
     let due = now()
-    while running and not win.closed and (limit < 0 or n < limit):
-        n += 1
-        if real:
-            win.set_wait(0)
-        else:
-            win.feed_all(script[n] ?? [])
-        for ev in win.poll():
+    while running and (win == nil or not win.closed) and (limit < 0 or at() < limit):
+        let n = count()
+        for ev in polled(script, n):
             if ev["type"] != "tick":
                 deliver(ev)
         j_poll()
@@ -339,7 +356,8 @@ export func run(what = nil, options = nil):
         turns()
         call("update", [delta])
         frame()
-        win.present(screen)
+        if win != nil:
+            win.present(screen)
         if on_frame != nil:
             on_frame(n, screen)
         if real:      # up to 60 frames a second
@@ -350,6 +368,13 @@ export func run(what = nil, options = nil):
             else:
                 due = t
     return exit_code
+# whether the use of deprecated functions is reported
+export func warnings(on = nil):
+    if on != nil:
+        need_bool(on, 1, "setDeprecationOutput")
+        warnings_on = on
+        return nil
+    return warnings_on
 export func close_window():
     finish()
 func finish():
@@ -364,6 +389,8 @@ func finish():
         win = nil
     table.clear(keys)
     table.clear(buttons)
+    table.clear(scans)
+    table.clear(fingers)
 
 func set_callback(name, f):
     callbacks[name] = f

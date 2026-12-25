@@ -2,6 +2,17 @@
  * gradient noise, and calls that ignore surplus arguments (a callback may take fewer parameters than LÖVE passes). */
 #include "sp.h"
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif !defined(__wasm__)
+#include <unistd.h>
+#endif
 
 static int num(VM *vm, SpValue v, double *out) {
     if (v.type == T_INT) *out = (double)v.as.i;
@@ -234,7 +245,65 @@ static int l_brief(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = text(vm, b);
     return 0;
 }
+/* how many processors the computer has */
+static int l_cpus(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    int n = 1;
+    (void)argc; (void)argv;
+    if (!vm->deterministic) {
+#if defined(_WIN32)
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        n = (int)si.dwNumberOfProcessors;
+#elif !defined(__wasm__)
+        n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    }
+    *ret = v_int(n < 1 ? 1 : n);
+    return 0;
+}
+/* power() -> [state, percent, seconds left]: "battery", "nobattery", "charging", "charged" or "unknown" */
+#if defined(__linux__)
+static int power_file(int k, const char *name, char *out, int cap) {
+    char path[96];
+    (void)snprintf(path, sizeof path, "/sys/class/power_supply/BAT%d/%s", k, name);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    const int ok = fgets(out, cap, f) != NULL;
+    (void)fclose(f);
+    if (ok) out[strcspn(out, "\n")] = 0;
+    return ok;
+}
+#endif
+static int l_power(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const char *state = "unknown";
+    int percent = -1, left = -1;
+    (void)argc; (void)argv;
+    if (!vm->deterministic) {
+#if defined(_WIN32)
+        SYSTEM_POWER_STATUS p;
+        if (GetSystemPowerStatus(&p)) {
+            state = p.BatteryFlag == 255 ? "unknown" : p.BatteryFlag & 128 ? "nobattery" : p.ACLineStatus != 1 ? "battery" : p.BatteryFlag & 8 ? "charging" : "charged";
+            if (p.BatteryLifePercent <= 100 && !(p.BatteryFlag & 128)) percent = p.BatteryLifePercent;
+            if (p.BatteryLifeTime != 0xffffffffU && p.BatteryLifeTime < 1000000) left = (int)p.BatteryLifeTime;
+        }
+#elif defined(__linux__)
+        char s[32];
+        state = "nobattery";
+        for (int k = 0; k < 4; k++) if (power_file(k, "status", s, (int)sizeof s)) {
+            state = !strcmp(s, "Discharging") ? "battery" : !strcmp(s, "Charging") ? "charging" : !strcmp(s, "Full") || !strcmp(s, "Not charging") ? "charged" : "unknown";
+            if (power_file(k, "capacity", s, (int)sizeof s)) percent = atoi(s);
+            break;
+        }
+#endif
+    }
+    SArray *a = vm_new_array(vm, 3);
+    *ret = v_obj(T_ARRAY, a);
+    if (array_push(vm, a, v_obj(T_STRING, vm_new_string(vm, state, strlen(state)))) || array_push(vm, a, percent < 0 ? v_nil() : v_int(percent))) return 1;
+    return array_push(vm, a, left < 0 ? v_nil() : v_int(left));
+}
 const NativeDesc lib_love_fns[] = {
+    {"power", 0, 0, l_power},
+    {"cpus", 0, 0, l_cpus},
     {"where", 1, 1, l_where}, {"brief", 1, 1, l_brief},
     {"list", 1, 1, l_list}, {"flat", 1, 1, l_flat}, {"table", 1, 1, l_table},
     {"seed", 2, 2, l_seed}, {"rand", 1, 1, l_rand}, {"noise", 1, 4, l_noise}, {"call", 2, 2, l_call}, {NULL, 0, 0, NULL}};

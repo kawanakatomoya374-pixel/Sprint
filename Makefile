@@ -163,7 +163,7 @@ $(BUILD)/rel/src/runtime/vm.o: CFLAGS_REL += -fstrict-overflow $(VMEXTRA)
 # the native C compiler is a self-contained file with its own style: the strict interpreter warnings do not apply to it
 $(BUILD)/rel/src/lib/lib_gfx.o $(BUILD)/dbg/src/lib/lib_gfx.o: src/lib/gfx2d.inc src/lib/canvas.h
 $(BUILD)/rel/src/lib/lib_gl.o $(BUILD)/dbg/src/lib/lib_gl.o: src/lib/blocks.inc src/lib/glsl.inc src/lib/gl_run.inc src/lib/gl_draw.inc src/lib/canvas.h
-$(BUILD)/rel/src/lib/lib_snd.o $(BUILD)/dbg/src/lib/lib_snd.o: src/lib/snd_dec.inc src/lib/snd_mp3.inc src/lib/snd_mp3tab.inc src/lib/snd_fx.inc src/lib/snd_theora.inc
+$(BUILD)/rel/src/lib/lib_snd.o $(BUILD)/dbg/src/lib/lib_snd.o: src/lib/snd_dec.inc src/lib/snd_mp3.inc src/lib/snd_mp3tab.inc src/lib/snd_fx.inc src/lib/snd_theora.inc src/lib/x11_ctl.inc src/lib/win32_ctl.inc
 $(BUILD)/rel/src/lib/lib_ttf.o $(BUILD)/dbg/src/lib/lib_ttf.o: src/lib/ttf.inc src/lib/ttf_mono.inc
 $(BUILD)/rel/src/lib/lib_phys.o $(BUILD)/dbg/src/lib/lib_phys.o: src/lib/box2d.inc
 $(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc
@@ -473,7 +473,7 @@ test-wasm: $(BUILD)/sprint.wasm
 .PHONY: windows
 windows: $(BUILD)/sprint.exe
 $(BUILD)/sprint.exe: $(ALLSRC)
-	$(ZIG) cc -target x86_64-windows-gnu -O2 -fomit-frame-pointer -std=gnu11 -Isrc -DNDEBUG_SP -Wl,--stack,8388608 -o $@ $(filter %.c,$^) -lgdi32 -luser32 -ladvapi32
+	$(ZIG) cc -target x86_64-windows-gnu -O2 -fomit-frame-pointer -std=gnu11 -Isrc -DNDEBUG_SP -Wl,--stack,8388608 -o $@ $(filter %.c,$^) -lgdi32 -luser32 -ladvapi32 -lshell32
 
 # ---- AArch64 Linux (cross build, run under qemu-user) ------------------------------------------------------------------
 # apt install qemu-user libc6-arm64-cross;  make test-arm64 ZIG="python3 -m ziglang"

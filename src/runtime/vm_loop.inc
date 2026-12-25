@@ -526,6 +526,11 @@ extern void opstat_note(unsigned op);
                 /* IEEE comparison: a NaN makes every one of < <= > >= false, the same as the unordered result of compare() */
                 int fr_ = op == OP_LT ? a.as.f < b.as.f : op == OP_LE ? a.as.f <= b.as.f : op == OP_GT ? a.as.f > b.as.f : a.as.f >= b.as.f;
                 sp--; sp[-1] = v_bool(fr_); NEXT();
+            } else if (vm->lua && !(IS_NUM(a) && IS_NUM(b)) && !(a.type == T_STRING && b.type == T_STRING)) {
+                SYNC();   /* a metamethod runs above the operand stack */
+                c = lua_order(vm, op, a, b);
+                if (c == 2) RAISE();
+                sp--; sp[-1] = v_bool(c); NEXT();
             } else {
                 c = compare(vm, a, b, &un);
                 if (c == 2) RAISE();
