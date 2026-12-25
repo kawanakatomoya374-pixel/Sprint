@@ -36,6 +36,7 @@ static int co_resume(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (co->status != CO_SUSPENDED)
         return vm_set_error(vm, E_RUNTIME, "cannot resume a %s coroutine", co_status_name(co));
     co->resume_for = 0;
+    co->lua_mode = 0;
     vm->sw_co = co;
     vm->sw_kind = SW_RESUME;
     return 2;
@@ -61,6 +62,7 @@ static int co_close(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     co->closing = 1;
     co->resume_for = 0;
+    co->lua_mode = 0;
     vm->sw_co = co;
     vm->sw_kind = SW_CLOSE;
     return 2;

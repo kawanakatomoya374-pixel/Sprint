@@ -368,6 +368,7 @@ enum {
     ST_ff_rf64,
     ST_ff_rnil,
     ST_tnext,
+    ST_tnext_lua,
     ST_tr_prologue,
     ST_tr_epilogue,
     ST_tr_local_guard,
@@ -3601,6 +3602,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {14560, 12, 1705, 2}, /* ff_rf64 */
     {14572, 8, 1707, 2}, /* ff_rnil */
     {14580, 80, 1709, 12}, /* tnext */
+    {14660, 0, 1721, 0}, /* tnext_lua */
     {14660, 0, 1721, 0}, /* tr_prologue */
     {14660, 0, 1721, 0}, /* tr_epilogue */
     {14660, 0, 1721, 0}, /* tr_local_guard */

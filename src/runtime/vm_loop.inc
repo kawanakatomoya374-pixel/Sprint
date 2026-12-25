@@ -800,6 +800,7 @@ extern void opstat_note(unsigned op);
                     pc += 3;
                     TICK();
                     co->resume_for = 0;
+                    co->lua_mode = 0;
                     vm->sw_co = co;
                     vm->sw_kind = SW_RESUME;
                     sp = ov;
@@ -1010,6 +1011,7 @@ extern void opstat_note(unsigned op);
                     const uint8_t *fexit = co->for_exit;
                     int wasfor = co->resume_for;
                     co->resume_for = 0;
+                    if (co->lua_mode == 1U) r = lua_resumed(vm, r);
                     exec_load(vm, &co->caller);
                     vm->cur_co = co->resumer;
                     if (vm->cur_co) vm->cur_co->status = CO_RUNNING;
@@ -1113,6 +1115,7 @@ extern void opstat_note(unsigned op);
                     RAISE();
                 }
                 co->resume_for = 1;
+                co->lua_mode = 0;
                 co->for_exit = pc + off;
                 vm->sw_co = co;
                 vm->sw_kind = SW_RESUME;
@@ -1385,19 +1388,13 @@ extern void opstat_note(unsigned op);
                     (void)vm_set_error(vm, E_RUNTIME, "cannot yield from a deferred call or a native callback");
                     RAISE();
                 }
-            SpValue yv = sp[-1];
+            const SpValue yv = sp[-1];
             sp--;
             SYNC();
-            SCoroutine *co = vm->cur_co;
-            exec_save(vm, &co->st);
-            co->status = CO_SUSPENDED;
-            if ((co->h.marked & 6U) == 2U) gc_remember(vm, &co->h);   /* an old coroutine's stack now holds values the collector has not seen */
-            exec_load(vm, &co->caller);
-            vm->cur_co = co->resumer;
-            if (vm->cur_co) vm->cur_co->status = CO_RUNNING;
+            const SpValue yr = co_suspend(vm, yv);
             sp = vm->sp;
             LOAD_FRAME();
-            PUSH(yv);
+            PUSH(yr);
             break;
         }
         case OP_TEST_ARRAY: {
@@ -2088,6 +2085,22 @@ extern void opstat_note(unsigned op);
                 left = vm->ileft;
                 if (nr == 1) RAISE();
                 sp = fv;
+                if (nr == 2 && vm->sw_kind == SW_YIELD) {   /* Lua's coroutine.yield */
+                    vm->sw_kind = SW_NONE;
+                    SYNC();
+                    for (int i = 0; i < vm->nframes; i++)
+                        if (vm->frames[i].kind != FK_NORMAL && vm->frames[i].kind != FK_CTOR && vm->frames[i].kind != FK_DROP) {
+                            (void)vm_set_error(vm, E_RUNTIME, "attempt to yield across C-call boundary");
+                            RAISE();
+                        }
+                    vm->cur_co->wants = 1U;
+                    const SpValue yr = co_suspend(vm, vm->sw_val);
+                    vm->sw_val = v_nil();
+                    sp = vm->sp;
+                    LOAD_FRAME();
+                    PUSH(yr);
+                    continue;
+                }
                 if (nr == 2) goto do_resume;
                 PUSH(ret);
                 continue;
@@ -2203,6 +2216,12 @@ extern void opstat_note(unsigned op);
             SpValue *nb = vm->stack + 1;
             for (int i = 0; i < p->nlocals; i++) nb[i] = v_nil();
             if (p->has_rest) nb[p->nparams] = v_obj(T_ARRAY, vm_new_array(vm, 0));
+            if (co->lua_mode != 0U) {   /* the values of the first resume are the function's arguments */
+                const SArray *av = vm->sw_n < 0 ? AS_ARRAY(vm->sw_val) : NULL;
+                const int64_t an = av ? av->len : vm->sw_n;
+                for (int64_t i = 0; i < an && i < p->nparams; i++) nb[i] = av ? array_get(av, i) : vm->sw_val;
+                if (p->has_rest) for (int64_t i = p->nparams; i < an; i++) (void)array_push(vm, AS_ARRAY(nb[p->nparams]), av ? array_get(av, i) : vm->sw_val);
+            }
             Frame *nf = &vm->frames[0];
             nf->fn = f;
             nf->base = nb;
@@ -2212,7 +2231,16 @@ extern void opstat_note(unsigned op);
             nf->uev = v_nil();
             vm->nframes = 1;
             vm->sp = nb + p->nlocals;
+        } else if (co->waiting && !co->closing) {   /* it waits for one it resumed itself (co_suspend): that one goes on */
+            vm->sw_co = co->waiting;
+            co->waiting = NULL;
+            sp = vm->sp;
+            goto do_resume;
+        } else if (co->wants) {
+            co->wants = 0;
+            *vm->sp++ = co->lua_mode == 0U || vm->sw_n == 0 ? v_obj(T_ARRAY, vm->lua_none) : vm->sw_val;
         }
+        vm->sw_val = v_nil();
         sp = vm->sp;
         LOAD_FRAME();
         if (co->closing) {
@@ -2315,6 +2343,7 @@ extern void opstat_note(unsigned op);
             if (top == 0 && vm->cur_co) {
                 SCoroutine *co = vm->cur_co;
                 int closed = AS_ERROR(ev)->code == E_CLOSE;
+                const int lua1 = co->lua_mode == 1U && !closed && !is_panic;
                 co->status = CO_DEAD;
                 exec_load(vm, &co->caller);
                 vm->cur_co = co->resumer;
@@ -2324,6 +2353,12 @@ extern void opstat_note(unsigned op);
                 LOAD_FRAME();
                 if (closed) {
                     PUSH(v_nil());
+                    break;
+                }
+                if (lua1) {   /* coroutine.resume: false and the error's value */
+                    SpValue er[2] = {v_bool(0), v_nil()};
+                    lua_errval(vm, ev, &er[1]);
+                    PUSH(v_obj(T_ARRAY, array_from(vm, er, 2)));
                     break;
                 }
                 continue;

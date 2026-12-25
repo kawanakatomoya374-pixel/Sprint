@@ -606,6 +606,43 @@ SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t slots) {
     return co;
 }
 
+/* what coroutine.resume gives a Lua program: true and the values */
+SpValue lua_resumed(VM *vm, SpValue v) {
+    const SpValue yes = v_bool(1);
+    if (v.type != T_ARRAY) {
+        const SpValue two[2] = {yes, v};
+        return v_obj(T_ARRAY, array_from(vm, two, 2));
+    }
+    const SArray *a = AS_ARRAY(v);
+    SArray *r = vm_new_array(vm, a->len + 1);
+    (void)array_push(vm, r, yes);
+    for (int64_t i = 0; i < a->len; i++) (void)array_push(vm, r, array_get(a, i));
+    return v_obj(T_ARRAY, r);
+}
+
+static SCoroutine *co_leave(VM *vm) {
+    SCoroutine *co = vm->cur_co;
+    exec_save(vm, &co->st);
+    co->status = CO_SUSPENDED;
+    if ((co->h.marked & 6U) == 2U) gc_remember(vm, &co->h);   /* an old coroutine's stack now holds values the collector has not seen */
+    exec_load(vm, &co->caller);
+    vm->cur_co = co->resumer;
+    if (vm->cur_co) vm->cur_co->status = CO_RUNNING;
+    return co;
+}
+/* the running coroutine yields v: its resumer goes on, with the value returned here. vm->lua_pass stops the coroutines around it as well,
+ * out to one that was not resumed by a Lua program. */
+SpValue co_suspend(VM *vm, SpValue v) {
+    SCoroutine *co = co_leave(vm);
+    if (v.type == T_ARRAY && v.as.o == vm->lua_pass) {
+        while (co->lua_mode != 0U && vm->cur_co) {
+            vm->cur_co->waiting = co;
+            co = co_leave(vm);
+        }
+    }
+    return co->lua_mode == 1U ? lua_resumed(vm, v) : v;
+}
+
 void vm_co_release(VM *vm, SCoroutine *co) {
     if (co->block) {
         co_block_free(co->block, co->block_size);

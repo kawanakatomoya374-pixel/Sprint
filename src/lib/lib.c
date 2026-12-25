@@ -361,8 +361,7 @@ static int n_error(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int n_error_trace(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     if (argv[0].type != T_ERROR) return vm_set_error(vm, E_TYPE, "error_trace() argument must be an error");
-    *ret = v_obj(T_STRING, AS_ERROR(argv[0])->trace);
-    (void)vm;
+    *ret = v_obj(T_STRING, error_trace(vm, AS_ERROR(argv[0])));
     return 0;
 }
 

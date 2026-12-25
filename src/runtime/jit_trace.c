@@ -96,6 +96,7 @@ struct TraceRegion {
     uint8_t dead_hops;            /* demoted for hopping between variants too often: revived when the region JIT cannot take the loop */
     uint8_t hop_exempt;           /* revived: the hop policy no longer applies */
     uint8_t turns;                /* turns of inner loops the path is unrolled over */
+    uint8_t nturns;               /* head of a chain: variants whose inner loops go round another number of times */
     uint8_t sunk;                 /* objects an iteration does not allocate because the trace keeps them in registers (the region JIT would) */
     uint8_t variant_pending;      /* a variant recording is under way: the next side trace compiled under this parent is that variant */
     uint8_t side_count;
@@ -681,6 +682,9 @@ static int ta_imul_imm(TraceAsm *a, uint8_t dst, uint8_t src, int32_t imm) {
 /* A constant used only as the right operand of + - * and integer comparisons (and small enough for an imm32) needs no register:
  * the operation takes it as an immediate. This saves registers and an instruction per use. */
 static int ta_is_entry_cmp(const SpTraceIR *ir, size_t i);
+static int ta_run_const(const SpTIRInst *in, int64_t k) {   /* the key k of a read of a run (ALOAD, aux bit 7, the first key above it): the place of the entry is a constant */
+    return k >= (int64_t)(in->aux >> 8) && k < 1 << 20;
+}
 static int ta_is_folded(const SpTraceIR *ir, SpTIRValue v) {
     const SpTIRInst *def = NULL;
     int uses = 0;
@@ -697,6 +701,7 @@ static int ta_is_folded(const SpTraceIR *ir, SpTIRValue v) {
         if (in->op == SP_TIR_PHI) { if (in->b == v || in->a == v) return 0; continue; }
         if (in->a == v || ((in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) && in->aux == v)) return 0;
         if (in->b == v) {
+            if (in->op == SP_TIR_ALOAD && (in->aux & 136U) == 136U && !mask32 && ta_run_const(in, (int64_t)def->imm)) { uses++; continue; }
             if (!arith) return 0;
             if (mask32 && in->op != SP_TIR_IAND && !(in->op == SP_TIR_ICMP_EQ && ta_is_entry_cmp(ir, (size_t)(in - ir->inst)))) return 0;
             uses++;
@@ -959,8 +964,9 @@ static uint32_t ta_live_floats(const SpTraceIR *ir, const uint8_t *regs, size_t 
         const int keep = d->op == SP_TIR_PHI || d->op == SP_TIR_PARAM || k < loop;   /* lives round the loop */
         if (d->dst == 0U || regs[d->dst] < TA_XBASE || regs[d->dst] >= 32U || (!keep && k > i)) continue;
         int need = keep;
-        for (size_t u = i; u < ir->count && !need; u++) {
+        for (size_t u = 0U; u < ir->count && !need; u++) {
             const SpTIRInst *q = &ir->inst[u];
+            if (u < i && q->op != SP_TIR_FSTORE && q->op != SP_TIR_ASTORE) continue;   /* a store in front of i may still be waiting for the end of the iteration */
             need = q->a == d->dst || q->b == d->dst || ((q->op == SP_TIR_FSTORE || q->op == SP_TIR_ASTORE) && q->aux == d->dst);
         }
         for (size_t u = 0U; u < ir->count && !need; u++) need = ir->inst[u].op == SP_TIR_PHI && ir->inst[u].b == d->dst;
@@ -1101,6 +1107,24 @@ static int ta_run_load(TraceAsm *a, uint8_t ra, uint8_t rb, uint8_t dst, uint8_t
            (tag == ((uint8_t)T_FLOAT | TIR_NUM) ? ta_field_num(a, dst, 10U, 16U) :
             ta_op_mem8(a, 0x83U, 7U, 10U, 16U, tag) && ta_jcc(a, 0x85U, TA_DEOPT) && ta_field_load(a, dst, 10U, 16U));
 }
+static int ta_op_mem32(TraceAsm *a, uint8_t op, uint8_t reg, uint8_t base, uint32_t disp);
+/* the same where the table was shown to hold consecutive keys from `first` on (CGUARD 7) */
+static int ta_run_load_fast(TraceAsm *a, const SpTraceIR *ir, const SpTIRInst *in, uint8_t ra, uint8_t rb, uint8_t dst) {
+    const uint8_t tag = (uint8_t)in->imm;
+    const int64_t first = in->aux >> 8;
+    int64_t k = 0;
+    uint32_t at = 16U;
+    if (ta_const_i64(ir, in->b, &k) && ta_run_const(in, k)) {
+        const uint32_t e = (uint32_t)(k - first);
+        if (!ta_op_mem32(a, 0x81U, 7U, ra, L_TAB_NENT) || a->len + 4U > sizeof a->bytes) return 0;   /* cmp qword [ra + nent], e */
+        memcpy(&a->bytes[a->len], &e, 4U);
+        a->len += 4U;
+        if (!ta_jcc(a, 0x86U, TA_DEOPT) || !ta_op_mem8(a, 0x8bU, 10U, ra, L_TAB_ENTS, -1)) return 0;
+        at += e * 32U;
+    } else if (rb >= 16U || !ta_reg_mov(a, 10U, rb) || (first != 0 && !ta_alu_imm(a, 10U, 5U, (int32_t)first)) || !ta_op_mem8(a, 0x3bU, 10U, ra, L_TAB_NENT, -1) ||
+               !ta_jcc(a, 0x83U, TA_DEOPT) || !ta_shift_imm(a, 10U, 4U, 5U) || !ta_op_mem8(a, 0x03U, 10U, ra, L_TAB_ENTS, -1)) return 0;
+    return tag == ((uint8_t)T_FLOAT | TIR_NUM) ? ta_field_num(a, dst, 10U, at) : ta_field_tagcmp(a, 10U, at, tag) && ta_jcc(a, 0x85U, TA_DEOPT) && ta_field_load(a, dst, 10U, at);
+}
 static int ta_op_mem32(TraceAsm *a, uint8_t op, uint8_t reg, uint8_t base, uint32_t disp) {
     if (a->len + 8U > sizeof a->bytes) return 0;
     a->bytes[a->len++] = (uint8_t)(0x48U | (reg >= 8U ? 0x04U : 0U) | (base >= 8U ? 0x01U : 0U));
@@ -1112,9 +1136,11 @@ static int ta_op_mem32(TraceAsm *a, uint8_t op, uint8_t reg, uint8_t base, uint3
     return 1;
 }
 /* dst = the entry array of the table ra, whose entry e holds the string `key` */
-static int ta_tents(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t e, uint64_t key) {
+/* `have`: dst holds the entries' address already and the table is known to be long enough; `most`: the highest entry this address is used for */
+static int ta_tents(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t e, uint32_t most, uint64_t key, int have) {
+    if (have) return ta_field_tagcmp(a, dst, e * 32U, T_STRING) && ta_jcc(a, 0x85U, TA_DEOPT) && ta_reg_imm(a, 10U, key) && ta_op_mem32(a, 0x3bU, 10U, dst, e * 32U + 8U) && ta_jcc(a, 0x85U, TA_DEOPT);
     if (!ta_op_mem32(a, 0x81U, 7U, ra, L_TAB_NENT) || a->len + 4U > sizeof a->bytes) return 0;   /* cmp qword [ra + nent], e */
-    memcpy(&a->bytes[a->len], &e, 4U);
+    memcpy(&a->bytes[a->len], &most, 4U);
     a->len += 4U;
     return ta_jcc(a, 0x86U, TA_DEOPT) && ta_op_mem8(a, 0x8bU, dst, ra, L_TAB_ENTS, -1) && ta_field_tagcmp(a, dst, e * 32U, T_STRING) && ta_jcc(a, 0x85U, TA_DEOPT) &&
            ta_reg_imm(a, 10U, key) && ta_op_mem32(a, 0x3bU, 10U, dst, e * 32U + 8U) && ta_jcc(a, 0x85U, TA_DEOPT);
@@ -2005,6 +2031,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
             pinned[in->dst] = 1U;
             continue;
         }
+        if (in->op == SP_TIR_UCELL && in->b != 0U && (in->imm & 7U) == 0U) continue;   /* a check only (sp_tir_share_ents) */
         if (in->op == SP_TIR_CONST_I64 && ta_is_folded(ir, in->dst)) continue;
         if ((in->op == SP_TIR_ICMP_EQ || in->op == SP_TIR_ICMP_NE || in->op == SP_TIR_ICMP_LT ||
              in->op == SP_TIR_ICMP_LE || in->op == SP_TIR_ICMP_GT || in->op == SP_TIR_ICMP_GE ||
@@ -2597,7 +2624,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             break;
         case SP_TIR_ALOAD:
             if (in->aux & 8U) {   /* a table read */
-                if ((dst >= 16U && !(ta_isx(dst) && in->type == SP_TIR_T_F64)) || ra >= 16U || rb >= 16U) goto done;
+                if ((dst >= 16U && !(ta_isx(dst) && in->type == SP_TIR_T_F64)) || ra >= 16U || (rb >= 16U && !(in->aux & 128U))) goto done;
                 if (in->aux & 64U) {   /* under a string */
                     const uint64_t fn = (in->aux & 16U) ? (uint64_t)(uintptr_t)&tr_tget_str_miss : tr_tget_str_helper((uint8_t)in->imm);
                     if (fn == 0U || !ta_leaf_call(a, dst < 16U ? dst : 10U, ra, rb, fn)) goto done;
@@ -2610,7 +2637,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
                 } else if (in->aux & 32U) {   /* a value of another type than integer */
 #if SP_JIT_X86
-                    if (!ta_run_load(a, ra, rb, dst, (uint8_t)in->imm)) goto done;
+                    if (!((in->aux & 128U) ? ta_run_load_fast(a, ir, in, ra, rb, dst) : ta_run_load(a, ra, rb, dst, (uint8_t)in->imm))) goto done;
 #else
                     goto done;
 #endif
@@ -2682,6 +2709,13 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 if (ra >= 16U || rb >= 16U || !ta_reg_cmp(a, ra, rb) || !ta_jcc(a, 0x84U, TA_DEOPT)) goto done;
                 break;
             }
+#if SP_JIT_X86
+            if (in->aux == 7U) {   /* the table: consecutive integer keys from in->imm on */
+                if (ra >= 16U || !ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_IDX, 0) || !ta_jcc(a, 0x85U, TA_DEOPT) || !ta_op_mem8(a, 0x83U, 7U, ra, L_TAB_CAP, L_TAB_SMALL) ||
+                    !ta_jcc(a, 0x8eU, TA_DEOPT) || !ta_op_mem8(a, 0x8bU, 10U, ra, L_TAB_ENTS, -1) || !ta_op_mem8(a, 0x83U, 7U, 10U, 8U, (int)(int64_t)in->imm) || !ta_jcc(a, 0x85U, TA_DEOPT)) goto done;
+                break;
+            }
+#endif
             if (in->aux == 6U) {   /* the function value has this prototype */
                 if (ra >= 16U || !ta_class_guard_to_off(a, ra, in->imm, TA_DEOPT, (int32_t)L_SFUNC_PROTO)) goto done;
                 break;
@@ -2720,7 +2754,14 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     break;
                 }
                 if (in->imm == 1U) { if (dst >= 16U || ra >= 16U || !ta_tlen(a, dst, ra)) goto done; break; }
-                if (dst >= 16U || ra >= 16U || !((in->imm & 7U) != 0U ? ta_tcheck(a, dst, ra, in->imm) : ta_tents(a, dst, ra, in->aux, in->imm))) goto done;
+                if ((in->imm & 7U) == 0U) {
+                    uint32_t most = in->aux;
+                    if (in->b != 0U) { if (rb >= 16U || !ta_tents(a, rb, ra, in->aux, 0U, in->imm, 1)) goto done; break; }
+                    for (size_t k = i + 1U; k < ir->count; k++) if (ir->inst[k].op == SP_TIR_UCELL && ir->inst[k].b == in->dst && ir->inst[k].imm > 7U && ir->inst[k].aux > most) most = ir->inst[k].aux;
+                    if (dst >= 16U || ra >= 16U || !ta_tents(a, dst, ra, in->aux, most, in->imm, 0)) goto done;
+                    break;
+                }
+                if (dst >= 16U || ra >= 16U || !ta_tcheck(a, dst, ra, in->imm)) goto done;
                 break;
 #else
                 goto done;
@@ -3010,7 +3051,7 @@ static void trace_index_remove(struct JitProto *jp, uint32_t header) {
 /* Demotion: a trace that keeps leaving through its deopt exit gains nothing, because every deopt re-runs an iteration in the
  * interpreter (an unpredictable branch made 23x worse than the region JIT in the first measurement). After TRACE_DEOPT_MIN
  * deopts, if fewer than TRACE_DEOPT_ITERS iterations ran per deopt on average, the loop goes back to the region JIT. */
-enum { TRACE_DEOPT_MIN = 16, TRACE_DEOPT_ITERS = 512 };
+enum { TRACE_TURN_VARIANTS = 3, TRACE_DEOPT_MIN = 16, TRACE_DEOPT_ITERS = 64 };
 #define TRACE_HOP_ITERS 6U   /* fewer iterations than this per variant hop: the region JIT is tried instead (a loop it cannot take keeps its traces) */
 #ifndef TRACE_HOPS_MAX
 #define TRACE_HOPS_MAX 256U   /* deopt-to-variant hops per native run */
@@ -3295,8 +3336,9 @@ static const char *trace_debug_env(void) {
 /* The part every builder shares once the loop body is in the IR: verify, optimise, verify again, apply the f64 gate and map every
  * PHI to its local slot. On failure the caller destroys the IR. */
 /* slots of the scratch frame area above the module variables and the table-write scratch: the homes of values spilled by sp_tir_spill_values
- * (STLOC / LDLOC whose `a` is not a PHI). The compiler reserves headroom for them (max_stack = depth + 8). */
-#define TRACE_SPILL_MAX 24U
+ * (STLOC / LDLOC whose `a` is not a PHI). A trace is entered only when the stack has room for them. */
+#define TRACE_SPILL_MAX 56U
+#define TRACE_SCRATCH (TRACE_SPILL_MAX + 16U)
 static int trace_assign_spill_slots(const SpTraceIR *ir, int32_t *phi_local, uint32_t slot_count) {
     unsigned k = 0U;
     for (size_t i = 0U; i < ir->count; i++) {
@@ -3326,6 +3368,8 @@ static int trace_make_phi_local(const SpTraceIR *ir, uint32_t slot_count, int32_
     return 1;
 }
 
+static double trace_fmod(double x, double y) { return num_fmod(0, x, y); }
+static _Thread_local unsigned g_turns;  /* turns of inner loops in the path just built */
 static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_local_out) {
     char verify_message[128];
     int32_t *phi_local = NULL;
@@ -3337,6 +3381,7 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
         if (trace_debug_env()) fprintf(stderr, "trace-jit: IR optimize rejected\n");
         return 0;
     }
+    if (sp_tir_share_ents(ir) < 0 || (g_turns != 0U && sp_tir_early_guards(ir) < 0)) return 0;
     if (!sp_tir_verify(ir, verify_message, sizeof verify_message)) {
         if (trace_debug_env()) fprintf(stderr, "trace-jit: optimized IR verify: %s\n", verify_message);
         return 0;
@@ -3428,10 +3473,13 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
         }
         /* the loop-carried values are not enough: spill long-lived values into scratch slots too (with 0, 2, 4 .. loop-carried values in slots) */
         for (unsigned ps = 0U; ps <= 16U; ps += 2U) {
-            for (unsigned vs = 1U; vs <= TRACE_SPILL_MAX; vs++) {
+            /* as many as there can be first: when that is not enough nothing is; then the fewest that will do, by halving */
+            unsigned lo = 1U, hi = TRACE_SPILL_MAX, vs = TRACE_SPILL_MAX;
+            for (int found = 0;;) {
                 char vmsg[128];
                 int32_t *pl = NULL;
                 uint8_t *probe = NULL;
+                int good = 0, done_ = 0;
                 free(ir->inst); free(ir->value_types);
                 ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
                 ir->value_types = (SpTIRType *)malloc(orig.type_capacity * sizeof *ir->value_types);
@@ -3444,12 +3492,17 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                     if (sp_tir_spill_phis(ir, pl, ps) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { free(pl); break; }
                     free(pl); pl = NULL;
                 }
-                if (sp_tir_spill_values(ir, vs) <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill ps=%u vs=%u: spill_values/verify failed\n", ps, vs); break; }
-                if (!trace_make_phi_local(ir, slot_count, &pl)) break;
-                if (!trace_assign_spill_slots(ir, pl, slot_count)) { if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill ps=%u vs=%u: no slots\n", ps, vs); free(pl); break; }
-                if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "stage2 ps=%u vs=%u\n", ps, vs);
-                if (ta_alloc_regs(ir, pl, &probe)) {
+                if (sp_tir_spill_values(ir, vs) > 0 && sp_tir_verify(ir, vmsg, sizeof vmsg)) {
+                    if (!trace_make_phi_local(ir, slot_count, &pl)) break;
+                    good = trace_assign_spill_slots(ir, pl, slot_count) && ta_alloc_regs(ir, pl, &probe);
                     free(probe);
+                }
+                if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "stage2 ps=%u vs=%u: %s\n", ps, vs, good ? "ok" : "no");
+                if (!found && !good) { free(pl); break; }
+                found = 1;
+                if (good) hi = vs; else lo = vs + 1U;
+                done_ = good && lo >= hi;
+                if (done_) {
                     free(phi_local);
                     phi_local = pl;
                     if (trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u loop-carried and %u other value(s) kept in scratch slots\n", ps, vs);
@@ -3457,6 +3510,7 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                     goto filled;
                 }
                 free(pl);
+                vs = lo >= hi ? hi : (lo + hi) / 2U;
             }
         }
         /* no luck: put the optimised IR back and let the emitter report the failure as before */
@@ -3866,6 +3920,7 @@ typedef struct {
     STable *metah;                 /* its metatable, or NULL */
 } VObj;
 #define VOBJ_MAX 16U
+#define TRACE_LVL_MAX 6U   /* calls inlined into one another */
 #define TRACE_LIM ((uint32_t)slot_total * 2U + (uint32_t)np * 8U + 16U)   /* the hint arrays cover the values below */
 /* is the value instruction i leaves thrown away at once?  (a NOP marks the call of a defer) */
 static int path_pops(const PathOp *path, unsigned np, unsigned i) {
@@ -4404,7 +4459,6 @@ static int trace_guard_cmp_k(SpTraceIR *ir, SpTIROp op, SpTIRValue x, int64_t k,
 /* a callee with branches that is a leaf predicate (jit_pure.c) is called natively from a trace; straight-line callees are walked */
 static _Thread_local uint8_t g_mod_w;   /* module variables the path just built stores to (bit k) */
 static _Thread_local int g_callee_loops;  /* 0: a loop in an inlined callee refuses the path (a leaf call of the whole function comes first) and sets this to 2; 1: such loops are unrolled */
-static _Thread_local unsigned g_turns;  /* turns of inner loops in the path just built */
 static _Thread_local int g_tops;        /* 1: the values in the recorded steps are alive and may be looked at */
 static _Thread_local uint32_t g_pred_at;       /* the branch of the conditional block being built (0: none); when the build fails inside one, the next try walks that branch as an ordinary one */
 static _Thread_local uint32_t g_pred_fail;
@@ -4456,6 +4510,21 @@ static int trace_fill_defaults(SpTraceIR *ir, const Proto *cp, unsigned given, S
         if (!(v.type == T_INT ? sp_tir_emit_const_i64(ir, v.as.i, &locals[i]) : v.type == T_FLOAT ? sp_tir_emit_const_f64(ir, v.as.f, &locals[i]) :
               v.type == T_BOOL && sp_tir_emit_const_bool(ir, v.as.b != 0, &locals[i]))) return 0;
     }
+    return 1;
+}
+
+/* f(a, ...rest) called with n arguments: the rest is an array nobody builds, its elements are values of the trace */
+static int trace_rest_list(SpTraceIR *ir, const Proto *cp, const SpTIRValue *args, unsigned n, SpTIRValue *locals, VObj *vobj, unsigned *nvobj) {
+    const unsigned np = (unsigned)cp->nparams, nf = n > np ? n - np : 0U;
+    SpTIRValue inst;
+    if (nf > 8U || *nvobj >= VOBJ_MAX) return 0;
+    for (unsigned k = 0U; k < nf; k++) if (trace_vobj_find(vobj, *nvobj, args[np + k]) != NULL) return 0;
+    if (!sp_tir_emit_newinst(ir, (1ULL << 63) | nf, &inst) || !sp_tir_mark_virtual(ir, inst, 0U)) return 0;
+    memset(&vobj[*nvobj], 0, sizeof vobj[*nvobj]);
+    vobj[*nvobj].id = inst; vobj[*nvobj].arr = 1; vobj[*nvobj].nf = nf;
+    for (unsigned k = 0U; k < nf; k++) vobj[*nvobj].fv[k] = args[np + k];
+    (*nvobj)++;
+    locals[np] = inst;
     return 1;
 }
 
@@ -4613,7 +4682,7 @@ static int trace_const_i64(const SpTraceIR *ir, SpTIRValue v, int64_t *out) {
     return 0;
 }
 
-enum { PATH_OPS_MAX = 512 };   /* bytecode instructions of one recorded iteration, callees included */
+enum { PATH_OPS_MAX = 1024 };   /* bytecode instructions of one recorded iteration, callees included */
 static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpValue *mslots, uint32_t stack_depth, uint32_t header,
                                const TraceStep *steps, unsigned count, SpTraceIR *ir,
                                int32_t **phi_local_out, uint32_t *exit_pc_out, uint32_t *backedge_pc_out,
@@ -4672,13 +4741,13 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     SpTIRValue (*fphi)[8] = NULL;     /* ... and field phis */
     const SClass **chint = NULL;      /* per SSA value: the class a T_CLASS value held (constructor calls) */
     const SClass **khint = NULL;      /* per SSA value: the class of an instance allocated by the trace itself */
-    SpTIRValue fctor[4];              /* constructor frames: the instance under construction */
-    uint8_t fdrop[4];                 /* __setindex frames: the result is dropped */
+    SpTIRValue fctor[TRACE_LVL_MAX + 1U];              /* constructor frames: the instance under construction */
+    uint8_t fdrop[TRACE_LVL_MAX + 1U];                 /* __setindex frames: the result is dropped */
     const SFunc **fhint = NULL;       /* per SSA value: the closure it held at recording time (identity guarded when called) */
-    SpTIRValue fl[4][64];             /* locals of the inlined frames (index = inlining depth) */
-    const SFunc *ffh[4];
-    SpTIRValue ffn[4];
-    unsigned fbase[4], blvl = 0U;
+    SpTIRValue fl[TRACE_LVL_MAX + 1U][64];             /* locals of the inlined frames (index = inlining depth) */
+    const SFunc *ffh[TRACE_LVL_MAX + 1U];
+    SpTIRValue ffn[TRACE_LVL_MAX + 1U];
+    unsigned fbase[TRACE_LVL_MAX + 1U], blvl = 0U;
     struct { SpTIRValue fn, cell; uint32_t idx; } ucm[16];
     unsigned nucm = 0U;
     int inrange = 0;                  /* the array read being built is an inner loop's: its index was settled when the loop began */
@@ -4714,8 +4783,8 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
 walk:
     np = 0U; nleafp = 0U; ntry = 0U; nback = 0U;
     {
-        uint32_t pc = header, saved_pc[4];
-        Proto *wp = p, *saved_p[4];
+        uint32_t pc = header, saved_pc[TRACE_LVL_MAX + 1U];
+        Proto *wp = p, *saved_p[TRACE_LVL_MAX + 1U];
         const uint8_t *wc = code;
         unsigned lvl = 0U, cur = 0U;
         uint32_t pend = 0U;   /* end of the conditional block being walked (0: none) */
@@ -4729,7 +4798,7 @@ walk:
             if (pend != 0U && pc >= pend) pend = 0U;
             po = &path[np++];
             po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->pred = (pend != 0U && pc < pend) ? 2U : 0U; po->native = 0U; po->nvars = 0U; po->tinv = 0U; po->inner = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
-            while (seq && op != OP_CALL && op != OP_INVOKE && op != OP_INVOKE_NAMED && cur < count && steps[cur].proto == wp && steps[cur].pc == pc) cur++;   /* (some are dispatched twice) */
+            while (seq && op != OP_CALL && op != OP_CALL_SPREAD && op != OP_INVOKE && op != OP_INVOKE_SPREAD && op != OP_INVOKE_NAMED && cur < count && steps[cur].proto == wp && steps[cur].pc == pc) cur++;   /* (some are dispatched twice) */
             switch (op) {
             case OP_JUMP: {
                 int32_t off = rd32s(wc + pc + 1U);
@@ -4874,7 +4943,7 @@ walk:
                 Proto *cp;
                 uint32_t entry_pc = 0U;
                 const unsigned clen = op == OP_INVOKE_NAMED ? 6U : op == OP_INVOKE || op == OP_INVOKE_SPREAD ? 4U : 2U;
-                if (lvl >= 3U || pc + clen > wp->code_len) { why = "call nesting"; goto done; }
+                if (lvl >= TRACE_LVL_MAX || pc + clen > wp->code_len) { why = "call nesting"; goto done; }
                 po->arg = (uint16_t)wc[pc + (inv ? 3U : 1U)];
                 if (inv) {
                     po->target = rd16(wc + pc + 1U);
@@ -4902,9 +4971,14 @@ walk:
                     why = "call did not enter a function"; goto done;
                 }
                 cp = (Proto *)(uintptr_t)steps[k].proto;
+                if (lvl >= 3U) {   /* recursion: every depth would want a trace of its own */
+                    int again = cp == wp;
+                    for (unsigned q = 0U; q < lvl && !again; q++) again = cp == saved_p[q];
+                    if (again) { why = "call nesting"; goto done; }
+                }
                 if (op == OP_INVOKE_SPREAD) { why = "spread call of a method"; goto done; }
                 if (op == OP_CALL_SPREAD) {   /* the builder counts the arguments */
-                    if (cp == NULL || cp->lua == 0U || cp->nlocals > 64 || cp->has_rest || cp->ndefaults != 0 || cp->nlocals < cp->nparams) { why = "callee shape"; goto done; }
+                    if (cp == NULL || cp->nlocals > 64 || cp->ndefaults != 0 || cp->nlocals < cp->nparams + (cp->has_rest ? 1 : 0)) { why = "callee shape"; goto done; }
                     po->callee = cp;
                     saved_pc[lvl] = pc + clen; saved_p[lvl] = wp;
                     lvl++;
@@ -4912,6 +4986,15 @@ walk:
                     continue;
                 }
                 const int infield = op == OP_INVOKE && cp != NULL && cp->nparams == (int)po->arg && cp->ndefaults == 0;   /* no `self`: a function in a field */
+                const int rest = (op == OP_CALL || op == OP_INVOKE) && cp != NULL && cp->has_rest && cp->ndefaults == 0 && cp->nrequired == cp->nparams && cp->nlocals > cp->nparams &&   /* ...rest: a list that is never built */
+                                 (cp->nparams <= (int)po->arg + inv || (g_tvm != NULL && g_tvm->lua)) && (int)po->arg + inv - cp->nparams <= 8;
+                if (rest && cp->nlocals <= 64) {
+                    po->callee = cp;
+                    saved_pc[lvl] = pc + clen; saved_p[lvl] = wp;
+                    lvl++;
+                    wp = cp; wc = cp->ocode ? cp->ocode : cp->code; pc = 0U; cur = k;
+                    continue;
+                }
                 if (cp == NULL || cp->nlocals > 64 || (!infield && cp->nparams != (int)(po->arg + (inv ? 1U : 0U)) && (inv || cp->nparams != (int)po->arg + 1) && !trace_defaults_ok(cp, (int)po->arg + (inv ? 1 : 0), entry_pc)) || cp->has_rest || (cp->ndefaults != 0 && entry_pc == 0U) ||
                     (cp->nrequired != cp->nparams && entry_pc == 0U) || cp->nlocals < cp->nparams) { why = "callee shape"; goto done; }
                 if (op == OP_INVOKE_NAMED && !named_match(cp, AS_STR(wp->consts[rd16(wc + pc + 4U)]), (int)po->arg)) { why = "named call: other parameters"; goto done; }
@@ -4956,7 +5039,7 @@ walk:
                 if ((!seq && k == cur) || k >= count || steps[k].proto == wp || steps[k].pc != 0U) break;
                 cp = (Proto *)(uintptr_t)steps[k].proto;
                 if (lvl > 0U && cp == saved_p[lvl - 1U]) break;   /* back in the caller */
-                if (lvl >= 3U) { why = "call nesting"; goto done; }
+                if (lvl >= TRACE_LVL_MAX) { why = "call nesting"; goto done; }
                 if (cp->nlocals > 64 || cp->nparams != hp || cp->has_rest || cp->ndefaults != 0 || cp->nrequired != hp) { why = "callee shape"; goto done; }
                 po->callee = cp;
                 po->arg = 1U;
@@ -5277,7 +5360,7 @@ walked:
             kc = h != NULL ? h->cls : (a < vlim ? khint[a] : NULL);
             { const VObj *vo = trace_vobj_find(vobj, nvobj, a); if (vo != NULL) kc = vo->cls; }
             hf = kc != NULL ? class_op_hook(kc, (int)bop) : NULL;
-            if (blvl >= 3U || hf == NULL || hf->proto != po->callee || ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_INSTANCE) {
+            if (blvl >= TRACE_LVL_MAX || hf == NULL || hf->proto != po->callee || ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_INSTANCE) {
                 why = "index hook of an unknown class"; goto done;
             }
             if (h != NULL && !trace_guard_once(ir, &gs, 0, a, (uint64_t)(uintptr_t)h->cls)) goto done;
@@ -5527,7 +5610,7 @@ walked:
                         !trace_field_access(ir, &fs, 0, mb, me * (uint32_t)sizeof(TEntry) + (uint32_t)offsetof(TEntry, val), 0U, SP_TIR_T_REF, (uint8_t)T_FUNCTION, &fv)) break;
                     hf = AS_FUNC(mh->ents[me].val);
                     if (hf->proto != po->callee || !trace_guard_fn(ir, &gs, fv, hf, 1)) { hf = NULL; break; }
-                    if (blvl >= 3U) { hf = NULL; break; }
+                    if (blvl >= TRACE_LVL_MAX) { hf = NULL; break; }
                     blvl++;
                     ffn[blvl] = fv; ffh[blvl] = hf; fbase[blvl] = depth; fctor[blvl] = 0U;
                 }
@@ -5544,7 +5627,7 @@ walked:
                 const SFunc *hf;
                 if (vo != NULL) kc = vo->cls;
                 hf = kc != NULL ? class_op_hook(kc, po->op) : NULL;
-                if (blvl >= 3U || hf == NULL || hf->proto != po->callee || ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_INSTANCE) {
+                if (blvl >= TRACE_LVL_MAX || hf == NULL || hf->proto != po->callee || ir->value_types[a] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a) != (uint8_t)T_INSTANCE) {
                     why = "operator method of an unknown class"; goto done;
                 }
                 if (h != NULL && !trace_guard_once(ir, &gs, 0, a, (uint64_t)(uintptr_t)h->cls)) goto done;
@@ -5556,6 +5639,19 @@ walked:
             }
             ta = ir->value_types[a]; tb = ir->value_types[b];
             if ((ta != SP_TIR_T_I64 && ta != SP_TIR_T_F64) || (tb != SP_TIR_T_I64 && tb != SP_TIR_T_F64)) { why = "non-numeric operands"; goto done; }
+            if (po->op == OP_MOD && (ta == SP_TIR_T_F64 || tb == SP_TIR_T_F64)) {   /* num_fmod */
+                SpTIRValue zero, q;
+                if (ta == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, a, &a)) goto done;
+                if (tb == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, b, &b)) goto done;
+                if (!sp_tir_emit_const_f64(ir, 0.0, &zero)) goto done;
+                if (g_tvm->lua) {   /* a - floor(a / b) * b; + 0.0: the sign of a zero, which the integer in between loses */
+                    if (!sp_tir_emit_binary(ir, SP_TIR_FDIV, a, b, &q) || !sp_tir_emit_fcall(ir, SP_TIR_FFLOOR, 0U, 0U, q, &q) || !sp_tir_emit_unary(ir, SP_TIR_I2F, q, &q) ||
+                        !sp_tir_emit_binary(ir, SP_TIR_FMUL, q, b, &q) || !sp_tir_emit_binary(ir, SP_TIR_FSUB, a, q, &r) || !sp_tir_emit_binary(ir, SP_TIR_FADD, r, zero, &r)) goto done;
+                } else if (!sp_tir_emit_binary(ir, SP_TIR_FCMP_NE, b, zero, &q) || !sp_tir_emit_guard(ir, q, i + 1U, SP_TIR_GUARD_DEOPT) ||
+                           !sp_tir_emit_ffcall(ir, SP_TIR_T_F64, (uint64_t)(uintptr_t)trace_fmod, 2U | 4U | 8U, a, b, &r)) goto done;
+                stack[depth++] = r;
+                break;
+            }
             if (ta != tb || (po->op == OP_DIV && ta == SP_TIR_T_I64)) {
                 /* an int mixed with a float (and int / int, which is a float division) is converted to double first, as the interpreter does */
                 if (po->op != OP_ADD && po->op != OP_SUB && po->op != OP_MUL && po->op != OP_DIV) { why = "mixed int/float floor division"; goto done; }
@@ -5701,7 +5797,7 @@ walked:
                     if (k > (INT64_C(1) << 53) || k < -(INT64_C(1) << 53)) { why = "comparison of a float with a large integer"; goto done; }
                     if (!sp_tir_emit_const_f64(ir, (double)k, iv)) goto done;
                 } else {
-                    if (!sp_tir_emit_ffcall(ir, SP_TIR_T_I64, (uint64_t)(uint32_t)(-INT32_MAX) << 32 | (uint64_t)(uint32_t)INT32_MAX, 1U | SP_TIR_FF_RANGE, *iv, 0U, &c) ||
+                    if (!sp_tir_emit_ffcall(ir, SP_TIR_T_I64, (uint64_t)(uint32_t)(-(INT32_C(1) << 30)) << 32 | (uint64_t)(uint32_t)INT32_MAX, 1U | SP_TIR_FF_RANGE, *iv, 0U, &c) ||
                         !sp_tir_emit_const_i64(ir, 0, &zero) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_NE, c, zero, &c) || !sp_tir_emit_guard(ir, c, i + 1U, SP_TIR_GUARD_DEOPT) ||
                         !sp_tir_emit_unary(ir, SP_TIR_I2F, *iv, iv)) goto done;
                 }
@@ -5750,6 +5846,19 @@ walked:
                 break;
             }
 #if SP_JIT_X86
+            if (ir->value_types[a] == SP_TIR_T_REF && ir->value_types[b] == SP_TIR_T_REF && a < TRACE_LIM && b < TRACE_LIM && skey[b] == NULL && thint[a] != NULL && ntsw == 0U && ntst == 0U &&
+                SEEN(po) != NULL && SEEN(po)->type == T_FUNCTION && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE && trace_ir_runtime_type(ir, b) == (uint8_t)T_STRING) {
+                /* a function looked up by a changing name (states[o.state](o)): the trace is made for this very function anyhow, so the name is what it checks */
+                const STable *const th = thint[a];
+                const SString *key = NULL;
+                unsigned nkey = 0U;
+                for (int64_t e = 0; e < th->nent && e < 64; e++)
+                    if (th->ents[e].key.type == T_STRING && th->ents[e].val.type == T_FUNCTION && th->ents[e].val.as.o == SEEN(po)->as.o) { key = AS_STR(th->ents[e].key); nkey++; }
+                if (nkey == 1U && key->h.xt == 1U && th->nent <= 64) {
+                    if (!sp_tir_emit_rguard(ir, b, (uint64_t)(uintptr_t)key)) goto done;
+                    skey[b] = key;
+                }
+            }
             if (ir->value_types[a] == SP_TIR_T_REF && b < (uint32_t)slot_total * 2U + (uint32_t)np * 8U + 16U && skey[b] != NULL) {   /* t["name"] */
                 uint32_t te;
                 SpTIRValue eb;
@@ -5862,8 +5971,10 @@ walked:
                     }
                     if (hit && th != NULL && th->idx == NULL && th->nent > 0 && th->ents[0].key.type == T_INT && (sv0 != NULL ? sv0->type : th->ents[now].val.type) != T_INT) {
                         const SpValue ev = sv0 != NULL ? *sv0 : th->ents[now].val;
-                        if (!trace_value_type(ev.type, &vty) || !sp_tir_emit_aload(ir, vty, NUM_TAG(ev.type), a, b, &r)) goto done;
-                        ir->inst[ir->count - 1U].aux = 8U | 32U;
+                        const int64_t k0 = th->ents[0].key.as.i;
+                        const int run = table_run(th) && k0 >= 0 && k0 <= 100;
+                        if (!trace_value_type(ev.type, &vty) || (run && !sp_tir_emit_runguard(ir, a, k0)) || !sp_tir_emit_aload(ir, vty, NUM_TAG(ev.type), a, b, &r)) goto done;
+                        ir->inst[ir->count - 1U].aux = run ? 8U | 32U | 128U | (uint32_t)k0 << 8 : 8U | 32U;
                         if (r < (uint32_t)slot_total * 2U + (uint32_t)np * 8U + 16U) {
                             if (ev.type == T_ARRAY) vhint[r] = AS_ARRAY(ev);
                             else if (ev.type == T_INSTANCE) ihint[r] = AS_INSTANCE(ev);
@@ -6207,15 +6318,18 @@ walked:
             unsigned n = po->arg;
             if (po->op == OP_CALL_SPREAD) {   /* f(a, ...list) with a list whose length is known: the call it stands for */
                 const VObj *lv = depth > 0U && nvobj != 0U ? trace_vobj_find(vobj, nvobj, stack[depth - 1U]) : NULL;
-                if (lv == NULL || lv->arr != 1 || n + lv->nf < (unsigned)po->callee->nparams) { why = "spread call: a list of unknown length"; goto done; }
+                const unsigned most = po->callee->has_rest ? 16U : (unsigned)po->callee->nparams;
+                if (lv == NULL || lv->arr != 1) { why = "spread call: a list of unknown length"; goto done; }
                 depth--;
-                for (unsigned k = 0U; k < lv->nf && n < (unsigned)po->callee->nparams; k++, n++) {
+                if (!g_tvm->lua && (n + lv->nf < (unsigned)po->callee->nparams || (n + lv->nf > (unsigned)po->callee->nparams && !po->callee->has_rest))) { why = "spread call: wrong number of arguments"; goto done; }
+                if (po->callee->has_rest && n + lv->nf > 16U) { why = "spread call: too many arguments"; goto done; }
+                for (unsigned k = 0U; k < lv->nf && n < most; k++, n++) {
                     if (depth >= stack_capacity) goto done;
                     stack[depth++] = lv->fv[k];
                 }
-                if (n > (unsigned)po->callee->nparams) { depth -= n - (unsigned)po->callee->nparams; n = (unsigned)po->callee->nparams; }
+                if (n > most) { depth -= n - most; n = most; }
             }
-            if (n > 16U || depth < n + 1U || blvl >= 3U) goto done;
+            if (n > 16U || depth < n + 1U || blvl >= TRACE_LVL_MAX) goto done;
             for (unsigned k = n; k > 0U; k--) args[k - 1U] = stack[--depth];
             fv = stack[--depth];
             if (po->native) {   /* len(array) */
@@ -6371,6 +6485,7 @@ walked:
                 memset(fl[blvl], 0, sizeof fl[blvl]);
                 for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
                 if (!trace_fill_defaults(ir, po->callee, n, fl[blvl], tg_v, tg_k, &ntg)) goto done;
+                if (po->callee->has_rest && !trace_rest_list(ir, po->callee, args, n, fl[blvl], vobj, &nvobj)) { why = "rest parameter"; goto done; }
                 break;
             }
             if (fh == NULL || ir->value_types[fv] != SP_TIR_T_REF || trace_ir_runtime_type(ir, fv) != (uint8_t)T_FUNCTION ||
@@ -6387,6 +6502,7 @@ walked:
             memset(fl[blvl], 0, sizeof fl[blvl]);
             for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
             if (!trace_fill_defaults(ir, po->callee, n, fl[blvl], tg_v, tg_k, &ntg)) goto done;
+            if (po->callee->has_rest && !trace_rest_list(ir, po->callee, args, n, fl[blvl], vobj, &nvobj)) { why = "rest parameter"; goto done; }
             break;
         }
         case OP_INVOKE: case OP_INVOKE_NAMED: if (po->native && po->arg == 0U) {   /* array.pop(): the last element, and the length drops at the iteration's end */
@@ -6592,7 +6708,7 @@ walked:
             const SClass *kc;
             SpValue mv;
             unsigned n = po->arg;
-            if (n > 15U || depth < n + 1U || blvl >= 3U) goto done;
+            if (n > 15U || depth < n + 1U || blvl >= TRACE_LVL_MAX) goto done;
             for (unsigned k = n; k > 0U; k--) args[k - 1U] = stack[--depth];
             recv = stack[--depth];
             h = recv < (uint32_t)slot_total * 2U + (uint32_t)np * 8U + 16U ? ihint[recv] : NULL;
@@ -6609,6 +6725,12 @@ walked:
             fl[blvl][0] = recv;
             for (unsigned k = 0U; k < n; k++) fl[blvl][k + 1U] = args[k];
             if (!trace_fill_defaults(ir, po->callee, n + 1U, fl[blvl], tg_v, tg_k, &ntg)) goto done;
+            if (po->callee->has_rest) {
+                if (n + 1U < (unsigned)po->callee->nparams) { why = "rest parameter"; goto done; }
+                for (unsigned k = n; k > 0U; k--) args[k] = args[k - 1U];
+                args[0] = recv;
+                if (!trace_rest_list(ir, po->callee, args, n + 1U, fl[blvl], vobj, &nvobj)) { why = "rest parameter"; goto done; }
+            }
             break;
         }
         case OP_RETURN_NIL:
@@ -6619,7 +6741,11 @@ walked:
             } else if (fctor[blvl] != 0U) {
                 stack[depth++] = fctor[blvl];
             } else {
-                if (!path_pops(path, np, i) || !sp_tir_emit_const_i64(ir, 0, &r)) { why = "return nil that is used"; goto done; }
+                if (!sp_tir_emit_const_i64(ir, 0, &r)) goto done;
+                if (!path_pops(path, np, i)) {
+                    if (ntg >= 32U) { why = "return nil that is used"; goto done; }
+                    tg_v[ntg] = r; tg_k[ntg++] = 2U;
+                }
                 stack[depth++] = r;
             }
             blvl--;
@@ -7255,7 +7381,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
         trace_chain_head(parent)->vtries = 7U;
         fail_reason = "the chain has this path"; goto done;
     }
-    if (is_side && parent->turns != g_turns) {   /* an inner loop that goes round a different number of times: every number would want a trace of its own */
+    if (is_side && parent->turns != g_turns && trace_chain_head(parent)->nturns++ >= TRACE_TURN_VARIANTS) {   /* an inner loop that goes round another number of times: a few numbers get a trace of their own */
         trace_chain_head(parent)->vtries = 7U;
         fail_reason = "the inner loops go round another number of times"; goto done;
     }
@@ -7295,6 +7421,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
     if (emitted && getenv("SPRINT_TRACE_JIT_DUMP")) { (void)fprintf(stderr, "trace-jit: emitted IR (%zu instructions):\n", ir.count); (void)sp_tir_dump(&ir, stderr); }
     if (!emitted) {
             fail_reason = "native trace emission rejected IR";
+            if (is_side) { uint8_t *const vt = &trace_chain_head(parent)->vtries; *vt = (uint8_t)(*vt > 4U ? 7U : *vt + 3U); }   /* (a long attempt) */
             if (trace_debug_env()) {
                 unsigned phis = 0U;
                 for (size_t k = 0U; k < ir.count; k++) phis += ir.inst[k].op == SP_TIR_PHI;
@@ -7419,6 +7546,16 @@ uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here) {
     return total;
 }
 
+/* a loop with unrolled inner loops that runs enough turns per entry: compiled code of the function calls the trace, however short the loop */
+int jit_trace_unrolled(const Proto *p, uint32_t header, uint32_t here) {
+    const struct JitProto *jp = p->jit;
+    if (jp == NULL) return 0;
+    for (const TraceRegion *tr = jp->traces; tr != NULL; tr = tr->next)
+        if (!tr->is_side && !tr->is_variant && !tr->dead && tr->entry != NULL && tr->header >= header && tr->header < here && tr->turns != 0U && tr->entries >= 4U &&
+            tr->entry_iters * (1U + (uint64_t)tr->turns) >= tr->entries * 6U) return 1;
+    return 0;
+}
+
 /* the region JIT cannot take a loop whose trace was demoted for variant hopping: the trace is better than the interpreter, bring it back */
 int jit_trace_revive(const Proto *p, uint32_t header) {
     struct JitProto *jp = p->jit;
@@ -7432,6 +7569,13 @@ int jit_trace_revive(const Proto *p, uint32_t header) {
 }
 
 /* does the loop whose header is at `header` have a trace that is ready to run? (the region JIT calls it from an enclosing loop) */
+/* a loop that has or had a trace (one that was demoted is left alone) */
+int jit_trace_known(const Proto *p, uint32_t header) {
+    const struct JitProto *jp = p->jit;
+    if (jp == NULL) return 0;
+    for (const TraceRegion *tr = jp->traces; tr != NULL; tr = tr->next) if (!tr->is_side && tr->header == header) return 1;
+    return 0;
+}
 int jit_trace_has(const Proto *p, uint32_t header) {
     const struct JitProto *jp = p->jit;
     if (jp == NULL) return 0;
@@ -7483,9 +7627,9 @@ static int jit_trace_after(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, 
             hr->hops += TRACE_HOPS_MAX - vm->trace_hops;
             hr->hop_iters += budget_before - vm->ileft;
             if (hr->hop_exempt) { hr->hops = 0U; hr->hop_iters = 0U; }
-            else if (hr->hops >= 4096U && hr->hop_iters >= (hr->rich ? hr->hops / 2U : hr->hops * TRACE_HOP_ITERS)) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
+            else if (hr->hops >= 4096U && hr->hop_iters * (1U + (uint64_t)hr->turns) >= (hr->rich ? hr->hops / 4U : hr->hops * TRACE_HOP_ITERS)) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
             else if (hr->hops >= 4096U && !hr->dead && ++hr->hop_bad < 3U) { hr->hops = 0U; hr->hop_iters = 0U; }   /* a warm-up (paths still being recorded) is not a verdict */
-            if (hr->hops >= 4096U && hr->hop_iters < (hr->rich ? hr->hops / 2U : hr->hops * TRACE_HOP_ITERS) && !hr->dead && !hr->hop_exempt) {
+            if (hr->hops >= 4096U && hr->hop_iters * (1U + (uint64_t)hr->turns) < (hr->rich ? hr->hops / 4U : hr->hops * TRACE_HOP_ITERS) && !hr->dead && !hr->hop_exempt) {
                 hr->dead = 1; hr->dead_hops = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu variant hops over %llu iterations)\n",
@@ -7599,7 +7743,7 @@ int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *side_parent_
     struct JitProto *jp = c->jp;
     if (c->gen != jp->trace_gen + 1U || vm->ileft == 0U) return -1;   /* a trace counts a turn, then looks at the budget: it must not start without any */
     TraceRegion *first = c->tr;
-    if (first->entries >= 4090U || base + first->mod_slot0 + 16U > vm->stack_end) return -1;   /* near a demotion check: the full path does it */
+    if (first->entries >= 4090U || base + first->mod_slot0 + TRACE_SCRATCH > vm->stack_end) return -1;   /* near a demotion check: the full path does it */
     Frame *fr = &vm->frames[vm->nframes - 1];
     Proto *p = fr->fn->proto;
     SpValue *sp = base + p->nlocals + c->depth;
@@ -7695,7 +7839,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
      * with the exact bytecode PC and the VM budget already materialized. */
     const uint64_t budget_before = vm->ileft;
     /* module variables travel through scratch slots above the operand stack: copied in here, written back right after the run */
-    if (base + first->mod_slot0 + 16U > vm->stack_end) return 0;   /* the module variables (up to 8), then the scratch slots of table writes */
+    if (base + first->mod_slot0 + TRACE_SCRATCH > vm->stack_end) return 0;   /* the module variables (up to 8), then the scratch slots of table writes */
     for (unsigned k = 0U; k < first->nmod; k++) base[first->mod_slot0 + k] = vm->slots[first->mod_idx[k]];
     vm->trace_hops = TRACE_HOPS_MAX;
     result = first->entry(base, &vm->ileft);
@@ -7707,7 +7851,7 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
         if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
         if (root->entries >= 4096U) {
             const uint64_t need = min_iters > 0 && root->sunk != 0U ? ((uint64_t)min_iters + 3U) / 4U : (uint64_t)(min_iters > 0 ? min_iters : 0);
-            if (root->entry_iters < root->entries * need && !root->dead) {
+            if (root->entry_iters * (1U + (uint64_t)root->turns) < root->entries * need && !root->dead) {   /* (an iteration with unrolled inner loops counts for all their turns) */
                 root->dead = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu entries ran %llu iterations)\n",
@@ -7757,6 +7901,8 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
 int jit_trace_bridge(VM *vm, SpValue *base, BridgeCell *c, uint8_t *s) { (void)vm; (void)base; (void)c; (void)s; return -1; }
 void jit_trace_bridge_arm(VM *vm, Proto *p, uint32_t h, uint32_t d, uint32_t e, BridgeCell *c) { (void)vm; (void)p; (void)h; (void)d; (void)e; c->gen = 0U; }
 int jit_trace_has(const Proto *p, uint32_t header) { (void)p; (void)header; return 0; }
+int jit_trace_known(const Proto *p, uint32_t header) { (void)p; (void)header; return 1; }
+int jit_trace_unrolled(const Proto *p, uint32_t header, uint32_t here) { (void)p; (void)header; (void)here; return 0; }
 int jit_trace_revive(const Proto *p, uint32_t header) { (void)p; (void)header; return 0; }
 uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here) { (void)p; (void)header; (void)here; return 0; }
 void jit_trace_free_all(struct JitProto *jp) { (void)jp; }

@@ -27,10 +27,9 @@ let modules = 0
 let U8_PATTERN = L.char(91, 0, 45, 0x7f, 0xc2, 45, 0xf4, 93, 91, 0x80, 45, 0xbf, 93, 42)
 let last_trace = nil
 let envs = {}          # function of a loaded chunk -> [setter of its globals, its globals]
-let box = nil
-let pass_on = nil      # what a coroutine yields to stop everything around it as well
+# v: what a coroutine yields to stop everything around it as well
 export func set_pass_on(v):
-    pass_on = v
+    L.copass(v)
 let rng = [_love.seed(0xCBBF7A44, 0x0139408D)]
 # where source text comes from: path -> text or nil. A host (the love module) puts its own in place
 let readers = [func(path): read_disk(path)]
@@ -397,45 +396,14 @@ func s_gmatch(s = nil, p = nil):
     return func(): L.gnext(state)
 
 # ---- coroutines -------------------------------------------------------------
-# yield cannot take a value back: what resume passes travels in `box`
-func co_body(f):
-    let a = box
-    box = nil
-    return f(...a)
+# resume and yield are L.resume and L.yield: the interpreter switches at once
 func co_create(f):
     if L.type(f) != "function":
         fail(f"bad argument #1 to 'create' (function expected, got {L.type(f)})")
-    return coroutine.create(func(): co_body(f))
-func co_wait(co, r):
-    while r == pass_on:           # a thread of the love module that waits inside a coroutine of its own: everything around it waits too
-        yield r
-        r = L.go(co)
-    return r
-func co_resume(co, ...a):
-    if L.type(co) != "thread":
-        fail("bad argument #1 to 'resume' (coroutine expected)")
-    try:
-        box = a
-        let r = L.go(co)
-        if pass_on != nil:
-            r = co_wait(co, r)
-        return [true, ...L.mv(r)]
-    catch e:
-        return [false, L.errval(e)]
-func co_yield(...a):
-    if coroutine.current() == nil:
-        L.fail("attempt to yield across C-call boundary", 0)
-    yield a
-    let r = box
-    box = nil
-    return r
+    return L.cocreate(f) ?? L.cocreate(func(...a): f(...a))
 func co_wrap(f):
     let co = co_create(f)
-    func go(...a):
-        box = a
-        let r = L.go(co)
-        return r if pass_on == nil else co_wait(co, r)
-    return go
+    return func(...a): L.cogo(co, a)
 func co_status(co):
     return coroutine.status(co)
 func co_running():
@@ -703,7 +671,7 @@ func setup():
     let bit = {"band": L.band, "bor": L.bor, "bxor": L.bxor, "bnot": L.bnot, "lshift": L.lshift, "rshift": L.rshift, "arshift": L.arshift, "rol": L.rol,
         "ror": L.ror, "tobit": L.tobit, "tohex": L.tohex, "bswap": L.bswap}
     G["bit"] = bit
-    G["coroutine"] = {"create": co_create, "resume": co_resume, "yield": co_yield, "wrap": co_wrap, "status": co_status, "running": co_running,
+    G["coroutine"] = {"create": co_create, "resume": L.resume, "yield": L.yield, "wrap": co_wrap, "status": co_status, "running": co_running,
         "isyieldable": func(): coroutine.current() != nil}
     G["os"] = {"time": o_time, "clock": o_clock, "date": o_date, "exit": o_exit, "getenv": o_getenv, "remove": o_remove, "difftime": func(a, b = 0): a - b, "tmpname": o_tmpname, "rename": o_rename,
         "execute": func(c = nil): 0 if c == nil else -1, "setlocale": func(l = nil, c = nil): "C" if l in [nil, "", "C"] else nil}

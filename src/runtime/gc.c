@@ -157,6 +157,7 @@ static void blacken(VM *vm, Obj *o) {
         SCoroutine *co = (SCoroutine *)o;
         mark_obj(vm, (Obj *)co->fn);
         if (co->status == CO_SUSPENDED && co->block) mark_exec(vm, &co->st);
+        mark_obj(vm, (Obj *)co->waiting);
         break;
     }
     case T_CLASS: {
@@ -185,7 +186,8 @@ static void blacken(VM *vm, Obj *o) {
         mark_obj(vm, (Obj *)e->kind);
         mark_obj(vm, (Obj *)e->message);
         mark_obj(vm, (Obj *)e->file);
-        mark_obj(vm, (Obj *)e->trace);
+        if (e->trace) mark_obj(vm, (Obj *)e->trace);
+        if (e->frames) mark_obj(vm, (Obj *)e->frames);
         mark_val(vm, e->cause);
         mark_val(vm, e->data);
         mark_val(vm, e->suppressed);
@@ -201,7 +203,7 @@ static size_t obj_size(Obj *o) {
     case T_ARRAY: return sizeof(SArray) + (size_t)((SArray *)o)->h.icap * sizeof(SpValue) + (array_inline((SArray *)o) ? 0U : (size_t)((SArray *)o)->cap * array_esize((SArray *)o));
     case T_TABLE: {
         STable *t = (STable *)o;
-        return sizeof(STable) + (size_t)t->h.icap * sizeof(TEntry) + (table_inline(t) ? 0U : (size_t)t->cap * sizeof(TEntry)) + (size_t)t->idxcap * sizeof(int32_t);
+        return sizeof(STable) + (size_t)t->h.icap * sizeof(TEntry) + (table_inline(t) ? 0U : (size_t)t->cap * sizeof(TEntry)) + (size_t)t->idxcap * (t->idx ? sizeof(int32_t) : sizeof(TEntry));
     }
     case T_FUNCTION: return sizeof(SFunc) + (size_t)((SFunc *)o)->nup * sizeof(SCell *);
     case T_CELL: return sizeof(SCell);
@@ -220,7 +222,7 @@ static void free_obj(VM *vm, Obj *o) {
     size_t sz = obj_size(o);
     switch (o->type) {
     case T_ARRAY: if (!array_inline((SArray *)o)) free(((SArray *)o)->data); break;
-    case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents); free(((STable *)o)->idx); break;
+    case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents - (((STable *)o)->idx ? 0 : ((STable *)o)->idxcap)); free(((STable *)o)->idx); break;
     case T_FUNCTION: if (!o->icap) free(((SFunc *)o)->up); break;
     case T_CLASS: free(((SClass *)o)->dflt); break;
     case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
@@ -283,6 +285,7 @@ static void each_child(VM *vm, Obj *o, ChildFn f, void *ctx) {
         SCoroutine *co = (SCoroutine *)o;
         f(vm, o, v_obj(T_FUNCTION, co->fn), ctx);
         if (co->status == CO_SUSPENDED && co->block) exec_children(vm, o, &co->st, f, ctx);
+        if (co->waiting) f(vm, o, v_obj(T_COROUTINE, co->waiting), ctx);
         break;
     }
     case T_CLASS: {
@@ -301,7 +304,9 @@ static void each_child(VM *vm, Obj *o, ChildFn f, void *ctx) {
     case T_ERROR: {
         SError *e = (SError *)o;
         f(vm, o, v_obj(T_STRING, e->kind), ctx); f(vm, o, v_obj(T_STRING, e->message), ctx); f(vm, o, v_obj(T_STRING, e->file), ctx);
-        f(vm, o, v_obj(T_STRING, e->trace), ctx); f(vm, o, e->cause, ctx); f(vm, o, e->data, ctx); f(vm, o, e->suppressed, ctx);
+        if (e->trace) f(vm, o, v_obj(T_STRING, e->trace), ctx);
+        if (e->frames) f(vm, o, v_obj(T_ARRAY, e->frames), ctx);
+        f(vm, o, e->cause, ctx); f(vm, o, e->data, ctx); f(vm, o, e->suppressed, ctx);
         break;
     }
     default: break;   /* natives: their trace callbacks are not enumerable here */
@@ -346,6 +351,9 @@ static void gc_mark_roots(VM *vm) {
     for (int i = 0; i < vm->nnroot; i++) mark_val(vm, vm->nroot_stack[i]);
     for (const HostRef *r = vm->hrefs; r; r = r->next) mark_val(vm, r->v);
     mark_val(vm, vm->pend_obj);
+    mark_val(vm, vm->sw_val);
+    if (vm->lua_none) mark_obj(vm, &vm->lua_none->h);
+    if (vm->lua_pass) mark_obj(vm, vm->lua_pass);
     mark_val(vm, vm->uncaught);
     if (vm->lua_str) mark_obj(vm, &vm->lua_str->h);
     if (vm->lua_native) mark_obj(vm, &vm->lua_native->h);
@@ -527,7 +535,7 @@ void vm_free(VM *vm) {
         Obj *n = o->next;
         switch (o->type) {
         case T_ARRAY: if (!array_inline((SArray *)o)) free(((SArray *)o)->data); break;
-        case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents); free(((STable *)o)->idx); break;
+        case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents - (((STable *)o)->idx ? 0 : ((STable *)o)->idxcap)); free(((STable *)o)->idx); break;
         case T_FUNCTION: if (!o->icap) free(((SFunc *)o)->up); break;
         case T_CLASS: free(((SClass *)o)->dflt); break;
         case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;

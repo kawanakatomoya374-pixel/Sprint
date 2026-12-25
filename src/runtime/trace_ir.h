@@ -81,6 +81,7 @@ int sp_tir_emit_phi(SpTraceIR *ir, SpTIRType type, SpTIRValue entry, SpTIRValue 
 int sp_tir_set_phi_backedge(SpTraceIR *ir, SpTIRValue phi, SpTIRValue backedge);
 int sp_tir_emit_binary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue b, SpTIRValue *out);
 int sp_tir_emit_unary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue *out);
+int sp_tir_emit_runguard(SpTraceIR *ir, SpTIRValue table, int64_t first);
 int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b);
 int sp_tir_emit_sget(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTIRValue table, SpTIRValue key, int absent, SpTIRValue *out);
 int sp_tir_emit_alen(SpTraceIR *ir, SpTIRValue array, SpTIRValue *out);
@@ -108,6 +109,8 @@ int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
 int sp_tir_hoist_loads(SpTraceIR *ir);
 int sp_tir_hoist_walks(SpTraceIR *ir, int hoist);
 int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
+int sp_tir_early_guards(SpTraceIR *ir);
+int sp_tir_share_ents(SpTraceIR *ir);
 int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);

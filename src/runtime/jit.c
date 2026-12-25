@@ -172,6 +172,10 @@ typedef struct JRegion {
     int unit;                /* a whole function (hdr = 0) rather than a loop */
     int nent;                /* loop regions: entries and the steps they ran (a region that is left at once is dropped) */
     uint64_t work;
+    uint8_t dropped, again;  /* it was dropped because it kept being left at once; how often it got another chance since */
+    uint32_t idle;           /* turns of the loop since then */
+    uint8_t ended;           /* 1: it ran to the loop's end once */
+    uint8_t second;          /* the loop's trace was given up once and has had its second chance */
     int64_t inl_extent;      /* loop regions: bytes above the frame base that inlined calls use (0: none), checked at entry */
     int oks, fails;          /* units: normal returns / entry-guard failures of the outermost call */
     int nk0, nk;             /* kt[nk0..nk): objects the code refers to (classes, methods), kept alive by the GC */
@@ -181,6 +185,7 @@ typedef struct JRegion {
     int inv_inst;            /* the code has an INVOKE on an instance guarded by one class: a candidate for polymorphic recompilation */
     uint8_t recomp, nrecomp; /* new type feedback arrived (loop regions: recompile at the next visit; units: see unit_recompile), and how many times that happened */
     uint8_t retype;          /* how many times the code was made again because its guards kept failing */
+    uint8_t settled;         /* made again without assumptions about arguments whose type varies */
     int left;                /* times a guard inside the code sent it back to the interpreter */
     struct JRegion *older;   /* units: the code this one replaces. Compiled callers hold the address of its `u` (kept up to date) and activations may still run it */
     int active;              /* loop regions: activations running now (a native callback can enter the same loop again): the code must stay */
@@ -439,6 +444,15 @@ typedef struct {
 } JC;
 
 /* is there a table to look at behind the guess? (a loop variable's guess may be the type alone) */
+/* the constant string an operand is: also after a branch between it and its use moved it to its stack slot (the hint still points into the constants) */
+static const SString *key_const(const JC *c, const Ent *e) {
+    if (e->kind == EK_K) return c->kt[e->idx].type == T_STRING ? AS_STR(c->kt[e->idx]) : NULL;
+    for (int k = 0; k < 2; k++) {
+        const SpValue *const from = k ? c->kt : c->p->consts;
+        if (e->hint != NULL && (uintptr_t)e->hint >= (uintptr_t)from && (uintptr_t)e->hint < (uintptr_t)(from + c->p->nconsts)) return e->hint->type == T_STRING ? AS_STR(*e->hint) : NULL;
+    }
+    return NULL;
+}
 static int hint_table(const Ent *e) { return e->hint && e->hint->type == T_TABLE && e->hint->as.o; }
 static const SpValue *call_result_hint(const JC *c, uint32_t next_pc) {
     const struct JitProto *jp = c->p->jit;
@@ -1387,6 +1401,10 @@ static const SString *hook_name(const SClass *k, int op, int n) {
     return NULL;
 }
 
+typedef int (*OpHelper)(VM *, const SpValue *, const SpValue *, SpValue *);
+static int do_helper_op(JC *c, uint32_t pc, OpHelper h, int n, int ty);
+static int jh_fmod(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
+static int jh_ffdiv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
 static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
@@ -1405,7 +1423,7 @@ static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     Ent *a = &c->st[pa], *b = &c->st[pb];
     int ta = a->ty, tb = b->ty;
     int fl = (ta == TY_FLT || tb == TY_FLT);
-    if ((op == OP_FLOOR_DIV || op == OP_MOD) && fl) FAIL("float floor division / modulo");
+    if ((op == OP_FLOOR_DIV || op == OP_MOD) && fl) return do_helper_op(c, pc, op == OP_MOD ? jh_fmod : jh_ffdiv, 2, TY_FLT);
     if (a->kind != EK_MEM && !(a->kind == EK_K && b->kind == EK_K) && a->kind != EK_MOD && b->kind != EK_MOD &&
         (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV) && c->reg_on)
         return arith_reg(c, op, pa, pb, fl || op == OP_DIV);
@@ -2046,6 +2064,17 @@ static int jh_pow(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) {
     return 1;
 }
 
+/* // and % with a float among the operands (a divisor of zero is the interpreter's) */
+static int jh_fdivmod(const VM *vm, const SpValue *a, const SpValue *b, SpValue *dst, int mod) {
+    if (!IS_NUM(*a) || !IS_NUM(*b) || (a->type == T_INT && b->type == T_INT)) return 0;
+    const double x = a->type == T_INT ? (double)a->as.i : a->as.f, y = b->type == T_INT ? (double)b->as.i : b->as.f;
+    if (y >= 0.0 && y <= 0.0) return 0;
+    *dst = v_float(mod ? num_fmod(vm->lua != 0, x, y) : floor(x / y));
+    return 1;
+}
+static int jh_fmod(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { return jh_fdivmod(vm, a, b, dst, 1); }
+static int jh_ffdiv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { return jh_fdivmod(vm, a, b, dst, 0); }
+
 #if SP_JIT_X86
 #define HAVE_TS 1   /* the stencils hget_ts / hset_ts exist */
 #else
@@ -2639,6 +2668,22 @@ static int do_native(JC *c, uint32_t pc, int len, int pm, int argc, const Native
             }
         }
 #endif
+        if (argc == 1 && lua_pure_native(nd) && (!strcmp(nd->name, "ifloor") || !strcmp(nd->name, "iceil"))) {   /* the bounds of a Lua loop: an integer is its own floor */
+            Ent *v = &c->st[pm + 1];
+            const int isint = v->ty == TY_INT || (v->ty == TY_UNK && hint_ty(v->hint) == TY_INT);
+            if (isint && (v->kind == EK_LOC || v->kind == EK_MEM)) {
+                if (!need(c, pm + 1, TY_INT) || !flush_regs(c)) return 0;
+                v = &c->st[pm + 1];
+                c->xe = -1;
+                EM(ST_mov, soff(c, pm), roff(c, v, pm + 1), 0, 0, 0, 0);
+                c->dep -= 2;
+                Ent *r = push(c, EK_MEM, TY_INT, 0);
+                if (!r) return 0;
+                r->ppc = pc;
+                c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                return 1;
+            }
+        }
         {   /* Lua's one(v), the first of a call's values: nearly always v itself, so what is guessed of v is guessed of the result */
             const Ent *v = &c->st[pm + 1];
             const int same = lua_trace_native(nd) == 1;
@@ -2759,8 +2804,20 @@ static int jh_tostr(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn
 static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper);
+/* L.pairs(t) / L.ipairs(t) whose result only FOR_PREP sees: t; jh_fprep_lua makes the loop state of it */
+static int jh_lfor(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)argc; (void)fn; (void)want;
+    if (argv[0].type != T_TABLE) return 0;
+    *dst = argv[0];
+    return 1;
+}
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty) {
-    if (lua_pure_native(nd)) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lua);
+    if (lua_pure_native(nd)) {
+        const int m = argc == 1 ? lua_for_native(nd) : 0;
+        /* for k, v in pairs(t): no iterator is made, FOR_PREP right behind gets the table itself */
+        if (m != 0 && c->code[pc] == OP_INVOKE && c->code[pc + 4U] == OP_FOR_PREP && c->cur_ic == 0) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lfor);
+        return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lua);
+    }
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
 }
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper) {
@@ -2863,14 +2920,19 @@ static int do_construct(JC *c, uint32_t pc, int len, int argc, SClass *k) {
     if (k->fast == 0) vm_class_analyze(k);
     if (k->fast != 1) FAIL("class not analysed");
     const SFunc *init = k->init;
-    if (init && (!init->proto || init->proto->nparams != argc + 1 || init->proto->has_rest || init->proto->ndefaults != 0 ||
-                 init->proto->nrequired != argc + 1))
+    Proto *const ip = init ? init->proto : NULL;
+    const int dflt = ip != NULL && ip->ndefaults > 0 && ip != c->p && !ip->has_rest && argc + 1 >= ip->nrequired && argc + 1 <= ip->nparams && ip->nparams <= 12;   /* literal defaults fill up the arguments, below */
+    if (dflt && (!ip->junit || ip->defk_state != 1)) {
+        if (!ip->junit && ip->jcall < 0x3fffffff && c->p->jit) { c->p->jit->wait_callee = 1; }
+        FAIL("constructor with defaults: not compiled yet");
+    }
+    if (init && !dflt && (!ip || ip->nparams != argc + 1 || ip->has_rest || ip->ndefaults != 0 || ip->nrequired != argc + 1))
         FAIL("constructor arity");
     if (!init && argc != 0) FAIL("constructor arity");
     int ck = kadd(c, v_obj(T_CLASS, (Obj *)k));            /* keeps the class (and init) alive with the code */
     int fk = init ? kadd(c, v_obj(T_FUNCTION, (Obj *)(uintptr_t)init)) : 0;
     if (ck < 0 || fk < 0) FAIL("too many constants");
-    if (init && inl_enabled && c->nest <= 1 && (c->nest == 0 || pf == c->pos0) && init->proto != c->p && argc < 11 && c->dep + 2 < c->stcap && k->nfields <= 14 &&
+    if (init && !dflt && inl_enabled && c->nest <= 1 && (c->nest == 0 || pf == c->pos0) && init->proto != c->p && argc < 11 && c->dep + 2 < c->stcap && k->nfields <= 14 &&
         c->st[pf].kind != EK_REG) {
         const Proto *kp = init->proto;
         const uint8_t *kcode = kp->ocode ? kp->ocode : kp->code;
@@ -2967,6 +3029,15 @@ static int do_construct(JC *c, uint32_t pc, int len, int argc, SClass *k) {
     if (!flush_from(c, c->d0, c->dep)) return 0;
     int x = exit_for(c, pc, c->dep);
     if (x < 0) FAIL("out of memory");
+    if (dflt) {   /* after the exit, which runs the call as it is written */
+        for (int i = argc + 1; i < ip->nparams; i++) {
+            int ki = kadd(c, ip->defk[i - ip->nrequired]);
+            if (ki < 0) FAIL("too many constants");
+            Ent *e = push(c, EK_K, ty_of(&ip->defk[i - ip->nrequired], 0), ki);
+            if (!e || !materialize(c, c->dep - 1)) return 0;
+        }
+        argc = ip->nparams - 1;
+    }
     c->xe = x;
     c->hq2 = (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len);
     if (init) EM(ST_uctor, soff(c, pf), argc, koff(fk), soff(c, c->dep), 0, (uint64_t)(uintptr_t)k);
@@ -3946,6 +4017,18 @@ static int jh_fprep(VM *vm, const SpValue *ops, unsigned s, SpValue *dst) {
     return 1;
 }
 
+/* the same behind jh_lfor: n = the local, or'ed with 1 << 16 for ipairs */
+static int jh_fprep_lua(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
+    (void)dst;
+    SpValue *st = vm->frames[vm->nframes - 1].base + (n & 0xffffU);
+    if (ops[0].type != T_TABLE) return jh_fprep(vm, ops, n & 0xffffU, dst);
+    if (!(n >> 16)) AS_TABLE(ops[0])->h.xt = 1U;   /* positions in it are held from here on (table.c t_drop_first) */
+    st[0] = ops[0];
+    st[1] = v_int(0);
+    st[2] = v_int(n >> 16 ? LUA_FOR_IPAIRS : LUA_FOR_PAIRS);
+    return 1;
+}
+
 /* for i, v in enumerate(array): stepped in place; any other source of an enumerate goes back to the interpreter */
 static int jh_enumnext(VM *vm, SpValue *st, SpValue *dst, unsigned n) {
     (void)vm;
@@ -4069,7 +4152,8 @@ static int do_for_next_tab(JC *c, uint32_t pc, uint32_t *skip, int s, int n, int
     if (!set_target(c, pc + 8 + (uint32_t)off, pc, 0)) return 0;
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
-    EM(ST_tnext, dst, s * 16, n, 0, 0, (uint64_t)(uintptr_t)helper);
+    if (HAVE_TS && c->vm->lua && n == 2 && helper == jh_tnext) EM(ST_tnext_lua, dst, s * 16, n, 0, 0, (uint64_t)(uintptr_t)helper);
+    else EM(ST_tnext, dst, s * 16, n, 0, 0, (uint64_t)(uintptr_t)helper);
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     if (dl >= 0) {
         c->vt[dl] = (uint8_t)(0x80 | ty);
@@ -4723,12 +4807,13 @@ static int do_get_index_h(JC *c, uint32_t pc) {
      * taken before the operands are materialized, which turns the constant into a stack slot */
     const SpValue *rhint = NULL;
     int64_t he = -1;
-    int skey = 0;
+    int skey = 0, tab = 0;
     {
         const Ent *ha = &c->st[pa], *hb = &c->st[pb];
-        if (hint_table(ha) && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING) {
+        const SString *const ks = key_const(c, hb);
+        if (hint_table(ha) && ks != NULL) {
             const STable *ht = AS_TABLE(*ha->hint);
-            he = table_find_sstr(ht, AS_STR(c->kt[hb->idx]));
+            he = table_find_sstr(ht, ks);
             if (he >= 0) rhint = &ht->ents[he].val;
         } else if (hint_table(ha) && hb->hint && hb->hint->type == T_STRING) {   /* a variable key: any value of the table is the guess */
             const STable *ht = AS_TABLE(*ha->hint);
@@ -4747,6 +4832,10 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             const int tk = typed_kind(*ha->hint);
             rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
         }
+        if (c->vm->lua && ha->hint == NULL && ha->ty == TY_UNK) {   /* nothing is known of the container (a loop's value, a call's result): in a Lua program it is a table */
+            if (ks != NULL || (hb->hint && hb->hint->type == T_STRING)) skey = 1;
+            else tab = 1;
+        }
     }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
@@ -4756,11 +4845,11 @@ static int do_get_index_h(JC *c, uint32_t pc) {
 #if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hget_sk, soff(c, pa), roff(c, a, pa), roff(c, b, pb), (int32_t)(he * (int64_t)sizeof(TEntry)), (int32_t)he, (uint64_t)(uintptr_t)jh_getidx);
     else if (skey && HAVE_TS) EM(ST_hget_ts, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
-    else if (a->hint && a->hint->type == T_TABLE) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
+    else if (tab || (a->hint && a->hint->type == T_TABLE)) EM(ST_hget_ti, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else
 #endif
     EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
-    (void)he; (void)skey;
+    (void)he; (void)skey; (void)tab;
     c->dep -= 2;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;
@@ -4778,8 +4867,8 @@ static int do_set_index_h(JC *c) {
     {
         const Ent *ha = &c->st[pa], *hi = &c->st[pi];
         skey = hi->hint && hi->hint->type == T_STRING;
-        if (hint_table(ha) && hi->kind == EK_K && c->kt[hi->idx].type == T_STRING)
-            he = table_find_sstr(AS_TABLE(*ha->hint), AS_STR(c->kt[hi->idx]));
+        const SString *const ks = key_const(c, hi);
+        if (hint_table(ha) && ks != NULL) he = table_find_sstr(AS_TABLE(*ha->hint), ks);
     }
     if (!flush_regs(c)) return 0;
     for (int q = pa; q <= pv; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
@@ -4789,7 +4878,7 @@ static int do_set_index_h(JC *c) {
 #if SP_JIT_X86 || SP_JIT_A64
     if (he >= 0 && he < (1 << 24)) EM(ST_hset_sk, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), (int32_t)he, (uint64_t)(uintptr_t)jh_setidx);
     else if (skey && HAVE_TS) EM(ST_hset_ts, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
-    else if (a->hint && a->hint->type == T_TABLE) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
+    else if (a->hint ? a->hint->type == T_TABLE : c->vm->lua && a->ty == TY_UNK) EM(ST_hset_ti, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
     else
 #endif
     EM(ST_hset, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
@@ -5613,7 +5702,7 @@ static int do_for_prep(JC *c, uint32_t pc) {
     int lua_it = 0;   /* for k, v in L.pairs(t): the iterator turns into the state of a loop over the table */
     if (c->vm->lua && pc >= 4U && c->code[pc - 4U] == OP_INVOKE && c->code[pc - 1U] == 1U && rd16(c->code + pc - 3U) < (unsigned)c->p->nconsts && c->p->consts[rd16(c->code + pc - 3U)].type == T_STRING) {
         const SString *nm = AS_STR(c->p->consts[rd16(c->code + pc - 3U)]);
-        lua_it = (nm->len == 5U && memcmp(nm->dp, "pairs", 5U) == 0) || (nm->len == 6U && memcmp(nm->dp, "ipairs", 6U) == 0);
+        lua_it = nm->len == 5U && memcmp(nm->dp, "pairs", 5U) == 0 ? 1 : nm->len == 6U && memcmp(nm->dp, "ipairs", 6U) == 0 ? 2 : 0;
     }
     if (lua_it || (ps && (ps->type == T_STRING || ps->type == T_TABLE))) {
         static const SpValue sample[2] = {{.type = T_STRING}, {.type = T_TABLE}};
@@ -5622,7 +5711,7 @@ static int do_for_prep(JC *c, uint32_t pc) {
         if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
         c->xe = gexit(c);
         if (c->xe < 0) FAIL("out of memory");
-        EM(ST_hconcat, soff(c, c->dep), soff(c, pa), s, soff(c, c->dep), 0, (uint64_t)(uintptr_t)jh_fprep);
+        EM(ST_hconcat, soff(c, c->dep), soff(c, pa), lua_it == 2 ? s | 1 << 16 : s, soff(c, c->dep), 0, (uint64_t)(uintptr_t)(lua_it ? jh_fprep_lua : jh_fprep));
         c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
         c->vt[s] = 0x80 | TY_UNK;
         c->vt[s + 1] = 0x80 | TY_INT;
@@ -6448,7 +6537,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     if (c->unit && p->trace_any) {
         uint32_t br[4][2];
         /* only loops that run many iterations per call: short or call-heavy loops are faster in the function's own region (sudoku, nbody_obj, msort) */
-        if (bridge_scan(p, c->code, 0, end, br, 4) > 0 && jit_trace_inner_ticks(p, 0, end) >= (uint64_t)vm->jit_thresh * 64U) unit_bridge = 1;   /* long loops stay traces; the code around them is compiled and calls them */
+        if (bridge_scan(p, c->code, 0, end, br, 4) > 0 && (jit_trace_inner_ticks(p, 0, end) >= (uint64_t)vm->jit_thresh * 64U || jit_trace_unrolled(p, 0, end))) unit_bridge = 1;   /* long loops stay traces; the code around them is compiled and calls them */
     }
     /* an inner loop that the TraceJIT already runs stays with it: a region around both would swallow the trace */
     if (p->trace_any && (!c->unit || unit_bridge)) {
@@ -6750,6 +6839,7 @@ static void unit_recompile(VM *vm, struct JitProto *jp, JRegion *x, const Frame 
     r->retype = x->retype;
     r->oks = x->oks;
     r->fails = x->fails;
+    r->settled = x->settled;
     r->older = x;
     jp->unit = r;
     if (x->proto->junit) x->proto->junit = &r->u;
@@ -6833,6 +6923,12 @@ static void jit_finish(VM *vm, int id) {
     left_often(vm, x, f, fp, e->pc, 0);
 }
 
+static int trace_once_more(Proto *p, uint32_t h) {
+    if (!proto_trace_blocked(p, h) || jit_trace_known(p, h)) return 0;
+    p->trace_settled[h >> 3] &= (uint8_t)~(1U << (h & 7U));
+    p->trace_again = h + 1U;
+    return 1;
+}
 /* a value that was an int when the code was made and is a float ever since (x = 100, then x = x + v * dt): the guards would fail for good */
 static void left_often(VM *vm, JRegion *x, const Frame *f, Proto *fp, uint32_t pc, int inl) {
     if ((inl || (pc >= x->hdr && (x->unit || pc < x->end))) && ++x->left >= 32 << (3 * x->retype) && x->retype < 3 && fp == x->proto) {
@@ -6840,7 +6936,11 @@ static void left_often(VM *vm, JRegion *x, const Frame *f, Proto *fp, uint32_t p
         x->retype++;
         x->left = 0;
         if (x->unit) { struct JitProto *jp = jit_proto(fp); if (jp && x == jp->unit) unit_recompile(vm, jp, x, f); }
-        else x->recomp = 1;
+        else {
+            x->recomp = 1;
+            /* the loop does something else now than in its first turns (a cache that is filled, say), which is what its trace was given up for: it is recorded once more */
+            if (x->retype <= 2) (void)trace_once_more(fp, x->hdr);
+        }
     }
 }
 
@@ -6971,6 +7071,20 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
         if (r->state == JS_OK) jp->nok++;
     }
     if (r->state != JS_OK) {
+        /* dropped for what the loop did then: it may do something else by now (a cache that was being filled), so it is looked at again after more and more turns */
+        if (r->dropped && r->again < 4U && r->active == 0) {
+            const uint32_t step = jp->nok ? 1U : 64U;
+            r->idle += step;
+            if (step > 1U) p->jhot = (int)step;
+            if (r->idle < 2000U << (3U * r->again)) return 0;
+            r->again++;
+            region_reset(r);
+            r->dropped = 0;
+            r->state = JS_NEW;
+            r->cnt = 0;
+            (void)trace_once_more(p, h);
+            return 0;
+        }
         /* a loop neither JIT can take (no trace, region failed for good): the back edge stops calling in */
         if (r->state == JS_FAIL && proto_trace_blocked(p, h) && !jit_trace_has(p, h)) { if (!jit_trace_revive(p, h)) proto_jit_off_set(p, h); return 0; }
         /* a loop the JIT cannot take: consult it only now and then (the interpreter keeps its full speed) */
@@ -6978,6 +7092,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
         return 0;
     }
     if ((int)(sp - stk) != r->d0) return 0;
+    if (!r->second && r->ended && r->work >= 4096U && trace_once_more(p, h)) { r->second = 1; return 0; }   /* it runs long and is entered again: this time its trace begins from settled values */
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
@@ -6991,6 +7106,7 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     r->nent++;
     r->work += before - vm->ileft;
     jit_finish(vm, id);                 /* before any reset below: it reads this region's exit table */
+    if (vm->frames + vm->nframes - 1 == fr && ((uint32_t)(fr->pc - p->code) >= r->end || (uint32_t)(fr->pc - p->code) < h)) r->ended = 1;
     if (r->active) return 1;            /* an outer activation still runs this code */
     if (r->recomp) {                    /* a call returned a type the code did not expect: compile again with that knowledge */
         r->recomp = 0;
@@ -7011,6 +7127,9 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
                 jp->nok--;
             } else {
                 r->state = JS_FAIL;
+                r->dropped = 1;
+                r->idle = 0;
+                jp->nok--;
             }
         }
     }
@@ -7061,11 +7180,25 @@ void jit_run(VM *vm, JitUnit *u, SpValue *base) {
         r->oks++;
         return;
     }
+    int settle = 0;
     if (id == 0 && ++r->fails > 64 && r->fails > r->oks) {   /* it keeps refusing its callers' arguments */
-        r->proto->junit = NULL;
-        r->proto->jcall = 0x3fffffff;
+        struct JitProto *jp = r->proto->jit;
+        if (!r->settled && jp && r == jp->unit && jp->ety && jp->efb) {   /* once more, with nothing assumed about any argument that ever had another type */
+            for (int i = 0; i < r->proto->nparams; i++) if (jp->efb[i] != 0U && jp->efb[i] < 4U) jp->efb[i] = 4U;
+            settle = 1;
+        } else {
+            r->proto->junit = NULL;
+            r->proto->jcall = 0x3fffffff;
+        }
     }
     jit_finish(vm, id);
+    if (settle && r == r->proto->jit->unit) {
+        const Frame *f = &vm->frames[vm->nframes - 1];
+        r->settled = 1;
+        r->fails = 0; r->oks = 0;
+        if (f->fn->proto == r->proto) unit_recompile(vm, r->proto->jit, r, f);
+        if (vm->jit_dbg) (void)fprintf(stderr, "jit: %s refused its arguments too often: compiled again\n", r->proto->name ? r->proto->name : "?");
+    }
 }
 
 #endif

@@ -230,6 +230,7 @@ static int cmd_file(const char *cmd, const char *program, int argc, char **argv)
     } else if (strcmp(cmd, "disasm") == 0) {
         for (int k = 0; k < prog->nprotos; k++) proto_disasm(prog->protos[k], stdout);
     } else {
+        vm->lazy_trace = 1;
         RunStatus st = vm_run_program(vm, prog, argc - i, argv + i);
         vm_out_flush(vm);
         if (st == RS_OK) rc = 0;

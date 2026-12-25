@@ -41,7 +41,12 @@ int vm_trace_capture_edge(VMTraceCapture *t, const Proto *p, const uint8_t *code
     if (!t->active) {
         if (proto_trace_blocked(p, h)) return 0;
         for (unsigned i = 0; i < t->nseen; i++)
-            if (t->seen[i].proto == p && t->seen[i].header == h) return 0;
+            if (t->seen[i].proto == p && t->seen[i].header == h) {
+                if (p->trace_again != h + 1U) return 0;
+                t->seen[i] = t->seen[--t->nseen];
+                break;
+            }
+        if (p->trace_again == h + 1U) ((Proto *)(uintptr_t)p)->trace_again = 0U;
         if (t->nseen >= sizeof t->seen / sizeof t->seen[0]) return 0;
         t->root = p;
         t->header = h;

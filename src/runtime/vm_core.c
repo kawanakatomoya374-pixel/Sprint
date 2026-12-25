@@ -64,6 +64,7 @@ VM *vm_new(const Limits *lim, int caps) {
     vm->dvcap = (int)vm->lim.max_defer_values;
     exec_save(vm, &vm->main_exec);
     vm->pend_obj = v_nil();
+    vm->sw_val = v_nil();
     vm->uncaught = v_nil();
     vm->fatal_armed = 0;
     vm->max_reentry = 32;
@@ -129,35 +130,78 @@ int vm_where(const VM *vm, int level, const char **file, int *line) {
     return 1;
 }
 
-static const char *frame_name(const Frame *f) {
-    if (f->fn->nat) return f->fn->nat->name;
-    if (f->fn->proto->is_module) return "<module>";
-    return f->fn->proto->name ? f->fn->proto->name : "<anonymous>";
+static const char *fn_name(const SFunc *f) {
+    if (f->nat) return f->nat->name;
+    if (f->proto->is_module) return "<module>";
+    return f->proto->name ? f->proto->name : "<anonymous>";
 }
 
+/* one line of a call trace: position ip of f */
+static void trace_line(const VM *vm, Out *o, const SFunc *f, const uint8_t *ip) {
+    char buf[640];
+    int line, col;
+    line_for(f->proto, ip, &line, &col);
+    int k = snprintf(buf, sizeof buf, "  %s:%d:%d in %s\n", proto_file(vm, f->proto), line, col, fn_name(f));
+    if (k < 0) k = 0;
+    if ((size_t)k >= sizeof buf) k = (int)sizeof buf - 1;
+    out_put(o, buf, (size_t)k);
+}
+static void trace_left_out(Out *o, int n) {
+    char buf[64];
+    out_put(o, buf, (size_t)snprintf(buf, sizeof buf, "  ... %d frames omitted ...\n", n));
+}
 static void trace_fmt(VM *vm, Out *o) {
     int n = vm->nframes;
     int maxf = (int)vm->lim.max_trace_frames;
     int head = n > maxf ? maxf / 2 : n;
     int tail = n > maxf ? maxf - head : 0;
-    char buf[640];
     for (int i = 0; i < n; i++) {
         if (n > maxf && i >= head && i < n - tail) {
-            if (i == head) {
-                int k = snprintf(buf, sizeof buf, "  ... %d frames omitted ...\n", n - head - tail);
-                out_put(o, buf, (size_t)k);
-            }
+            if (i == head) trace_left_out(o, n - head - tail);
             continue;
         }
         const Frame *f = &vm->frames[i];
-        int line, col;
-        const uint8_t *ip = i == n - 1 ? f->pc : f->pc - 1;
-        line_for(f->fn->proto, ip, &line, &col);
-        int k = snprintf(buf, sizeof buf, "  %s:%d:%d in %s\n", proto_file(vm, f->fn->proto), line, col, frame_name(f));
-        if (k < 0) k = 0;
-        if ((size_t)k >= sizeof buf) k = (int)sizeof buf - 1;
-        out_put(o, buf, (size_t)k);
+        trace_line(vm, o, f->fn, i == n - 1 ? f->pc : f->pc - 1);
     }
+}
+/* the frames as they are now, to write the trace from later: two values each */
+static SArray *trace_keep(VM *vm) {
+    const int n = vm->nframes, maxf = (int)vm->lim.max_trace_frames;
+    const int head = n > maxf ? maxf / 2 : n, tail = n > maxf ? maxf - head : 0;
+    SArray *a = vm_new_array(vm, 2 * (int64_t)(head + tail + (n > maxf)));
+    for (int i = 0; i < n; i++) {
+        if (n > maxf && i == head) {
+            if (array_push(vm, a, v_nil()) || array_push(vm, a, v_int(n - head - tail))) return NULL;
+            i = n - tail;
+        }
+        if (i >= n) break;
+        const Frame *f = &vm->frames[i];
+        if (array_push(vm, a, v_obj(T_FUNCTION, f->fn)) || array_push(vm, a, v_int((i == n - 1 ? f->pc : f->pc - 1) - f->fn->proto->code))) return NULL;
+    }
+    return a;
+}
+static void trace_put(const VM *vm, Out *o, const SArray *a) {
+    for (int64_t i = 0; i + 1 < a->len; i += 2) {
+        const SpValue f = array_get(a, i), at = array_get(a, i + 1);
+        if (f.type == T_FUNCTION) trace_line(vm, o, AS_FUNC(f), AS_FUNC(f)->proto->code + at.as.i);
+        else trace_left_out(o, (int)at.as.i);
+    }
+}
+SString *error_trace(VM *vm, SError *e) {
+    if (e->trace == NULL) {
+        Out m = {0};
+        trace_put(vm, &m, e->frames);
+        SString *t = vm_alloc_string(vm, m.len);
+        Out w = {0};
+        w.dst = t->dp;
+        w.cap = m.len;
+        trace_put(vm, &w, e->frames);
+        string_finish(t);
+        gc_wb(vm, &e->h, v_obj(T_STRING, t));
+        e->trace = t;
+        e->frames = NULL;
+    }
+    return e->trace;
 }
 
 SError *vm_make_error(VM *vm, int code, SString *kind, SString *msg) {
@@ -175,6 +219,7 @@ SError *vm_make_error(VM *vm, int code, SString *kind, SString *msg) {
         e->line = line;
         e->col = col;
         e->file = vm_new_string(vm, proto_file(vm, top->fn->proto), strlen(proto_file(vm, top->fn->proto)));
+        if (vm->lazy_trace && vm->lim.max_trace_frames > 0 && (e->frames = trace_keep(vm)) != NULL) return e;
         Out m = {0};
         trace_fmt(vm, &m);
         SString *t = vm_alloc_string(vm, m.len);

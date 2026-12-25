@@ -116,7 +116,15 @@ func lex(src, name):
             i += 1
     if at(0) == 0xEF and at(1) == 0xBB:
         i = 3
-    while i < n:
+    let names = {" name": "name", " num": "num", " str": "str"}
+    for w in KEYWORDS:
+        names[w] = true
+    while true:
+        let at_ = L.scan(src, i, line, [ks, vs, ls], names)
+        i = at_[0]
+        line = at_[1]
+        if i >= n:
+            break
         let c = src[i]
         if c == 10:
             line += 1
@@ -301,25 +309,37 @@ const FLOATS = {"math.sqrt": true, "math.sin": true, "math.cos": true, "math.tan
     "math.log": true, "math.pow": true, "math.rad": true, "math.deg": true, "math.pi": true, "math.huge": true, "os.clock": true, "love.timer.getDelta": true, "love.timer.getTime": true}
 class Floats:
     let facts = []      # [place, expression]: a Var, a Fun, the name of a field, or [table expression]
+    let nums = []       # the same with an integer literal
     let calls = []
     let funs = {}       # by the name of the field they are kept in
-    let fields = {}
+    let fields = {}     # the names of fields that hold fractions
+    let lists = {}      # and of those that hold tables with fractions
     let more = false
     func init(self):
         self.facts = []
+        self.nums = []
         self.calls = []
         self.funs = {}
         self.fields = {}
+        self.lists = {}
+    func add(self, t, e):
+        let k = e.k
+        if k == "num" and not self.is_fl(e):
+            self.nums.append([t, e])
+        elif k != "str" and k != "nil" and k != "true" and k != "false" and k != "fn":
+            self.facts.append([t, e])
+    func holds(self, t):    # does the place hold fractions?
+        return self.fields[t] ?? false if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t.fl
     func put(self, t, e):   # t = e
         if t.k == "loc":
-            self.facts.append([t.a, e])
+            self.add(t.a, e)
         elif t.k == "idx" and t.b.k == "str":
-            self.facts.append([t.b.a, e])
+            self.add(t.b.a, e)
             if e.k == "fn":
                 self.funs[t.b.a] = (self.funs[t.b.a] ?? [])
                 self.funs[t.b.a].append(e.a)
         elif t.k == "idx":
-            self.facts.append([[t.a], e])
+            self.add([t.a], e)
     func path(self, e):     # "math.sin" of an expression
         if e.k == "glob":
             return e.a
@@ -371,7 +391,7 @@ class Floats:
         if e.k == "loc":
             return e.a.el
         if e.k == "idx":
-            return (self.fields[f"{e.b.a}[]"] ?? false) if e.b.k == "str" else self.elems(e.a)
+            return (self.lists[e.b.a] ?? false) if e.b.k == "str" else self.elems(e.a)
         if e.k == "tab":
             for it in e.a:
                 if (it[0] == nil or it[0].k != "str") and self.is_fl(it[1]):
@@ -382,8 +402,8 @@ class Floats:
             t.a.el = true
             self.more = true
         elif t.k == "idx" and t.b.k == "str":
-            if not self.fields[f"{t.b.a}[]"]:
-                self.fields[f"{t.b.a}[]"] = true
+            if not self.lists[t.b.a]:
+                self.lists[t.b.a] = true
                 self.more = true
         elif t.k == "idx":
             self.mark(t.a)
@@ -402,18 +422,18 @@ class Floats:
             for f in fs ?? []:
                 for i, x in args:
                     if i + at < len(f.params):
-                        self.facts.append([f.params[i + at], x])
+                        self.add(f.params[i + at], x)
         for _ in range(8):
             self.more = false
             for x in self.facts:
                 let t = x[0]
                 let e = x[1]
                 if type(t) == "string":
-                    if not self.fields[t] and self.is_fl(e):
+                    if not (self.fields[t] ?? false) and self.is_fl(e):
                         self.fields[t] = true
                         self.more = true
-                    if not self.fields[f"{t}[]"] and self.elems(e):
-                        self.fields[f"{t}[]"] = true
+                    if not self.lists[t] and self.elems(e):
+                        self.lists[t] = true
                         self.more = true
                 elif type(t) == "array":
                     if self.is_fl(e) or self.elems(e):
@@ -427,11 +447,14 @@ class Floats:
                         self.more = true
             if not self.more:
                 break
+        for x in self.nums:
+            if self.holds(x[0]):
+                self.write(x[1])
         for x in self.facts:
             let t = x[0]
-            if self.fields[t] if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t.fl:
+            if self.holds(t):
                 self.write(x[1])
-            if x[1].k == "tab" and ((self.fields[f"{t}[]"] ?? false) if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t is Var and t.el):
+            if x[1].k == "tab" and ((self.lists[t] ?? false) if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t is Var and t.el):
                 for it in x[1].a:
                     if it[0] == nil or it[0].k != "str":
                         self.write(it[1])
@@ -613,7 +636,7 @@ class Parser:
                             v.fun = es[i].a
                         else:
                             v.val = es[i]
-                        self.fl.facts.append([v, es[i]])
+                        self.fl.add(v, es[i])
                 return N("local", line, vars, es)
             case "if":
                 self.p += 1
@@ -660,9 +683,9 @@ class Parser:
                     let body = self.block()
                     self.scopes.pop()
                     self.need("end")
-                    self.fl.facts.append([v, a])
+                    self.fl.add(v, a)
                     if c != nil:
-                        self.fl.facts.append([v, c])
+                        self.fl.add(v, c)
                     return N("for", line, v, a, b, c, body)
                 let ns = self.names(first)
                 self.need("in")
@@ -707,7 +730,7 @@ class Parser:
                     es = self.exprs()
                 self.fs.rets.append(es)
                 if len(es) > 0:
-                    self.fl.facts.append([self.fs, es[0]])
+                    self.fl.add(self.fs, es[0])
                 return N("ret", line, es)
             case "break":
                 self.p += 1

@@ -2700,6 +2700,56 @@ ST tnext
     jmp JIT_T
 1:
 
+# the same for a loop of a Lua program (key and value; the state's third value is its mark: -2 = ipairs, else pairs) with the next live entry in place
+ST tnext_lua
+    cmpb $T_TABLE,H1(%r12)
+    jne 10f
+    mov H1+8(%r12),%rax
+    mov H1+24(%r12),%rcx
+    mov %rcx,%rdx
+    shl $5,%rdx
+    lea 1(%rcx),%rsi
+    cmpq $-1,H1+40(%r12)
+    jne 5f
+    cmp L_TAB_NENT(%rax),%rcx               # pairs: the next entry, unless it was removed
+    jge JIT_T
+    add L_TAB_ENTS(%rax),%rdx
+    mov (%rdx),%rdi
+    test %dil,%dil
+    jz 10f
+    mov 8(%rdx),%rax
+    jmp 6f
+5:  cmpq $-2,H1+40(%r12)                    # ipairs: entry i, when its key is i + 1
+    jne 10f
+    cmp L_TAB_NENT(%rax),%rcx
+    jge 10f
+    add L_TAB_ENTS(%rax),%rdx
+    cmp 8(%rdx),%rsi
+    jne 10f
+    cmpb $T_INT,(%rdx)
+    jne 10f
+    mov $T_INT,%edi
+    mov %rsi,%rax
+6:  mov %rsi,H1+24(%r12)
+    mov %rdi,H0(%r12)
+    mov %rax,H0+8(%r12)
+    mov 16(%rdx),%rdi
+    mov 24(%rdx),%rax
+    mov %rdi,H0+16(%r12)
+    mov %rax,H0+24(%r12)
+    jmp 1f
+10: mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H0(%r12),%rdx
+    mov $H2,%ecx
+    movabs $HQ,%rax
+    call *%rax
+    cmp $1,%eax
+    je 1f
+    test %eax,%eax
+    jz JIT_X
+    jmp JIT_T
+1:
 
 # ---- TraceJIT Copy-and-Patch atoms ---------------------------------------------------------------
 # TraceIR uses the same stencil table as the regular JIT. HB0..HB5 are byte-sized patch holes,

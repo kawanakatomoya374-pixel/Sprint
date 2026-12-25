@@ -13,7 +13,7 @@ local W = setmetatable({}, {__index = V}) W.__index = W W.__add = V.__add W.__mu
 function W:len() return self.x - self.y end
 local function neww(x, y) local o = setmetatable({}, W) o.y = y o.x = x return o end
 local function sum(a, b, c) return a + (b or 1) + (c or 2) end
-local function num(v) if v ~= v or v > 1e9 or v < -1e9 then return 1 end return v end
+local function num(v) if v ~= v or v > 1e7 or v < -1e7 then return 1 end return v end
 local L, T, U = {}, {a = 1, b = 2.5, c = 3}, {}
 for i = 1, 40 do L[i] = i * 3 % 17 U[i] = i % 5 == 0 and neww(i, 2) or new(i, i * 2) end
 local K, D = {"a", "b", "c", "zz", "yy"}, {a = 1, b = 0, c = 2.5}
@@ -84,7 +84,7 @@ def co(r, d=0):
     return "i > %d" % r.randint(1, 250)
 
 def st(r, d=0):
-    c = r.randrange(25 if d < 2 else 9)
+    c = r.randrange(26 if d < 2 else 9)
     if c == 0: return "m = num(%s)" % nu(r)
     if c == 1: return "n = num(%s)" % nu(r)
     if c == 2: return "%s = %s" % (r.choice("pq"), ob(r))
@@ -109,6 +109,7 @@ def st(r, d=0):
     if c == 21: return "do local a, b, c = V.pair(%s) m = num(a + (b or 3) + (c or 4)) end" % ob(r, 1)
     if c == 22: return "for a = 1, 3 do for b = 1, 4 do z1[a] = num(z1[a] * 0.5 + L[a * 4 + b]) end end"
     if c == 23: return "s = #s > 9 and 'k' or s .. K[i % 3 + 1]"
+    if c == 24: return "L[i %% 40 + 1] = num((%s) %% %s) U[i %% 40 + 1] = new(i, 2)" % (nu(r, 1), r.choice(["7", "2.5", "-3", "0.75"]))
     return "p, q = q, p"
 
 def prog(seed):

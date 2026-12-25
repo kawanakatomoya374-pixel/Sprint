@@ -10,11 +10,63 @@ void out_put(Out *o, const char *s, size_t n) {
     o->len += n;
 }
 
+/* a * 10^p rounded to an integer, exactly (a >= 0, 0 <= p <= 18): 1, or 0 when it does not fit. A tie goes away from zero, or to the even one. */
+__extension__ typedef unsigned __int128 U128;
+static const uint64_t p10u[19] = {1U, 10U, 100U, 1000U, 10000U, 100000U, 1000000U, 10000000U, 100000000U, 1000000000U, 10000000000U, 100000000000U, 1000000000000U,
+                                  10000000000000U, 100000000000000U, 1000000000000000U, 10000000000000000U, 100000000000000000U, 1000000000000000000U};
+static int scaled(double a, int p, int away, uint64_t *q) {
+    uint64_t b;
+    if (!(a * (double)p10u[p] < 9e18)) return 0;
+    memcpy(&b, &a, sizeof b);
+    const int e = (int)(b >> 52 & 2047U);
+    const U128 m = (U128)((b & ((UINT64_C(1) << 52) - 1U)) | (e ? UINT64_C(1) << 52 : 0U)) * p10u[p];
+    const int sh = 1075 - (e ? e : 1);
+    if (sh <= 0) { *q = (uint64_t)(m << -sh); return 1; }
+    if (sh >= 120) { *q = 0U; return 1; }   /* m < 2^113 */
+    const U128 half = (U128)1U << (sh - 1), rest = m & ((half << 1) - 1U);
+    *q = (uint64_t)(m >> sh);
+    if (rest > half || (rest == half && (away || (*q & 1U)))) ++*q;
+    return 1;
+}
+/* q / 10^p with p decimals */
+static size_t put_scaled(char *out, uint64_t q, int p) {
+    char t[24];
+    int n = 0;
+    size_t k = 0;
+    while (q != 0U || n <= p) { t[n++] = (char)('0' + (int)(q % 10U)); q /= 10U; }
+    while (n > 0) {
+        out[k++] = t[--n];
+        if (n == p && p > 0) out[k++] = '.';
+    }
+    out[k] = 0;
+    return k;
+}
+size_t fmt_fixed(char *out, double a, int p, int away) {
+    uint64_t q;
+    if (p < 0 || p > 17 || !(a >= 0.0) || !scaled(a, p, away, &q)) return 0;
+    return put_scaled(out, q, p);
+}
+/* %.14g of a number that is no integer, 1e-4 <= |d| < 1e14, as LuaJIT rounds it */
+static size_t fmt_g14(char *out, double d) {
+    const double a = fabs(d);
+    uint64_t q;
+    int p;
+    if (!(a >= 1e-4 && a < 9.9999e13)) return 0;
+    if (a >= 1.0) { p = 13; while (p > 0 && a >= (double)p10u[14 - p]) p--; }
+    else p = a >= 0.1 ? 14 : a >= 0.01 ? 15 : a >= 0.001 ? 16 : 17;
+    if (!scaled(a, p, 1, &q)) return 0;
+    if (q < p10u[13]) { if (p == 17 || !scaled(a, ++p, 1, &q)) return 0; }   /* 0.1 and the like as doubles are a little off */
+    if (q < p10u[13] || q > p10u[14]) return 0;
+    while (p > 0 && q % 10U == 0U) { q /= 10U; p--; }
+    if (signbit(d)) *out++ = '-';
+    return put_scaled(out, q, p) + (signbit(d) != 0);
+}
+
 int sp_lua_numbers;
 void fmt_float(double d, char *buf) {
     if (sp_lua_numbers && !isnan(d)) {
         if (d > -1e14 && d < 1e14 && sp_feq(d, floor(d)) && !(sp_feq(d, 0.0) && signbit(d))) { buf[sp_fmt_int(buf, (int64_t)d)] = 0; return; }
-        (void)snprintf(buf, 40, "%.14g", d);
+        if (fmt_g14(buf, d) == 0U) (void)snprintf(buf, 40, "%.14g", d);
         return;
     }
     if (isnan(d)) { strcpy(buf, "nan"); return; }

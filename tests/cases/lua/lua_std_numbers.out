@@ -1912,5 +1912,5 @@ tohex	true	0000000c
 bit	false	bad argument #1 to '?' (number expected, got string)
 bit	false	bad argument #1 to '?' (number expected, got table)
 bit	false	bad argument #1 to '?' (number expected, got no value)
-inf	-inf	true	1e+15	1e+14	123456789012	0.1	0.33333333333333	100	inf	9.2233720368548e+18	-9.2233720368548e+18	2	1	-1	1.5	0.5	6	5	inf	1.5	2	inf	1.4142135623731	0.5
+inf	-inf	true	1e+15	1e+14	123456789012	0.1	0.33333333333333	100	inf	9.2233720368548e+18	-9.2233720368548e+18	2	1	-1	1.5	0.5	6	nan	nan	1.5	2	inf	1.4142135623731	0.5
 true	false	true	false	true	true	15	12	10	1.5x	-0	0

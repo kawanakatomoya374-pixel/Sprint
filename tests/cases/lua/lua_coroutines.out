@@ -1,0 +1,48 @@
+4	1 nil 3 nil
+1	true
+0	
+2	true 1
+1	nil
+2	true nil
+2	1 nil
+4	true nil 2 nil
+1	x
+3	true 1 nil
+1	suspended
+3	7 8 9
+3	true end nil
+1	dead
+2	false cannot resume dead coroutine
+4	2 2 3 6
+1	true
+2	false boom
+1	5
+2	false cannot resume dead coroutine
+2	false late
+2	false nil
+2	false bad argument #1 to '?' (coroutine expected)
+2	false bad argument #1 to '?' (function expected, got number)
+2	false attempt to yield across C-call boundary
+3	normal false cannot resume running coroutine
+2	suspended 11
+2	true 11
+2	true 42
+2	false cannot resume dead coroutine
+2	true true
+1	dead
+2	true in pcall
+2	false after r2
+2	true 1
+2	true 2
+2	true 3
+2	true tail
+2	true r6
+2	false cannot resume dead coroutine
+native	1
+1	true
+1	ababab
+2	true 4
+41691670000
+720	464898
+7871980	dead
+12373480

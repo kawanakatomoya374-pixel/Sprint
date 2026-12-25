@@ -587,7 +587,7 @@ SpStatus sp_get_member(SpVM *vm, SpValue obj, const char *name, SpValue *out) {
         else if (strcmp(name, "file") == 0) *out = v_obj(T_STRING, e->file);
         else if (strcmp(name, "line") == 0) *out = v_int(e->line);
         else if (strcmp(name, "column") == 0) *out = v_int(e->col);
-        else if (strcmp(name, "trace") == 0) *out = v_obj(T_STRING, e->trace);
+        else if (strcmp(name, "trace") == 0) *out = v_obj(T_STRING, error_trace(vm, e));
         else return rt_fail(vm, E_NAME, "error has no member '%s'", name);
         break;
     }

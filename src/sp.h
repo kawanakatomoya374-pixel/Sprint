@@ -263,7 +263,7 @@ typedef struct STable {
     int64_t cap;   /* entries capacity */
     TEntry *ents;
     int32_t *idx;
-    int64_t idxcap; /* power of two or 0 */
+    int64_t idxcap; /* power of two or 0; without an index: the places skipped before ents (table.c t_unslide) */
     uint64_t version;
     struct STable *meta; /* the metatable a Lua program gave it (lib_lua.c), NULL otherwise */
 } STable;
@@ -357,7 +357,8 @@ typedef struct SError {
     SpValue cause, data, suppressed;
     SString *file;
     int line, col;
-    SString *trace;
+    SString *trace;           /* NULL: not written yet (error_trace) */
+    struct SArray *frames;    /* what it is written from: function, position in its code (-1: none), ...; nil, n: n frames left out */
 } SError;
 
 #define V_NIL ((SpValue){T_NIL, {0}, {0}})
@@ -441,6 +442,7 @@ struct Proto {
     uint8_t defk_state;    /* 0 = not analysed, 1 = every default argument is a literal (defk holds them), 2 = not */
     SpValue *defk;         /* the literal defaults, one per optional parameter (see proto_const_defaults) */
     uint8_t lua;           /* translated from Lua, where an integer and a float of the same value are the same number */
+    uint32_t trace_again;  /* 1 + the header of a settled loop that may be recorded once more (see jit.c left_often) */
 };
 
 /* fills Proto.cfast / cneed on a function's first call from the interpreter (the fields are derived from nparams, nrequired, has_rest, ndefaults, nlocals and
@@ -651,6 +653,9 @@ typedef struct SCoroutine {
     int started;
     int closing;     /* resumed only to unwind its frames (coroutine.close) */
     int resume_for;  /* resumed by a `for` loop: finishing jumps to for_exit */
+    uint8_t lua_mode;   /* how a Lua program resumed it: 1 coroutine.resume (the values follow a true, an error becomes false and its value), 2 coroutine.wrap */
+    uint8_t wants;      /* stopped in Lua's coroutine.yield, which gives the values the next resume passes */
+    struct SCoroutine *waiting;   /* suspended because this one, which it resumed, handed on vm->lua_pass */
     const uint8_t *for_exit;
     ExecState st;      /* saved while suspended */
     ExecState caller;  /* the resumer's state while this coroutine runs */
@@ -659,7 +664,7 @@ typedef struct SCoroutine {
     size_t block_size;
 } SCoroutine;
 
-enum { SW_NONE = 0, SW_RESUME = 1, SW_CLOSE = 2 };
+enum { SW_NONE = 0, SW_RESUME = 1, SW_CLOSE = 2, SW_YIELD = 3 };
 
 typedef int RunStatusInt;
 typedef enum RunStatus {
@@ -875,6 +880,11 @@ struct VM {
     SString *lua_names[24];       /* "__index" and the other metamethod names */
     SpValue lua_put;              /* what a loaded chunk handed over */
     int64_t lua_nc;               /* where the last next() stopped */
+    SpValue sw_val;         /* what a Lua program passes with resume or yield: the only value, or an array of them (sw_n < 0) */
+    int sw_n;
+    SArray *lua_none;       /* no values at all */
+    Obj *lua_pass;          /* the value that stops every coroutine around the one that yields it (a waiting thread of the love module) */
+    int lazy_trace;         /* the program lives as long as the VM: the call trace of an error is only written when it is asked for */
 };
 
 
@@ -944,6 +954,11 @@ SInstance *vm_new_instance(VM *vm, SClass *cls);
 SIterator *vm_new_iterator(VM *vm, const IterClass *cls, SpValue held, int64_t a, int64_t b, int64_t c);
 SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t stack_slots);
 void vm_co_release(VM *vm, SCoroutine *co);
+SpValue co_suspend(VM *vm, SpValue v);
+SpValue lua_resumed(VM *vm, SpValue v);
+void lua_errval(VM *vm, SpValue e, SpValue *out);   /* lib_lua.c: the value a Lua program sees for an error */
+double num_fmod(int lua, double x, double y);
+SString *error_trace(VM *vm, SError *e);
 void exec_save(const VM *vm, ExecState *st);
 void exec_load(VM *vm, const ExecState *st);
 void vm_add_root(VM *vm, SpValue v);
@@ -986,6 +1001,7 @@ SFunc *lua_op_hook(const VM *vm, int op, SpValue a, SpValue b);
  * compiled code sees the table. pairs(t) allows changes on the way, ipairs(t) follows the keys 1, 2, ... */
 #define LUA_FOR_PAIRS (-1)
 #define LUA_FOR_IPAIRS (-2)
+int lua_for_native(const NativeDesc *nd);         /* 1: the native pairs, 2: ipairs, 0: another one */
 int64_t lua_for_state(const SIterator *it);      /* LUA_FOR_PAIRS, LUA_FOR_IPAIRS or 0 (another iterator, or one already used) */
 int lua_ipairs_at(const STable *t, int64_t cur, SpValue *k, SpValue *v);   /* the element cur + 1; 0 = none */
 extern int sp_lua_numbers;                       /* floats print as Lua's %.14g */
@@ -1061,6 +1077,7 @@ int value_eq(SpValue a, SpValue b);
 int num_cmp(SpValue a, SpValue b, int *unordered); /* -1/0/1 */
 const char *type_name(SpValue v);
 void fmt_float(double d, char *buf);
+size_t fmt_fixed(char *out, double a, int p, int away);   /* a >= 0 with p decimals as %.*f writes it (a tie: away from zero, or to even); 0 = out of its range */
 typedef struct Out {
     char *dst;
     size_t cap, len;
@@ -1183,6 +1200,8 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
 /* 0 = not run, 1 = trace ran, 2 = MISS restored and side recording requested. */
 uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here);
 int jit_trace_has(const Proto *p, uint32_t header);
+int jit_trace_known(const Proto *p, uint32_t header);
+int jit_trace_unrolled(const Proto *p, uint32_t header, uint32_t here);
 int jit_trace_revive(const Proto *p, uint32_t header); /* a trace demoted for variant hopping comes back when no region can take the loop */
 void jit_region_trace_ready(VM *vm, Proto *p, uint32_t header);
 int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp,

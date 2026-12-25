@@ -106,6 +106,13 @@ static int inst_binop(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     return inst_call(vm, b, rn, 1, &a, out);
 }
 
+/* a % b of two floats (b is not 0): the sign of b. Lua programs get LuaJIT's a - floor(a / b) * b, rounding and all. */
+double num_fmod(int lua, double x, double y) {
+    if (lua) return x - floor(x / y) * y;
+    double r = fmod(x, y);
+    if (!sp_feq(r, 0.0) && ((r < 0) != (y < 0))) r += y;
+    return r;
+}
 static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
     if (a.type == T_INT && b.type == T_INT) {
         int64_t x = a.as.i, y = b.as.i, r;
@@ -160,9 +167,7 @@ static int arith(VM *vm, int op, SpValue a, SpValue b, SpValue *out) {
             return 0;
         case OP_MOD: {
             if (sp_feq(y, 0.0)) return vm->lua ? lua_arith(vm, op, a, b, out) : vm_set_error(vm, E_ARITH, "modulo by zero");
-            double r = fmod(x, y);
-            if (!sp_feq(r, 0.0) && ((r < 0) != (y < 0))) r += y;
-            *out = v_float(r);
+            *out = v_float(num_fmod(vm->lua != 0, x, y));
             return 0;
         }
         case OP_POW: *out = v_float(pow(x, y)); return 0;
@@ -465,7 +470,7 @@ static int get_member(VM *vm, SpValue o, SString *name, SpValue *out) {
         else if (strcmp(n, "file") == 0) *out = v_obj(T_STRING, e->file);
         else if (strcmp(n, "line") == 0) *out = v_int(e->line);
         else if (strcmp(n, "column") == 0) *out = v_int(e->col);
-        else if (strcmp(n, "trace") == 0) *out = v_obj(T_STRING, e->trace);
+        else if (strcmp(n, "trace") == 0) *out = v_obj(T_STRING, error_trace(vm, e));
         else return vm_set_error(vm, E_NAME, "error has no field '%s'", n);
         return 0;
     }
@@ -1096,5 +1101,5 @@ void vm_print_uncaught(VM *vm, int use_json) {
         return;
     }
     (void)fprintf(stderr, "error[%s]: %s\n  --> %s:%d:%d\ntrace (most recent call last):\n%s", e->kind->dp,
-                  e->message->dp, e->file->dp, e->line, e->col, e->trace->dp);
+                  e->message->dp, e->file->dp, e->line, e->col, error_trace(vm, e)->dp);
 }
