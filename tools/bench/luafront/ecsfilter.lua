@@ -1,0 +1,4 @@
+local W={ents={},n=0} local function spawn(i) local e={pos={x=i,y=i}} if i%2==0 then e.vel={x=1,y=i%3} end if i%3==0 then e.hp=10+i%5 end if i%5==0 then e.sprite='s'..i%4 end W.n=W.n+1 W.ents[W.n]=e end for i=1,500 do spawn(i) end
+local function requires(...) local ks={...} return function(e) for i=1,#ks do if e[ks[i]]==nil then return false end end return true end end
+local sys={{f=requires('pos','vel'),p=function(e,dt) e.pos.x=e.pos.x+e.vel.x*dt e.pos.y=e.pos.y+e.vel.y*dt end},{f=requires('hp'),p=function(e,dt) e.hp=e.hp-dt if e.hp<0 then e.hp=20 end end},{f=requires('pos','sprite'),p=function(e) W.d=(W.d or 0)+#e.sprite end}}
+for f=1,600 do for s=1,#sys do local y=sys[s] for i=1,W.n do local e=W.ents[i] if y.f(e) then y.p(e,0.016) end end end end print(W.d,string.format('%.4f %.4f',W.ents[10].pos.y,W.ents[15].hp))

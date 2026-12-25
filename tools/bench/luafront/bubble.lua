@@ -1,0 +1,1 @@
+local s=9 local c=0 for r=1,10 do local t={} for i=1,500 do s=(s*16807)%2147483647 t[i]=s%1000 end for i=1,#t do for j=1,#t-i do if t[j]>t[j+1] then t[j],t[j+1]=t[j+1],t[j] end end end c=c+t[250] end print(c)

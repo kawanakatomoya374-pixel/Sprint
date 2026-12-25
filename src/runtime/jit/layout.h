@@ -32,6 +32,7 @@
 #define L_SSTR_DP 24
 #define L_SSTR_HASH 20
 #define L_CELL_V 16
+#define L_PROTO_CFAST 60
 #define L_PROTO_JUNIT 136
 #define L_JU_ENTRY 0
 #define L_JU_KT 8
@@ -53,6 +54,7 @@
 #define L_TAB_IDXCAP 60
 #define L_TAB_RUN 56
 #define L_TAB_VERSION 64
+#define L_TAB_NAMES 80
 #define L_VM_LKT 30752
 #define L_VM_LKE 30760
 #define L_VM_LKK 30768

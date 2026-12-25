@@ -1,0 +1,1 @@
+local function mul(a,b) local r={} for i=0,3 do for j=1,4 do r[i*4+j]=a[i*4+1]*b[j]+a[i*4+2]*b[4+j]+a[i*4+3]*b[8+j]+a[i*4+4]*b[12+j] end end return r end local function rot(t) local c,s=math.cos(t),math.sin(t) return {c,-s,0,0,s,c,0,0,0,0,1,0,0,0,0,1} end local m=rot(0) for i=1,150000 do m=mul(m,rot(0.001)) end print(string.format("%.6f %.6f",m[1],m[2]))

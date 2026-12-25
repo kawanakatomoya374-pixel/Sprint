@@ -1,0 +1,1 @@
+local n=60 local a,b,c={},{},{} for i=1,n*n do a[i]=i%7+0.5 b[i]=i%5 end for r=1,6 do for i=0,n-1 do for j=1,n do local s=0 for k=0,n-1 do s=s+a[i*n+k+1]*b[k*n+j] end c[i*n+j]=s end end end local s=0 for i=1,n*n do s=s+c[i] end print(s)

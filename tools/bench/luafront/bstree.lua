@@ -1,0 +1,1 @@
+local root,x=nil,42 local function ins(t,k) if not t then return {k=k} end if k<t.k then t.l=ins(t.l,k) else t.r=ins(t.r,k) end return t end local function sum(t) if not t then return 0 end return t.k+sum(t.l)+sum(t.r) end for i=1,60000 do x=(x*1103515245+12345)%2147483648 root=ins(root,x%1000000) end print(sum(root))

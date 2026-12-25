@@ -1,0 +1,1 @@
+local function counter() local n,step=0,1 return {inc=function() n=n+step return n end,set=function(s) step=s end,get=function() return n end} end local cs={} for i=1,20 do cs[i]=counter() end for i=1,1500000 do local c=cs[i%20+1] c.inc() if i%1000==0 then c.set(i%3+1) end end local s=0 for i=1,20 do s=s+cs[i].get() end print(s)

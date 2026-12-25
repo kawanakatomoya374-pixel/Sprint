@@ -1,0 +1,1 @@
+math.randomseed(5) local n=0 local c={} for i=1,10 do c[i]=0 end for i=1,1000000 do local x=math.random(10) c[x]=c[x]+1 local y=math.random() if y<0.5 then n=n+1 end end local ok=true for i=1,10 do if c[i]<95000 or c[i]>105000 then ok=false end end print(ok,n>490000 and n<510000)

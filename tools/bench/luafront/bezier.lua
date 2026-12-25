@@ -1,0 +1,1 @@
+local function bez(p,t) local n=#p local x,y={},{} for i=1,n do x[i]=p[i][1] y[i]=p[i][2] end for k=n-1,1,-1 do for i=1,k do x[i]=x[i]+(x[i+1]-x[i])*t y[i]=y[i]+(y[i+1]-y[i])*t end end return x[1],y[1] end local p={{0,0},{10,30},{40,10},{60,60}} local s=0 for i=1,100000 do local x,y=bez(p,i%100/100) s=s+x+y end print(string.format('%.4f',s))

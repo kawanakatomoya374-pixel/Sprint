@@ -1,0 +1,1 @@
+local def={w=10,h=20,color='red',speed=5} local function make(o) o=o or {} for k,v in pairs(def) do if o[k]==nil then o[k]=v end end return o end local s=0 for i=1,250000 do local o=make({w=i%7,name='z'}) s=s+o.w+o.h+o.speed end print(s)

@@ -1,0 +1,1 @@
+local L={} for i=1,200 do L[i]={z=(i*37)%50,y=(i*91)%300,id=i} end local s=0 for f=1,150 do for i=1,200 do local e=L[i] e.y=(e.y+e.id%5)%300 end table.sort(L,function(a,b) if a.z~=b.z then return a.z<b.z end if a.y~=b.y then return a.y<b.y end return a.id<b.id end) s=s+L[1].id+L[200].id end print(s)

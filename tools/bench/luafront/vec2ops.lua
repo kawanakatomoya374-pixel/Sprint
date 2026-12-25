@@ -1,0 +1,2 @@
+local V={} V.__index=V local function vec(x,y) return setmetatable({x=x,y=y},V) end V.__add=function(a,b) return vec(a.x+b.x,a.y+b.y) end V.__sub=function(a,b) return vec(a.x-b.x,a.y-b.y) end V.__mul=function(a,k) return vec(a.x*k,a.y*k) end V.__eq=function(a,b) return a.x==b.x and a.y==b.y end
+function V:len() return math.sqrt(self.x*self.x+self.y*self.y) end local p,v=vec(0,0),vec(1,2) local n=0 for i=1,1000000 do p=p+v*0.01 if p:len()>100 then p=p-vec(50,60) n=n+1 end end print(n,string.format("%.6f",p.x),p==p,p==v)

@@ -325,6 +325,12 @@ static void verify_edge(VM *vm, Obj *parent, SpValue child, void *ctx) {
 }
 /* before a minor collection: every old object that holds a young one must be in the remembered set */
 static void gc_verify(VM *vm) {
+    for (const Obj *o = vm->objs; o != NULL; o = o->next) {   /* and a table knows the names it has */
+        const STable *const t = (const STable *)(const void *)o;
+        if (o->type != T_TABLE) continue;
+        for (int64_t e = 0; e < t->nent; e++)
+            if (t->ents[e].key.type == T_STRING && !(t->names & SP_NAME_BIT(str_hash_peek(AS_STR(t->ents[e].key))))) { (void)fprintf(stderr, "gc: a table does not know its name '%s'\n", AS_STR(t->ents[e].key)->dp); abort(); }
+    }
     for (Obj *o = vm->gc_young_end; o != NULL; o = o->next)
         if ((o->marked & 3U) == vm->gc_black) each_child(vm, o, verify_edge, NULL);
 }
@@ -359,6 +365,7 @@ static void gc_mark_roots(VM *vm) {
     mark_val(vm, vm->uncaught);
     if (vm->lua_str) mark_obj(vm, &vm->lua_str->h);
     if (vm->lua_ch) mark_obj(vm, &vm->lua_ch->h);
+    if (vm->lua_types) mark_obj(vm, &vm->lua_types->h);
     if (vm->lua_native) mark_obj(vm, &vm->lua_native->h);
     if (vm->lua_globals) mark_obj(vm, &vm->lua_globals->h);
     mark_val(vm, vm->lua_put);
@@ -428,6 +435,10 @@ static void gc_sweep(VM *vm, Obj **pp, const Obj *stop) {
                 size_t cl = (hs + 15) >> 4;
                 *(void **)(void *)o = vm->pool_free[cl];
                 vm->pool_free[cl] = o;
+            } else if (hs <= SP_POOL_BIG) {
+                const size_t cl = ((hs + 15) >> 4) - 17U;
+                *(void **)(void *)o = vm->pool_big[cl];
+                vm->pool_big[cl] = o;
             } else {
                 free(o);
             }

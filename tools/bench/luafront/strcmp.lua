@@ -1,0 +1,1 @@
+local names={"up","down","left","right","jump"} local n=0 for i=1,2e7 do local k=names[i%5+1] if k=="up" then n=n+1 elseif k=="down" then n=n+2 elseif k=="left" then n=n+3 elseif k=="right" then n=n+4 else n=n+5 end end print(n)

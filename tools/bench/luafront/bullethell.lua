@@ -1,0 +1,1 @@
+local b={} local s=0 for f=1,1500 do for a=0,7 do local t=f*0.1+a*math.pi/4 b[#b+1]={x=400,y=300,vx=math.cos(t)*200,vy=math.sin(t)*200,t=0} end for i=#b,1,-1 do local p=b[i] p.x=p.x+p.vx*0.016 p.y=p.y+p.vy*0.016 p.t=p.t+0.016 if p.x<0 or p.x>800 or p.y<0 or p.y>600 then table.remove(b,i) s=s+1 end end end print(s,#b)

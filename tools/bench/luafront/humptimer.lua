@@ -1,0 +1,4 @@
+local T={} T.__index=T local function new() return setmetatable({functions={}},T) end
+function T:update(dt) local td={} for h in pairs(self.functions) do td[h]=h end for h in pairs(td) do if self.functions[h] then h.time=h.time+dt h.during(dt,math.max(h.limit-h.time,0)) while h.time>=h.limit and h.count>0 do if h.after(h.after)==false then h.count=0 break end h.time=h.time-h.limit h.count=h.count-1 end if h.count==0 then self.functions[h]=nil end end end end
+local function nothing() end function T:every(d,f,c) local h={time=0,during=nothing,after=f,limit=d,count=c or math.huge} self.functions[h]=true return h end function T:after(d,f) return self:every(d,f,1) end function T:cancel(h) self.functions[h]=nil end
+local t=new() local n=0 for i=1,20 do t:every(0.1*i,function() n=n+i end) end for f=1,15000 do t:update(0.016) if f%50==0 then t:after(0.5,function() n=n+1000 end) end end print(n)

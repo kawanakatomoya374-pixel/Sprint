@@ -1,0 +1,1 @@
+local function enc(s) local o,i={},1 while i<=#s do local c=s:sub(i,i) local j=i while s:sub(j+1,j+1)==c do j=j+1 end o[#o+1]=(j-i+1)..c i=j+1 end return table.concat(o) end local function dec(s) return (s:gsub('(%d+)(%a)',function(n,c) return c:rep(tonumber(n)) end)) end local src=('aaabbbbccddddddde'):rep(200) local n=0 for i=1,60 do local e=enc(src) n=n+#e+#dec(e) end print(n)

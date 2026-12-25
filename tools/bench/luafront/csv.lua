@@ -1,0 +1,1 @@
+local L={} for i=1,2000 do L[i]=i..",name"..i..","..(i*1.5)..",x" end local s=table.concat(L,"\n") local sum,n=0,0 for r=1,10 do for line in s:gmatch("[^\n]+") do local f={} for x in line:gmatch("[^,]+") do f[#f+1]=x end sum=sum+tonumber(f[1])+tonumber(f[3]) n=n+#f end end print(sum,n)

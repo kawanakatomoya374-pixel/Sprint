@@ -1,0 +1,1 @@
+local text=("the quick brown fox jumps over the lazy dog and runs away from it "):rep(10) local n=0 for r=1,100 do local out,cur={}, "" for w in text:gmatch("%S+") do if #cur+#w+1>40 then out[#out+1]=cur cur=w else cur=cur=="" and w or cur.." "..w end end out[#out+1]=cur n=n+#out+#out[3] end print(n)

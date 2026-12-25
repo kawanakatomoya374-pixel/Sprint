@@ -1,0 +1,2 @@
+local function enc(v) local t=type(v) if t=="table" then local r={} if #v>0 then for i=1,#v do r[i]=enc(v[i]) end return "["..table.concat(r,",").."]" end local ks={} for k in pairs(v) do ks[#ks+1]=k end table.sort(ks) for i,k in ipairs(ks) do r[i]='"'..k..'":'..enc(v[k]) end return "{"..table.concat(r,",").."}" elseif t=="string" then return '"'..v:gsub('["\\]','\\%0')..'"' else return tostring(v) end end
+local d={name="player",pos={1,2,3},items={},flag=true} for i=1,50 do d.items[i]={id=i,label="it\"em"..i,q=i%4} end local n=0 for i=1,300 do n=n+#enc(d) end print(n)

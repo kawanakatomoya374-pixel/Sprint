@@ -1,0 +1,1 @@
+local map={} for y=1,100 do map[y]={} for x=1,100 do map[y][x]=(x*y)%4 end end local solid={[1]=true,[3]=true} local n=0 for f=1,100 do for y=1,100 do local row=map[y] for x=1,100 do local t=row[x] if solid[t] then n=n+1 elseif t==2 then n=n+2 end end end end print(n)

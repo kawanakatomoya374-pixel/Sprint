@@ -1,0 +1,3 @@
+local function class(p) local c={} c.__index=c if p then setmetatable(c,{__index=p}) end c.new=function(...) local o=setmetatable({},c) if o.init then o:init(...) end return o end return c end
+local Shape=class() function Shape:init(n) self.n=n end function Shape:area() return 0 end function Shape:name() return self.n end local Sq=class(Shape) function Sq:init(s) Shape.init(self,"sq") self.s=s end function Sq:area() return self.s*self.s end local Ci=class(Shape) function Ci:init(r) Shape.init(self,"ci") self.r=r end function Ci:area() return 3.14*self.r*self.r end
+local l={} for i=1,100 do l[i]=i%2==0 and Sq.new(i) or Ci.new(i) end local t,k=0,0 for r=1,10000 do for i=1,100 do local o=l[i] t=t+o:area() if o:name()=="sq" then k=k+1 end end end print(t,k)

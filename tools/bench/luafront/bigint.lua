@@ -1,0 +1,1 @@
+local function mul(a,k) local c=0 for i=1,#a do local v=a[i]*k+c a[i]=v%10000000 c=math.floor(v/10000000) end while c>0 do a[#a+1]=c%10000000 c=math.floor(c/10000000) end end local n=0 for r=1,8 do local a={1} for i=1,500 do mul(a,i) end n=n+#a+a[#a] end print(n)

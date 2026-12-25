@@ -1,0 +1,1 @@
+local function wrap(s,n) local lines,line={},'' for w in s:gmatch('%S+') do if #line+#w+1>n then lines[#lines+1]=line line=w else line=(line=='' and w) or line..' '..w end end lines[#lines+1]=line return lines end local t=('lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod '):rep(5) local s=0 for i=1,2500 do local l=wrap(t,20+i%30) s=s+#l+#l[#l] end print(s)

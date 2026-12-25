@@ -1,0 +1,1 @@
+local c=string.char local fl=math.floor local function pack(n) return c(n%256,fl(n/256)%256,fl(n/65536)%256,fl(n/16777216)%256) end local function unp(s,i) local a,b,d,e=s:byte(i,i+3) return a+b*256+d*65536+e*16777216 end local s=0 for i=1,300000 do local p=pack(i*7919%4294967296) s=(s+unp(p,1))%1000000007 end print(s)

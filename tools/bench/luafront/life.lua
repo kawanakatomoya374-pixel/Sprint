@@ -1,0 +1,2 @@
+local W,H=100,100 local g={} for y=0,H-1 do g[y]={} for x=0,W-1 do g[y][x]=((x*7+y*13+x*y)%5==0) and 1 or 0 end end
+for t=1,60 do local n={} for y=0,H-1 do local r={} local u,m,d=g[(y-1)%H],g[y],g[(y+1)%H] for x=0,W-1 do local l,q=(x-1)%W,(x+1)%W local c=u[l]+u[x]+u[q]+m[l]+m[q]+d[l]+d[x]+d[q] r[x]=(c==3 or (c==2 and m[x]==1)) and 1 or 0 end n[y]=r end g=n end local s=0 for y=0,H-1 do for x=0,W-1 do s=s+g[y][x] end end print(s)

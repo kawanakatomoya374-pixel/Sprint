@@ -1,0 +1,1 @@
+local n=90 local d={} for i=1,n do d[i]={} for j=1,n do d[i][j]=i==j and 0 or (i*31+j*17)%97+1 end end for k=1,n do local dk=d[k] for i=1,n do local di=d[i] local x=di[k] for j=1,n do local t=x+dk[j] if t<di[j] then di[j]=t end end end end local s=0 for i=1,n do for j=1,n do s=s+d[i][j] end end print(s)

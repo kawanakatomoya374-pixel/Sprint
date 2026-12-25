@@ -1,0 +1,1 @@
+local function draw(img,x,y,r,sx,sy,ox,oy) x=x or 0 y=y or 0 r=r or 0 sx=sx or 1 sy=sy or sx ox=ox or 0 oy=oy or 0 return x-ox*sx+(y-oy*sy)*2+r end local s=0 for i=1,1000000 do s=s+draw(nil,i,2) s=s+draw(nil,i,2,1,2) s=s+draw(nil,i,2,0,1,1,8,8) end print(s)

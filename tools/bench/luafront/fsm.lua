@@ -1,0 +1,1 @@
+local st={idle={go='walk',hit='hurt'},walk={stop='idle',run='run',hit='hurt'},run={stop='walk',hit='hurt'},hurt={ok='idle'}} local ev={'go','run','stop','hit','ok','stop','go'} local s,c='idle',0 for i=1,2000000 do local n=st[s][ev[i%7+1]] if n then s=n c=c+1 end end print(s,c)

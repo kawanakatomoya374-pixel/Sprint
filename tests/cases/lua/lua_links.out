@@ -1,0 +1,25 @@
+12496	50	50	49774
+798	749	705	748
+false	false	false	false
+false	false	false	false
+false	true	false	true
+true	true	false	false
+true	true	false	false
+false	tests/cases/lua/lua_links.lua:29: attempt to compare number with string
+800
+1	9	9
+2	1	9
+5	1	9
+11	1	9
+4	45	0
+0 1 ff beef ffffffffffffffff 10000000000 3 
+0 1 FF BEEF FFFFFFFFFFFFFFFF 10000000000 3 
+    0     1    ff  beef ffffffffffffffff 10000000000     3 
+0    | 1    | FF   | BEEF | FFFFFFFFFFFFFFFF| 10000000000| 3    | 
+00000 00001 000ff 0beef ffffffffffffffff 10000000000 00003 
+0 0x1 0xff 0xbeef 0xffffffffffffffff 0x10000000000 0x3 
+000 001 0ff beef ffffffffffffffff 10000000000 003 
+255 255 16 10 nil nil -15 9.007199254741e+15 4.5035996273705e+15 
+917120	601	2	8	s	2
+1000	1892	500	499
+1600	1697720

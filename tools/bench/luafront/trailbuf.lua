@@ -1,0 +1,1 @@
+local tr={} for i=1,30 do tr[i]={x=0,y=0} end local x,y=0,0 local s=0 for f=1,60000 do x=x+math.cos(f*0.05)*3 y=y+math.sin(f*0.05)*3 for i=30,2,-1 do tr[i].x=tr[i-1].x tr[i].y=tr[i-1].y end tr[1].x=x tr[1].y=y s=s+tr[30].x end print(string.format('%.4f',s))

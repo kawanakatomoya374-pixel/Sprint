@@ -1,0 +1,1 @@
+local Es={} for i=1,500 do Es[i]={pos={x=i,y=i*2},vel={x=1,y=-1},hp=100,dead=false} end local function move(e,dt) local p,v=e.pos,e.vel p.x=p.x+v.x*dt p.y=p.y+v.y*dt end for f=1,1500 do for _,e in ipairs(Es) do if not e.dead then move(e,0.1) end end end print(string.format("%.4f",Es[3].pos.x+Es[500].pos.y))

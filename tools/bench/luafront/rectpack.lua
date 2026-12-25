@@ -1,0 +1,1 @@
+local R={} for i=1,200 do R[i]={w=i*7%40+5,h=i*13%30+5} end local n=0 for r=1,200 do local x,y,rh=0,0,0 for i=1,#R do local q=R[i] if x+q.w>256 then x=0 y=y+rh rh=0 end q.x,q.y=x,y x=x+q.w if q.h>rh then rh=q.h end end n=n+y+rh end print(n)

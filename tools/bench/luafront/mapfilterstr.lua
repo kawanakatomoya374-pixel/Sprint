@@ -1,0 +1,1 @@
+local w={'apple','Banana','cherry','date','Elder','fig'} local n=0 for r=1,40000 do local o={} for i=1,#w do local s=w[i] if #s>3 then o[#o+1]=s:sub(1,1):upper()..s:sub(2):lower() end end n=n+#table.concat(o,' ') end print(n)

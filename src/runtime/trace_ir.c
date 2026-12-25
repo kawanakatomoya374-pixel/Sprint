@@ -425,6 +425,11 @@ int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue v
     const SpTIRType tv = ir->value_types[value];
     return tir_append(ir, SP_TIR_FSTORE, tv, addr, SP_TIR_NO_VALUE, value, (uint64_t)(TIR_RAW | tc), 0, NULL);
 }
+int sp_tir_emit_estore(SpTraceIR *ir, SpTIRValue addr, SpTIRValue value) {
+    const SpTIRType tv = ir->value_types[value];
+    if ((tv != SP_TIR_T_I64 && tv != SP_TIR_T_F64) || ir->value_types[addr] != SP_TIR_T_I64) return 0;
+    return tir_append(ir, SP_TIR_FSTORE, tv, addr, SP_TIR_NO_VALUE, value, (uint64_t)(TIR_RAW | TIR_ENT | (tv == SP_TIR_T_F64 ? 10U : 8U)), 0, NULL);
+}
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out) {
     return tir_append(ir, SP_TIR_NEWINST, SP_TIR_T_REF, SP_TIR_NO_VALUE, SP_TIR_NO_VALUE, 0U, cls, 1, out);
 }
@@ -696,6 +701,32 @@ done:
     return rc;
 }
 
+enum { TIR_BASE_CELL = 1, TIR_BASE_ENTS, TIR_BASE_ENTRY, TIR_BASE_OBJECT };
+static int tir_base_kind(const SpTIRInst *d) {   /* what the address in a field access points to */
+    if (d == NULL || d->op != SP_TIR_UCELL) return TIR_BASE_OBJECT;
+    if (d->imm == 0U) return TIR_BASE_CELL;
+    if (d->imm > 7U && ((d->imm & 7U) == 0U || (d->imm & 7U) == TIR_TAB_SHAPE)) return TIR_BASE_ENTS;   /* both give the first entry's address */
+    return d->imm == TIR_TAB_META || d->imm == TIR_TAB_VERSION ? TIR_BASE_OBJECT : TIR_BASE_ENTRY;
+}
+/* a write into an entry of a table: the types the value there may have had, a bit each (an entry the iteration has read as an integer is not one that
+ * holds a table); 0 for any other write */
+static uint32_t tir_entry_write(const SpTraceIR *ir, const SpTIRInst *st) {
+    const SpTIRInst *d = NULL;
+    const uint32_t numbers = 1U << TIR_TAG_INT | 1U << TIR_TAG_FLOAT;
+    if (st->op != SP_TIR_FSTORE) return 0U;
+    if (st->imm & TIR_RAW) return (st->imm & TIR_ENT) != 0U ? numbers : 0U;
+    if (st->imm & TIR_VIA_ENTS) return UINT32_MAX;
+    for (size_t i = 0U; i < ir->count && d == NULL; i++) if (ir->inst[i].dst == st->a) d = &ir->inst[i];
+    const int k = tir_base_kind(d);
+    if (k != TIR_BASE_ENTS && k != TIR_BASE_ENTRY) return 0U;
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op != SP_TIR_FLOAD || (in->imm & TIR_RAW) || in->a != st->a || in->aux != (uint32_t)st->imm) continue;
+        const uint8_t t = (uint8_t)in->imm;
+        return in->type == SP_TIR_T_I64 || in->type == SP_TIR_T_F64 ? numbers : t <= (uint8_t)TIR_TAG_LAST ? 1U << t : UINT32_MAX;
+    }
+    return UINT32_MAX;
+}
 /* Loop-invariant array reads (`a[i]` where neither the array nor the index changes in the loop, and nothing in the trace stores into
  * an array) are moved to the entry, after the PHIs: they run once instead of every trip. Their constants move with them. The
  * instruction list is rebuilt in the new order and the values are renumbered. Returns the number of loads moved, or -1 on error. */
@@ -707,8 +738,10 @@ int sp_tir_hoist_loads(SpTraceIR *ir) {
     SpTIRInst *copy = NULL;
     SpTIRType *types = NULL;
     int rc = -1;
+    uint32_t entries = 0U;
     for (size_t i = 0U; i < n; i++) {
         if (ir->inst[i].op == SP_TIR_ASTORE) return 0;
+        entries |= tir_entry_write(ir, &ir->inst[i]);   /* t.name = v: t[key] of a text may be that very entry (writes under integers are ASTOREs) */
         if (ir->inst[i].op == SP_TIR_PHI) last_phi = i;
     }
     inv = (uint8_t *)calloc((size_t)ir->nvalues + 1U, 1U);
@@ -722,7 +755,7 @@ int sp_tir_hoist_loads(SpTraceIR *ir) {
         const SpTIRInst *in = &ir->inst[i];
         if (in->op == SP_TIR_PHI && in->b == in->dst && in->aux == 0U) inv[in->dst] = 1U;
         else if (in->op == SP_TIR_CONST_I64 && i > last_phi) inv[in->dst] = 1U;
-        else if (in->op == SP_TIR_ALOAD && i > last_phi && inv[in->a] && inv[in->b]) { inv[in->dst] = 1U; move[i] = 2U; nh++; }
+        else if (in->op == SP_TIR_ALOAD && i > last_phi && inv[in->a] && inv[in->b] && !((in->aux & 8U) != 0U && ir->value_types[in->b] != SP_TIR_T_I64 && entries != 0U && ((in->type == SP_TIR_T_I64 || in->type == SP_TIR_T_F64) ? (entries & (1U << TIR_TAG_INT | 1U << TIR_TAG_FLOAT)) != 0U : (in->imm & 0xffU) > (uint64_t)TIR_TAG_LAST || (entries >> (in->imm & 31U) & 1U) != 0U))) { inv[in->dst] = 1U; move[i] = 2U; nh++; }
     }
     {   /* a moved load holds its register for the whole loop: a few of them at most, the rest stay where they are */
         unsigned held = 0U;
@@ -795,23 +828,39 @@ done:
  * read or check that repeats an earlier one of the iteration is dropped (the iteration's writes happen at its end, and the builder hands
  * a value written before straight to a later read of it, so two equal reads give one value).
  * Returns how many instructions moved or went, -1 on error. */
-enum { TIR_BASE_CELL = 1, TIR_BASE_ENTS, TIR_BASE_ENTRY, TIR_BASE_OBJECT };
-static int tir_base_kind(const SpTIRInst *d) {   /* what the address in a field access points to */
-    if (d == NULL || d->op != SP_TIR_UCELL) return TIR_BASE_OBJECT;
-    if (d->imm == 0U) return TIR_BASE_CELL;
-    if (d->imm > 7U && (d->imm & 7U) == 0U) return TIR_BASE_ENTS;
-    return d->imm == TIR_TAB_META || d->imm == TIR_TAB_VERSION ? TIR_BASE_OBJECT : TIR_BASE_ENTRY;
-}
 /* may the write st touch what the read ld reads? (def: the instruction that made each value) */
 static int tir_field_alias(const SpTIRInst *ld, const SpTIRInst *st, SpTIRInst *const *def) {
     const SpTIRInst *dl = def[ld->a], *ds = def[st->a];
     const int kl = tir_base_kind(dl), ks = tir_base_kind(ds);
-    if (st->imm & TIR_RAW) return 0;                          /* foreign memory */
+    if (st->imm & TIR_RAW) return (st->imm & TIR_ENT) != 0U && (kl == TIR_BASE_ENTS || kl == TIR_BASE_ENTRY);   /* foreign memory, or an entry of some table */
     if ((kl == TIR_BASE_CELL) != (ks == TIR_BASE_CELL) || (kl == TIR_BASE_OBJECT) != (ks == TIR_BASE_OBJECT)) return 0;
     if (kl == TIR_BASE_CELL) return 1;
-    if (kl == TIR_BASE_ENTS && ks == TIR_BASE_ENTS) return ld->aux == (uint32_t)st->imm && dl->imm == ds->imm;   /* the entry of a key is where that key is */
+    if (kl == TIR_BASE_ENTS && ks == TIR_BASE_ENTS) return ld->aux == (uint32_t)st->imm && (dl->imm == ds->imm || (dl->imm & 7U) != 0U || (ds->imm & 7U) != 0U);   /* the entry of a key is where that key is */
     if (kl == TIR_BASE_OBJECT) return ld->aux == (uint32_t)st->imm;
     return (ld->aux & 31U) == ((uint32_t)st->imm & 31U);
+}
+/* does the loop read an entry of table t under a name (the key is checked where it is)?  Such a table is no run of integer keys. */
+static int tir_named(const SpTraceIR *ir, size_t from, SpTIRValue t) {
+    for (size_t i = from + 1U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_UCELL && in->a == t && in->imm > 7U && ((in->imm & 7U) == 0U || (in->imm & 7U) == TIR_TAB_SHAPE)) return 1;
+    }
+    return 0;
+}
+/* is every table the loop writes to under an integer one with consecutive integer keys (checked)?  Then no table with names is touched. */
+static int tir_stores_go_to_runs(const SpTraceIR *ir, size_t from) {
+    for (size_t i = from + 1U; i < ir->count; i++) {
+        const SpTIRInst *st = &ir->inst[i];
+        int run = 0;
+        if (st->op != SP_TIR_ASTORE || (st->imm & 3U) != 3U) continue;
+        if (st->imm & TIR_ST_NAME) return 0;
+        for (size_t k = 0U; k < ir->count && !run; k++) {
+            const SpTIRInst *g = &ir->inst[k];
+            run = g->op == SP_TIR_CGUARD && (g->aux == 7U || g->aux == 12U) && g->a == st->a;
+        }
+        if (!run) return 0;
+    }
+    return 1;
 }
 int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
     const size_t n = ir->count, nv = (size_t)ir->nvalues + 1U;
@@ -822,12 +871,12 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
     SpTIRInst **def = (SpTIRInst **)calloc(nv, sizeof *def);
     SpTIRInst *copy = (SpTIRInst *)malloc(n * sizeof *copy);
     SpTIRType *types = (SpTIRType *)calloc(ir->type_capacity, sizeof *types);
-    int rc = -1, table_store = 0, calls = 0, did = 0;
+    int rc = -1, table_store = 0, name_store = 0, calls = 0, did = 0;
     if (!inv || !move || !order || !rep || !remap || !def || !copy || !types) goto done;
     for (size_t i = 0U; i < n; i++) {
         SpTIRInst *in = &ir->inst[i];
         if (in->op == SP_TIR_PHI) last_phi = i;
-        if (in->op == SP_TIR_ASTORE && (in->imm & 3U) == 3U) table_store = 1;
+        if (in->op == SP_TIR_ASTORE && (in->imm & 3U) == 3U) { table_store = 1; if (in->imm & TIR_ST_NAME) name_store = 1; }
         if (in->op == SP_TIR_LEAFCALL || in->op == SP_TIR_FFCALL) calls = 1;
         if (in->dst != SP_TIR_NO_VALUE && in->dst < nv) def[in->dst] = in;
         if (in->op == SP_TIR_PHI && in->b == in->dst && in->aux == 0U) inv[in->dst] = 1U;
@@ -841,7 +890,7 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
         if (in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) { if (in->aux < nv && rep[in->aux]) in->aux = rep[in->aux]; continue; }
         ok = in->op == SP_TIR_UCELL || (in->op == SP_TIR_CGUARD && in->b == SP_TIR_NO_VALUE && (in->aux == 0U || in->aux == 1U || in->aux == 6U || in->aux == 7U || (in->aux == 8U && !calls))) ||
              (in->op == SP_TIR_FLOAD && !(in->imm & TIR_RAW));
-        const int again = in->op == SP_TIR_CGUARD && in->aux == 5U;   /* two references that differ: looked at for repeats only */
+        const int again = in->op == SP_TIR_CGUARD && (in->aux == 5U || in->aux == 12U);   /* two references that differ: looked at for repeats only */
         if ((!ok && !again) || in->a == SP_TIR_NO_VALUE || in->a >= nv) continue;
         for (size_t j = last_phi + 1U; j < i; j++) {   /* the same thing done before */
             const SpTIRInst *o = &ir->inst[j];
@@ -852,9 +901,10 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
             break;
         }
         if (move[i] || !hoist || again || in->b != SP_TIR_NO_VALUE || !inv[in->a]) continue;
-        if (in->op == SP_TIR_UCELL && in->imm != 0U && table_store && in->imm != TIR_TAB_META && (in->imm & 7U) != TIR_TAB_LACKS) stable = 0;   /* a table that grows moves its entries */
+        const int apart = table_store && in->op == SP_TIR_UCELL && in->imm != 0U && tir_named(ir, last_phi, in->a) && tir_stores_go_to_runs(ir, last_phi);
+        if (in->op == SP_TIR_UCELL && in->imm != 0U && table_store && !apart && in->imm != TIR_TAB_META && ((in->imm & 7U) != TIR_TAB_LACKS || name_store)) stable = 0;   /* a table that grows moves its entries */
         if (in->op == SP_TIR_CGUARD && in->aux == 7U && (table_store || calls)) stable = 0;
-        if (in->op == SP_TIR_UCELL && (in->imm == 1U || in->imm == TIR_TAB_VERSION) && table_store) stable = 0;
+        if (in->op == SP_TIR_UCELL && (in->imm == 1U || in->imm == TIR_TAB_VERSION) && table_store && !apart) stable = 0;
         if (in->op == SP_TIR_FLOAD)
             for (size_t k = last_phi + 1U; k < n && stable; k++) if (ir->inst[k].op == SP_TIR_FSTORE && tir_field_alias(in, &ir->inst[k], def)) stable = 0;
         if (!stable) continue;
@@ -1176,11 +1226,22 @@ int sp_tir_store_plain(const SpTraceIR *ir, const SpTIRInst *in) {
     if (in->op == SP_TIR_ASTORE) return (in->imm & 0x1003U) == 2U && (in->imm & (TIR_ST_RANGE | TIR_ST_TAG)) == (TIR_ST_RANGE | TIR_ST_TAG);
     if (in->op != SP_TIR_FSTORE) return 0;
     if (in->imm & TIR_RAW) return 1;
-    if (in->type != SP_TIR_T_I64 && in->type != SP_TIR_T_F64 && in->type != SP_TIR_T_BOOL) return 0;
+    if (in->type != SP_TIR_T_I64 && in->type != SP_TIR_T_F64 && in->type != SP_TIR_T_BOOL && in->type != SP_TIR_T_REF) return 0;
     for (size_t i = 0U; i < ir->count; i++) if (ir->inst[i].dst == in->a) return ir->inst[i].op != SP_TIR_NEWINST;
     return 0;
 }
 
+/* a write into an object this trace makes: performed where it stands (ta_store_to_fresh) */
+int sp_tir_store_fresh(const SpTraceIR *ir, const SpTIRInst *in) {
+    if (in->op != SP_TIR_FSTORE) return 0;
+    for (size_t i = 0U; i < ir->count; i++) if (ir->inst[i].dst == in->a) return ir->inst[i].op == SP_TIR_NEWINST;
+    return 0;
+}
+/* a write that is performed at the loop jump and cannot leave the trace there: an append, a table's helper, a field */
+int sp_tir_store_late(const SpTraceIR *ir, const SpTIRInst *in) {
+    if (in->op == SP_TIR_ASTORE) return (in->imm & 0x1000U) == 0U && (in->imm & 1U) != 0U && !(in->imm & TIR_ST_BASE);
+    return in->op == SP_TIR_FSTORE && !sp_tir_store_fresh(ir, in);
+}
 int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
     const size_t n = ir->count, nv = (size_t)ir->nvalues + 1U;
     uint8_t *bad = (uint8_t *)calloc(nv, 1U), *spill = (uint8_t *)calloc(nv, 1U), *stuse = (uint8_t *)calloc(nv, 1U), *sink = (uint8_t *)calloc(nv, 1U);
@@ -1203,6 +1264,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
     }
     for (size_t i = 0U; i < n; i++) {
         const SpTIRInst *in = &ir->inst[i];
+        if (refs && (in->op == SP_TIR_NEWINST || sp_tir_store_fresh(ir, in) || sp_tir_store_late(ir, in))) continue;   /* (nothing is freed while the trace runs an iteration) */
         if (((in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) && !sp_tir_store_plain(ir, in)) || in->op == SP_TIR_NEWINST ||
             in->op == SP_TIR_LEAFCALL || (in->op == SP_TIR_FFCALL && !SP_TIR_FF_INLINE(in)) || in->op == SP_TIR_RETURN || (in->op == SP_TIR_GUARD_TRUE && (in->imm & SP_TIR_GUARD_PRED))) allow_move = 0;
     }
@@ -1221,7 +1283,8 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
             SpTIRValue v = ops[k];
             if (v == 0U || v > ir->nvalues) continue;
             nuse[v]++;
-            if (isst) { if (allow_move) stuse[v] = 1U; else bad[v] = 1U; }
+            if (isst && !sp_tir_store_fresh(ir, in)) { if (allow_move) stuse[v] = 1U; else bad[v] = 1U; }
+            else if (isst && !(refs && allow_move)) bad[v] = 1U;
             else lastuse[v] = i;
         }
     }
@@ -1274,7 +1337,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
             sunk[nsunk++] = in;
             continue;
         }
-        if ((in.op == SP_TIR_FSTORE || in.op == SP_TIR_ASTORE) && allow_move) {
+        if ((in.op == SP_TIR_FSTORE || in.op == SP_TIR_ASTORE) && allow_move && !sp_tir_store_fresh(ir, &in)) {
             if (nheld >= 16U) goto done;
             held[nheld++] = in;
             continue;
@@ -1290,8 +1353,9 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
             nsunk = 0U;
         }
         if (in.op == SP_TIR_LOOP) {
-            for (size_t k = 0U; k < nheld; k++) {
-                SpTIRInst st = held[k];
+            for (size_t k2 = 0U; k2 < nheld * 2U; k2++) {   /* writes under integer keys of tables last: they may move the entries whose address another write holds */
+                SpTIRInst st = held[k2 % nheld];
+                if ((st.op == SP_TIR_ASTORE && (st.imm & 0x1003U) == 3U) != (k2 >= nheld)) continue;
                 memset(tmp, 0, nv * sizeof *tmp);
                 if (st.a != 0U && st.a < nv && spill[st.a]) { NEWLD2(st.a); st.a = tmp[st.a]; }
                 if (st.b != 0U && st.b < nv && spill[st.b]) { if (!tmp[st.b]) NEWLD2(st.b); st.b = tmp[st.b]; }
@@ -1304,6 +1368,7 @@ int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs) {
         memset(tmp, 0, nv * sizeof *tmp);
         if (in.a != 0U && in.a < nv && spill[in.a]) { NEWLD2(in.a); in.a = tmp[in.a]; }
         if (in.b != 0U && in.b < nv && spill[in.b]) { if (!tmp[in.b]) NEWLD2(in.b); in.b = tmp[in.b]; }
+        if (in.op == SP_TIR_FSTORE && in.aux != 0U && in.aux < nv && spill[in.aux]) { if (!tmp[in.aux]) NEWLD2(in.aux); in.aux = tmp[in.aux]; }
         out[no++] = in;
         if (in.dst != 0U && in.dst < nv && spill[in.dst]) {
             SpTIRInst st = {0};
@@ -1818,6 +1883,12 @@ int sp_tir_emit_runguard(SpTraceIR *ir, SpTIRValue table, int64_t first) {
     if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF || first < 0 || first > 127) return 0;
     return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 7U, (uint64_t)first, 0, NULL);
 }
+/* deoptimise unless the table holds consecutive integer keys or nothing: it has no names, so it is none of the tables read under a name (x86) */
+int sp_tir_emit_listguard(SpTraceIR *ir, SpTIRValue table) {
+    SpTIRType t;
+    if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 12U, 0U, 0, NULL);
+}
 /* deoptimise when the table has a metatable */
 int sp_tir_emit_nometa(SpTraceIR *ir, SpTIRValue table) {
     SpTIRType t;
@@ -2176,7 +2247,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             break;
         case SP_TIR_ASTORE:
             if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
-                (!(in->b == SP_TIR_NO_VALUE && (in->imm & 3U) == 3U && (in->imm & TIR_ST_BASE)) && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64)) ||
+                (!(in->b == SP_TIR_NO_VALUE && (in->imm & 3U) == 3U && (in->imm & (TIR_ST_BASE | TIR_ST_NAME))) && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64)) ||
                 !tir_value_defined_before(defs, in->aux, i, (size_t)ir->nvalues) || types[in->aux] != in->type) {
                 tir_error(message, message_size, "invalid array store operands");
                 goto done;

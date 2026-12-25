@@ -1,0 +1,1 @@
+local bs={} local t,spawned,removed=0,0,0 for f=1,3000 do for k=1,3 do bs[#bs+1]={x=k*10,y=0,vy=5+k} spawned=spawned+1 end for i=#bs,1,-1 do local b=bs[i] b.y=b.y+b.vy if b.y>600 then table.remove(bs,i) removed=removed+1 end end t=t+#bs end print(t,spawned,removed)

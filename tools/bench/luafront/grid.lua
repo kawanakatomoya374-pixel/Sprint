@@ -1,0 +1,2 @@
+local W,H=100,100 local g={} for y=1,H do g[y]={} for x=1,W do g[y][x]=(x*y)%3==0 and 1 or 0 end end
+for s=1,60 do local n={} for y=1,H do n[y]={} for x=1,W do local c=0 for dy=-1,1 do for dx=-1,1 do if dy~=0 or dx~=0 then local r=g[y+dy] if r and r[x+dx]==1 then c=c+1 end end end end n[y][x]=(c==3 or (c==2 and g[y][x]==1)) and 1 or 0 end end g=n end local s=0 for y=1,H do for x=1,W do s=s+g[y][x] end end print(s)

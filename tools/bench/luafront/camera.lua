@@ -1,0 +1,1 @@
+local cam={x=0,y=0,s=1,r=0} local ps={} for i=1,200 do ps[i]={x=i*3%100,y=i*7%80,sx=0,sy=0} end for f=1,600 do cam.x=cam.x+0.1 cam.r=cam.r+0.001 local c,s=math.cos(cam.r)*cam.s,math.sin(cam.r)*cam.s for _,p in ipairs(ps) do local dx,dy=p.x-cam.x,p.y-cam.y p.sx=dx*c-dy*s p.sy=dx*s+dy*c end end print(string.format('%.6f %.6f',ps[1].sx,ps[200].sy))

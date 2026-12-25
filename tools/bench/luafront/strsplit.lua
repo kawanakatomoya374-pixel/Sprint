@@ -1,0 +1,2 @@
+local function split(s,sep) local r={} local i=1 while true do local a,b=s:find(sep,i,true) if not a then r[#r+1]=s:sub(i) break end r[#r+1]=s:sub(i,a-1) i=b+1 end return r end local function trim(s) return s:match('^%s*(.-)%s*$') end local function starts(s,p) return s:sub(1,#p)==p end
+local line=' key = value ; other=thing;  last = 1 ' local n=0 for i=1,30000 do for _,p in ipairs(split(line,';')) do local kv=split(p,'=') local k,v=trim(kv[1]),trim(kv[2]) if starts(k,'o') then n=n+1 end n=n+#k+#v end end print(n)

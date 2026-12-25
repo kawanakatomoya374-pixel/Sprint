@@ -1,0 +1,1 @@
+local S={} S.__index=S function S.new() return setmetatable({h={}},S) end function S:on(f) self.h[#self.h+1]=f end function S:emit(...) for i=1,#self.h do self.h[i](...) end end local s=S.new() local a,b=0,0 s:on(function(x) a=a+x end) s:on(function(x,y) b=b+y end) s:on(function() a=a+1 end) for i=1,400000 do s:emit(i,2) end print(a,b)

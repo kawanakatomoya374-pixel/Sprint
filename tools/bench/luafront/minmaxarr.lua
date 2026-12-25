@@ -1,0 +1,1 @@
+local t={} for i=1,1000 do t[i]=(i*7919)%1009 end local s=0 for r=1,2000 do local lo,hi,sum=math.huge,-math.huge,0 for i=1,#t do local v=t[i] if v<lo then lo=v end if v>hi then hi=v end sum=sum+v end s=s+lo+hi+sum%7 end print(s)

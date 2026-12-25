@@ -1,0 +1,1 @@
+local tasks={} for i=1,50 do tasks[i]=coroutine.create(function(a) local n=0 while true do n=n+a a=coroutine.yield(n) end end) end local s=0 for f=1,4000 do for i=1,#tasks do local ok,v=coroutine.resume(tasks[i],i) s=s+v end end print(s)

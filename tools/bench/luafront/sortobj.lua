@@ -1,0 +1,1 @@
+local x=42 local s=0 for r=1,20 do local t={} for i=1,2000 do x=(x*1103515245+12345)%2147483648 t[i]={z=x%1000,id=i} end table.sort(t,function(a,b) if a.z~=b.z then return a.z<b.z end return a.id<b.id end) s=s+t[1].id+t[2000].z end print(s)

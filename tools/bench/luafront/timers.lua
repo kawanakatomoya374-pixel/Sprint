@@ -1,0 +1,1 @@
+local T={} local n=0 local function after(d,f) T[#T+1]={t=d,f=f} end for i=1,50 do local function again() n=n+1 after(i*0.1,again) end after(i*0.1,again) end for f=1,20000 do local i=1 while i<=#T do local x=T[i] x.t=x.t-0.016 if x.t<=0 then T[i]=T[#T] T[#T]=nil x.f() else i=i+1 end end end print(n)

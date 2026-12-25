@@ -1,0 +1,2 @@
+local ease={linear=function(t) return t end,quad=function(t) return t*t end,cubic=function(t) return t*t*t end,out=function(t) return 1-(1-t)*(1-t) end} local names={"linear","quad","cubic","out"}
+local T={} for i=1,200 do T[i]={from=i,to=i*2,t=0,d=1+i%4,e=names[i%4+1],v=0} end for f=1,3000 do for i=1,#T do local w=T[i] w.t=w.t+0.016 if w.t>w.d then w.t=0 end w.v=w.from+(w.to-w.from)*ease[w.e](w.t/w.d) end end local s=0 for i=1,#T do s=s+T[i].v end print(string.format("%.6f",s))

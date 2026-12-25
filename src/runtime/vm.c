@@ -645,6 +645,32 @@ static SString *concat_fast(VM *vm, const SpValue *ops, unsigned n) {
     }
 }
 
+/* Lua's `..` of short strings and small integers in one go: NULL when it is not that */
+SString *vm_concat_short(VM *vm, const SpValue *ops, unsigned n) {
+    size_t total = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (ops[i].type == T_STRING) total += AS_STR(ops[i])->len;
+        else if (ops[i].type == T_INT && ops[i].as.i > -INT64_C(100000000000000) && ops[i].as.i < INT64_C(100000000000000)) total += int_len(ops[i].as.i);
+        else return NULL;
+    }
+    if (total >= SHARE_MIN) return NULL;
+    SString *const r = vm_alloc_string(vm, total);
+    char *d = r->idata;
+    for (unsigned i = 0; i < n; i++) {
+        if (ops[i].type != T_STRING) { d += sp_fmt_int(d, ops[i].as.i); continue; }
+        const SString *const x = AS_STR(ops[i]);
+        const size_t len = x->len;
+        const char *const s = x->dp;
+        if (len == 1U) *d = *s;
+        else if (len >= 8U && len <= 16U) {
+            uint64_t a, b;
+            memcpy(&a, s, 8U); memcpy(&b, s + len - 8U, 8U);
+            memcpy(d, &a, 8U); memcpy(d + len - 8U, &b, 8U);
+        } else memcpy(d, s, len);
+        d += len;
+    }
+    return r;
+}
 /* for the JIT: the same fast path (strings and ints only; NULL otherwise) */
 SString *vm_concat_fast(VM *vm, const SpValue *ops, unsigned n) { return concat_fast(vm, ops, n); }
 
@@ -940,6 +966,11 @@ static int vm_call_exact(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpV
         vm->sp = fv + argc + 1;
         int r = f->nat->fn(vm, argc, fv + 1, ret);
         vm->sp = fv;
+        if (r == 3) {   /* the function in *ret is to be called with the same arguments */
+            const SpValue h = *ret, a2[2] = {argc > 0 ? fv[1] : v_nil(), argc > 1 ? fv[2] : v_nil()};
+            *ret = v_nil();
+            return vm_call(vm, h, argc < 2 ? argc : 2, a2, ret);
+        }
         if (r == 2) {
             vm->sw_kind = SW_NONE;
             return vm_set_error(vm, E_RUNTIME, "coroutines cannot be switched from a native callback");

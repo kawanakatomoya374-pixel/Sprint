@@ -1,0 +1,1 @@
+local function perm(a,n,f) if n==0 then f(a) else for i=1,n do a[i],a[n]=a[n],a[i] perm(a,n-1,f) a[i],a[n]=a[n],a[i] end end end local c,s=0,0 perm({1,2,3,4,5,6,7,8,9},9,function(a) c=c+1 s=s+a[1]*a[9] end) print(c,s)

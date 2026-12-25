@@ -1,0 +1,1 @@
+local function qs(a,l,r) if l<r then local p=a[math.floor((l+r)/2)] local i,j=l,r while i<=j do while a[i]<p do i=i+1 end while a[j]>p do j=j-1 end if i<=j then a[i],a[j]=a[j],a[i] i=i+1 j=j-1 end end qs(a,l,j) qs(a,i,r) end end local s,n=3,0 for r=1,10 do local a={} for i=1,8000 do s=(s*1103515245+12345)%2147483648 a[i]=s end qs(a,1,#a) n=(n+a[4000])%1000003 end print(n)

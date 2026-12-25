@@ -1,0 +1,1 @@
+local n=120 local function mk() local m={} for i=1,n do m[i]={} for j=1,n do m[i][j]=i+j*0.5 end end return m end local a,b=mk(),mk() local c={} for i=1,n do local ci,ai={},a[i] for j=1,n do local s=0 for k=1,n do s=s+ai[k]*b[k][j] end ci[j]=s end c[i]=ci end print(c[5][7],c[n][n])

@@ -1,0 +1,14 @@
+819541
+false	cannot resume dead coroutine
+false	cannot resume dead coroutine
+false	cannot resume dead coroutine
+false	cannot resume dead coroutine
+false	cannot resume dead coroutine
+31500
+1 2 3 4 5 
+3845
+false	tests/cases/lua/lua_wrap.lua:33: tests/cases/lua/lua_wrap.lua:33: inside
+765
+false	cannot resume running coroutine
+60100
+2	nil	2

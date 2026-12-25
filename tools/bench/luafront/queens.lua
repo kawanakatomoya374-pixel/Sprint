@@ -1,0 +1,1 @@
+local function q(n) local c,d1,d2,cnt={}, {}, {},0 local function go(r) if r>n then cnt=cnt+1 return end for i=1,n do if not c[i] and not d1[r+i] and not d2[r-i+n] then c[i]=true d1[r+i]=true d2[r-i+n]=true go(r+1) c[i]=false d1[r+i]=false d2[r-i+n]=false end end end go(1) return cnt end print(q(9))

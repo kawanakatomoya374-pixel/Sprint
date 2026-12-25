@@ -1,0 +1,1 @@
+local T={l={}} function T.after(t,f) T.l[#T.l+1]={t=t,f=f} end function T.update(dt) for i=#T.l,1,-1 do local e=T.l[i] e.t=e.t-dt if e.t<=0 then table.remove(T.l,i) e.f() end end end local n=0 local function again() n=n+1 T.after(0.05+n%7*0.01,again) end for i=1,20 do T.after(i*0.01,again) end for f=1,20000 do T.update(1/60) end print(n)

@@ -1,0 +1,1 @@
+local n=96 local g={} for i=0,n*n-1 do g[i]=(i*7919)%5==0 and 1 or 0 end for t=1,30 do local h={} for y=0,n-1 do for x=0,n-1 do local c=0 for dy=-1,1 do for dx=-1,1 do if dx~=0 or dy~=0 then c=c+g[((y+dy)%n)*n+(x+dx)%n] end end end local v=g[y*n+x] h[y*n+x]=(c==3 or (v==1 and c==2)) and 1 or 0 end end g=h end local s=0 for i=0,n*n-1 do s=s+g[i] end print(s)

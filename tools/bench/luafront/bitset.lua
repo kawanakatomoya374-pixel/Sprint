@@ -1,0 +1,1 @@
+local bit=require('bit') local b={} for i=0,3200 do b[i]=0 end local n=0 for r=1,20 do for i=0,99999,3 do local w,k=bit.rshift(i,5),bit.band(i,31) b[w]=bit.bxor(b[w],bit.lshift(1,k)) end for i=0,99999,7 do if bit.band(b[bit.rshift(i,5)],bit.lshift(1,bit.band(i,31)))~=0 then n=n+1 end end end print(n)

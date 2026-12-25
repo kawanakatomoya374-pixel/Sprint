@@ -1,0 +1,2 @@
+local function ser(v,d) if type(v)=="table" then local k={} for a in pairs(v) do k[#k+1]=a end table.sort(k,function(a,b) return tostring(a)<tostring(b) end) local o={} for i=1,#k do o[i]=tostring(k[i]).."="..ser(v[k[i]],d+1) end return "{"..table.concat(o,",").."}" end return type(v)=="string" and string.format("%q",v) or tostring(v) end
+local t={a=1,b={1,2,3,"x"},c={d={e=1.5,f="yo"},g=true},pos={x=1,y=2}} local n=0 for i=1,4000 do t.a=i n=n+#ser(t,0) end print(n)

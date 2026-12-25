@@ -1,0 +1,1 @@
+local s=3 local t={} for i=1,3000 do s=(s*1103515245+12345)%2147483648 t[i]={k=s%1000,n=i} end local n=0 for r=1,10 do local c={} for i=1,#t do c[i]=t[i] end table.sort(c,function(a,b) if a.k~=b.k then return a.k<b.k end return a.n<b.n end) n=n+c[1].n+c[#c].n end print(n)

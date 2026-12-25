@@ -1,0 +1,1 @@
+local function lerp(a,b,t) return a+(b-a)*t end local function clamp(x,a,b) return math.max(a,math.min(b,x)) end local cam={x=0,y=0,s=1} local s=0 for i=1,1500000 do local tx,ty=(i%900)*1.5,(i%500)*0.7 cam.x=clamp(lerp(cam.x,tx,0.1),0,800) cam.y=clamp(lerp(cam.y,ty,0.1),0,300) s=s+cam.x*0.001+cam.y*0.002 end print(string.format("%.4f",s))

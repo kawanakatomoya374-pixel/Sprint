@@ -1,0 +1,1 @@
+local t={} for i=1,200 do t[i]={z=i*37%101} end local s=0 for f=1,300 do for i=1,200,7 do t[i].z=(t[i].z+f)%101 end for i=2,#t do local v=t[i] local j=i-1 while j>0 and t[j].z>v.z do t[j+1]=t[j] j=j-1 end t[j+1]=v end s=s+t[100].z end print(s)

@@ -1,0 +1,1 @@
+local function mk() local n=0 return {inc=function() n=n+1 end,get=function() return n end} end local cs={} for i=1,100 do cs[i]=mk() end for r=1,20000 do for i=1,100 do cs[i].inc() end end local s=0 for i=1,100 do s=s+cs[i].get() end print(s)

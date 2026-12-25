@@ -1,0 +1,1 @@
+local words={} for i=1,2000 do words[i]=("w"):rep(i%9+1) end local n=0 for r=1,30 do local line,lines="",{} for i=1,#words do local w=words[i] if #line+#w+1>60 then lines[#lines+1]=line line=w else line=line=="" and w or line.." "..w end end n=n+#lines end print(n)

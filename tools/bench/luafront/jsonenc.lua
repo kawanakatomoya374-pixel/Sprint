@@ -1,0 +1,5 @@
+local esc={["\\"]="\\",["\""]="\"",["\n"]="n"} local function ec(c) return "\\"..(esc[c] or string.format("u%04x",c:byte())) end
+local encode local function etable(v,st) local r={} st=st or {} if st[v] then error("circ") end st[v]=true if rawget(v,1)~=nil or next(v)==nil then for i,x in ipairs(v) do table.insert(r,encode(x,st)) end st[v]=nil return "["..table.concat(r,",").."]" else local ks={} for k in pairs(v) do ks[#ks+1]=k end table.sort(ks) for _,k in ipairs(ks) do table.insert(r,encode(k,st)..":"..encode(v[k],st)) end st[v]=nil return "{"..table.concat(r,",").."}" end end
+local tm={["nil"]=function() return "null" end,["table"]=etable,["string"]=function(v) return '"'..v:gsub('[%c"\\]',ec)..'"' end,["number"]=function(v) return string.format("%.14g",v) end,["boolean"]=tostring}
+encode=function(v,st) local f=tm[type(v)] if f then return f(v,st) end error("bad") end
+local d={name="player",hp=10,pos={1.5,2.5,3},tags={"a","b\n","c\"q"},on=true,inv={{id=1,n=2},{id=2,n=5}}} local n=0 for i=1,5000 do d.hp=i n=n+#encode(d) end print(n)

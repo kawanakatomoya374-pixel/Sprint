@@ -1,0 +1,1 @@
+local function node(d) local n={x=1,y=2,w=10,h=5,vis=true,kids={}} if d>0 then for i=1,4 do n.kids[i]=node(d-1) end end return n end local function layout(n,ox,oy) if not n.vis then return 0 end local a=n.w*n.h n.ax=ox+n.x n.ay=oy+n.y for i=1,#n.kids do a=a+layout(n.kids[i],n.ax,n.ay) end return a end local r=node(5) local s=0 for f=1,150 do s=s+layout(r,f,f) end print(s)

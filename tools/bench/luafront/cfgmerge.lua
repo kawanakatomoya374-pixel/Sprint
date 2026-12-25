@@ -1,0 +1,1 @@
+local def={w=10,h=20,color={1,1,1},font='a',align='left',pad=2} local function merge(o) local r={} for k,v in pairs(def) do r[k]=v end if o then for k,v in pairs(o) do r[k]=v end end return r end local s=0 for i=1,60000 do local c=merge({w=i,pad=i%3}) s=s+c.w*c.pad+c.h+#c.align end print(s)

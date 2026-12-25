@@ -1,0 +1,1 @@
+local function copy(t) if type(t)~="table" then return t end local r={} for k,v in pairs(t) do r[k]=copy(v) end return setmetatable(r,getmetatable(t)) end local d={a=1,b={c=2,d={e=3,f={1,2,3,4}}},g="str",h={x=1,y=2,z=3}} local n=0 for i=1,60000 do local c=copy(d) n=n+c.b.d.f[4]+c.h.z end print(n)

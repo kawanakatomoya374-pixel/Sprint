@@ -1,0 +1,1 @@
+local function build(l,r,d) if d==0 then return {l=l,r=r} end local m=(l+r)/2 return {l=l,r=r,a=build(l,m,d-1),b=build(m,r,d-1)} end local function q(n,x) if x<n.l or x>=n.r then return 0 end if n.a then return q(n.a,x)+q(n.b,x)+1 end return 1 end local t=build(0,1024,10) local s=0 for i=1,60000 do s=s+q(t,i*7%1100) end print(s)

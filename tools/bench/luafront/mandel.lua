@@ -1,0 +1,1 @@
+local w,h,it=300,300,50 local s=0 for y=0,h-1 do local ci=2*y/h-1 for x=0,w-1 do local cr=2*x/w-1.5 local zr,zi=0,0 local n=0 while n<it and zr*zr+zi*zi<4 do zr,zi=zr*zr-zi*zi+cr,2*zr*zi+ci n=n+1 end s=s+n end end print(s)

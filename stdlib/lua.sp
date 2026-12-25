@@ -10,7 +10,6 @@
 # Not supported: setfenv and getfenv with a level of 2 or more, string.dump, the ffi and C modules, goto other than to the end of a loop (continue) or right behind it, and a
 # coroutine that yields inside a metamethod, a sort comparison or a gsub function. There is no bytecode and no debug.sethook.
 import _lua as L
-import _love
 import coroutine
 import datecal
 import fs
@@ -30,7 +29,6 @@ let envs = {}          # function of a loaded chunk -> [setter of its globals, i
 # v: what a coroutine yields to stop everything around it as well
 export func set_pass_on(v):
     L.copass(v)
-let rng = [_love.seed(0xCBBF7A44, 0x0139408D)]
 # where source text comes from: path -> text or nil. A host (the love module) puts its own in place
 let readers = [func(path): read_disk(path)]
 
@@ -135,13 +133,10 @@ func b_pairs(t):
     if L.type(t) != "table":
         fail(f"bad argument #1 to 'pairs' (table expected, got {L.type(t)})")
     return [L.next, t, nil]
-func inext(t, i):
-    let v = t[i + 1]
-    return nil if v == nil else [i + 1, v]
 func b_ipairs(t):
     if L.type(t) != "table":
         fail(f"bad argument #1 to 'ipairs' (table expected, got {L.type(t)})")
-    return [inext, t, 0]
+    return [L.inext, t, 0]
 func b_load(f, name = nil, mode = nil, env = nil):
     let s = to_string(f) if type(f) in ["int", "float"] else f
     if L.type(f) == "function":
@@ -339,21 +334,6 @@ func see_all(m):
 # ---- math, table, string ----------------------------------------------------
 
 
-func m_random(a = nil, b = nil):
-    let r = _love.rand(rng)
-    if a == nil:
-        return r
-    let lo = 1 if b == nil else L.iceil(a)
-    let hi = L.ifloor(a if b == nil else b)
-    return lo + L.ifloor(r * (hi - lo + 1))
-func m_randomseed(x = 0):
-    let v = L.ifloor((x ?? 0) + 0)
-    v = v if type(v) == "int" else 0
-    rng[0] = _love.seed(v & 0xffffffff, v >> 32 & 0xffffffff)
-
-
-
-
 func t_getn(t):
     if L.type(t) != "table":
         fail(f"bad argument #1 to 'getn' (table expected, got {type_name(t)})")
@@ -404,7 +384,7 @@ func co_create(f):
     return L.cocreate(f) ?? L.cocreate(func(...a): f(...a))
 func co_wrap(f):
     let co = co_create(f)
-    return func(...a): L.cogo(co, a)
+    return L.wrapped(func(...a): L.cogo(co, a))
 func co_status(co):
     return coroutine.status(co)
 func co_running():
@@ -666,7 +646,7 @@ func setup():
     G["_G"] = G
     G["table"] = {"insert": L.insert, "remove": L.remove, "concat": L.concat, "sort": L.sort, "maxn": t_maxn, "getn": t_getn,
         "foreach": t_foreach, "foreachi": t_foreachi, "move": t_move}
-    G["math"] = {"floor": L.ifloor, "ceil": L.iceil, "fmod": L.fmod, "mod": L.fmod, "pi": mth.pi, "huge": mth.inf, "random": m_random, "randomseed": m_randomseed,
+    G["math"] = {"floor": L.ifloor, "ceil": L.iceil, "fmod": L.fmod, "mod": L.fmod, "pi": mth.pi, "huge": mth.inf, "random": L.random, "randomseed": L.randomseed,
         "abs": L.abs, "sqrt": L.sqrt, "sin": L.sin, "cos": L.cos, "tan": L.tan, "asin": L.asin, "acos": L.acos, "atan": L.atan, "exp": L.exp, "log": L.log, "log10": L.log10, "sinh": L.sinh,
         "cosh": L.cosh, "tanh": L.tanh, "atan2": L.atan2, "deg": L.deg, "rad": L.rad, "pow": L.pow, "ldexp": L.ldexp, "frexp": L.frexp, "modf": L.modf, "max": L.max, "min": L.min}
     let bit = {"band": L.band, "bor": L.bor, "bxor": L.bxor, "bnot": L.bnot, "lshift": L.lshift, "rshift": L.rshift, "arshift": L.arshift, "rol": L.rol,

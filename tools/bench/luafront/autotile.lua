@@ -1,0 +1,1 @@
+local W,H=80,80 local m={} for i=1,W*H do m[i]=(i*i)%7<3 and 1 or 0 end local function at(x,y) if x<1 or y<1 or x>W or y>H then return 1 end return m[(y-1)*W+x] end local s=0 for r=1,40 do for y=1,H do for x=1,W do if at(x,y)==1 then s=s+at(x,y-1)+at(x+1,y)*2+at(x,y+1)*4+at(x-1,y)*8 end end end end print(s)

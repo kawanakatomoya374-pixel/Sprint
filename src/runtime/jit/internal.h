@@ -30,6 +30,7 @@ struct JitProto {
     const SClass **ecls;
     uint32_t again[8];       /* loops whose traces were given up after their first turns and may be recorded once more */
     uint32_t nagain;
+    struct { uint32_t h, n; } filling[4];   /* loops that were adding names to a table when they were recorded: how often they were looked at again */
 };
 
 /* one per traced inner loop a region JIT code entered through htrace: once the trace has been run through the full path and left

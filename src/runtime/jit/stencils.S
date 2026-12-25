@@ -663,6 +663,36 @@ ST ucall_v
     lea H0+16(%r12),%r8
     UC_EFFECT 0x7fffffff, 0, $0, $0, HQ
 
+# the call of ucall where the callee is a compiled function with as many parameters as there are arguments; eax = 2: done, 0: nothing has happened (jh_lua_args)
+ST ucall_t
+    cmpq $T_FUNCTION,H0(%r12)
+    jne 9f
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    test %rcx,%rcx
+    jz 9f
+    mov L_PROTO_JUNIT(%rcx),%rdx
+    test %rdx,%rdx
+    jz 9f
+    movzwl L_PROTO_CFAST(%rcx),%ecx         # exactly as many, no defaults, no rest
+    sub $2,%ecx
+    cmp $H1,%ecx
+    jne 9f
+    cmpq $0,L_VM_ILEFT(%rbx)
+    je 9f
+    cmp L_VM_JFLIM(%rbx),%r15
+    jae 9f
+    lea H0+16(%r12),%r8
+    mov L_JU_NEED(%rdx),%r9
+    add %r8,%r9
+    cmp L_VM_STACK_END(%rbx),%r9
+    ja 9f
+    UC_EFFECT H1, 0, $0, $0, HQ
+    mov $2,%eax
+    jmp 8f
+9:  xor %eax,%eax
+8:
+
 # method call on an instance: slot H0 = receiver, H1 more arguments, the method value is constant H2 (kt). Moves the
 # receiver and arguments up one slot and puts the method below them, exactly like the interpreter does.
 .macro UINVOKE kind
@@ -2346,6 +2376,28 @@ ST hget_tr                      # slot H0 <- table(H1)[int(H2)], then JIT_T
     jmp 8b
 9:
 
+ST hget_kr                      # slot H0 <- table(H1)[H2 - 1], then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    movl L_TAB_RUN(%rdi),%ecx
+    test %ecx,%ecx
+    jle 9f
+    mov $H2,%edx
+    sub %rcx,%rdx
+    cmp L_TAB_NENT(%rdi),%rdx
+    jae 9f
+    shl $5,%rdx
+    add L_TAB_ENTS(%rdi),%rdx
+    mov 16(%rdx),%rax
+    mov 24(%rdx),%rcx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rcx,H0+8(%r12)
+    jmp JIT_T
+9:
+
 ST hset_tr                      # table(H1)[int(H2)] <- slot H3, then JIT_T
     cmpq $T_TABLE,H1(%r12)
     jne 9f
@@ -2465,6 +2517,54 @@ ST hset_sj                      # table(H1).name <- slot H3, then JIT_T
     jmp JIT_T
 9:
 
+# the same with a guess that is learned as it goes: H4 = the offset in the VM of the entry's number (name_at)
+ST hget_sc                      # slot H0 <- table(H1).name, then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    mov H4(%rbx),%ecx
+    movabs $HQ,%rdx
+    cmp %rcx,L_TAB_NENT(%rdi)
+    jbe 9f
+    shl $5,%rcx
+    add L_TAB_ENTS(%rdi),%rcx
+    cmp %rdx,8(%rcx)
+    jne 9f
+    cmpq $T_STRING,(%rcx)
+    jne 9f
+    mov 16(%rcx),%rax
+    mov 24(%rcx),%rdx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp JIT_T
+9:
+
+ST hset_sc                      # table(H1).name <- slot H3, then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $0,H3(%r12)
+    je 9f
+    mov H1+8(%r12),%rdi
+    mov H4(%rbx),%r8d
+    movabs $HQ,%rdx
+    cmp %r8,L_TAB_NENT(%rdi)
+    jbe 9f
+    shl $5,%r8
+    add L_TAB_ENTS(%rdi),%r8
+    cmp %rdx,8(%r8)
+    jne 9f
+    cmpq $T_STRING,(%r8)
+    jne 9f
+    TAB_PUT
+    jmp JIT_T
+9:
+
+ST hlearn                       # the guess at H4 is where the general code found the name
+    mov L_VM_LKE(%rbx),%rax
+    mov %eax,H4(%rbx)
+
 ST hnth                         # slot H0 <- result number H2 of slot H1 (an array of results, or the only one), then JIT_T; H3 = 8 * H2, H4 = 16 * H2
     mov H1(%r12),%rax
     mov H1+8(%r12),%rcx
@@ -2491,6 +2591,92 @@ ST hnth                         # slot H0 <- result number H2 of slot H1 (an arr
     mov %rcx,H0+8(%r12)
     jmp JIT_T
 
+ST htypq                        # slot H0 <- is the type of slot H1 one of the set H2 (a bit per type)? H3: 1 = the other way round
+    mov H1(%r12),%ecx
+    mov $H2,%edx
+    xor %eax,%eax
+    bt %ecx,%edx
+    setc %al
+    xor $H3,%eax
+    movq $T_BOOL,H0(%r12)
+    mov %rax,H0+8(%r12)
+
+ST htypn                        # slot H0 <- the value of the list at HQ that has the number of the type of slot H1
+    mov H1(%r12),%ecx
+    movabs $HQ,%rdx
+    shl $4,%rcx
+    movups (%rdx,%rcx),%xmm0
+    movups %xmm0,H0(%r12)
+
+ST kstr_t                       # to JIT_T when slot H1 is the interned string HQ
+    cmpq $T_STRING,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rax
+    movabs $HQ,%rcx
+    cmp %rcx,%rax
+    je JIT_T
+    cmpb $1,L_OBJ_XT(%rax)
+    je 9f                          # two interned ones
+    mov L_SSTR_LEN(%rax),%edx
+    cmp L_SSTR_LEN(%rcx),%edx
+    jne 9f
+    mov L_SSTR_DP(%rax),%rsi
+    mov L_SSTR_DP(%rcx),%rdi
+1:  sub $1,%rdx
+    js JIT_T
+    movzbl (%rsi,%rdx),%eax
+    cmp (%rdi,%rdx),%al
+    je 1b
+9:
+
+ST kstr_f                       # ... when it is not
+    cmpq $T_STRING,H1(%r12)
+    jne JIT_T
+    mov H1+8(%r12),%rax
+    movabs $HQ,%rcx
+    cmp %rcx,%rax
+    je 9f
+    cmpb $1,L_OBJ_XT(%rax)
+    je JIT_T                          # two interned ones
+    mov L_SSTR_LEN(%rax),%edx
+    cmp L_SSTR_LEN(%rcx),%edx
+    jne JIT_T
+    mov L_SSTR_DP(%rax),%rsi
+    mov L_SSTR_DP(%rcx),%rdi
+1:  sub $1,%rdx
+    js 9f
+    movzbl (%rsi,%rdx),%eax
+    cmp (%rdi,%rdx),%al
+    je 1b
+    jmp JIT_T
+9:
+
+ST kstr_v                       # slot H0 <- is slot H1 the interned string HQ (H2: 1 = the other way round)
+    cmpq $T_STRING,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rax
+    movabs $HQ,%rcx
+    cmp %rcx,%rax
+    je 8f
+    cmpb $1,L_OBJ_XT(%rax)
+    je 9f                          # two interned ones
+    mov L_SSTR_LEN(%rax),%edx
+    cmp L_SSTR_LEN(%rcx),%edx
+    jne 9f
+    mov L_SSTR_DP(%rax),%rsi
+    mov L_SSTR_DP(%rcx),%rdi
+1:  sub $1,%rdx
+    js 8f
+    movzbl (%rsi,%rdx),%eax
+    cmp (%rdi,%rdx),%al
+    je 1b
+9:  mov $H2,%eax
+    jmp 7f
+8:  mov $H2,%eax
+    xor $1,%eax
+7:  movq $T_BOOL,H0(%r12)
+    mov %rax,H0+8(%r12)
+
 ST hlen0                        # slot H0 <- length of the list H1 (a table without holes, or an empty one), then JIT_T
     cmpq $T_TABLE,H1(%r12)
     jne 9f
@@ -2502,6 +2688,82 @@ ST hlen0                        # slot H0 <- length of the list H1 (a table with
     jne 9f
 1:  movq $T_INT,H0(%r12)
     mov %rax,H0+8(%r12)
+    jmp JIT_T
+9:
+
+ST hmeta_sc                     # slot H0 <- the field HQ2 where the __index (HQ) of the metatable of table(H1) leads, then JIT_T; H2, H3: the name cells
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    mov L_TAB_META(%rdi),%rdi
+    test %rdi,%rdi
+    jz 9f
+    mov H2(%rbx),%ecx
+    movabs $HQ,%rdx
+    cmp %rcx,L_TAB_NENT(%rdi)
+    jbe 9f
+    shl $5,%rcx
+    add L_TAB_ENTS(%rdi),%rcx
+    cmp %rdx,8(%rcx)
+    jne 9f
+    cmpq $T_TABLE,16(%rcx)
+    jne 9f
+    mov 24(%rcx),%rdi
+    mov H3(%rbx),%ecx
+    movabs $HQ2,%rdx
+    cmp %rcx,L_TAB_NENT(%rdi)
+    jbe 9f
+    shl $5,%rcx
+    add L_TAB_ENTS(%rdi),%rcx
+    cmp %rdx,8(%rcx)
+    jne 9f
+    cmpq $T_STRING,(%rcx)
+    jne 9f
+    mov 16(%rcx),%rax
+    mov 24(%rcx),%rdx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp JIT_T
+9:
+
+ST hmeta_sl                     # the same for a table that is seen not to have the name itself (H4: its bit in STable.names)
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    testl $H4,L_TAB_NAMES(%rdi)
+    jnz 9f
+    mov L_TAB_META(%rdi),%rdi
+    test %rdi,%rdi
+    jz 9f
+    mov H2(%rbx),%ecx
+    movabs $HQ,%rdx
+    cmp %rcx,L_TAB_NENT(%rdi)
+    jbe 9f
+    shl $5,%rcx
+    add L_TAB_ENTS(%rdi),%rcx
+    cmp %rdx,8(%rcx)
+    jne 9f
+    cmpq $T_TABLE,16(%rcx)
+    jne 9f
+    mov 24(%rcx),%rdi
+    mov H3(%rbx),%ecx
+    movabs $HQ2,%rdx
+    cmp %rcx,L_TAB_NENT(%rdi)
+    jbe 9f
+    shl $5,%rcx
+    add L_TAB_ENTS(%rdi),%rcx
+    cmp %rdx,8(%rcx)
+    jne 9f
+    cmpq $T_STRING,(%rcx)
+    jne 9f
+    mov 16(%rcx),%rax
+    mov 24(%rcx),%rdx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
     jmp JIT_T
 9:
 
@@ -2531,7 +2793,7 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     jnz 7f
     mov L_TAB_NENT(%rdi),%r9        # no index: consecutive keys (table_run), or a small table where the same guess is tried
     test %r9,%r9
-    jz 9f
+    jz 4f
     mov L_TAB_ENTS(%rdi),%rcx
     mov %rdx,%r8
     sub 8(%rcx),%r8
@@ -2541,13 +2803,22 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     shl $5,%rax
     add %rax,%rcx
     cmpq $T_INT,(%rcx)
-    jne 9f
+    jne 6f
     cmp %rdx,8(%rcx)
     je 5f
-    jmp 9f
 6:  cmpq $L_TAB_SMALL,L_TAB_CAP(%rdi)
     ja 4f
-    jmp 9f
+    mov L_TAB_ENTS(%rdi),%rcx       # a handful of entries: one after the other
+    shl $5,%r9
+    add %rcx,%r9
+61: cmp %rdx,8(%rcx)
+    jne 62f
+    cmpq $T_INT,(%rcx)
+    je 5f
+62: add $32,%rcx
+    cmp %r9,%rcx
+    jb 61b
+    jmp 4f
 7:
     movabs $0x9e3779b97f4a7c15,%rax
     imul %rdx,%rax
@@ -2943,10 +3214,28 @@ ST hleq                         # Lua's ==: slot H0 <- slot H1 == slot H1+16 whe
     cmp $T_BOOL,%rcx
     je 9f
     cmp $T_STRING,%rcx
-    jne 9f
-    mov L_SSTR_LEN(%rdx),%ecx       # strings: another length or hash
+    jne 6f
+    mov L_SSTR_LEN(%rdx),%ecx       # strings: another length, two interned ones, another last byte
     cmp L_SSTR_LEN(%rsi),%ecx
     jne 4f
+    movzbl L_OBJ_XT(%rdx),%edi
+    and L_OBJ_XT(%rsi),%dil
+    test $1,%dil
+    jnz 4f
+    test %ecx,%ecx
+    jz 2f
+    mov L_SSTR_DP(%rdx),%rdi
+    movzbl -1(%rdi,%rcx),%edi
+    mov L_SSTR_DP(%rsi),%r8
+    cmp -1(%r8,%rcx),%dil
+    jne 4f
+    jmp 9f
+6:  cmp $T_TABLE,%rcx               # tables: without a metatable each is only itself
+    jne 9f
+    cmpq $0,L_TAB_META(%rdx)
+    je 4f
+    cmpq $0,L_TAB_META(%rsi)
+    je 4f
     jmp 9f
 1:  cmp $T_FLOAT,%rcx               # an integer beside a float may be equal
     je 9f

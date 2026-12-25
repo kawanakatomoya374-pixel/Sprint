@@ -1,0 +1,1 @@
+local function memo(f) local c={} return function(x) local v=c[x] if v==nil then v=f(x) c[x]=v end return v end end local f=memo(function(x) return x*x%97 end) local s=0 for i=1,2000000 do s=s+f(i%500) end print(s)

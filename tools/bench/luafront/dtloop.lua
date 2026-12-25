@@ -1,0 +1,1 @@
+local objs={} for i=1,500 do objs[i]={x=i,y=i,vx=1,vy=1,update=function(self,dt) self.x=self.x+self.vx*dt if self.x>800 then self.vx=-1 elseif self.x<0 then self.vx=1 end end} end for f=1,10000 do for i=1,#objs do objs[i]:update(0.016) end end print(objs[1].x)

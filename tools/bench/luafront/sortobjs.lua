@@ -1,0 +1,1 @@
+local sd=3 local function rnd() sd=sd*16807%2147483647 return sd end local s=0 for r=1,40 do local t={} for i=1,500 do t[i]={z=rnd()%50,id=i,y=rnd()%100} end table.sort(t,function(a,b) if a.z~=b.z then return a.z<b.z end if a.y~=b.y then return a.y<b.y end return a.id<b.id end) s=s+t[1].id+t[250].y+t[500].z end print(s)

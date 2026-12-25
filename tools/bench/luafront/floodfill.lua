@@ -1,0 +1,1 @@
+local w,h=200,200 local s=0 for r=1,8 do local g={} for i=1,w*h do g[i]=(i*2654435 % 97)<25 and 1 or 0 end g[1]=0 local st={1} local n=1 while n>0 do local p=st[n] st[n]=nil n=n-1 if g[p]==0 then g[p]=2 s=s+1 local x=(p-1)%w if x>0 then n=n+1 st[n]=p-1 end if x<w-1 then n=n+1 st[n]=p+1 end if p>w then n=n+1 st[n]=p-w end if p<=w*h-w then n=n+1 st[n]=p+w end end end end print(s)

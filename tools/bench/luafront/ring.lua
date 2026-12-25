@@ -1,0 +1,2 @@
+local R={} R.__index=R function R.new(n) local b={} for i=0,n-1 do b[i]=0 end return setmetatable({b=b,n=n,h=0,c=0},R) end function R:push(v) self.b[(self.h+self.c)%self.n]=v if self.c<self.n then self.c=self.c+1 else self.h=(self.h+1)%self.n end end function R:sum() local s=0 for i=0,self.c-1 do s=s+self.b[(self.h+i)%self.n] end return s end
+local r,s=R.new(60),0 for i=1,60000 do r:push(i%100) if i%4==0 then s=s+r:sum() end end print(s)

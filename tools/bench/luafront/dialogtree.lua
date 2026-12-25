@@ -1,0 +1,1 @@
+local T={} for i=1,50 do T['n'..i]={text='line '..i,opts={{to='n'..(i%50+1),cond=function(s) return s.gold>5 end},{to='n'..((i*7)%50+1)}}} end local st={gold=0} local cur='n1' local s=0 for i=1,500000 do local n=T[cur] s=s+#n.text st.gold=(st.gold+1)%11 local go for j=1,#n.opts do local o=n.opts[j] if not o.cond or o.cond(st) then go=o.to break end end cur=go end print(s,cur)

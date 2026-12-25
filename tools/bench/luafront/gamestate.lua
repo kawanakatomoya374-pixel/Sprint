@@ -1,0 +1,5 @@
+local function none() end local st={} st.menu={enter=function(s,p,x) s.x=x end,update=function(s,dt) s.t=(s.t or 0)+dt end,draw=function(s) s.d=(s.d or 0)+1 end} st.game={init=function(s) s.e={} for i=1,20 do s.e[i]={x=i,v=i%3} end end,enter=function(s) s.k=0 end,update=function(s,dt) for _,e in ipairs(s.e) do e.x=e.x+e.v*dt end end,draw=function(s) for _,e in ipairs(s.e) do s.k=s.k+(e.x>5 and 1 or 0) end end}
+local GS={} local stack={st.menu} local inited=setmetatable({},{__mode='k'}) local function change(o,to,...) local pre=stack[#stack] local ini=inited[to] or to.init or none ini(to) inited[to]=none stack[#stack+o]=to return (to.enter or none)(to,pre,...) end
+function GS.switch(to,...) local lv=stack[#stack].leave or none lv(stack[#stack]) return change(0,to,...) end
+setmetatable(GS,{__index=function(_,f) return function(...) return (stack[#stack][f] or none)(stack[#stack],...) end end})
+for f=1,60000 do GS.update(0.016) GS.draw() GS.keypressed('a') if f%100==0 then GS.switch(f%200==0 and st.menu or st.game,f) end end print(st.game.k,st.menu.d,string.format('%.4f',st.game.e[5].x))

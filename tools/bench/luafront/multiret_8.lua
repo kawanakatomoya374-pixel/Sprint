@@ -1,0 +1,1 @@
+local function minmax(a,b,c) local lo,hi=a,a if b<lo then lo=b end if b>hi then hi=b end if c<lo then lo=c end if c>hi then hi=c end return lo,hi,hi-lo end local s=0 for i=1,2000000 do local a,b,c=minmax(i%17,i%13,i%7) s=s+a+b*2+c end print(s)

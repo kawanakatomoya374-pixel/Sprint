@@ -1,0 +1,1 @@
+local W,H=100,100 local p={} for i=1,W*H do p[i]=(i*i)%256 end for r=1,10 do local q={} for y=1,H do for x=1,W do local s,n=0,0 for dy=-1,1 do local yy=y+dy if yy>=1 and yy<=H then for dx=-1,1 do local xx=x+dx if xx>=1 and xx<=W then s=s+p[(yy-1)*W+xx] n=n+1 end end end end q[(y-1)*W+x]=math.floor(s/n) end end p=q end local s=0 for i=1,W*H do s=s+p[i] end print(s)

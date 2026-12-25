@@ -1,0 +1,3 @@
+local H={} H.__index=H function H.new() return setmetatable({n=0},H) end function H:push(v) local n=self.n+1 self.n=n local i=n while i>1 do local p=math.floor(i/2) if self[p]<=v then break end self[i]=self[p] i=p end self[i]=v end
+function H:pop() local r=self[1] local n=self.n local v=self[n] self[n]=nil n=n-1 self.n=n if n==0 then return r end local i=1 while true do local c=i*2 if c>n then break end if c<n and self[c+1]<self[c] then c=c+1 end if self[c]>=v then break end self[i]=self[c] i=c end self[i]=v return r end
+local h,x,s=H.new(),42,0 for i=1,100000 do x=(x*1103515245+12345)%2147483648 h:push(x) end for i=1,100000 do local v=h:pop() s=(s*31+v)%1000003 end print(s)

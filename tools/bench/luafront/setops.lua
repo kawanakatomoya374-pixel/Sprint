@@ -1,0 +1,1 @@
+local function set(a) local s={} for _,v in ipairs(a) do s[v]=true end return s end local c=0 for r=1,300 do local a,b={},{} for i=1,100 do a[i]='k'..(i*3+r)%150 b[i]='k'..(i*7+r)%150 end local x,y=set(a),set(b) for k in pairs(x) do if y[k] then c=c+1 end end end print(c)

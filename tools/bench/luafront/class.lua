@@ -1,0 +1,3 @@
+local Class={} Class.__index=Class function Class:extend() local c={} for k,v in pairs(self) do if k:find("__")==1 then c[k]=v end end c.__index=c c.super=self return setmetatable(c,self) end function Class:new() end function Class:__call(...) local o=setmetatable({},self) o:new(...) return o end
+local E=Class:extend() function E:new(x) self.x=x end function E:upd(d) self.x=self.x+d end local P=E:extend() function P:new(x) P.super.new(self,x) self.hp=10 end function P:upd(d) P.super.upd(self,d) self.hp=self.hp-0.01 end
+local l={} for i=1,1000 do l[i]=i%2==0 and P(i) or E(i) end for f=1,2000 do for i,e in ipairs(l) do e:upd(0.1) end end local s=0 for _,e in ipairs(l) do s=s+e.x end print(s)

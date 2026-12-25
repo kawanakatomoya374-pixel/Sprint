@@ -1,0 +1,1 @@
+local n=200 local g={} for i=1,n*n do g[i]=false end for r=1,20 do for i=r,n*n,r do g[i]=not g[i] end end local c=0 for r=1,20 do for i=1,n*n do if g[i] and not g[(i*3)%(n*n)+1] then c=c+1 end end end print(c)

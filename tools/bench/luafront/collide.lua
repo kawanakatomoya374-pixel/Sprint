@@ -1,0 +1,1 @@
+local rs={} for i=1,300 do rs[i]={x=(i*37)%800,y=(i*91)%600,w=10+i%20,h=10+i%15} end local function hit(a,b) return a.x<b.x+b.w and b.x<a.x+a.w and a.y<b.y+b.h and b.y<a.y+a.h end local n=0 for f=1,40 do for i=1,#rs-1 do local a=rs[i] for j=i+1,#rs do if hit(a,rs[j]) then n=n+1 end end end for i=1,#rs do rs[i].x=(rs[i].x+1)%800 end end print(n)

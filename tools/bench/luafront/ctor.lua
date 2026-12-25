@@ -1,0 +1,1 @@
+local P={} P.__index=P function P.new(x,y,z) local self=setmetatable({},P) self.x=x self.y=y self.z=z self.tags={} return self end function P:sum() return self.x+self.y+self.z end local s=0 for i=1,2000000 do s=s+P.new(i,2,3):sum() end print(s)

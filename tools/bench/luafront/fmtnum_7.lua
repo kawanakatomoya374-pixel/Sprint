@@ -1,0 +1,1 @@
+local n=0 for i=1,60000 do local s=string.format('%d/%d %.2f %s %5d|%-5d',i,i*2,i/3,'hp',i%100,i%77) n=n+#s end local function comma(x) local s=tostring(x) local k repeat s,k=s:gsub('^(-?%d+)(%d%d%d)','%1,%2') until k==0 return s end for i=1,20000 do n=n+#comma(i*12345) end print(n)

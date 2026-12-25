@@ -1,0 +1,1 @@
+local seed=1 local function rnd(n) seed=(seed*16807)%2147483647 return seed%n+1 end local w={10,20,30,40} local function pick() local r=rnd(100) local a=0 for i=1,#w do a=a+w[i] if r<=a then return i end end end local c={0,0,0,0} for i=1,1500000 do local k=pick() c[k]=c[k]+1 end print(c[1],c[2],c[3],c[4])

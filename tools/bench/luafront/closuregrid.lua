@@ -1,0 +1,1 @@
+local function counter() local c=0 return {inc=function(n) c=c+n return c end,get=function() return c end} end local L={} for i=1,100 do L[i]=counter() end for r=1,10000 do for i=1,100 do L[i].inc(i) end end local s=0 for i=1,100 do s=s+L[i].get() end print(s)

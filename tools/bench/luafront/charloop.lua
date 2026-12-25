@@ -1,0 +1,1 @@
+local src=string.rep("abc 123 {x=1} ",400) local n,d,w=0,0,0 for r=1,40 do for i=1,#src do local c=src:sub(i,i) if c=="{" or c=="}" then n=n+1 elseif c>="0" and c<="9" then d=d+1 elseif c==" " then w=w+1 end end end print(n,d,w)

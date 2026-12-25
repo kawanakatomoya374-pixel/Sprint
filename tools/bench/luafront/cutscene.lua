@@ -1,0 +1,1 @@
+local L={} local function wait(t) while t>0 do t=t-coroutine.yield() end end for i=1,60 do L[i]=coroutine.wrap(function() local n=0 while true do wait(0.1*(i%5+1)) n=n+1 end end) L[i]() end for f=1,8000 do for i=1,60 do L[i](0.016) end end print("ok")

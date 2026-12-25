@@ -1,0 +1,1 @@
+local s=string.rep("Hello, world! \1\2\3",50) local n=0 for r=1,60 do local o={} for i=1,#s do o[#o+1]=string.format("%02X",s:byte(i)) if i%16==0 then o[#o+1]="\n" end end n=n+#table.concat(o," ") end print(n)

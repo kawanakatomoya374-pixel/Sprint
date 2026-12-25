@@ -267,6 +267,7 @@ typedef struct STable {
     uint32_t idxcap; /* power of two or 0; without an index: the places skipped before ents (table.c t_unslide) */
     uint64_t version;
     struct STable *meta; /* the metatable a Lua program gave it (lib_lua.c), NULL otherwise */
+    uint32_t names; /* a bit for every string that was ever a key (table_name_bit): a name whose bit is off is not in the table */
 } STable;
 
 typedef struct SCell {
@@ -721,6 +722,10 @@ enum { MC_SIZE = 256 };
 #ifndef SP_POOL_MAX
 #define SP_POOL_MAX 256
 #endif
+#define SP_POOL_BIG (SP_POOL_MAX != 0 ? 640 : 0)   /* ... and somewhat bigger ones (tables of up to 16 entries, short texts) have classes of their own */
+/* Lua's math.random: the generator of LuaJIT (the same seed gives the same numbers). The numbers are made ahead into a ring, so that all a
+ * trace has to undo when it leaves an iteration is the position. */
+typedef struct LuaRng { uint64_t u[4]; int64_t pos, made; double ring[256]; } LuaRng;
 struct VM {
     ICEnt ic[IC_SIZE];
     int hook_rc;                  /* result of the last __get/__set attribute hook */
@@ -905,7 +910,13 @@ struct VM {
     SpValue *jit_abase;     /* ... and its frame's base */
     int64_t trace_re;       /* a table write of the running trace took the long way: the checks made at the loop's entry are made again */
     int late_err;           /* a function that compiled code called through a native (jh_luacall) failed: pend_* hold the error; the interpreter makes the call again and gets it */
+    SArray *lua_types;      /* the names type() gives, by the number of the type (made by the first call) */
+    const struct Proto *lua_wrap;   /* the function coroutine.wrap makes (stdlib/lua.sp co_wrap): its only upvalue is the coroutine */
+    void *pool_big[25];     /* the free lists of the blocks of 257 .. SP_POOL_BIG bytes */
+    LuaRng lua_rng;
+    uint32_t name_at[1024]; /* where the reads and writes of t.name in compiled code found the name last (by the place in the code): a guess, checked each time */
 };
+double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position (rng: the address of the LuaRng) */
 
 
 /* memory */
@@ -988,11 +999,13 @@ void vm_add_root(VM *vm, SpValue v);
 SpValue vm_perm_string(VM *vm, const char *s, size_t len);
 
 int table_get(VM *vm, STable *t, SpValue key, SpValue *out, int *found);
+SString *vm_concat_short(VM *vm, const SpValue *ops, unsigned n);   /* the same below 1 KB, else NULL */
 SString *vm_concat_fast(VM *vm, const SpValue *ops, unsigned n); /* strings and ints only, NULL otherwise */
 int table_set(VM *vm, STable *t, SpValue key, SpValue val); /* nil val deletes */
 void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val); /* val is not nil and the integer key is known not to be in t */
 void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val); /* the same for a string key */
-void table_delete_int(VM *vm, STable *t, int64_t key);   /* t[key] = nil */
+void table_delete_int(VM *vm, STable *t, int64_t key);
+int table_delete_small(STable *t, const SString *key);   /* t[key] = nil */
 int table_init_small(STable *t, const SpValue *kv, unsigned n); /* table literal fast path; returns 1 if the general path is needed */
 int table_init_distinct(STable *t, const SpValue *kv, unsigned n);
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out);
@@ -1010,6 +1023,7 @@ int lua_neg(VM *vm, SpValue a, SpValue *out);
 int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out);
 const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k);
 int lua_setindex_error(VM *vm, SpValue o, SpValue k);
+SFunc *lua_call_hook(const VM *vm, SpValue o);  /* that handler when it is a Lua function, or NULL */
 int lua_callee(VM *vm, SpValue *fv);             /* the __call handler of a table called like a function goes to *fv */
 int lua_newindex(VM *vm, SpValue o, SpValue k, SpValue v);   /* a new key for a table with a metatable; -1 = store it as usual */
 int vm_where(const VM *vm, int level, const char **file, int *line);   /* the place the level-th innermost frame is at */
@@ -1022,6 +1036,9 @@ int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what co
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
 const SString *lua_op_name(const VM *vm, int op);
+/* coroutine.wrap called from compiled code: the coroutine that goes on next, with these arguments (0: it cannot; vm_co_run runs it) */
+int lua_next_kv(VM *vm, int argc, SpValue *argv, SpValue *kv);   /* lib_lua.c: next(t, k), key and value in kv */
+int lua_wrap_go(VM *vm, SpValue co, int argc, const SpValue *argv);
 SFunc *lua_op_hook(const VM *vm, int op, SpValue a, SpValue b);
 /* pairs(t) and ipairs(t) in a for-in: the loop state is that of a table loop (table, position, version) with one of these as the version, so
  * compiled code sees the table. pairs(t) allows changes on the way, ipairs(t) follows the keys 1, 2, ... */
@@ -1048,6 +1065,7 @@ void intern_sweep(VM *vm);                         /* GC: drop dead strings from
 uint32_t str_hash_slow(SString *s);
 /* A long string's hash is computed on first use (0 = not yet), so building big strings costs no hashing. */
 static inline uint32_t str_hash_peek(const SString *s) { return s->hash ? s->hash : str_hash_calc(s->dp, s->len); }
+#define SP_NAME_BIT(hash) (UINT32_C(1) << ((hash) & 31U))
 static inline uint32_t str_hash(SString *s) { return s->hash ? s->hash : str_hash_slow(s); }
 size_t sp_fmt_int(char *buf, int64_t v);
 /* decimal digit count of u (>= 1): bit length * log10(2), corrected by one compare against a power of ten */
@@ -1094,8 +1112,16 @@ int table_get_sstr(const STable *t, const SString *key, SpValue *out);
 int64_t table_find_int(const STable *t, int64_t k);   /* entry index of an integer key, or -1 */
 int64_t table_find_other(const STable *t, SpValue k, int64_t hint);   /* ... of a key that is neither an integer nor a string */
 int64_t table_find_sstr(const STable *t, const SString *key); /* entry index or -1 */
+/* the same few names are asked for again and again: where each was last found, tried first */
+extern _Thread_local uint32_t table_name_at[256];
+int64_t table_seek_sstr(const STable *t, const SString *key);
+static inline int64_t table_find_name(const STable *t, const SString *key) {
+    const uint32_t e = table_name_at[((uintptr_t)key >> 4 ^ (uintptr_t)key >> 12) & 255U];
+    return (int64_t)e < t->nent && t->ents[e].key.as.o == &key->h && t->ents[e].key.type == T_STRING ? (int64_t)e : table_seek_sstr(t, key);
+}
 void table_set_str(VM *vm, STable *t, const char *s, size_t len, SpValue v);
 int table_reserve(VM *vm, STable *t, int64_t n);
+int table_fill_list(VM *vm, STable *t, int64_t first, const SArray *a); /* t[first + k] = a[k] of a table without entries; 0: not done (a nil, a table in use) */
 int64_t table_next(STable *t, int64_t cursor, SpValue *k, SpValue *v);
 
 /* semantics */
@@ -1220,7 +1246,7 @@ typedef struct JitUnit {
  * vm->ileft), 0 = nothing happened. */
 int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp);
 /* Recorded bytecode path used by the TraceJIT; PCs are offsets in the quickened Proto. */
-typedef struct TraceStep { const Proto *proto; uint32_t pc; uint8_t op; SpValue top; } TraceStep;   /* top: the operand stack's top before the instruction */
+typedef struct TraceStep { const Proto *proto; uint32_t pc; uint8_t op, fresh; SpValue top; } TraceStep;   /* fresh: t.name = v, and t had no such key */   /* top: the operand stack's top before the instruction */
 int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps, unsigned count,
                       uint32_t stack_depth, int is_side, uint8_t parent_slot, int tops);
 /* 0 = not run, 1 = trace ran, 2 = MISS restored and side recording requested. */

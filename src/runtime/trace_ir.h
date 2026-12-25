@@ -63,6 +63,7 @@ typedef struct {
 #define TIR_ST_BASE 0x400U    /* kind 3: a is a run's address (TIR_TAB_RUN), the key b + d is inside (checked at the entry) */
 #define TIR_ST_RUN 0x800U     /* kind 3: the table is a run, its first key is imm >> 16 */
 #define TIR_AL_BASE 0x80000000U   /* ALOAD: a is a run's address, the key b + d is inside */
+#define TIR_ST_NAME 0x2000U   /* kind 3: the key is a string, its address in imm >> 16, no b: an entry the table does not have yet */
 #define TIR_ST_TAG 0x200U     /* the array's note equals the stored type (checked at the entry) */
 
 typedef struct {
@@ -90,6 +91,7 @@ int sp_tir_emit_binary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue b, Sp
 int sp_tir_emit_unary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue *out);
 int sp_tir_emit_runguard(SpTraceIR *ir, SpTIRValue table, int64_t first);
 int sp_tir_emit_nometa(SpTraceIR *ir, SpTIRValue table);
+int sp_tir_emit_listguard(SpTraceIR *ir, SpTIRValue table);
 int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b);
 int sp_tir_emit_eqguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b);
 int sp_tir_emit_sget(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTIRValue table, SpTIRValue key, int absent, SpTIRValue *out);
@@ -111,10 +113,13 @@ int sp_tir_emit_fstore(SpTraceIR *ir, SpTIRValue object, uint32_t slot, SpTIRVal
 /* Raw memory (ffi views): an FLOAD / FSTORE whose imm has TIR_RAW set. The address is an I64 value (not an instance), the low byte of imm is the
  * ffi type code (lib_ffi.c: 1 i8, 2 u8, 3 i16, 4 u16, 5 i32, 6 u32, 7 i64, 8 u64, 9 f32, 10 f64, 11 pointer); the loaded / stored value is I64
  * (integers, pointers) or F64. No checks: the bounds and the view's layout are guarded by ordinary guards before it. */
+enum { TIR_TAG_INT = 2, TIR_TAG_FLOAT = 3, TIR_TAG_LAST = 16 };   /* the runtime's T_INT, T_FLOAT and T_UNINIT (jit_trace.c checks that they are) */
 #define TIR_NUM 0x80U   /* beside the tag T_FLOAT of an FLOAD / ALOAD: an integer is taken too, as a float (Lua code has one kind of number) */
 #define TIR_RAW (UINT64_C(1) << 40)
+#define TIR_ENT (UINT64_C(1) << 42)        /* with TIR_RAW: the address is the payload of an entry's value (t[name] = v where the entry has been found) */
 #define TIR_VIA_ENTS (UINT64_C(1) << 41)   /* an FSTORE whose object is a table: the place is counted from the table's entries, whose address is read at the store */
 int sp_tir_emit_rload(SpTraceIR *ir, SpTIRType type, unsigned tc, SpTIRValue addr, SpTIRValue *out);
+int sp_tir_emit_estore(SpTraceIR *ir, SpTIRValue addr, SpTIRValue value);   /* the payload of an entry's value, whose type stays (TIR_ENT) */
 int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue value);
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
 int sp_tir_hoist_loads(SpTraceIR *ir);
@@ -129,6 +134,8 @@ int sp_tir_forward_arrays(SpTraceIR *ir);
 int sp_tir_elide_store_checks(SpTraceIR *ir);
 /* a store that needs no check, no write barrier and no call: it can stand at the end of the iteration */
 int sp_tir_store_plain(const SpTraceIR *ir, const SpTIRInst *in);
+int sp_tir_store_fresh(const SpTraceIR *ir, const SpTIRInst *in);
+int sp_tir_store_late(const SpTraceIR *ir, const SpTIRInst *in);
 int sp_tir_elide_bounds(SpTraceIR *ir);
 void sp_tir_low32(SpTraceIR *ir);   /* leaves out cuts to 32 bits (ISHR with aux == 2) whose upper half nothing looks at */
 int sp_tir_narrow(SpTraceIR *ir);   /* 32-bit rotates and redundant masks from bit-width analysis (ISHR with aux == 1 is ror32); entry guards for the loop-carried assumptions */

@@ -1,0 +1,1 @@
+local c=0 for r=1,10 do local s={} for i=2,200000 do s[i]=true end for i=2,447 do if s[i] then for j=i*i,200000,i do s[j]=false end end end c=0 for i=2,200000 do if s[i] then c=c+1 end end end print(c)

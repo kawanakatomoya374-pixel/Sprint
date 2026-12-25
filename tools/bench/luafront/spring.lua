@@ -1,0 +1,1 @@
+local N=200 local x,v={},{} for i=1,N do x[i]=i*1.0 v[i]=0.0 end x[N/2]=130.0 for s=1,2000 do for i=2,N-1 do local f=(x[i-1]-x[i])+(x[i+1]-x[i]) v[i]=(v[i]+f*0.01)*0.999 end for i=2,N-1 do x[i]=x[i]+v[i] end end print(string.format("%.6f",x[50]+x[150]))

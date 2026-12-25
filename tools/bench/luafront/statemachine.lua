@@ -1,0 +1,1 @@
+local st={} st.idle=function(o) o.t=o.t+1 if o.t>5 then o.t=0 return "walk" end return "idle" end st.walk=function(o) o.x=o.x+1 o.t=o.t+1 if o.t>9 then o.t=0 return "jump" end return "walk" end st.jump=function(o) o.y=o.y+2 return "idle" end local o={t=0,x=0,y=0,s="idle"} for i=1,3000000 do o.s=st[o.s](o) end print(o.x,o.y,o.s)

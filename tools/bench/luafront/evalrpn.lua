@@ -1,0 +1,1 @@
+local ops={['+']=function(a,b) return a+b end,['-']=function(a,b) return a-b end,['*']=function(a,b) return a*b end} local src='3 4 + 2 * 7 - 5 + 6 2 - *' local s=0 for i=1,15000 do local st={} for t in src:gmatch('%S+') do local f=ops[t] if f then local b=table.remove(st) local a=table.remove(st) st[#st+1]=f(a,b) else st[#st+1]=tonumber(t) end end s=s+st[1] end print(s)

@@ -56,6 +56,9 @@ class Var:
     let fl = false      # holds fractions (class Floats)
     let num = false     # the variable of a numeric `for`
     let el = false      # a table with fractions in it
+    let key = false     # t[v] is there
+    let par = false     # a parameter
+    let want = false    # ... whose value goes to a place that holds fractions
     func init(self, name):
         self.name = name
 
@@ -69,11 +72,21 @@ class Fun:
     let multi = false
     let jumps = false   # has a goto
     let fl = false      # gives fractions (class Floats)
+    let more = []       # the values after the first: a Var for each
     func init(self, id, name):
         self.id = id
         self.name = name
         self.params = []
         self.rets = []
+        self.more = []
+
+func as_key(e):     # the variables in t[e] are integers, most likely
+    if e.k == "loc":
+        e.a.key = true
+    elif e.k == "bin" and (e.a == "+" or e.a == "-" or e.a == "*"):
+        as_key(e.b)
+        as_key(e.c)
+    return e
 
 func syntax_error(name, line, msg):   # the message already names the place
     let m = f"{name}:{line}: {msg}"
@@ -381,8 +394,36 @@ class Floats:
                 return e.a.k == "idx" and e.a.b.k == "str" and self.gives(e.a.b.a)
             case "meth":
                 return self.gives(e.b)
+            case "nth":
+                for f in self.called(e.a):
+                    if e.b <= len(f.more) and f.more[e.b - 1].fl:
+                        return true
+                return false
             case _:
                 return false
+    func called(self, e):   # the functions a call may enter
+        if e.k == "meth":
+            return self.funs[e.b] ?? []
+        if e.k == "call" and e.a.k == "loc":
+            return [e.a.a.fun] if e.a.a.fun != nil else []
+        return (self.funs[e.a.b.a] ?? []) if e.k == "call" and e.a.k == "idx" and e.a.b.k == "str" else []
+    func rest(self, ts, es):    # the places that take the later values of the last call
+        let n = len(es)
+        if n > 0 and n < len(ts) and (es[n - 1].k == "call" or es[n - 1].k == "meth"):
+            for i in range(n, len(ts)):
+                let e = N("nth", 0, es[n - 1], i - n + 1)
+                if ts[i] is Var:
+                    self.add(ts[i], e)
+                else:
+                    self.put(ts[i], e)
+    func gave(self, f, es):     # return es
+        for i, e in es:
+            if i == 0:
+                self.add(f, e)
+            else:
+                while len(f.more) < i:
+                    f.more.append(Var("value"))
+                self.add(f.more[i - 1], e)
     func gives(self, name):
         for f in self.funs[name] ?? []:
             if f.fl:
@@ -448,17 +489,47 @@ class Floats:
                         self.more = true
             if not self.more:
                 break
+        for f in self.calls:
+            for g in self.called(f):
+                for v in g.params:
+                    v.par = true
+        for _ in range(4):
+            self.more = false
+            for x in self.facts:
+                if self.holds(x[0]) or (x[0] is Var and x[0].want):
+                    self.wants(x[1])
+            if not self.more:
+                break
         for x in self.nums:
-            if self.holds(x[0]):
+            if self.holds(x[0]) or (x[0] is Var and x[0].want):
                 self.write(x[1])
         for x in self.facts:
             let t = x[0]
-            if self.holds(t):
+            if self.holds(t) or (t is Var and t.want):
                 self.write(x[1])
             if x[1].k == "tab" and ((self.lists[t] ?? false) if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t is Var and t.el):
                 for it in x[1].a:
                     if it[0] == nil or it[0].k != "str":
                         self.write(it[1])
+    func wants(self, e):    # the parameters e is made of
+        match e.k:
+            case "loc":
+                if e.a.par and not e.a.fl and not e.a.key and not e.a.want:
+                    e.a.want = true
+                    self.more = true
+            case "par":
+                self.wants(e.a)
+            case "un":
+                if e.a == "-":
+                    self.wants(e.b)
+            case "bin":
+                if e.a == "or":
+                    self.wants(e.b)
+                    self.wants(e.c)
+                elif e.a == "and":
+                    self.wants(e.c)
+            case _:
+                pass
     func write(self, e):    # an integer literal as a float
         match e.k:
             case "num":
@@ -644,6 +715,7 @@ class Parser:
                         else:
                             v.val = es[i]
                         self.fl.add(v, es[i])
+                self.fl.rest(vars, es)
                 return N("local", line, vars, es)
             case "if":
                 self.p += 1
@@ -737,8 +809,7 @@ class Parser:
                 if q != "eof" and q != "end" and q != "else" and q != "elseif" and q != "until" and q != ";":
                     es = self.exprs()
                 self.fs.rets.append(es)
-                if len(es) > 0:
-                    self.fl.add(self.fs, es[0])
+                self.fl.gave(self.fs, es)
                 return N("ret", line, es)
             case "break":
                 self.p += 1
@@ -769,6 +840,7 @@ class Parser:
             for i, t in targets:
                 if i < len(es):
                     self.fl.put(t, es[i])
+            self.fl.rest(targets, es)
             return N("set", line, targets, es)
         if e.k != "call" and e.k != "meth":
             self.fail("syntax error")
@@ -807,7 +879,7 @@ class Parser:
                 e = N("idx", line, e, N("str", line, self.ident()))
             elif k == "[":
                 self.p += 1
-                e = N("idx", line, e, self.expr(0))
+                e = N("idx", line, e, as_key(self.expr(0)))
                 self.need("]")
             elif k == ":":
                 self.p += 1
@@ -1156,11 +1228,11 @@ class Gen:
             return self.call(n)
         return self.ex(n)
     # ...values: the call's values as an argument list
-    func spill(self, n):
+    func spill(self, n, as_list = false):   # as_list: for [a, b, ...values], where one value has to be a list too
         if n.k == "va":
             return f"...va{n.a.id}"
         let s = self.std(n.a) if n.k == "call" else nil
-        return f"...{self.call(n)}" if s != nil and STD[s] != nil and STD[s][3] == 2 else f"...L.mv({self.call(n)})"
+        return f"...{self.call(n)}" if s != nil and STD[s] != nil and STD[s][3] == 2 else f"...L.{'vals' if as_list else 'mv'}({self.call(n)})"
     # the argument list; `most` = how many the callee takes (-1: any), `least` pads with nil
     func arglist(self, args, most = -1, least = 0):
         let r = []
@@ -1376,7 +1448,7 @@ class Gen:
         let r = []
         for i, e in es:
             if i == len(es) - 1 and self.several(e):
-                r.append(self.spill(e))
+                r.append(self.spill(e, true))
             else:
                 r.append(self.ex(e))
         return f"[{r.join(', ')}]"
@@ -1517,6 +1589,23 @@ class Gen:
         self.emit(f"let {fn} = {r[0]}")
         self.emit(f"let {st} = {r[1]}")
         self.emit(f"let {c} = {r[2]}")
+        # pairs or ipairs after all (`local it = first and pairs or ipairs`, or a function that gives what they give)?  Then a loop over the table
+        let twice = self.may_pair(s.b[0]) and weight(s.c) < 80
+        if twice:
+            let it = self.tmp()
+            self.emit(f"let {it} = L.known({fn}, {st}, {c})")
+            self.emit(f"if {it} != nil:")
+            self.ind += 1
+            self.enter(f"for {vs[0].name}, {vs[1].name if len(vs) > 1 else self.tmp()} in {it}:", s.c, stats, i)
+            self.ind += 1
+            for q in range(2, len(vs)):
+                self.emit(f"let {vs[q].name} = nil")
+            self.ind -= 1
+            self.body(s.c)
+            self.loops.pop()
+            self.ind -= 1
+            self.emit("else:")
+            self.ind += 1
         self.enter("while true:", s.c, stats, i)
         self.ind += 1
         let t = self.tmp()
@@ -1529,7 +1618,38 @@ class Gen:
         self.ind -= 1
         self.body(s.c)
         self.loops.pop()
+        if twice:
+            self.ind -= 1
+    func may_pair(self, e):     # can the first value of a `for` be next, or a call give what pairs() gives?
+        if e.k != "call":
+            return e.k == "loc" and not e.a.num
+        let f = e.a
+        if f.k == "loc" and f.a.fun != nil:
+            return f.a.fun.rets.any(r => len(r) > 0 and (r[0].k == "call" or r[0].k == "glob" or r[0].k == "loc" and r[0].a.fun == nil))
+        return self.std(f) == nil
 
+# how much code is it?  Loops that may be written twice count so
+func weight(x):
+    if type(x) == "array":
+        let n = 0
+        for e in x:
+            n += weight(e)
+        return n
+    if x is Fun:
+        return 1000
+    if not (x is N):
+        return 0
+    if x.k == "label" or x.k == "goto":
+        return 1000
+    if x.k == "loc" or x.k == "num" or x.k == "str":
+        return 1
+    let n = 1 + weight(x.a) + weight(x.b) + weight(x.c) + weight(x.d) + weight(x.e)
+    return n * 2 if x.k == "in" else n
+# is the value of the expression true or false, whatever its parts are?
+func truth(n):
+    if n.k == "bin":
+        return n.a in ["==", "~=", "<", ">", "<=", ">="] or ((n.a == "and" or n.a == "or") and truth(n.b) and truth(n.c))
+    return n.k == "true" or n.k == "false" or n.k == "un" and n.a == "not" or n.k == "par" and truth(n.a)
 # does the code use setfenv, getfenv or module?
 func changes_env(ps):
     for i, v in ps.vs:
@@ -1555,6 +1675,9 @@ export func translate(src, name, as_function = false, env = 0):
                         f.multi = true
                         f.name = f"{f.name}_m"          # l_load (lib_lua.c) reads this off
                         changed = true
+    for f in ps.funs:   # which ones always give true or false (an `__eq` that does is called like any function; read off by l_load)
+        if not f.multi and f.id != main.id and len(f.body) > 0 and f.body[len(f.body) - 1].k == "ret" and f.rets.all(r => len(r) == 1 and truth(r[0])):
+            f.name = f"{f.name}_b"
     let n = len(main.body)
     let ends = n > 0 and main.body[n - 1].k == "ret"
     g.line = 0

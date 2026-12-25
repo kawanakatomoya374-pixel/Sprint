@@ -85,11 +85,7 @@ void value_vm_init(VM *vm) {
     vm->pool_end = &pool_empty_sentinel;
 }
 
-static void *pool_alloc(VM *vm, size_t size) {
-    size_t c = (size + 15) >> 4;
-    void *p = vm->pool_free[c];
-    if (p) { vm->pool_free[c] = *(void **)p; return p; }
-    size_t csz = c << 4;
+static void *pool_carve(VM *vm, size_t csz) {
     if ((size_t)(vm->pool_end - vm->pool_cur) < csz) {
         char *ch = malloc(POOL_CHUNK);
         if (!ch) vm_fatal(vm, RS_MEMORY, "out of memory");
@@ -104,16 +100,23 @@ static void *pool_alloc(VM *vm, size_t size) {
         vm->pool_cur = ch;
         vm->pool_end = ch + POOL_CHUNK;
     }
-    p = vm->pool_cur;
+    void *const p = vm->pool_cur;
     vm->pool_cur += csz;
     return p;
+}
+static inline void *pool_alloc(VM *vm, size_t size) {
+    const size_t c = (size + 15) >> 4;
+    void **const list = size <= POOL_MAX ? &vm->pool_free[c] : &vm->pool_big[c - 17U];
+    void *const p = *list;
+    if (p) { *list = *(void **)p; return p; }
+    return pool_carve(vm, c << 4);
 }
 
 /* zsize: how many leading bytes start out zeroed. The rest is left as the allocator returned it, for callers that
  * overwrite it completely right away (string payloads: zeroing them first doubled the cost of every concatenation). */
 static void *new_obj_z(VM *vm, size_t size, size_t zsize, int type, int with_id) {
     Obj *o;
-    if (size <= POOL_MAX) {
+    if (size <= SP_POOL_BIG) {
         if (vm->bytes + size > vm->lim.max_heap_bytes)
             vm_fatal(vm, RS_MEMORY, "heap limit exceeded (%llu bytes)", (unsigned long long)vm->lim.max_heap_bytes);
         o = pool_alloc(vm, size);
@@ -155,6 +158,10 @@ void obj_release_block(VM *vm, Obj *o) {
         size_t c = (hs + 15) >> 4;
         *(void **)(void *)o = vm->pool_free[c];
         vm->pool_free[c] = o;
+    } else if (hs <= SP_POOL_BIG) {
+        const size_t c = ((hs + 15) >> 4) - 17U;
+        *(void **)(void *)o = vm->pool_big[c];
+        vm->pool_big[c] = o;
     } else {
         free(o);
     }

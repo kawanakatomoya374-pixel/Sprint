@@ -159,6 +159,7 @@ typedef struct JRegion {
     uint64_t dticks;         /* inner-trace iterations seen at the last deferral decision */
     uint32_t end;            /* loop regions: pc after the back edge */
     int nbridged;            /* traced inner loops this region calls: [k][0] = header, [k][1] = exit */
+    uint8_t body;            /* (a unit) 1: those loops are compiled too, for the turns their traces do not take; 2: that did not work */
     uint32_t bridged[4][2];
     int d0;
     int (*fn)(VM *, SpValue *, const SpValue *, Frame *);
@@ -187,6 +188,7 @@ typedef struct JRegion {
     int inv_inst;            /* the code has an INVOKE on an instance guarded by one class: a candidate for polymorphic recompilation */
     uint8_t recomp, nrecomp; /* new type feedback arrived (loop regions: recompile at the next visit; units: see unit_recompile), and how many times that happened */
     uint8_t retype;          /* how many times the code was made again because its guards kept failing */
+    uint8_t learned, nlearn; /* a guard of an arithmetic operand failed in a way not seen before; how many times the code was made again for that */
     uint8_t settled;         /* made again without assumptions about arguments whose type varies */
     int left;                /* times a guard inside the code sent it back to the interpreter */
     struct JRegion *older;   /* units: the code this one replaces. Compiled callers hold the address of its `u` (kept up to date) and activations may still run it */
@@ -415,6 +417,9 @@ typedef struct {
     int32_t xmm_off;                     /* frame offset whose float payload xmm0 holds right now (-1: none) */
     int skipx;                           /* the next stencil may drop its leading "movsd H1+8(%r12),%xmm0" */
     int32_t rax_off;                     /* frame offset whose int payload rax holds right now (-1: none) */
+    size_t mv_cn;                        /* the code ended here right after a slot was copied: rax and rcx hold what the slots mv_dst and mv_src do */
+    int32_t mv_dst, mv_src;
+    int dup_from;                        /* do_store_local: the value is that of the stack entry dup_from - 1, not of the topmost one (0: no) */
     int skip1;                           /* the next stencil may drop its leading "mov H1+8(%r12),%rax" */
     int32_t h5;                          /* sixth hole of the next stencil (consumed by em) */
     uint64_t hq2;                        /* second 64-bit hole of the next stencil (consumed by em) */
@@ -431,6 +436,7 @@ typedef struct {
     uint8_t eg[256];                     /* range slots whose step is checked against egv[] when the region is entered */
     int32_t egv[256];
     int nbridge;                         /* traced inner loops this region calls the trace of (see bridge_scan) */
+    int body;                            /* ... and compiles as well (JRegion.body) */
     struct { uint32_t hdr, exit; } bridge[4];
     /* loop-carried float locals: in an innermost loop made of simple operations (no helper call clobbers xmm), up to three float
      * locals keep a copy in fixed xmm registers across the iterations. Memory stays authoritative (every store writes it), so exits
@@ -508,17 +514,32 @@ static void call_feedback(Proto *p, uint32_t pc) {
     if (jp->cfb[pc] < 255U) jp->cfb[pc]++;
 }
 /* arithmetic and comparisons compiled code was left at because an operand was a float instead of an integer or the other way round: which pairs came */
-static void number_feedback(Proto *p, uint32_t pc, const SpValue *sp, int depth) {
+static int number_feedback(Proto *p, uint32_t pc, const SpValue *sp, int depth) {
     const uint8_t *oc = p->ocode ? p->ocode : p->code;
-    if (pc >= p->code_len || depth < 2) return;
+    if (pc >= p->code_len || depth < 2) return 0;
     const int op = oc[pc], ta = sp[-2].type, tb = sp[-1].type;
-    if (!(op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE)) return;
-    if ((ta != T_INT && ta != T_FLOAT) || (tb != T_INT && tb != T_FLOAT)) return;
+    if (!(op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_LT || op == OP_LE || op == OP_GT || op == OP_GE)) return 0;
+    if ((ta != T_INT && ta != T_FLOAT) || (tb != T_INT && tb != T_FLOAT)) return 0;
     struct JitProto *jp = jit_proto(p);
-    if (!jp || (!jp->cfb && !(jp->cfb = calloc((size_t)p->code_len + 1U, 1)))) return;
+    if (!jp || (!jp->cfb && !(jp->cfb = calloc((size_t)p->code_len + 1U, 1)))) return 0;
+    const uint8_t was = jp->cfb[pc];
     jp->cfb[pc] |= (uint8_t)(1U << ((ta == T_FLOAT ? 2U : 0U) + (tb == T_FLOAT ? 1U : 0U)));
+    return jp->cfb[pc] != was;
 }
 /* more than one pair came: no guess is good for long */
+/* an exit that resumes before the arithmetic it is for (its operands were not on the stack yet, so they cannot be looked at): one mark for each
+ * time (gen) the code was made anew; two of them, and no guess holds */
+static int number_varies(Proto *p, uint32_t pc, unsigned gen) {
+    const uint8_t *oc = p->ocode ? p->ocode : p->code;
+    struct JitProto *jp;
+    if (pc >= p->code_len || (oc[pc] != OP_ADD && oc[pc] != OP_SUB && oc[pc] != OP_MUL && oc[pc] != OP_DIV &&
+                              oc[pc] != OP_LT && oc[pc] != OP_LE && oc[pc] != OP_GT && oc[pc] != OP_GE)) return 0;
+    jp = jit_proto(p);
+    if (!jp || (!jp->cfb && !(jp->cfb = calloc((size_t)p->code_len + 1U, 1)))) return 0;
+    const uint8_t was = jp->cfb[pc];
+    jp->cfb[pc] |= (uint8_t)(1U << (gen & 3U));
+    return jp->cfb[pc] != was;
+}
 static int numbers_vary(const Proto *p, uint32_t pc) {
     const unsigned f = p->jit && p->jit->cfb ? p->jit->cfb[pc] & 15U : 0U;
     return (f & (f - 1U)) != 0U;
@@ -718,7 +739,8 @@ static int exit_for(JC *c, uint32_t pc, int depth) {
     depth -= c->pos0;
     if (c->cur_pc != pc && c->cur_pc < c->p->code_len) {
         const int o = c->code[c->cur_pc];
-        if (o == OP_CALL || o == OP_INVOKE || o == OP_GET_MEMBER || o == OP_SET_MEMBER) cause = c->cur_pc;
+        if (o == OP_CALL || o == OP_INVOKE || o == OP_GET_MEMBER || o == OP_SET_MEMBER || o == OP_ADD || o == OP_SUB || o == OP_MUL || o == OP_DIV ||
+            o == OP_LT || o == OP_LE || o == OP_GT || o == OP_GE) cause = c->cur_pc;
     }
     for (int i = 0; i < c->nex; i++)
         if (c->ex[i].pc == pc && c->ex[i].depth == depth && c->ex[i].ictx == c->cur_ic && c->ex[i].cause == cause) return i;
@@ -770,6 +792,9 @@ static int em_nils(JC *c, int lo, int hi) {
     }
     return 1;
 }
+#if SP_JIT_X86
+static int x_pair_st(JC *c, int32_t d);
+#endif
 static int em(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, int32_t h4, uint64_t hq) {
     int set = sid == ST_hset;
 #if SP_JIT_X86 || SP_JIT_A64
@@ -797,6 +822,15 @@ static int em(JC *c, int sid, int32_t h0, int32_t h1, int32_t h2, int32_t h3, in
         c->h5 = h5;
         c->xe = xe;
     }
+#if SP_JIT_X86
+    if (sid == ST_mov) {
+        const int have = c->mv_cn != 0 && c->mv_cn == c->cn && (h1 == c->mv_dst || h1 == c->mv_src);
+        if (have ? !x_pair_st(c, h0) : !em_raw(c, sid, h0, h1, h2, h3, h4, hq)) return 0;
+        if (have) { c->rax_off = -1; c->skip1 = 0; }
+        c->mv_cn = c->cn; c->mv_dst = h0; c->mv_src = h1;
+        return 1;
+    }
+#endif
     return em_raw(c, sid, h0, h1, h2, h3, h4, hq);
 }
 
@@ -881,6 +915,7 @@ static int x_imm32(JC *c, int32_t v) { uint8_t b[4]; memcpy(b, &v, 4); return xp
 /* mov r, [base+d] / mov [base+d], r / mov r, r / mov qword [base+d], imm32 / mov r, imm */
 static int x_ld(JC *c, int r, int base, int32_t d) { return x_mem(c, 0, 1, 0x8b, -1, r, base, d); }
 static int x_st(JC *c, int base, int32_t d, int r) { return x_mem(c, 0, 1, 0x89, -1, r, base, d); }
+static int x_pair_st(JC *c, int32_t d) { return x_st(c, R_R12, d, R_RAX) && x_st(c, R_R12, d + 8, R_RCX); }   /* a slot <- the value in rax and rcx */
 static int x_mov(JC *c, int dst, int src) { return x_rr(c, 0, 1, 0x8b, -1, dst, src); }
 static int x_sti(JC *c, int base, int32_t d, int32_t v) { return x_mem(c, 0, 1, 0xc7, -1, 0, base, d) && x_imm32(c, v); }
 #if SP_JIT_X86
@@ -1147,7 +1182,7 @@ static void guess_int(JC *c, int pa, int pb) {
 
 /* ---- leader states ---- */
 static uint8_t *lstate(JC *c, int li) { return c->lt + (size_t)li * (size_t)c->nvars; }
-enum { LH_MAX = 8 };
+enum { LH_MAX = 24 };
 
 static int merge_to_core(JC *c, uint32_t tpc);
 static int pin_sync(JC *c, uint32_t tpc);
@@ -1450,6 +1485,20 @@ static const SString *hook_name(const SClass *k, int op, int n) {
 }
 
 typedef int (*OpHelper)(VM *, const SpValue *, const SpValue *, SpValue *);
+#if SP_JIT_X86
+/* a jump inside one emitted sequence (cc < 0: always); *at is where its distance goes, filled in by x_land at the target */
+static int x_jl(JC *c, int cc, size_t *at) {
+    const uint8_t j[6] = {0x0f, (uint8_t)(0x80 | (cc & 0xf)), 0, 0, 0, 0}, jmp[5] = {0xe9, 0, 0, 0, 0};
+    if (!(cc < 0 ? xput(c, jmp, 5) : xput(c, j, 6))) return 0;
+    *at = c->cn - 4;
+    return 1;
+}
+static void x_land(JC *c, size_t at) {
+    const int32_t d = (int32_t)(c->cn - at - 4);
+    memcpy(c->cb + at, &d, 4);
+    c->mv_cn = 0;
+}
+#endif
 static int do_helper_op(JC *c, uint32_t pc, OpHelper h, int n, int ty);
 static int jh_fmod(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
 static int jh_ffdiv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst);
@@ -1466,8 +1515,10 @@ static int jh_n##NAME(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) 
 JH_NUM(add, int64_t r; if (__builtin_add_overflow(x, y, &r)) return 0; *dst = v_int(r); return 1;, *dst = v_float(x + y);)
 JH_NUM(sub, int64_t r; if (__builtin_sub_overflow(x, y, &r)) return 0; *dst = v_int(r); return 1;, *dst = v_float(x - y);)
 JH_NUM(mul, int64_t r; if (__builtin_mul_overflow(x, y, &r)) return 0; *dst = v_int(r); return 1;, *dst = v_float(x * y);)
-JH_NUM(div, (void)x; (void)y; return 0;, if (fpclassify(y) == FP_ZERO) return 0; *dst = v_float(x / y);)
+JH_NUM(div, if (y == 0) return 0; *dst = v_float((double)x / (double)y); return 1;, if (fpclassify(y) == FP_ZERO) return 0; *dst = v_float(x / y);)
 #undef JH_NUM
+static int lua_op_is_call(const JC *c, uint32_t pc, int op, int n);
+static int do_lua_op(JC *c, uint32_t pc, int len, int op, int n);
 static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
@@ -1478,6 +1529,7 @@ static int do_arith(JC *c, int op, uint32_t pc, int len, uint32_t *skip) {
         const SString *hn = hook_name(hk, op, 2);
         if (hn) return do_invoke_inst(c, pc, len, hk, hn, 1);
     }
+    if (lua_op_is_call(c, pc, op, 2)) return do_lua_op(c, pc, len, op, 2);
     if (numbers_vary(c->p, pc) && c->cur_ic == 0 && (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV) && !((c->st[pa].ty == TY_INT || c->st[pa].ty == TY_FLT) && (c->st[pb].ty == TY_INT || c->st[pb].ty == TY_FLT)))
         return do_helper_op(c, pc, op == OP_ADD ? jh_nadd : op == OP_SUB ? jh_nsub : op == OP_MUL ? jh_nmul : jh_ndiv, 2, TY_UNK);
     /* two values of unknown type (results of calls, table fields): take the interpreter's word for it, under a guard */
@@ -1646,33 +1698,85 @@ static int str_order_ok(const JC *c, int cop, int pa, int pb) {
     return 0;
 }
 #if SP_JIT_X86
-/* a jump inside one emitted sequence (cc < 0: always); *at is where its distance goes, filled in by x_land at the target */
-static int x_jl(JC *c, int cc, size_t *at) {
-    const uint8_t j[6] = {0x0f, (uint8_t)(0x80 | (cc & 0xf)), 0, 0, 0, 0}, jmp[5] = {0xe9, 0, 0, 0, 0};
-    if (!(cc < 0 ? xput(c, jmp, 5) : xput(c, j, 6))) return 0;
-    *at = c->cn - 4;
+/* two integers or two floats at a place that sees both: decided here, the helper that follows takes the rest.  done: the jumps past it.
+ * cmp: 1 < 2 <= 3 > 4 >=, or ar: 1 + 2 - 3 * 4 /; ki: 1 = the left one, 2 = the right one is an integer constant that a double holds.  0: failed */
+static int num_inline(JC *c, int cmp, int ar, int ki, int32_t oa, int32_t ob, int32_t so, size_t done[2]) {
+    static const uint8_t icc[5] = {0, 0xc, 0xe, 0xf, 0xd};   /* l le g ge */
+    const uint8_t ti = T_INT, tf = T_FLOAT;
+    size_t slow[4], fl;
+    slow[0] = 0U;
+    if (!x_ld(c, R_RAX, R_R12, ki == 1 ? ob : oa) || (ki == 0 && (!x_mem(c, 0, 1, 0x3b, -1, R_RAX, R_R12, ob) || !x_jl(c, 0x5, &slow[0])))) return 0;
+    if (!x_rr(c, 0, 1, 0x83, -1, 7, R_RAX) || !xput(c, &ti, 1) || !x_jl(c, 0x5, &fl) || !x_ld(c, R_RCX, R_R12, oa + 8)) return 0;
+    if (cmp) {
+        if (!x_mem(c, 0, 1, 0x3b, -1, R_RCX, R_R12, ob + 8) || !x_setcc_movzx(c, icc[cmp], R_RCX) || !x_st(c, R_R12, so + 8, R_RCX) || !x_sti(c, R_R12, so, T_BOOL) || !x_jl(c, -1, &done[0])) return 0;
+        slow[1] = 0U;
+    } else if (ar == 4) {
+        if (!x_jl(c, -1, &slow[1])) return 0;
+        done[0] = 0U;
+    } else if (!(ar == 3 ? x_mem(c, 0, 1, 0x0f, 0xaf, R_RCX, R_R12, ob + 8) : x_mem(c, 0, 1, ar == 1 ? 0x03 : 0x2b, -1, R_RCX, R_R12, ob + 8)) || !x_jl(c, 0x0, &slow[1]) ||
+               !x_st(c, R_R12, so + 8, R_RCX) || !x_sti(c, R_R12, so, T_INT) || !x_jl(c, -1, &done[0])) return 0;
+    x_land(c, fl);
+    slow[3] = 0U;
+    if (!x_rr(c, 0, 1, 0x83, -1, 7, R_RAX) || !xput(c, &tf, 1) || !x_jl(c, 0x5, &slow[2])) return 0;
+    if (cmp) {
+        const int swap = cmp <= 2;
+        const int32_t first = (swap ? ob : oa) + 8, second = (swap ? oa : ob) + 8;
+        const int k1 = ki == (swap ? 2 : 1), k2 = ki == (swap ? 1 : 2);   /* xmm0 = the first, xmm1 = the second */
+        if (!(k1 ? x_rr(c, 0x66, 0, 0x0f, 0x57, 0, 0) && x_mem(c, 0xf2, 1, 0x0f, 0x2a, 0, R_R12, first) : x_sd_ld(c, 0, R_R12, first)) ||
+            !(k2 ? x_rr(c, 0x66, 0, 0x0f, 0x57, 1, 1) && x_mem(c, 0xf2, 1, 0x0f, 0x2a, 1, R_R12, second) : x_sd_ld(c, 1, R_R12, second)) || !x_rr(c, 0x66, 0, 0x0f, 0x2e, 0, 1) || !x_setcc_movzx(c, cmp & 1 ? 0x7 : 0x3, R_RCX) ||
+            !x_st(c, R_R12, so + 8, R_RCX) || !x_sti(c, R_R12, so, T_BOOL)) return 0;
+    } else {
+        if (ar == 4 && ki != 2 && (!x_sd_ld(c, 1, R_R12, ob + 8) || !x_rr(c, 0x66, 0, 0x0f, 0x57, 2, 2) || !x_rr(c, 0x66, 0, 0x0f, 0x2e, 1, 2) || !x_jl(c, 0x4, &slow[3]))) return 0;
+        if (!(ki == 1 ? x_rr(c, 0x66, 0, 0x0f, 0x57, 0, 0) && x_mem(c, 0xf2, 1, 0x0f, 0x2a, 0, R_R12, oa + 8) : x_sd_ld(c, 0, R_R12, oa + 8)) ||
+            !(ki == 2 ? x_rr(c, 0x66, 0, 0x0f, 0x57, 1, 1) && x_mem(c, 0xf2, 1, 0x0f, 0x2a, 1, R_R12, ob + 8) : x_sd_ld(c, 1, R_R12, ob + 8)) ||
+            !x_rr(c, 0xf2, 0, 0x0f, ar == 1 ? 0x58 : ar == 2 ? 0x5c : ar == 3 ? 0x59 : 0x5e, 0, 1) || !x_sd_st(c, R_R12, so + 8, 0) || !x_sti(c, R_R12, so, T_FLOAT)) return 0;
+    }
+    if (!x_jl(c, -1, &done[1])) return 0;
+    for (int q = 0; q < 4; q++) if (slow[q] != 0U) x_land(c, slow[q]);
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
-static void x_land(JC *c, size_t at) {
-    const int32_t d = (int32_t)(c->cn - at - 4);
-    memcpy(c->cb + at, &d, 4);
+static int int_const(const JC *c, const Ent *e) {
+    return e->kind == EK_K && c->kt[e->idx].type == T_INT && c->kt[e->idx].as.i != 0 && (uint64_t)c->kt[e->idx].as.i + (UINT64_C(1) << 53) <= UINT64_C(1) << 54;
 }
 static int str_known(const JC *c, const Ent *e) {
     return e->kind == EK_K ? c->kt[e->idx].type == T_STRING : (e->ty == TY_UNK && e->hint && e->hint->type == T_STRING);
 }
 #endif
+/* one of the two is an interned constant string and the other one any value in its place: 1 = the constant is on the right, 2 = on the left */
+static int kstr_side(const JC *c, int pa, int pb) {
+#if SP_JIT_X86
+    for (int s = 1; s <= 2; s++) {
+        const Ent *const k = &c->st[s == 1 ? pb : pa], *const v = &c->st[s == 1 ? pa : pb];
+        if (k->kind == EK_K && c->kt[k->idx].type == T_STRING && AS_STR(c->kt[k->idx])->h.xt == 1U && (v->kind == EK_MEM || v->kind == EK_LOC) && v->ty == TY_UNK) return s;
+    }
+#else
+    (void)c; (void)pa; (void)pb;
+#endif
+    return 0;
+}
 static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
     if (cop != OP_EQ && cop != OP_NE) {   /* a string ordering: not (a < b) on strings is a >= b */
         if (inv) cop = cop == OP_LT ? OP_GE : cop == OP_LE ? OP_GT : cop == OP_GT ? OP_LE : OP_LT;
         if (!flush_regs(c)) return 0;
+#if SP_JIT_X86
+        const int ki = int_const(c, &c->st[pa]) ? 1 : int_const(c, &c->st[pb]) ? 2 : 0, words = str_known(c, &c->st[pa]) || str_known(c, &c->st[pb]);
+#endif
         for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
         Ent *a = &c->st[pa], *b = &c->st[pb];
         c->xe = gexit(c);
         if (c->xe < 0) FAIL("out of memory");
+#if SP_JIT_X86
+        size_t done[2] = {0, 0};
+        if (!words && !num_inline(c, cop == OP_LT ? 1 : cop == OP_LE ? 2 : cop == OP_GT ? 3 : 4, 0, ki, roff(c, a, pa), roff(c, b, pb), soff(c, pa), done)) return 0;
+#endif
         EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0,
            (uint64_t)(uintptr_t)(cop == OP_LT ? jh_slt : cop == OP_LE ? jh_sle : cop == OP_GT ? jh_sgt : jh_sge));
+#if SP_JIT_X86
+        for (int k = 0; k < 2; k++) if (done[k] != 0U) x_land(c, done[k]);
+#endif
         c->dep -= 2;
         Ent *r = push(c, EK_MEM, TY_BOOL, 0);
         if (!r) return 0;
@@ -1694,6 +1798,21 @@ static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
         return 1;
     }
     if (!flush_regs(c)) return 0;
+#if SP_JIT_X86
+    const int side = kstr_side(c, pa, pb);
+    if (side) {
+        const int pv = side == 1 ? pa : pb, pk = side == 1 ? pb : pa;
+        const int32_t from = roff(c, &c->st[pv], pv);
+        c->xe = -1;
+        EM(ST_kstr_v, soff(c, pa), from, (cop == OP_NE) != (inv != 0), 0, 0, (uint64_t)(uintptr_t)AS_STR(c->kt[c->st[pk].idx]));
+        c->dep -= 2;
+        Ent *kr = push(c, EK_MEM, TY_BOOL, 0);
+        if (!kr) return 0;
+        kr->ppc = pc;
+        c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+        return 1;
+    }
+#endif
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     Ent *a = &c->st[pa], *b = &c->st[pb];
     c->xe = gexit(c);
@@ -1730,12 +1849,51 @@ static int do_eq_helper(JC *c, int cop, uint32_t pc, int inv) {
 }
 static int jump_if(JC *c, int op, uint32_t tpc, uint32_t pc);
 
+/* the order of any two numbers; other operands are the interpreter's */
+#define JH_ORDER(NAME, OP) \
+static int jh_n##NAME(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) { \
+    (void)vm; \
+    if (a->type == T_FLOAT && b->type == T_FLOAT) { *dst = v_bool(a->as.f OP b->as.f); return 1; } \
+    if ((a->type != T_INT && a->type != T_FLOAT) || (b->type != T_INT && b->type != T_FLOAT)) return 0; \
+    int un; \
+    const int r = num_cmp(*a, *b, &un); \
+    *dst = v_bool(!un && r OP 0); \
+    return 1; \
+}
+JH_ORDER(lt, <)
+JH_ORDER(le, <=)
+JH_ORDER(gt, >)
+JH_ORDER(ge, >=)
+#undef JH_ORDER
 static int do_cmp_branch(JC *c, int cop, int jop, uint32_t tpc, uint32_t jpc, uint32_t extra, uint32_t *skip) {
     int pb = c->dep - 1, pa = c->dep - 2;
     if (pa < c->d0) FAIL("stack underflow");
+    if (cop != OP_EQ && cop != OP_NE && c->cur_ic == 0 && numbers_vary(c->p, c->cur_pc) &&
+        !((c->st[pa].ty == TY_INT || c->st[pa].ty == TY_FLT) && (c->st[pb].ty == TY_INT || c->st[pb].ty == TY_FLT)) && !str_order_ok(c, cop, pa, pb)) {
+        if (!flush_from(c, c->d0, pa) || !do_helper_op(c, jpc, cop == OP_LT ? jh_nlt : cop == OP_LE ? jh_nle : cop == OP_GT ? jh_ngt : jh_nge, 2, TY_BOOL) || !jump_if(c, jop, tpc, jpc)) return 0;
+        *skip = extra;
+        return 1;
+    }
     if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) guess_int(c, pa, pb);
     if (!num_types(c, pa, pb)) {
         if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("non-numeric comparison");
+#if SP_JIT_X86
+        const int side = cop == OP_EQ || cop == OP_NE ? kstr_side(c, pa, pb) : 0;
+        if (side) {   /* a name the program compares with: decided and gone at once */
+            const int pv = side == 1 ? pa : pb, pk = side == 1 ? pb : pa;
+            if (!flush_from(c, c->d0, pa) || !flush_regs(c)) return 0;
+            const int32_t from = roff(c, &c->st[pv], pv);
+            const uint64_t word = (uint64_t)(uintptr_t)AS_STR(c->kt[c->st[pk].idx]);
+            c->dep -= 2;
+            if (!set_target(c, tpc, jpc, 0)) return 0;
+            c->xe = -1;
+            c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+            EM((cop == OP_EQ) == (jop == OP_JUMP_IF_TRUE) ? ST_kstr_t : ST_kstr_f, 0, from, 0, 0, 0, word);
+            c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+            *skip = extra;
+            return 1;
+        }
+#endif
         if (!flush_from(c, c->d0, pa) || !do_eq_helper(c, cop, jpc, 0) || !jump_if(c, jop, tpc, jpc)) return 0;
         *skip = extra;
         return 1;
@@ -1845,6 +2003,10 @@ static int jump_if(JC *c, int op, uint32_t tpc, uint32_t pc) {
     c->dep--;
     if (e->ty == TY_INT || e->ty == TY_FLT || e->ty == TY_ARR || e->ty == TY_INST) {   /* always true */
         if (jt) { if (!set_target(c, tpc, pc, 0)) return 0; c->xe = -1; EM(ST_jmp, 0, 0, 0, 0, 0, 0); }
+        return 1;
+    }
+    if (e->kind == EK_K && (c->kt[e->idx].type == T_BOOL || c->kt[e->idx].type == T_NIL)) {   /* `while true` */
+        if (sp_truthy(c->kt[e->idx]) == jt) { if (!set_target(c, tpc, pc, 0)) return 0; c->xe = -1; EM(ST_jmp, 0, 0, 0, 0, 0, 0); }
         return 1;
     }
     if (e->kind == EK_K) { if (!materialize(c, p)) return 0; e->ty = TY_UNK; }
@@ -1972,6 +2134,20 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (k && a->ty == TY_UNK && a->kind != EK_K && a->kind != EK_MOD && site_poly(c->p, pc)) return do_member_dyn(c, pc, 0);
     if (!k && dyn_receiver(a))
         return do_member_dyn(c, pc, 0);
+    if (!k && a->ty == TY_MOD && a->hint && a->hint->type == T_MODULE) {   /* what a module exports does not change */
+        SpValue mv;
+        if (!table_get_sstr(AS_MODULE(*a->hint)->exports, name, &mv) || (mv.type != T_FUNCTION && mv.type != T_INT && mv.type != T_FLOAT)) FAIL("member of a module");
+        const int ki = kadd(c, mv);
+        if (ki < 0) FAIL("too many constants");
+        const uint32_t cpc = a->ppc;
+        const STable *const xt = AS_MODULE(*a->hint)->exports;   /* the push takes the place of a */
+        c->dep--;
+        Ent *e = push(c, EK_K, mv.type == T_INT ? TY_INT : mv.type == T_FLOAT ? TY_FLT : TY_UNK, ki);
+        if (!e) return 0;
+        if (mv.type == T_FUNCTION) e->hint = &xt->ents[table_find_sstr(xt, name)].val;
+        e->ppc = cpc;
+        return 1;
+    }
     if (!k) FAIL("member of a non-instance");
     int slot = field_slot(k, name);
     if (slot < 0) FAIL("not a field");
@@ -2081,11 +2257,23 @@ static int do_helper_op(JC *c, uint32_t pc, int (*fn)(VM *, const SpValue *, con
     const int pa = c->dep - nargs;
     if (pa < c->d0) FAIL("stack underflow");
     if (!flush_regs(c)) return 0;
+#if SP_JIT_X86
+    const int ki = nargs != 2 ? 0 : int_const(c, &c->st[pa]) ? 1 : int_const(c, &c->st[pa + 1]) ? 2 : 0;
+#endif
     for (int q = pa; q < c->dep; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
     c->xe = gexit(c);
     if (c->xe < 0) FAIL("out of memory");
     const int pb = c->dep - 1;
+#if SP_JIT_X86
+    size_t done[2] = {0, 0};
+    const int cmp = fn == jh_nlt ? 1 : fn == jh_nle ? 2 : fn == jh_ngt ? 3 : fn == jh_nge ? 4 : 0;
+    const int ar = fn == jh_nadd ? 1 : fn == jh_nsub ? 2 : fn == jh_nmul ? 3 : fn == jh_ndiv ? 4 : 0;
+    if (nargs == 2 && (cmp || ar) && !num_inline(c, cmp, ar, ki, roff(c, &c->st[pa], pa), roff(c, &c->st[pb], pb), soff(c, pa), done)) return 0;
+#endif
     EM(HAVE_FMOD && fn == jh_fmod ? ST_hfmod : ST_hget, soff(c, pa), roff(c, &c->st[pa], pa), roff(c, &c->st[pb], pb), 0, 0, (uint64_t)(uintptr_t)fn);
+#if SP_JIT_X86
+    for (int k = 0; k < 2; k++) if (done[k] != 0U) x_land(c, done[k]);
+#endif
     c->dep -= nargs;
     Ent *r = push(c, EK_MEM, ty, 0);
     if (!r) return 0;
@@ -2501,6 +2689,8 @@ static int jh_luanth(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
 }
 /* a field an object does not have itself: in the table(s) its metatable's __index leads to */
 static int jh_luamiss(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    const uint32_t cells = want & 0x80000000U ? want : 0U;   /* where the code looks the two names up next time (hmeta_sc) */
+    if (cells) want = 0xffU;
     if (argv[0].type == T_TABLE && argv[1].type == T_STRING && vm->lua_names[0] != NULL) {
         const STable *t = AS_TABLE(argv[0]);
         for (unsigned depth = 0U; depth < 8U && t->meta != NULL; depth++) {
@@ -2508,7 +2698,11 @@ static int jh_luamiss(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
             if (e < 0 || t->meta->ents[e].val.type != T_TABLE) break;
             t = AS_TABLE(t->meta->ents[e].val);
             const int64_t f = table_find_sstr(t, AS_STR(argv[1]));
-            if (f >= 0) { *dst = t->ents[f].val; return 1; }
+            if (f >= 0) {
+                if (cells && depth == 0U) { vm->name_at[cells & 1023U] = (uint32_t)e; vm->name_at[cells >> 10 & 1023U] = (uint32_t)f; }
+                *dst = t->ents[f].val;
+                return 1;
+            }
         }
     }
     return jh_lua(vm, argv, argc, dst, fn, want);
@@ -2525,7 +2719,8 @@ static int jh_luacall(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
     SpValue *const sp = vm->sp;
     SpValue r = v_nil();
     f->pc = f->fn->proto->code + (want >> 8);
-    const int failed = fn(vm, (int)argc, argv, &r);
+    int failed = fn(vm, (int)argc, argv, &r);
+    if (failed == 3) { const SpValue h = r; r = v_nil(); failed = vm_call(vm, h, (int)argc, argv, &r); }
     vm->sp = sp;
     vm->jit_rsp = rsp;
     vm->jit_fmax = fmax;
@@ -2539,6 +2734,7 @@ static int jh_luacall(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
 static int jh_luabyte(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_luaone(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_luachar(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_luacat(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_slice(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sstarts(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_apop(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2548,6 +2744,7 @@ static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Na
 static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_lua_op(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_lua_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -2738,6 +2935,10 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
 /* A call of a known builtin function (math.floor(x), or floor(x) after `from math import floor`): the callee's or the module's entry is at pm, the
  * arguments follow it. */
 static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv);
+static int next_use(const JC *c, uint32_t pc, int pf, uint32_t *a, uint32_t *b);
+static int do_store_local(JC *c, uint32_t pc);
+static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, int (*helper)(VM *, SpValue *, unsigned, SpValue *, NativeFn, unsigned));
+static int jh_luanext(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 /* the two integers on top are equal? pc: the instruction, len its length; a branch right behind it is taken along */
 static int do_cmp_int(JC *c, uint32_t pc, int len, uint32_t *skip) {
     uint32_t npc = pc + (uint32_t)len, tpc;
@@ -2872,11 +3073,57 @@ static int do_native(JC *c, uint32_t pc, int len, int pm, int argc, const Native
             }
             return emit_nat(c, pc, pm, argc, nd, TY_BOOL);
         }
+        if (lua_trace_native(nd) == 26 && c->cur_ic == 0 && c->code[pc] == OP_INVOKE) {
+            uint32_t sa = 0U, sb = 0U;
+            const int use = next_use(c, pc, pm, &sa, &sb);
+            if (use != 0) {
+                c->nat_want = use;
+                const int ok = emit_nat_h(c, pc, pm, argc, nd, TY_UNK, jh_luanext);
+                c->nat_want = 0;
+                if (!ok) return 0;
+                if (use == 1) {   /* its place is that of the module `one` was asked of */
+                    c->xe = -1;
+                    EM(ST_mov, soff(c, pm - 1), soff(c, pm), 0, 0, 0, 0);
+                    c->dep -= 2;
+                }
+                Ent *const r = push(c, EK_MEM, TY_UNK, 0);
+                if (!r) return 0;
+                r->ppc = pc;
+                if (use == 2 && (!do_store_local(c, sb) || !do_store_local(c, sa))) return 0;
+                *skip = use == 1 ? 4U : sb + 3U - (pc + 4U);
+                return 1;
+            }
+        }
+#if SP_JIT_X86
+        if (argc == 1 && lua_trace_native(nd) == 25 && c->cur_ic == 0 && c->code[pc] == OP_INVOKE && c->vm->lua_types != NULL && c->vm->lua_types->len > (int64_t)T_UNINIT && !array_packed(c->vm->lua_types) &&
+            (c->st[pm + 1].kind == EK_LOC || c->st[pm + 1].kind == EK_MEM)) {   /* type(x) of Lua; with == or ~= of a text of the program behind it, a question about the type */
+            const uint32_t k = pc + (uint32_t)len, cmp = k + (uint32_t)op_len(OP_CONST);
+            const SpValue *const names = (const SpValue *)c->vm->lua_types->data;
+            if (!flush_regs(c) || !flush_from(c, c->d0, pm)) return 0;
+            const int32_t from = roff(c, &c->st[pm + 1], pm + 1), dst = soff(c, pm);
+            const int asks = cmp < c->end && c->code[k] == OP_CONST && (c->code[cmp] == OP_EQ || c->code[cmp] == OP_NE) && c->lmap[k - c->hdr] < 0 && c->lmap[cmp - c->hdr] < 0 &&
+                             c->p->consts[rd16(c->code + k + 1U)].type == T_STRING;
+            c->xe = -1;
+            if (asks) {
+                uint32_t set = 0U;
+                for (unsigned t = 0U; t <= (unsigned)T_UNINIT; t++) if (value_eq(names[t], c->p->consts[rd16(c->code + k + 1U)])) set |= 1U << t;
+                EM(ST_htypq, dst, from, (int32_t)set, c->code[cmp] == OP_NE, 0, 0);
+                *skip = cmp + 1U - k;
+            } else EM(ST_htypn, dst, from, 0, 0, 0, (uint64_t)(uintptr_t)names);
+            c->dep -= argc + 1;
+            Ent *const r = push(c, EK_MEM, asks ? TY_BOOL : TY_UNK, 0);
+            if (!r) return 0;
+            r->ppc = pc;
+            if (!asks) r->hint = &names[T_NIL];
+            c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+            return 1;
+        }
+#endif
         {   /* Lua's one(v), the first of a call's values: nearly always v itself, so what is guessed of v is guessed of the result */
-            const Ent *v = &c->st[pm + 1];
-            const int same = lua_trace_native(nd) == 1;
-            const int vt = v->ty != TY_UNK ? v->ty : hint_ty(v->hint);
-            const SpValue *h = same ? (vt == TY_FLT ? &g_hint_flt : vt == TY_INT ? &g_hint_int : vt == TY_BOOL ? &g_hint_bool : v->hint && v->hint->type != T_ARRAY ? v->hint : NULL) : NULL;
+            const Ent *v = argc > 0 ? &c->st[pm + 1] : NULL;
+            const int id = lua_trace_native(nd), same = id == 1 && v != NULL;
+            const int vt = v == NULL ? TY_UNK : v->ty != TY_UNK ? v->ty : hint_ty(v->hint);
+            const SpValue *h = id == -3 ? (argc == 0 ? &g_hint_flt : &g_hint_int) : same ? (vt == TY_FLT ? &g_hint_flt : vt == TY_INT ? &g_hint_int : vt == TY_BOOL ? &g_hint_bool : v->hint && v->hint->type != T_ARRAY ? v->hint : NULL) : NULL;
             if (!emit_nat(c, pc, pm, argc, nd, nat_result_ty(nd, c, pm, argc))) return 0;
             if (h) c->st[c->dep - 1].hint = h;
             return 1;
@@ -2991,7 +3238,6 @@ static int jh_ffi(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
 static int jh_tostr(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_in(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
-static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper);
 /* L.pairs(t) / L.ipairs(t) whose result only FOR_PREP sees: t; jh_fprep_lua makes the loop state of it */
 static int jh_lfor(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     (void)vm; (void)argc; (void)fn; (void)want;
@@ -3009,11 +3255,75 @@ static int jh_coresume(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nativ
     if (fn(vm, (int)argc, argv, &r) != 2) return 0;
     return vm_co_run(vm, dst);
 }
+/* next(t, k) of Lua without the list of two values: they go to dst and the slot behind it (want 2), or the key alone does */
+static int jh_luanext(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    SpValue kv[2];
+    (void)fn;
+    if (argv[0].type != T_TABLE) return 0;
+    const SpValue err = vm->pend_obj;
+    const int code = vm->pend_code;
+    if (lua_next_kv(vm, (int)argc, argv, kv)) { vm->pend_obj = err; vm->pend_code = code; return 0; }   /* (the error is raised where the call runs again) */
+    dst[0] = kv[0];
+    if (want == 2U) dst[1] = kv[1];
+    return 1;
+}
+/* what follows L.next(...) at pc: 1: L.one of it, 2: `let t = it; let a = L.nth(t, 0); let b = L.nth(t, 1)` with t used nowhere else, 0: something else */
+static int next_use(const JC *c, uint32_t pc, int pf, uint32_t *a, uint32_t *b) {
+    const uint32_t q = pc + 4U;
+    const uint8_t *const cd = c->code;
+    const SpValue *const nm = c->p->consts;
+    const SpValue *const lib = c->st[pf].hint;
+    uint32_t at[2];
+    if (lib == NULL || lib->type != T_MODULE) return 0;
+    if (q + 4U < c->end && cd[q] == OP_INVOKE && cd[q + 3U] == 1U && c->lmap[q - c->hdr] < 0 && pf - 1 >= c->d0 && c->st[pf - 1].hint != NULL &&
+        c->st[pf - 1].hint->type == T_MODULE && c->st[pf - 1].hint->as.o == lib->as.o && strcmp(AS_STR(nm[rd16(cd + q + 1U)])->dp, "one") == 0) return 1;
+    if (q + 35U >= c->end || cd[q] != OP_STORE_LOCAL) return 0;
+    const unsigned t = rd16(cd + q + 1U);
+    for (uint32_t k = 0U; k < 2U; k++) {
+        const uint32_t s = q + 3U + 16U * k;
+        if (cd[s] != OP_LOAD_MODULE || cd[s + 3U] != OP_LOAD_LOCAL || rd16(cd + s + 4U) != t || cd[s + 6U] != OP_SMALLINT || rd16(cd + s + 7U) != k ||
+            cd[s + 9U] != OP_INVOKE || cd[s + 12U] != 2U || strcmp(AS_STR(nm[rd16(cd + s + 10U)])->dp, "nth") != 0 || cd[s + 13U] != OP_STORE_LOCAL) return 0;
+        const SpValue *const mv = &c->vm->slots[rd16(cd + s + 1U)];
+        if (mv->type != T_MODULE || mv->as.o != lib->as.o) return 0;
+        at[k] = s + 13U;
+    }
+    for (uint32_t s = q; s < q + 35U; s++) if (c->lmap[s - c->hdr] >= 0) return 0;
+    if (rd16(cd + at[0] + 1U) == t || rd16(cd + at[1] + 1U) == t || rd16(cd + at[0] + 1U) == rd16(cd + at[1] + 1U)) return 0;
+    for (uint32_t s = 0U; s < c->p->code_len;) {   /* every other read of t's place is of another variable: it is written right before */
+        const int n = op_len(cd[s]);
+        if (n <= 0) return 0;
+        if (cd[s] == OP_LOAD_LOCAL && rd16(cd + s + 1U) == t && s != q + 6U && s != q + 22U &&
+            !(s >= 6U && cd[s - 6U] == OP_STORE_LOCAL && rd16(cd + s - 5U) == t && cd[s - 3U] == OP_LOAD_MODULE) &&
+            !(s >= 22U && cd[s - 22U] == OP_STORE_LOCAL && rd16(cd + s - 21U) == t && cd[s - 19U] == OP_LOAD_MODULE && cd[s - 16U] == OP_LOAD_LOCAL)) return 0;
+        s += (uint32_t)n;
+    }
+    *a = at[0]; *b = at[1];
+    return 2;
+}
 static int emit_coresume(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd) {
     if (!emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_coresume)) return 0;
     c->st[c->dep - 1].hint = call_result_hint(c, pc + (uint32_t)len);
     return after_call(c, pc + (uint32_t)len);
 }
+#if SP_JIT_X86
+static int32_t name_cell(const JC *c, uint32_t pc) {
+    const uint64_t h = ((uint64_t)(uintptr_t)c->code >> 4) + (uint64_t)pc * 5U;
+    return (int32_t)(offsetof(VM, name_at) + ((h ^ h >> 10) & 1023U) * sizeof(uint32_t));
+}
+/* the function or field `key` that a table like the sample gets from its metatable's __index: what it is now is the guess for later */
+static const SpValue *miss_hint(const JC *c, const Ent *e, const SString *key) {
+    if (!hint_table(e)) return NULL;
+    const STable *t = AS_TABLE(*e->hint);
+    for (unsigned depth = 0U; depth < 8U && t->meta != NULL; depth++) {
+        const int64_t at = table_find_sstr(t->meta, c->vm->lua_names[0]);
+        if (at < 0 || t->meta->ents[at].val.type != T_TABLE) return NULL;
+        t = AS_TABLE(t->meta->ents[at].val);
+        const int64_t f = table_find_sstr(t, key);
+        if (f >= 0) return &t->ents[f].val;
+    }
+    return NULL;
+}
+#endif
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty) {
     if (lua_pure_native(nd)) {
         const int m = argc == 1 ? lua_for_native(nd) : 0;
@@ -3046,16 +3356,32 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
             if (!flush_regs(c) || !flush_from(c, c->d0, pf)) return 0;
             if (c->code[next] == OP_STORE_LOCAL && (int)rd16(c->code + next + 1U) < c->nloc && (int)rd16(c->code + next + 1U) != c->pin) { dst = LOFF(c, (int)rd16(c->code + next + 1U)); to = next + 3U; }
             if (join_at(c, to)) { c->xe = -1; EM(lk == 2 ? ST_hlen0 : ST_hmiss0, dst, roff(c, &c->st[pf + 1], pf + 1), 0, 0, 0, 0); }
+            const SpValue *const key = lk == 4 && c->st[pf + 2].kind == EK_K ? &c->kt[c->st[pf + 2].idx] : NULL;
+            if (key != NULL && key->type == T_STRING && key->as.o->xt == 1U && c->vm->lua_names[0] != NULL && !(c->p->jit && c->p->jit->cfb && c->p->jit->cfb[pc] >= 4U)) {   /* a method, a field of the class */
+                const int32_t c0 = name_cell(c, pc + 1U), c1 = name_cell(c, pc + 2U), base = (int32_t)offsetof(VM, name_at);
+                const SpValue *const h = miss_hint(c, &c->st[pf + 1], AS_STR(*key));
+                if (join_at(c, to)) {
+                    c->hq2 = (uint64_t)(uintptr_t)key->as.o;
+                    c->xe = -1;
+                    EM(ST_hmeta_sc, dst, roff(c, &c->st[pf + 1], pf + 1), c0, c1, 0, (uint64_t)(uintptr_t)c->vm->lua_names[0]);
+                    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+                }
+                c->nat_want = (int32_t)(0x80000000U | (uint32_t)((c1 - base) / 4) << 10 | (uint32_t)((c0 - base) / 4));
+                const int ok = emit_nat_h(c, pc, pf, argc, nd, rty, jh_luamiss);
+                c->nat_want = 0;
+                if (ok && h != NULL) c->st[c->dep - 1].hint = h;
+                return ok;
+            }
         }
 #endif
-        if (lk == 4 && argc == 2 && c->cur_ic == 0 && c->code[pc] == OP_INVOKE && pc < 1U << 20 && c->p->jit && c->p->jit->cfb && c->p->jit->cfb[pc] >= 4U) {   /* this code was left here: a function */
+        if ((lk == 4 || lk == 22) && argc == 2 && c->cur_ic == 0 && c->code[pc] == OP_INVOKE && pc < 1U << 20 && c->p->jit && c->p->jit->cfb && c->p->jit->cfb[pc] >= 4U) {   /* this code was left here: a function */
             const uint32_t next = pc + (uint32_t)op_len(OP_INVOKE);
             c->nat_want = (int32_t)(next << 8 | 0xffU);
             const int ok = emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_luacall);
             c->nat_want = 0;
             return ok && after_call(c, next);
         }
-        return emit_nat_h(c, pc, pf, argc, nd, rty, lk == -1 && argc == 1 ? jh_luachar : rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
+        return emit_nat_h(c, pc, pf, argc, nd, rty, lk == -1 && argc == 1 ? jh_luachar : lk == -2 ? jh_luacat : rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
     }
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
 }
@@ -3296,7 +3622,6 @@ static int do_construct(JC *c, uint32_t pc, int len, int argc, SClass *k) {
 #define INL_MAXLOC 16
 static int reg_aware(int op);
 static int do_dup(JC *c, int n, uint32_t pc);
-static int do_store_local(JC *c, uint32_t pc);
 static int do_neg(JC *c, uint32_t pc, int len, uint32_t *skip);
 static int do_bnot(JC *c, uint32_t pc, int len, uint32_t *skip);
 static int do_load_upval(JC *c, uint32_t pc);
@@ -3605,9 +3930,52 @@ static int do_call_lua(JC *c, uint32_t pc, int len, int argc, int spread) {
     if (x < 0) FAIL("out of memory");
     c->xe = x;
     c->hq2 = 0U;
+#if SP_JIT_X86
+    size_t called = 0;
+    const SpValue *const fh = c->st[pf].hint;   /* what it was when this is compiled: no use trying where the arguments want the helper */
+    const Proto *const fp = fh != NULL && fh->type == T_FUNCTION ? AS_FUNC(*fh)->proto : NULL;
+    if (!spread && (fh == NULL || fh->type != T_FUNCTION || (fp != NULL && !fp->has_rest && fp->nparams == argc))) {
+        const uint8_t two[3] = {0x83, 0xf8, 0x02};
+        EM(ST_ucall_t, soff(c, pf), argc, 0, 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len));
+        if (!xput(c, two, 3) || !x_jl(c, 0x4, &called)) return 0;
+    }
+#endif
     EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), spread, (uint64_t)(uintptr_t)jh_lua_args);
+#if SP_JIT_X86
+    size_t made = 0;   /* 2: a library function or that of coroutine.wrap; the helper has done it and the value is there */
+    { const uint8_t two[3] = {0x83, 0xf8, 0x02}; if (!xput(c, two, 3) || !x_jl(c, 0x4, &made)) return 0; }
+#endif
     EM(ST_ucall_v, soff(c, pf), 0, 0, 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len));
+#if SP_JIT_X86
+    if (made) x_land(c, made);
+    if (called) x_land(c, called);
+#endif
     c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    r->hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+/* a op b (or -a) in Lua where an operand is a table when this is compiled and has a function for the operator */
+static int lua_op_is_call(const JC *c, uint32_t pc, int op, int n) {
+    const int p = c->dep - n;
+    if (!c->vm->lua || c->cur_ic != 0 || p < c->d0 || site_poly(c->p, pc)) return 0;
+    const SpValue nil = v_nil(), *const ha = hint_table(&c->st[p]) ? c->st[p].hint : NULL, *const hb = n == 2 ? (hint_table(&c->st[p + 1]) ? c->st[p + 1].hint : NULL) : ha;
+    if (c->st[p].kind == EK_MOD || c->st[p + n - 1].kind == EK_MOD) return 0;
+    if (ha == NULL && hb == NULL) return 0;
+    return lua_op_hook(c->vm, op, ha != NULL ? *ha : nil, hb != NULL ? *hb : nil) != NULL;
+}
+static int do_lua_op(JC *c, uint32_t pc, int len, int op, int n) {
+    const int p = c->dep - n;
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    const int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = 0U;
+    EM(ST_hnat, soff(c, c->dep), soff(c, p + 1), 1, soff(c, c->dep), op, (uint64_t)(uintptr_t)jh_lua_op);
+    EM(ST_ucall_v, soff(c, p), 0, 0, 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len));
+    c->dep -= n;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
     if (!r) return 0;
     r->ppc = pc;
@@ -3633,10 +4001,11 @@ static int do_native_spread(JC *c, uint32_t pc, int argc, const NativeDesc *nd, 
 static int do_invoke_spread(JC *c, uint32_t pc) {
     const unsigned kix = rd16(c->code + pc + 1);
     const int argc = c->code[pc + 3] + 1, pm = c->dep - 1 - argc;
-    if (!c->vm->lua || pm < c->d0 || kix >= (unsigned)c->p->nconsts || c->p->consts[kix].type != T_STRING || c->st[pm].kind != EK_MOD) FAIL("spread call of a method");
-    const SpValue *mv = &c->vm->slots[c->mslot[c->st[pm].idx]];
+    if (!c->vm->lua || pm < c->d0 || kix >= (unsigned)c->p->nconsts || c->p->consts[kix].type != T_STRING) FAIL("spread call of a method");
+    /* the module: a variable of this code, or what the interpreter had there (a value that has come over a branch) */
+    const SpValue *mv = c->st[pm].kind == EK_MOD ? &c->vm->slots[c->mslot[c->st[pm].idx]] : c->st[pm].ty == TY_UNK && c->st[pm].kind == EK_MEM ? c->st[pm].hint : NULL;
     SpValue fv;
-    if (mv->type != T_MODULE || !table_get_sstr(AS_MODULE(*mv)->exports, AS_STR(c->p->consts[kix]), &fv) || fv.type != T_FUNCTION || !AS_FUNC(fv)->nat) FAIL("spread call of a method");
+    if (mv == NULL || mv->type != T_MODULE || !table_get_sstr(AS_MODULE(*mv)->exports, AS_STR(c->p->consts[kix]), &fv) || fv.type != T_FUNCTION || !AS_FUNC(fv)->nat) FAIL("spread call of a method");
     return do_native_spread(c, pc, argc, AS_FUNC(fv)->nat, 1);
 }
 /* CALL_SPREAD: f(x, ..., ...arr) of a function known when compiled; the array length must equal the number of remaining parameters (checked at run
@@ -4270,6 +4639,14 @@ static int jh_fprep(VM *vm, const SpValue *ops, unsigned s, SpValue *dst) {
 static int jh_fprep_lua(VM *vm, const SpValue *ops, unsigned n, SpValue *dst) {
     (void)dst;
     SpValue *st = vm->frames[vm->nframes - 1].base + (n & 0xffffU);
+    if (ops[0].type == T_ITERATOR) {   /* L.known(...) */
+        const int64_t lf = lua_for_state(AS_ITER(ops[0]));
+        if (lf == 0) return 0;
+        st[0] = AS_ITER(ops[0])->held;
+        st[1] = v_int(0);
+        st[2] = v_int(lf);
+        return 1;
+    }
     if (ops[0].type != T_TABLE) return jh_fprep(vm, ops, n & 0xffffU, dst);
     if (!(n >> 16)) AS_TABLE(ops[0])->h.xt = 1U;   /* positions in it are held from here on (table.c t_drop_first) */
     st[0] = ops[0];
@@ -4560,7 +4937,7 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
                     }
                     if (j == n) goto tiny_miss;
                 }
-                e = table_find_sstr(t, ks);
+                e = table_find_name(t, ks);
             }
         tiny_miss:
             lk_note_str(vm, t, ks, e);
@@ -4710,29 +5087,92 @@ static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Na
 }
 /* Lua: the arguments argv[0 .. argc) of the function argv[-1] (want: the last one is a list whose elements are meant) become what it expects:
  * missing ones are nil, surplus ones are dropped or gathered, the other locals are nil. Nothing is changed when the call cannot be made here. */
-static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
-    (void)dst; (void)fn;
+/* the arguments argv[0 .. argc - 1] (want: the last one is a list to be spread) laid out as f takes them, f itself in argv[-1]; front = 1: argv[-1]
+ * becomes the first argument. Nothing is written before it is certain that the call is made. */
+static int lua_args_go(VM *vm, const SFunc *f, SpValue *argv, unsigned argc, unsigned front, unsigned want) {
     enum { ARGS_MAX = 48 };
-    if (argv[-1].type != T_FUNCTION) return 0;
-    const Proto *kp = AS_FUNC(argv[-1])->proto;
+    const Proto *const kp = f->proto;
     const SArray *a = want ? (argv[argc - 1U].type == T_ARRAY ? AS_ARRAY(argv[argc - 1U]) : NULL) : NULL;
     if (kp == NULL || kp->junit == NULL || kp->ndefaults != 0 || (want && a == NULL) || vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
-    const unsigned fixed = argc - (want ? 1U : 0U), np = (unsigned)kp->nparams;
+    const unsigned fixed = argc - (want ? 1U : 0U) + front, np = (unsigned)kp->nparams;
     const int64_t total = (int64_t)fixed + (a != NULL ? a->len : 0);
-    if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+    if (argv + argc + 9U > vm->stack_end || (const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
     SArray *ra = NULL;
     if (kp->has_rest) {
         const int64_t extra = total > (int64_t)np ? total - (int64_t)np : 0;
         SP_NOINIT SpValue tmp[ARGS_MAX];
         if (extra > ARGS_MAX) return 0;
         if (vm->bytes >= vm->gc_next) vm_gc(vm);
-        for (int64_t i = 0; i < extra; i++) tmp[i] = (int64_t)np + i < (int64_t)fixed ? argv[(int64_t)np + i] : array_get(a, (int64_t)np + i - (int64_t)fixed);
+        for (int64_t i = 0; i < extra; i++) tmp[i] = (int64_t)np + i < (int64_t)fixed ? argv[(int64_t)np + i - (int64_t)front] : array_get(a, (int64_t)np + i - (int64_t)fixed);
         ra = array_from(vm, tmp, extra);   /* everything is still on the stack here; nothing allocates after this */
+    }
+    if (front) {
+        for (unsigned i = argc; i > 0U; i--) argv[i] = argv[i - 1U];
+        argv[0] = argv[-1];
+        argv[-1] = (SpValue){.type = T_FUNCTION, .as.o = (Obj *)(uintptr_t)f};
     }
     for (unsigned i = fixed; i < np && (int64_t)i < total; i++) argv[i] = array_get(a, (int64_t)(i - fixed));   /* the list itself goes with its slot: a stays valid, nothing collects */
     for (int64_t i = total < (int64_t)np ? total : (int64_t)np; i < kp->nlocals; i++) argv[i] = v_nil();
     if (ra != NULL) argv[np] = v_obj(T_ARRAY, ra);
     return 1;
+}
+static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst; (void)fn;
+    if (!want && argv[-1].type == T_FUNCTION) {   /* the usual case: a compiled function, only the number of arguments is another one */
+        const Proto *const p = AS_FUNC(argv[-1])->proto;
+        if (p != NULL && p->junit != NULL && !p->has_rest && p->ndefaults == 0) {
+            if (vm->ileft <= 0 || vm->nframes >= vm->jit_fmax || (const char *)argv + ((size_t)p->nlocals + (size_t)p->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+            for (int i = (int)argc < p->nparams ? (int)argc : p->nparams; i < p->nlocals; i++) argv[i] = v_nil();
+            return 1;
+        }
+    }
+    if (argv[-1].type == T_FUNCTION) {   /* f(...a), f(x, ...a), and a function that takes any number (pcall) */
+        const Proto *const p = AS_FUNC(argv[-1])->proto;
+        if (p != NULL && p->junit != NULL && p->ndefaults == 0 && p != vm->lua_wrap && vm->ileft > 0 && vm->nframes < vm->jit_fmax &&
+            (const char *)argv + ((size_t)p->nlocals + (size_t)p->max_stack + 8) * 16 <= (const char *)vm->stack_end && argv + argc + 9U <= vm->stack_end) {
+            const int np = p->nparams;
+            if (p->has_rest) {
+                if (!want && (int)argc >= np) {
+                    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+                    argv[np] = v_obj(T_ARRAY, array_from(vm, argv + np, (int64_t)argc - np));
+                    for (int i = np + 1; i < p->nlocals; i++) argv[i] = v_nil();
+                    return 1;
+                }
+            } else if (want && argv[argc - 1U].type == T_ARRAY && (int)argc <= np) {
+                const SArray *const a = AS_ARRAY(argv[argc - 1U]);
+                const int first = (int)argc - 1;
+                for (int i = first; i < p->nlocals; i++) argv[i] = i < np && i - first < a->len ? array_get(a, i - first) : v_nil();
+                return 1;
+            }
+        }
+    }
+    if (want && argv[argc - 1U].type != T_ARRAY) want = 0U;   /* a call that gave one value: it is the last argument */
+    if (argv[-1].type != T_FUNCTION) {   /* a table with __call: its function gets the table in front of the arguments */
+        const SFunc *const h = argv[-1].type == T_TABLE ? lua_call_hook(vm, argv[-1]) : NULL;
+        return h != NULL ? lua_args_go(vm, h, argv, argc, 1U, want) : 0;
+    }
+    const SFunc *const f = AS_FUNC(argv[-1]);
+    if (f->nat != NULL) {   /* a function of the libraries that has no effect when it fails: the value is made here */
+        const NativeDesc *const nd = f->nat;
+        if (!SP_JIT_X86 || (!lua_pure_native(nd) && !math_pure_native(nd))) return 0;   /* (only the x86 code knows the answer 2) */
+        if (want) return jh_lua_spread(vm, argv, argc, &argv[-1], (NativeFn)(uintptr_t)nd, 0U) ? 2 : 0;
+        const unsigned m = nd->max_args >= 0 && argc > (unsigned)nd->max_args ? (unsigned)nd->max_args : argc;
+        return (int)m >= nd->min_args && jh_lua(vm, argv, m, &argv[-1], nd->fn, 0xffU) ? 2 : 0;
+    }
+    const Proto *kp = f->proto;
+    if (SP_JIT_X86 && kp == vm->lua_wrap && kp != NULL && !want && vm->cur_co == NULL && f->nup == 1 && f->up[0] != NULL && vm->native_depth < vm->max_reentry / 2) {
+        if (vm->bytes >= vm->gc_next) vm_gc(vm);
+        if (lua_wrap_go(vm, f->up[0]->v, (int)argc, argv)) return vm_co_run(vm, &argv[-1]) ? 2 : 0;
+    }
+    return lua_args_go(vm, f, argv, argc, 0U, want);
+}
+/* Lua: argv[-1] op argv[0] (want: the operator) with an operand whose metatable has a function for it: the call f(a, b) is laid out from argv[-1] on */
+static int jh_lua_op(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst; (void)fn; (void)argc;
+    if (want == (unsigned)OP_NEG) argv[0] = argv[-1];   /* (above what the interpreter uses) */
+    if (argv[-1].type != T_TABLE && argv[0].type != T_TABLE) return 0;
+    const SFunc *const h = lua_op_hook(vm, (int)want, argv[-1], argv[0]);
+    return h != NULL ? lua_args_go(vm, h, argv, 1U, 1U, 0U) : 0;
 }
 /* Lua: a pure native that is a value: it must still be that one */
 static int jh_luavalue(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
@@ -4763,6 +5203,12 @@ static int jh_luachar(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
     }
     return jh_lua(vm, argv, argc, dst, fn, want);
 }
+static int jh_luacat(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    SString *const r = vm_concat_short(vm, argv, argc);
+    if (r != NULL) { *dst = v_obj(T_STRING, r); return 1; }
+    return jh_nat(vm, argv, argc, dst, fn, want);
+}
 static int jh_luaone(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     if (argv[0].type == T_ARRAY) return jh_lua(vm, argv, argc, dst, fn, want);
     *dst = argv[0];
@@ -4773,7 +5219,12 @@ static int jh_lua_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nat
     enum { ARGS_MAX = 48 };
     const NativeDesc *nd = (const NativeDesc *)(uintptr_t)fn;
     SpValue *top = argv + argc;
-    if (argv[argc - 1U].type != T_ARRAY || (!want && (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->nat != nd))) return 0;
+    if (argv[argc - 1U].type != T_ARRAY) {
+        if (want ? argv[-1].type != T_MODULE : argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->nat != nd) return 0;
+        const unsigned m = nd->max_args >= 0 && argc > (unsigned)nd->max_args ? (unsigned)nd->max_args : argc;
+        return (int)m >= nd->min_args && jh_lua(vm, argv, m, dst, nd->fn, 0xffU);
+    }
+    if ((want ? argv[-1].type != T_MODULE : (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->nat != nd))) return 0;
     const SArray *a = AS_ARRAY(argv[argc - 1U]);
     int64_t n = (int64_t)argc - 1 + a->len;
     if (a->len > ARGS_MAX || top + n + 8 > vm->stack_end) return 0;
@@ -4891,7 +5342,7 @@ static int jh_has(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn f
         const SString *ks = AS_STR(argv[1]);
         e = -1;
         if (!t->idx && !table_run(t)) for (int64_t j = 0, n = t->nent; j < n; j++) if (t->ents[j].key.type == T_STRING && AS_STR(t->ents[j].key) == ks) { e = j; break; }
-        if (e < 0) e = table_find_sstr(t, ks);
+        if (e < 0) e = table_find_name(t, ks);
     } else if (argv[1].type == T_INT) e = table_find_int(t, argv[1].as.i);
     else return 0;
     *dst = v_bool(e >= 0);
@@ -4942,7 +5393,18 @@ static int jh_eqv(VM *vm, const SpValue *a, const SpValue *b, SpValue *dst) {
     return 1;
 }
 static int jh_scmp(const SpValue *a, const SpValue *b, int *r) {
-    if (a->type != T_STRING || b->type != T_STRING) return 0;
+    if (a->type != T_STRING || b->type != T_STRING) {   /* two numbers, most likely an int and a float; the interpreter takes a NaN and everything else */
+        int un = 0;
+        if ((a->type != T_INT && a->type != T_FLOAT) || (b->type != T_INT && b->type != T_FLOAT)) return 0;
+        const SpValue *const i = a->type == T_INT ? a : b, *const f = a->type == T_INT ? b : a;
+        if (f->type == T_FLOAT && i->type == T_INT && (uint64_t)i->as.i + (UINT64_C(1) << 53) <= UINT64_C(1) << 54) {   /* exact as a double */
+            const double x = a->type == T_INT ? (double)a->as.i : a->as.f, y = b->type == T_INT ? (double)b->as.i : b->as.f;
+            *r = x < y ? -1 : x > y;
+            return isless(x, y) || isgreaterequal(x, y);
+        }
+        *r = num_cmp(*a, *b, &un);
+        return !un;
+    }
     const SString *x = AS_STR(*a), *y = AS_STR(*b);
     if (x == y) { *r = 0; return 1; }
     size_t n = x->len < y->len ? x->len : y->len;
@@ -4973,7 +5435,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
     if (o->type == T_TABLE) {
         STable *t = AS_TABLE(*o);
         if (__builtin_expect(t->meta != NULL, 0)) {   /* a Lua table with a metatable: __newindex may want the new key */
-            const int64_t has = v->type == T_NIL ? -1 : k->type == T_STRING ? table_find_sstr(t, AS_STR(*k)) : k->type == T_INT ? table_find_int(t, k->as.i) : -1;
+            const int64_t has = v->type == T_NIL ? -1 : k->type == T_STRING ? table_find_name(t, AS_STR(*k)) : k->type == T_INT ? table_find_int(t, k->as.i) : -1;
             if (has >= 0) {   /* no new key */
                 gc_wb(vm, &t->h, *v);
                 t->ents[has].val = *v;
@@ -5001,7 +5463,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
                 if (t == vm->lk_t && vm->lk_e >= 0 && vm->lk_e < t->nent && t->ents[vm->lk_e].key.type == T_INT && t->ents[vm->lk_e].key.as.i == k->as.i) e = vm->lk_e;   /* just looked up (t[k] = t[k] + 1) */
                 else e = table_find_int(t, k->as.i);
             }
-            else if (t != vm->lk_t || vm->lk_k != (int64_t)(intptr_t)AS_STR(*k) || vm->lk_ver != ~t->version) e = table_find_sstr(t, AS_STR(*k));
+            else if (t != vm->lk_t || vm->lk_k != (int64_t)(intptr_t)AS_STR(*k) || vm->lk_ver != ~t->version) e = table_find_name(t, AS_STR(*k));
             else if (vm->lk_e >= 0) e = vm->lk_e;   /* just looked up (t[k] = t[k] + 1) */
             else {
                 table_insert_sstr_absent(vm, t, AS_STR(*k), *v);
@@ -5018,6 +5480,7 @@ static int jh_setidx(VM *vm, const SpValue *o, const SpValue *k, const SpValue *
             return 1;
         }
         if (v->type == T_NIL && k->type == T_INT) { table_delete_int(vm, t, k->as.i); return 1; }
+        if (k->type == T_STRING && table_delete_small(t, AS_STR(*k))) return 1;
         return table_set(vm, t, *k, *v) == 0;
     }
     if (o->type == T_ARRAY) {
@@ -5138,6 +5601,8 @@ static int join_at(JC *c, uint32_t pc) {
     return 1;
 }
 /* `t[i] ?? miss(t, i)`, maybe the value of a local: the fast path of a run (or of a name, at entry he) in front of the general code. 0: failed */
+/* is a name that the sample (if there is one) lacks worth a guess?  Not a method, which the metatable has */
+static int may_have(const Ent *e) { return !hint_table(e) || AS_TABLE(*e->hint)->meta == NULL; }
 static int run_get(JC *c, uint32_t pc, int pa, const SpValue *rhint, const SString *name, int64_t he) {
     const uint32_t dup = pc + 1U, j = pc + 4U;
     int jop;
@@ -5153,8 +5618,32 @@ static int run_get(JC *c, uint32_t pc, int pa, const SpValue *rhint, const SStri
     }
     if (!join_at(c, tpc)) return 1;
     c->xe = -1;
-    if (name != NULL) EM(ST_hget_sj, dst, roff(c, &c->st[pa], pa), (int32_t)(he * (int64_t)sizeof(TEntry)), 0, (int32_t)he, (uint64_t)(uintptr_t)name);
+    if (name != NULL && he < 0) EM(ST_hget_sc, dst, roff(c, &c->st[pa], pa), 0, 0, name_cell(c, pc), (uint64_t)(uintptr_t)name);
+    else if (name != NULL) EM(ST_hget_sj, dst, roff(c, &c->st[pa], pa), (int32_t)(he * (int64_t)sizeof(TEntry)), 0, (int32_t)he, (uint64_t)(uintptr_t)name);
+    else if (he < 0) EM(ST_hget_kr, dst, roff(c, &c->st[pa], pa), (int32_t)-he, 0, 0, 0);   /* the key is the constant -he - 1 */
     else EM(ST_hget_tr, dst, roff(c, &c->st[pa], pa), roff(c, &c->st[pa + 1], pa + 1), 0, 0, 0);
+    return 1;
+}
+/* `t.name ?? miss(t, "name")` where a table like the sample gets the name from its metatable: straight there when the table's names say it has no such one */
+static int run_meta(JC *c, uint32_t pc, int pa, const SString *name) {
+    const uint32_t j = pc + 4U;
+    int jop;
+    uint32_t tpc;
+    int32_t dst = soff(c, pa);
+    if (c->vm->lua_names[0] == NULL || j >= c->end || c->code[pc + 1U] != OP_DUP || c->code[pc + 2U] != OP_NIL || (c->code[pc + 3U] != OP_NE && c->code[pc + 3U] != OP_EQ)) return 1;
+    for (uint32_t q = pc + 1U; q <= j; q++) if (c->lmap[q - c->hdr] >= 0) return 1;
+    if (!branch_info(c->code, c->p->code_len, j, &jop, &tpc) || (c->code[pc + 3U] == OP_EQ) == (jop == OP_JUMP_IF_TRUE) || tpc < c->hdr + 4U || tpc >= c->end || c->lmap[tpc - c->hdr] < 0 || tpc - 4U <= j || c->code[tpc - 4U] != OP_INVOKE) return 1;
+    const int32_t c0 = name_cell(c, tpc - 3U), c1 = name_cell(c, tpc - 2U);   /* the cells the miss fills (do_native) */
+    if (!flush_from(c, c->d0, pa)) return 0;
+    if (c->code[tpc] == OP_STORE_LOCAL && tpc + 3U < c->end) {
+        const int k = (int)rd16(c->code + tpc + 1U);
+        if (k < c->nloc && k != c->pin) { tpc += 3U; dst = LOFF(c, k); }
+    }
+    if (!join_at(c, tpc)) return 1;
+    c->xe = -1;
+    c->hq2 = (uint64_t)(uintptr_t)name;
+    EM(ST_hmeta_sl, dst, roff(c, &c->st[pa], pa), c0, c1, (int32_t)SP_NAME_BIT(str_hash_peek(name)), (uint64_t)(uintptr_t)c->vm->lua_names[0]);
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
 static int in_slot(const Ent *e) { return e->kind == EK_LOC || e->kind == EK_MEM; }
@@ -5165,7 +5654,8 @@ static int run_set(JC *c, uint32_t next, int pa, const SString *name, int64_t he
     for (int q = c->pos0; q < pa; q++) if (c->st[q].kind != EK_MEM) return 1;
     if (!join_at(c, next)) return 1;
     c->xe = -1;
-    if (name != NULL) EM(ST_hset_sj, 0, roff(c, a, pa), (int32_t)(he * (int64_t)sizeof(TEntry)), roff(c, v, pa + 2), (int32_t)he, (uint64_t)(uintptr_t)name);
+    if (name != NULL && he < 0) EM(ST_hset_sc, 0, roff(c, a, pa), 0, roff(c, v, pa + 2), name_cell(c, next), (uint64_t)(uintptr_t)name);
+    else if (name != NULL) EM(ST_hset_sj, 0, roff(c, a, pa), (int32_t)(he * (int64_t)sizeof(TEntry)), roff(c, v, pa + 2), (int32_t)he, (uint64_t)(uintptr_t)name);
     else EM(ST_hset_tr, 0, roff(c, a, pa), roff(c, i, pa + 1), roff(c, v, pa + 2), 0, 0);
     return 1;
 }
@@ -5179,6 +5669,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     const SpValue *rhint = NULL;
     int64_t he = -1;
     int skey = 0, tab = 0;
+    const SpValue *far = NULL;
     {
         const Ent *ha = &c->st[pa], *hb = &c->st[pb];
         const SString *const ks = key_const(c, hb);
@@ -5186,6 +5677,12 @@ static int do_get_index_h(JC *c, uint32_t pc) {
             const STable *ht = AS_TABLE(*ha->hint);
             he = table_find_sstr(ht, ks);
             if (he >= 0) rhint = &ht->ents[he].val;
+            else {   /* not in the table itself (a method, say) */
+                skey = 1;
+#if SP_JIT_X86
+                rhint = far = miss_hint(c, ha, ks);
+#endif
+            }
         } else if (hint_table(ha) && hb->hint && hb->hint->type == T_STRING) {   /* a variable key: any value of the table is the guess */
             const STable *ht = AS_TABLE(*ha->hint);
             skey = 1;
@@ -5198,7 +5695,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
         }
         if (c->vm->lua && ha->hint && (ha->hint->type == T_NATIVE || ha->hint->type == T_INSTANCE || ha->hint->type == T_STRING) && hb->kind == EK_K && c->kt[hb->idx].type == T_STRING)
             rhint = lua_method_peek(c->vm, *ha->hint, AS_STR(c->kt[hb->idx]));
-        else if (he < 0 && rhint && rhint->type == T_FUNCTION) rhint = NULL;   /* a table of functions looked up by a changing name: guessing one would only miss */
+        else if (he < 0 && rhint && rhint != far && rhint->type == T_FUNCTION) rhint = NULL;   /* a table of functions looked up by a changing name: guessing one would only miss */
         if (!rhint && ha->hint && ha->hint->type == T_NATIVE && typed_is(*ha->hint)) {   /* a typed array's elements have its element type: float or integer */
             const int tk = typed_kind(*ha->hint);
             rhint = (tk == TK_F32 || tk == TK_F64) ? &g_hint_flt : &g_hint_int;
@@ -5210,6 +5707,20 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     }
     if (!flush_regs(c)) return 0;
 #if SP_JIT_X86
+    int32_t cell = 0;
+    if (far != NULL && c->cur_ic == 0 && in_slot(&c->st[pa]) && key_const(c, &c->st[pb]) != NULL && key_const(c, &c->st[pb])->h.xt == 1U && !run_meta(c, pc, pa, key_const(c, &c->st[pb]))) return 0;
+    if (he < 0 && skey && c->vm->lua && c->cur_ic == 0 && in_slot(&c->st[pa]) && may_have(&c->st[pa]) && key_const(c, &c->st[pb]) != NULL && key_const(c, &c->st[pb])->h.xt == 1U &&
+        (hint_table(&c->st[pa]) || lua_tabish(c, &c->st[pa]))) {
+        const int nj = c->njoin;
+        if (!run_get(c, pc, pa, rhint, key_const(c, &c->st[pb]), -1)) return 0;
+        if (c->njoin != nj) cell = name_cell(c, pc);
+    }
+    int num = 0;
+    if (he < 0 && !skey && c->vm->lua && c->cur_ic == 0 && in_slot(&c->st[pa]) && c->st[pb].kind == EK_K && c->kt[c->st[pb].idx].type == T_INT && c->kt[c->st[pb].idx].as.i >= 0 &&
+        c->kt[c->st[pb].idx].as.i < (1 << 24) && (tab || hint_table(&c->st[pa])) && run_sample(&c->st[pa])) {
+        num = 1;
+        if (!run_get(c, pc, pa, rhint, NULL, -1 - c->kt[c->st[pb].idx].as.i)) return 0;
+    }
     if (he >= 0 && he < (1 << 24) && c->vm->lua && c->cur_ic == 0 && in_slot(&c->st[pa]) && !run_get(c, pc, pa, rhint, key_const(c, &c->st[pb]), he)) return 0;
 #endif
     for (int q = pa; q <= pb; q++) if (c->st[q].kind != EK_MEM && c->st[q].kind != EK_LOC && !materialize(c, q)) return 0;
@@ -5224,7 +5735,7 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     else if (skey && HAVE_TS) EM(ST_hget_ts, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
     else if (tab || (a->hint && a->hint->type == T_TABLE)) {
 #if SP_JIT_X86
-        if (c->vm->lua && c->cur_ic == 0 && run_sample(a)) {
+        if (!num && c->vm->lua && c->cur_ic == 0 && run_sample(a)) {
             const int x = c->xe;
             if (!run_get(c, pc, pa, rhint, NULL, 0)) return 0;
             c->xe = x;
@@ -5234,6 +5745,9 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     } else
 #endif
     EM(ST_hget, soff(c, pa), roff(c, a, pa), roff(c, b, pb), 0, 0, (uint64_t)(uintptr_t)jh_getidx);
+#if SP_JIT_X86
+    if (cell != 0) EM(ST_hlearn, 0, 0, 0, 0, cell, 0);
+#endif
     (void)he; (void)skey; (void)tab;
     c->dep -= 2;
     Ent *r = push(c, EK_MEM, TY_UNK, 0);
@@ -5257,6 +5771,16 @@ static int do_set_index_h(JC *c, uint32_t pc) {
     }
     if (!flush_regs(c)) return 0;
 #if SP_JIT_X86
+    int32_t cell = 0;
+    if (he < 0 && c->vm->lua && c->cur_ic == 0 && may_have(&c->st[pa]) && key_const(c, &c->st[pi]) != NULL && key_const(c, &c->st[pi])->h.xt == 1U &&
+        (hint_table(&c->st[pa]) || lua_tabish(c, &c->st[pa]))) {
+        const int nj = c->njoin;
+        const SString *const kn = key_const(c, &c->st[pi]);
+        skey = 1;
+        if (!in_slot(&c->st[pv]) && !materialize(c, pv)) return 0;
+        if (!run_set(c, pc + 1U, pa, kn, -1)) return 0;
+        if (c->njoin != nj) cell = name_cell(c, pc + 1U);
+    }
     if (he >= 0 && he < (1 << 24) && c->vm->lua && c->cur_ic == 0) {
         if (!in_slot(&c->st[pv]) && !materialize(c, pv)) return 0;
         if (!run_set(c, pc + 1U, pa, key_const(c, &c->st[pi]), he)) return 0;
@@ -5284,6 +5808,9 @@ static int do_set_index_h(JC *c, uint32_t pc) {
     } else
 #endif
     EM(ST_hset, soff(c, c->dep), roff(c, a, pa), roff(c, i, pi), roff(c, v, pv), 0, (uint64_t)(uintptr_t)jh_setidx);
+#if SP_JIT_X86
+    if (cell != 0) EM(ST_hlearn, 0, 0, 0, 0, cell, 0);
+#endif
     (void)he; (void)skey;
     c->dep -= 3;
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
@@ -5914,7 +6441,7 @@ static int do_store_local(JC *c, uint32_t pc) {
         if (!ok) return 0;
         if (k == c->pin && !(reg_is_x(&e) ? x_ld(c, R_RBP, R_R12, lo + 8) : x_mov(c, R_RBP, e.idx))) return 0;
     }
-    else if (e.kind == EK_MEM) EM(ST_mov, LOFF(c, k), soff(c, p), 0, 0, 0, 0);
+    else if (e.kind == EK_MEM) EM(ST_mov, LOFF(c, k), soff(c, c->dup_from != 0 ? c->dup_from - 1 : p), 0, 0, 0, 0);
     else if (e.kind == EK_LOC) { if (e.idx != k) EM(ST_mov, LOFF(c, k), LOFF(c, e.idx), 0, 0, 0, 0); }
     else if (e.kind == EK_K) EM(ST_movk, LOFF(c, k), koff(e.idx), 0, 0, 0, 0);
     else EM(ST_ldmod, k * 16, 0, c->mslot[e.idx] * 16, 0, 0, 0);
@@ -6040,6 +6567,7 @@ static int do_bnot(JC *c, uint32_t pc, int len, uint32_t *skip) {
     return 1;
 }
 static int do_neg(JC *c, uint32_t pc, int len, uint32_t *skip) {
+    if (lua_op_is_call(c, pc, OP_NEG, 1)) return do_lua_op(c, pc, len, OP_NEG, 1);
     int p = c->dep - 1;
     if (p < c->d0) FAIL("stack underflow");
     Ent *a = &c->st[p];
@@ -6112,6 +6640,7 @@ static int do_for_prep(JC *c, uint32_t pc) {
         const SString *nm = AS_STR(c->p->consts[rd16(c->code + pc - 3U)]);
         lua_it = nm->len == 5U && memcmp(nm->dp, "pairs", 5U) == 0 ? 1 : nm->len == 6U && memcmp(nm->dp, "ipairs", 6U) == 0 ? 2 : 0;
     }
+    if (!lua_it && c->vm->lua && ps && ps->type == T_ITERATOR && ps->as.o != NULL && lua_for_state(AS_ITER(*ps)) != 0) lua_it = 3;   /* L.known(f, s, c) */
     if (lua_it || (ps && (ps->type == T_STRING || ps->type == T_TABLE))) {
         static const SpValue sample[2] = {{.type = T_STRING}, {.type = T_TABLE}};
         const int isstr = !lua_it && ps->type == T_STRING;
@@ -6270,14 +6799,16 @@ static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv) {
     }
 #endif
     if (!c->reg_on || !num_types(c, pa, pb)) {
-        if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("comparison used as a value");
         if (!flush_from(c, c->d0, pa)) return 0;
         return do_eq_helper(c, cop, pc, inv);
     }
     int ci = cond_index(cop);
     {
         const Ent *a0 = &c->st[pa], *b0 = &c->st[pb];
-        if (!((a0->ty == TY_INT && b0->ty == TY_INT) || (a0->ty == TY_FLT && b0->ty == TY_FLT && ci <= 3))) FAIL("comparison used as a value");
+        if (!((a0->ty == TY_INT && b0->ty == TY_INT) || (a0->ty == TY_FLT && b0->ty == TY_FLT && ci <= 3))) {
+            if (!flush_from(c, c->d0, pa)) return 0;
+            return do_eq_helper(c, cop, pc, inv);
+        }
     }
     if (!flush_from(c, c->d0, pa)) return 0;
     Ent *a = &c->st[pa], *b = &c->st[pb];
@@ -6357,6 +6888,19 @@ static BridgeCell *bridge_cell_new(JC *c) {
  * (where the interpreter calls jit_trace_site too, so the state is the one the trace expects) the stencil htrace runs the trace: when it
  * ran to the loop's exit the region goes on at the label after the loop; when it left anywhere but the header the frame is already set and
  * the region leaves (the "frame set" exit). When no trace ran, or it left at the header, the loop's own native code goes on. */
+static void unit_recompile(VM *vm, struct JitProto *jp, JRegion *x, const Frame *f);
+/* a trace did not run: when it was given up, a function that compiled its loop besides it is made again without the call (2: go on in the interpreter) */
+static int bridge_lost(VM *vm, Proto *p, Frame *fr, uint32_t hdr_pc, SpValue *sp) {
+    struct JitProto *const jp = p->jit;
+    JRegion *const x = jp != NULL ? jp->unit : NULL;
+    if (x == NULL || x->body != 1U || jit_trace_has(p, hdr_pc)) return 0;
+    x->body = 2U;
+    fr->pc = p->code + hdr_pc;
+    vm->sp = sp;
+    unit_recompile(vm, jp, x, fr);
+    if (vm->jit_dbg) (void)fprintf(stderr, "jit: %s: the trace at %u is gone, compiled again\n", p->name ? p->name : "?", hdr_pc);
+    return 2;
+}
 static int jh_trace(VM *vm, SpValue *base, uint32_t hdr_pc, uint32_t depth, uint32_t exit_pc, BridgeCell *cell) {
     Frame *fr = &vm->frames[vm->nframes - 1];
     Proto *p = fr->fn->proto;
@@ -6377,7 +6921,7 @@ static int jh_trace(VM *vm, SpValue *base, uint32_t hdr_pc, uint32_t depth, uint
         vm->side_req_hdr = hdr_pc;
         return 2;
     }
-    if (!ran) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return 0; }
+    if (!ran) { if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace did not run\n", hdr_pc); return bridge_lost(vm, p, fr, hdr_pc, sp); }
     if (vm->jit_dbg > 2) (void)fprintf(stderr, "jit: bridge @%u: trace left at %u (want %u)\n", hdr_pc, (unsigned)(fr->pc - p->code), exit_pc);
     if ((uint32_t)(fr->pc - p->code) == exit_pc) {
         if (full) jit_trace_bridge_arm(vm, p, hdr_pc, depth, exit_pc, cell);
@@ -6683,12 +7227,13 @@ static int walk(JC *c) {
             reach = 1;
             if (!align_loop_head(c, pc)) return 0;
             c->pcaddr[pc - c->hdr] = (uint32_t)c->cn;
+            c->mv_cn = 0;
         } else if (!reach) {
             pc += (uint32_t)len;
             continue;
         }
         c->cur_pc = pc;
-        for (int i = c->njoin - 1; i >= 0; i--) if (c->join[i] == pc) { c->pcaddr[pc - c->hdr] = (uint32_t)c->cn; c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0; break; }
+        for (int i = c->njoin - 1; i >= 0; i--) if (c->join[i] == pc) { c->mv_cn = 0; c->pcaddr[pc - c->hdr] = (uint32_t)c->cn; c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0; break; }
         if (c->cur_ic == 0 && c->nbridge > 0) {
             /* the header of a traced inner loop: run its trace here, the body is never compiled (it may not even be compilable: the trace
              * handles what the region cannot). When no trace runs, or it leaves at the header, the interpreter takes the loop from here. */
@@ -6704,10 +7249,12 @@ static int walk(JC *c) {
                 { BridgeCell *bc = bridge_cell_new(c); if (!bc) FAIL("out of memory"); c->hq2 = (uint64_t)(uintptr_t)bc; }
                 EM(ST_htrace, (int32_t)pc, c->dep, (int32_t)bexit, 0, 0, (uint64_t)(uintptr_t)jh_trace);
                 c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
-                if (!do_exit_here(c)) return 0;
-                reach = 0;
-                pc = bexit;
-                continue;
+                if (!c->body) {
+                    if (!do_exit_here(c)) return 0;
+                    reach = 0;
+                    pc = bexit;
+                    continue;
+                }
             }
         }
         uint32_t skip = 0;
@@ -6741,7 +7288,23 @@ static int walk(JC *c) {
         case OP_DUP: {
             uint32_t done;
             ok = do_dup_nil(c, pc, &done);
-            if (done) skip = done; else if (ok) ok = do_dup(c, 1, pc);
+            if (done) { skip = done; break; }
+            if (SP_JIT_X86 && ok && pc + 4U < c->end && c->code[pc + 1U] == OP_STORE_LOCAL && c->lmap[pc + 1U - c->hdr] < 0 && c->dep > c->d0 && c->st[c->dep - 1].kind == EK_MEM &&
+                !(c->st[c->dep - 1].hint && c->st[c->dep - 1].hint->type == T_INSTANCE)) {   /* the value stays and a local gets a copy: straight from its slot */
+                const Ent src = c->st[c->dep - 1];
+                Ent *const e = push(c, EK_MEM, src.ty, src.idx);
+                ok = e != NULL;
+                if (ok) {
+                    e->hint = src.hint; e->cls = src.cls; e->ppc = pc;
+                    c->dup_from = c->dep - 1;
+                    c->cur_pc = pc + 1U;
+                    ok = do_store_local(c, pc + 1U);
+                    c->dup_from = 0;
+                    skip = 3;
+                }
+                break;
+            }
+            if (ok) ok = do_dup(c, 1, pc);
             break;
         }
         case OP_DUP2: ok = do_dup(c, 2, pc); break;
@@ -6969,7 +7532,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
     if (c->unit && p->trace_any) {
         uint32_t br[4][2];
         /* only loops that run many iterations per call: short or call-heavy loops are faster in the function's own region (sudoku, nbody_obj, msort) */
-        if (bridge_scan(p, c->code, 0, end, br, 4) > 0 && (jit_trace_inner_ticks(p, 0, end) >= (uint64_t)vm->jit_thresh * 64U || jit_trace_unrolled(p, 0, end))) unit_bridge = 1;   /* long loops stay traces; the code around them is compiled and calls them */
+        if (bridge_scan(p, c->code, 0, end, br, 4) > 0 && (jit_trace_inner_ticks(p, 0, end) >= (uint64_t)vm->jit_thresh * 64U || jit_trace_unrolled(p, 0, end) || r->body == 1U)) unit_bridge = 1;   /* long loops stay traces; the code around them is compiled and calls them */
     }
     /* an inner loop that the TraceJIT already runs stays with it: a region around both would swallow the trace */
     if (p->trace_any && (!c->unit || unit_bridge)) {
@@ -6977,6 +7540,7 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
         const int nb = bridge_scan(p, c->code, c->hdr, end, br, 4);
         const uint64_t t = jit_trace_inner_ticks(p, c->hdr, end);
         c->nbridge = nb;
+        c->body = c->unit && r->body == 1U;
         for (int bi = 0; bi < nb; bi++) { c->bridge[bi].hdr = br[bi][0]; c->bridge[bi].exit = br[bi][1]; r->bridged[bi][0] = br[bi][0]; r->bridged[bi][1] = br[bi][1]; }
         r->nbridged = nb;
         if (t != 0U && nb == 0) {
@@ -7182,6 +7746,14 @@ static int compile_region(VM *vm, Proto *p, JRegion *r, SFunc *fn, SpValue *base
         const char *dump = getenv("SPRINT_JIT_DUMP");
         FILE *df = dump ? fopen(dump, "ab") : NULL;
         if (df) { (void)fwrite(c->cb, 1, c->cn, df); (void)fclose(df); }
+        const char *map = getenv("SPRINT_JIT_DUMPMAP");   /* the same with address, length and name in front: tools/hot.py */
+        FILE *mf = map ? fopen(map, "ab") : NULL;
+        if (mf) {
+            const uint64_t hd[2] = {(uint64_t)(uintptr_t)mem, (uint64_t)c->cn};
+            char nm[40] = {0};
+            (void)snprintf(nm, sizeof nm, "%s@%u%s", p->name ? p->name : "?", (unsigned)c->hdr, c->unit ? "u" : "");
+            (void)fwrite(hd, sizeof hd, 1, mf); (void)fwrite(nm, sizeof nm, 1, mf); (void)fwrite(c->cb, 1, c->cn, mf); (void)fclose(mf);
+        }
     }
     r->mem = mem;
     r->msize = msize;
@@ -7257,10 +7829,12 @@ static void unit_recompile(VM *vm, struct JitProto *jp, JRegion *x, const Frame 
     if (!r) return;
     r->unit = 1;
     r->hdr = x->hdr;
+    r->body = x->body;
     if (!compile_region(vm, x->proto, r, f->fn, f->base, 0)) { region_free(r); return; }
     r->state = JS_OK;
     r->nrecomp = x->nrecomp;
     r->retype = x->retype;
+    r->nlearn = x->nlearn;
     r->oks = x->oks;
     r->fails = x->fails;
     r->settled = x->settled;
@@ -7290,7 +7864,7 @@ static void jit_finish(VM *vm, int id) {
     if (vm->jit_dbg > 1) {
         int nd = 0;
         for (int i = e->ictx - 1; i >= 0 && nd < 4; i = x->ictx[i].parent) nd++;
-        (void)fprintf(stderr, "jit: exit %d -> %s pc %u depth %d%s%s\n", id, fp->name ? fp->name : "?", e->pc, e->depth,
+        (void)fprintf(stderr, "jit: exit %d -> %s pc %u (for %d) depth %d%s%s\n", id, fp->name ? fp->name : "?", e->pc, (int)e->cause, e->depth,
                       e->ictx ? " (inlined callee)" : "", nd > 1 ? " (nested)" : "");
     }
     if (e->ictx) {                       /* the exit lies in inlined callees (outermost first): build the frames the calls would have pushed */
@@ -7342,9 +7916,11 @@ static void jit_finish(VM *vm, int id) {
         }
     }
     feedback_note(fp, e->pc, vm->sp, e->depth);
-    number_feedback(fp, e->pc, vm->sp, e->depth);
+    int learned = number_feedback(fp, e->pc, vm->sp, e->depth);
     call_feedback(fp, e->cause != UINT32_MAX ? e->cause : e->pc);
     if (id == 0 && fp == x->proto) entry_feedback(x, fp, f->base);
+    if (e->cause != UINT32_MAX && e->cause != e->pc && fp == x->proto) learned |= number_varies(fp, e->cause, (unsigned)x->retype + x->nlearn);
+    if (learned) x->learned = 1U;
     left_often(vm, x, f, fp, e->pc, 0);
 }
 
@@ -7356,9 +7932,21 @@ static int trace_once_more(Proto *p, uint32_t h) {
 }
 /* a value that was an int when the code was made and is a float ever since (x = 100, then x = x + v * dt): the guards would fail for good */
 static void left_often(VM *vm, JRegion *x, const Frame *f, Proto *fp, uint32_t pc, int inl) {
-    if ((inl || (pc >= x->hdr && (x->unit || pc < x->end))) && ++x->left >= 32 << (3 * x->retype) && x->retype < 3 && fp == x->proto) {
+    if (!inl && x->unit && x->body == 0U && fp == x->proto && x->left >= 31) {   /* the trace of a loop in here does not take its first turns (a variable that is nil until then): they get code of their own */
+        struct JitProto *const jp = jit_proto(fp);
+        for (int k = 0; k < x->nbridged && jp != NULL && x == jp->unit; k++) {
+            if (x->bridged[k][0] != pc) continue;
+            x->body = 1U;
+            unit_recompile(vm, jp, x, f);
+            if (jp->unit == x) { x->body = 2U; break; }
+            x->left = 0;
+            if (vm->jit_dbg) (void)fprintf(stderr, "jit: %s: the loop at %u compiled besides its trace\n", fp->name ? fp->name : "?", pc);
+            return;
+        }
+    }
+    if ((inl || (pc >= x->hdr && (x->unit || pc < x->end))) && fp == x->proto && ++x->left >= 32 && ((x->learned && x->nlearn < 12U) || (x->left >= 32 << (3 * x->retype) && x->retype < 3))) {
         if (vm->jit_dbg) (void)fprintf(stderr, "jit: %s left %d times by a guard (pc %u): compiled again\n", fp->name ? fp->name : "?", x->left, pc);
-        x->retype++;
+        if (x->learned && x->nlearn < 12U) { x->nlearn++; x->learned = 0U; } else x->retype++;
         x->left = 0;
         if (x->unit) { struct JitProto *jp = jit_proto(fp); if (jp && x == jp->unit) unit_recompile(vm, jp, x, f); }
         else {
@@ -7554,6 +8142,12 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
             if (!r->poly && !r->unit && r->inv_inst) {   /* the class guards of its method calls keep failing: try polymorphic calls once */
                 region_reset(r);
                 r->poly = 1;
+                r->state = JS_NEW;
+                jp->nok--;
+            } else if (r->learned && r->nlearn < 12U) {   /* the next code knows better */
+                r->nlearn++; r->learned = 0U;
+                region_reset(r);
+                r->cnt = vm->jit_thresh;
                 r->state = JS_NEW;
                 jp->nok--;
             } else {

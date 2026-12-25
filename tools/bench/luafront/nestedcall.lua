@@ -1,0 +1,1 @@
+local function f1(x) return x+1 end local function f2(x) return f1(x)*2 end local function f3(x) return f2(x)-f1(x) end local function f4(x) return f3(x)+f2(x) end local function f5(x) return f4(x)%1000 end local s=0 for i=1,3000000 do s=s+f5(i) end print(s)

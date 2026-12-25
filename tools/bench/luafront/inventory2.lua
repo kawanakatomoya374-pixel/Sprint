@@ -1,0 +1,1 @@
+local inv={} local function add(n,c) for i=1,#inv do if inv[i].name==n then inv[i].count=inv[i].count+c return end end inv[#inv+1]={name=n,count=c} end local names={} for i=1,30 do names[i]="item"..i end for r=1,30000 do add(names[r%30+1],1) end local s=0 for _,v in ipairs(inv) do s=s+v.count*#v.name end print(s)

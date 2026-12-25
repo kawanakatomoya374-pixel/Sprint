@@ -1,0 +1,2 @@
+local M={} M.__index=M function M.new(r,c,f) local d={} for i=1,r*c do d[i]=f and f(i) or 0 end return setmetatable({r=r,c=c,d=d},M) end M.__mul=function(a,b) local m=M.new(a.r,b.c) for i=0,a.r-1 do for j=0,b.c-1 do local s=0 for k=0,a.c-1 do s=s+a.d[i*a.c+k+1]*b.d[k*b.c+j+1] end m.d[i*b.c+j+1]=s end end return m end
+local a=M.new(4,4,function(i) return i%5/3 end) local b=M.new(4,4,function(i) return i==1 and 1 or i%6==0 and 1 or 0.01 end) local t=0 for i=1,30000 do local c=a*b t=t+c.d[1]+c.d[16] end print(string.format("%.4f",t))

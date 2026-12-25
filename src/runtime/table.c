@@ -91,7 +91,7 @@ static void t_unslide(STable *t) {
     t->idxcap = 0;
 }
 static int t_drop_first(STable *t) {
-    if (t->h.xt != 0U) return 0;
+    if (t->h.xt != 0U || t->h.icap != 0U) return 0;   /* (entries inside the table's own block stay where they are) */
     if (t->cap - 1 <= SP_TABLE_SMALL) { t_unslide(t); if (t->cap - 1 <= SP_TABLE_SMALL) return 0; }
     t->ents++;
     t->cap--;
@@ -253,6 +253,27 @@ static int t_is_run(const TEntry *e, int64_t n) {   /* (dead entries do not coun
     }
     return 1;
 }
+/* Lua: the key before the first of a run (t[0] after t[1 .. n], a list filled from its end): the order of a table's entries means nothing there, so
+ * the entry goes in front and the table stays a run. Places are kept free at the front, as many as half the entries: the cost stays constant. */
+static TEntry *t_new_front(VM *vm, STable *t, int64_t key) {
+    if (t->idxcap != 0U) {
+        t->ents--;
+        t->cap++;
+        t->idxcap--;
+    } else if (!t_run(t) || t->h.icap != 0U || key == 0) {
+        memmove(t->ents + 1, t->ents, (size_t)t->nent * sizeof(TEntry));
+    } else {
+        const int64_t slack = t->nent / 2 + 8, total = t->cap + slack;
+        if ((uint64_t)total > vm->lim.max_table_entries || total > INT64_C(1) << 30) vm_fatal(vm, RS_MEMORY, "table size limit exceeded");
+        t->ents = vm_mem(vm, t->ents, (size_t)t->cap * sizeof(TEntry), (size_t)total * sizeof(TEntry));
+        memmove(t->ents + slack, t->ents, (size_t)t->nent * sizeof(TEntry));
+        t->ents += slack - 1;
+        t->idxcap = (uint32_t)(slack - 1);
+        t->cap++;
+    }
+    t->run = run_mark(key);
+    return t->ents;
+}
 /* the place for a new entry with this key (known to be absent) */
 static TEntry *t_new_entry(VM *vm, STable *t, SpValue key) {
     if (t->nent == t->cap && t->idx == NULL && (int64_t)t->idxcap * 2 >= t->nent && t->idxcap != 0) t_unslide(t);   /* a queue goes round in its place */
@@ -261,6 +282,8 @@ static TEntry *t_new_entry(VM *vm, STable *t, SpValue key) {
         int64_t nc = t->count * 2 > t->cap ? (t->cap ? t->cap * 2 : 4) : (t->cap ? t->cap : 4);
         t_rebuild(vm, t, nc);
     }
+    if (key.type == T_INT && vm->lua && t->run != 0U && t->idx == NULL && t->nent != 0 && t->nent == t->count && t->h.xt == 0U && key.as.i >= 0 && key.as.i == t->ents[0].key.as.i - 1)
+        return t_new_front(vm, t, key.as.i);
     if (t_run(t) && !(key.type == T_INT && (t->nent ? key.as.i == t->ents[0].key.as.i + t->nent : key.as.i <= INT64_MAX - INT32_MAX))) t_index(vm, t);
     if (t->run != 0U && !(key.type == T_INT && key.as.i == t->ents[0].key.as.i + t->nent)) t->run = 0U;
     return &t->ents[t->nent];
@@ -311,6 +334,24 @@ int table_reserve(VM *vm, STable *t, int64_t n) {
     return 0;
 }
 
+int table_fill_list(VM *vm, STable *t, int64_t first, const SArray *a) {
+    const int64_t n = a->len;
+    if (n <= 0 || n > INT32_MAX / 4 || t->nent != 0 || t->idx != NULL || t->idxcap != 0U || t->run != 0U || t->h.xt != 0U || first < 0 || first > INT32_MAX) return 0;
+    for (int64_t k = 0; k < n; k++) if (array_get(a, k).type == T_NIL) return 0;
+    if (n > t->cap || !t->ents) t_rebuild(vm, t, n < 4 ? 4 : n);
+    TEntry *const e = t->ents;
+    for (int64_t k = 0; k < n; k++) {
+        const SpValue v = array_get(a, k);
+        gc_wb(vm, &t->h, v);
+        e[k].key = v_int(first + k);
+        e[k].val = v;
+    }
+    t->nent = t->count = n;
+    t->version++;
+    t->run = run_mark(first);
+    return 1;
+}
+
 int table_get(VM *vm, STable *t, SpValue key, SpValue *out, int *found) {
     int64_t e;
     if (key.type == T_INT) {
@@ -341,7 +382,7 @@ int table_get_sstr(const STable *t, const SString *key, SpValue *out) {
     if (out) *out = t->ents[e].val;
     return 1;
 }
-int64_t table_find_sstr(const STable *t, const SString *key) {
+static inline int64_t find_sstr_(const STable *t, const SString *key) {
     /* most keys come from the program's text: the entry holds the very string object (interned; a string made a moment ago is in no table yet) */
     if (key->h.xt) {
         if (!t->idx) {
@@ -357,6 +398,13 @@ int64_t table_find_sstr(const STable *t, const SString *key) {
     }
     return t_find_sstr(t, key, str_hash_peek(key), NULL, NULL);
 }
+_Thread_local uint32_t table_name_at[256];
+int64_t table_seek_sstr(const STable *t, const SString *key) {
+    const int64_t ix = find_sstr_(t, key);
+    if (ix >= 0) table_name_at[((uintptr_t)key >> 4 ^ (uintptr_t)key >> 12) & 255U] = (uint32_t)ix;
+    return ix;
+}
+int64_t table_find_sstr(const STable *t, const SString *key) { return table_find_name(t, key); }
 int table_get_str(STable *t, const char *s, size_t len, SpValue *out) {
     if (!t->idx) {
         if (t_run(t)) return 0;
@@ -427,6 +475,7 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
     } else if (key.type == T_STRING) {
         SString *s = AS_STR(key);
         e = t_find_sstr(t, s, str_hash(s), &slot, &h);
+        if (e < 0 && val.type != T_NIL) t->names |= SP_NAME_BIT(str_hash(s));
     } else {
         h = hash_value(key);
         e = t_find(t, key, h, &slot);
@@ -442,7 +491,7 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val) {
             t->ents[e].key = v_nil();
             t->ents[e].val = v_nil();
             if (t->idx) t->idx[slot] = -2;
-            t->count--;
+            if (--t->count == 0 && t->idx == NULL && t->idxcap == 0) t->nent = 0;   /* emptied: the next entry is the first one again */
             t->version++;
         }
         return 0;
@@ -478,6 +527,20 @@ void table_delete_int(VM *vm, STable *t, int64_t key) {
     t->version++;
 }
 
+/* t[key] = nil for a string of a small table; 0: not one of those, nothing was done */
+int table_delete_small(STable *t, const SString *key) {
+    if (t->idx != NULL || t->run != 0U || t->idxcap != 0 || t->nent > TABLE_SMALL) return 0;
+    for (int64_t e = 0; e < t->nent; e++) {
+        if (t->ents[e].key.type != T_STRING || AS_STR(t->ents[e].key) != key) continue;
+        t->ents[e].key = v_nil();
+        t->ents[e].val = v_nil();
+        t->version++;
+        if (--t->count == 0) t->nent = 0;
+        return 1;
+    }
+    return 0;
+}
+
 /* the tail of table_set for a new integer key: the JIT's helper has just searched for it and found nothing */
 void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val) {
     const SpValue k = v_int(key);
@@ -495,6 +558,7 @@ void table_insert_int_absent(VM *vm, STable *t, int64_t key, SpValue val) {
 void table_insert_sstr_absent(VM *vm, STable *t, SString *key, SpValue val) {
     const SpValue k = v_obj(T_STRING, key);
     const uint32_t h32 = str_hash(key);
+    t->names |= SP_NAME_BIT(h32);
     gc_wb(vm, &t->h, k);
     gc_wb(vm, &t->h, val);
     TEntry *const te = t_new_entry(vm, t, k);
@@ -526,11 +590,13 @@ static int table_init_run(STable *t, const SpValue *kv, unsigned n) {   /* {1: a
 int table_init_small(STable *t, const SpValue *kv, unsigned n) {
     if (n > TABLE_SMALL) return table_init_run(t, kv, n);
     if (t->cap > TABLE_SMALL || t->idx != NULL || t->cap < (int64_t)n || t->nent != 0) return 1;
+    int up = 1;   /* the keys were i, i + 1, ... so far: the next of them is new */
     for (unsigned i = 0; i < n; i++) {
         const SpValue k = kv[2 * i], v = kv[2 * i + 1];
         int64_t e;
         if (k.type == T_NIL || k.type == T_FLOAT || v.type == T_NIL) return 1;
-        for (e = 0; e < t->nent; e++) {
+        up = up && k.type == T_INT && (i == 0U || (k.as.i > kv[0].as.i && k.as.i - kv[0].as.i == (int64_t)i));
+        for (e = up ? t->nent : 0; e < t->nent; e++) {
             const SpValue ek = t->ents[e].key;
             if (ek.type != k.type) continue;
             if (k.type == T_STRING) {
@@ -539,6 +605,7 @@ int table_init_small(STable *t, const SpValue *kv, unsigned n) {
             } else if (key_eq(ek, k)) break;
         }
         if (e < t->nent) { t->ents[e].val = v; continue; }
+        if (k.type == T_STRING) t->names |= SP_NAME_BIT(str_hash(AS_STR(k)));
         t->ents[t->nent].key = k;
         t->ents[t->nent].val = v;
         t->nent++;
@@ -558,6 +625,7 @@ int table_init_distinct(STable *t, const SpValue *kv, unsigned n) {
     for (unsigned i = 0; i < n; i++) {
         t->ents[i].key = kv[2 * i];
         t->ents[i].val = kv[2 * i + 1];
+        if (kv[2 * i].type == T_STRING) t->names |= SP_NAME_BIT(str_hash(AS_STR(kv[2 * i])));
     }
     t->nent = (int64_t)n;
     t->count = (int64_t)n;

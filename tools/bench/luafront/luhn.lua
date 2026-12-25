@@ -1,0 +1,1 @@
+local n=0 for i=1,60000 do local s=string.format('%012d',i*7919) local t=0 for j=#s,1,-1 do local d=s:byte(j)-48 if (#s-j)%2==1 then d=d*2 if d>9 then d=d-9 end end t=t+d end if t%10==0 then n=n+1 end end print(n)

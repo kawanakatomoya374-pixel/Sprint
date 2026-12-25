@@ -1,0 +1,2 @@
+local St={} St.__index=St function St.new() return setmetatable({items={},n=0},St) end function St:push(v) self.n=self.n+1 self.items[self.n]=v end function St:pop() local v=self.items[self.n] self.items[self.n]=nil self.n=self.n-1 return v end function St:peek() return self.items[self.n] end
+local s,t=St.new(),0 for r=1,300 do for i=1,1000 do s:push(i) t=t+s:peek() end for i=1,1000 do t=t+s:pop() end end print(t)

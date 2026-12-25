@@ -1,0 +1,1 @@
+local rows={} for i=1,400 do rows[i]={id=i,name='n'..i,score=i*1.5,ok=i%2==0} end local n=0 for r=1,40 do local o={} for i=1,#rows do local x=rows[i] o[#o+1]=x.id..','..x.name..','..tostring(x.score)..','..tostring(x.ok) end n=n+#table.concat(o,'\n') end print(n)

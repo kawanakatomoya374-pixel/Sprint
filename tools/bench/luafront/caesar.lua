@@ -1,0 +1,1 @@
+local s=("Hello World, This Is A Test! "):rep(200) for r=1,60 do s=s:gsub("%a",function(c) local b=c:byte() local base=b>=97 and 97 or 65 return string.char((b-base+3)%26+base) end) end print(#s,s:sub(1,30))

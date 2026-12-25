@@ -1,0 +1,1 @@
+local x=1 local n=0 for r=1,30 do local t={} for i=1,1000 do x=(x*16807)%2147483647 t[i]={z=x%1000,id=i} end table.sort(t,function(a,b) if a.z~=b.z then return a.z<b.z end return a.id<b.id end) n=n+t[1].z+t[1000].id end print(n)

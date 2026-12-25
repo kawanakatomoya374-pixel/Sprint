@@ -1,0 +1,1 @@
+local ops={add=function(a,b) return a+b end,sub=function(a,b) return a-b end,mul=function(a,b) return a*b%1000 end,max=math.max} local names={'add','sub','mul','max','add'} local x=1 for i=1,2000000 do x=ops[names[i%5+1]](x,i%10) end print(x)

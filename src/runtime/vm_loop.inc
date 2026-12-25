@@ -93,11 +93,13 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
                 vm_trace_capture_edge(trace_cap, proto, proto->code, (HDR), base, sp) : 0; \
             int trace_ran_ = 0; \
             if (trace_done_ && trace_jit_enabled && trace_cap && !trace_cap->overflow) { \
-                (void)jit_trace_compile(vm, proto, (uint32_t)((HDR) - proto->code), trace_cap->steps, \
+                const int trace_made_ = jit_trace_compile(vm, proto, (uint32_t)((HDR) - proto->code), trace_cap->steps, \
                                         trace_cap->count, trace_cap->stack_depth, \
                                         trace_cap->is_side != 0U, trace_cap->parent_slot, trace_cap->gc_runs == vm->gc_runs); \
                 /* compiled or rejected, the root recording of this loop is over: never record it again */ \
-                if (!trace_cap->is_side) proto_trace_reject(proto, (uint32_t)((HDR) - proto->code)); \
+                /* (2: it was filling a table under new names; it is looked at again) */ \
+                if (trace_made_ == 2) proto->trace_again = (uint32_t)((HDR) - proto->code) + 1U; \
+                else if (!trace_cap->is_side) proto_trace_reject(proto, (uint32_t)((HDR) - proto->code)); \
                 vm_trace_capture_clear_side(trace_cap); \
             } \
             if (trace_jit_enabled && proto->trace_any && !((trace_cap) && (trace_cap)->active)) { \
@@ -271,6 +273,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
                 ts->proto = proto; \
                 ts->pc = (uint32_t)((IP) - proto->code); \
                 ts->op = *(IP); \
+                ts->fresh = ts->op == OP_SET_INDEX && sp[-3].type == T_TABLE && sp[-2].type == T_STRING && table_find_sstr(AS_TABLE(sp[-3]), AS_STR(sp[-2])) < 0; \
             } else { \
                 /* the loop did not come round again within the step limit (it exited early, or its body is too long): \
                  * give the recording up, remember the loop as rejected and go back to the plain interpreter */ \
@@ -475,6 +478,13 @@ extern void opstat_note(unsigned op);
             } else if (a.type == T_FLOAT) sp[-1] = v_float(-a.as.f);
             else if (vm->lua) {
                 SpValue nr = v_nil();
+                SFunc *const uf = a.type == T_TABLE ? lua_op_hook(vm, OP_NEG, a, a) : NULL;
+                if (uf) {   /* a frame of this loop, so that traces see it */
+                    if (sp + 8 > vm->stack_end) { SYNC(); vm_fatal(vm, RS_MEMORY, "operand stack overflow"); }
+                    sp[0] = a; sp[1] = a; sp[-1] = v_obj(T_FUNCTION, uf); sp += 2;
+                    nargs = 2;
+                    goto do_call;
+                }
                 SYNC();
                 if (lua_neg(vm, a, &nr)) RAISE();
                 sp[-1] = nr;
@@ -870,6 +880,10 @@ extern void opstat_note(unsigned op);
             nargs = (int)U8();
             if (op == OP_CALL_SPREAD || op == OP_INVOKE_SPREAD) {
                 SpValue arr = sp[-1];
+                if (arr.type != T_ARRAY && vm->lua && proto->lua) {   /* Lua: a call that gave one value (L.mv) */
+                    nargs++;
+                    goto spread_done;
+                }
                 if (arr.type != T_ARRAY) {
                     (void)vm_set_error(vm, E_TYPE, "spread argument must be an array, not %s", type_name(arr));
                     RAISE();
@@ -882,6 +896,7 @@ extern void opstat_note(unsigned op);
                 for (int64_t i = 0; i < a->len; i++) PUSH(array_get(a, i));
                 nargs += (int)a->len;
             }
+            spread_done:
             if (mname) {
                 SpValue *ov = sp - nargs - 1;
                 SpValue recv = *ov;
@@ -2095,6 +2110,7 @@ extern void opstat_note(unsigned op);
                 int nr = d->fn(vm, nargs, fv + 1, &ret);
                 left = vm->ileft;
                 if (nr == 1) RAISE();
+                if (nr == 3) { *fv = ret; goto do_call; }   /* the function in ret is to be called with the same arguments (L.eq) */
                 sp = fv;
                 if (nr == 2 && vm->sw_kind == SW_YIELD) {   /* Lua's coroutine.yield */
                     vm->sw_kind = SW_NONE;

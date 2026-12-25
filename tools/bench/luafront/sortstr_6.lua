@@ -1,0 +1,1 @@
+local s=3 local w={} for i=1,3000 do s=(s*1103515245+12345)%2147483648 w[i]=string.format('%08x',s) end local n=0 for r=1,8 do local c={} for i=1,#w do c[i]=w[i] end table.sort(c) n=n+c[1]:byte(3)+c[#c]:byte(4) end print(n)

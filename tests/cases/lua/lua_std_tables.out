@@ -202,7 +202,7 @@ load	false	bad argument #1 to '?' (function expected, got no value)
 ld	true	function: ADDR
 table	Lua 5.1	true	table	true	number	true	1
 rand	true	2
-rand	true	1
+rand	true	2
 22
 11 13 21 23 31 33 
 0	nil	nil

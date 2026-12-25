@@ -1,0 +1,1 @@
+local w,v={},{} for i=1,100 do w[i]=i*7%23+1 v[i]=i*13%37+1 end local dp={} for j=0,5000 do dp[j]=0 end for i=1,100 do for j=5000,w[i],-1 do local t=dp[j-w[i]]+v[i] if t>dp[j] then dp[j]=t end end end print(dp[5000],dp[77])

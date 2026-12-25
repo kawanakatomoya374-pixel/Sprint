@@ -1,0 +1,3 @@
+local cell=32 local ents={} for i=1,400 do ents[i]={x=(i*37)%800,y=(i*91)%600,w=16,h=16,id=i} end local hits=0
+for f=1,60 do local g={} for i=1,#ents do local e=ents[i] e.x=(e.x+i%3)%800 local cx,cy=math.floor(e.x/cell),math.floor(e.y/cell) local k=cy*100+cx local c=g[k] if not c then c={} g[k]=c end c[#c+1]=e end
+for i=1,#ents do local e=ents[i] local cx,cy=math.floor(e.x/cell),math.floor(e.y/cell) for yy=cy-1,cy+1 do for xx=cx-1,cx+1 do local c=g[yy*100+xx] if c then for j=1,#c do local o=c[j] if o.id>e.id and e.x<o.x+o.w and o.x<e.x+e.w and e.y<o.y+o.h and o.y<e.y+e.h then hits=hits+1 end end end end end end end print(hits)

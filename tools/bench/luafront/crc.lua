@@ -1,0 +1,1 @@
+local bxor,band,rshift=bit.bxor,bit.band,bit.rshift local T={} for i=0,255 do local c=i for _=1,8 do c=band(c,1)==1 and bxor(rshift(c,1),0xEDB88320) or rshift(c,1) end T[i]=c end local s=("The quick brown fox"):rep(500) local c=-1 for r=1,30 do for i=1,#s do c=bxor(T[band(bxor(c,s:byte(i)),255)],rshift(c,8)) end end print(bit.tohex(c))

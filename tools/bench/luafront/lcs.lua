@@ -1,0 +1,1 @@
+local a,b={},{} local s=7 for i=1,1200 do s=(s*1103+12345)%65536 a[i]=s%4 s=(s*1103+12345)%65536 b[i]=s%4 end local p={} for j=0,#b do p[j]=0 end for i=1,#a do local c={[0]=0} local x=a[i] for j=1,#b do if x==b[j] then c[j]=p[j-1]+1 else local u,l=p[j],c[j-1] c[j]=u>l and u or l end end p=c end print(p[#b])

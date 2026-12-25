@@ -1,0 +1,1 @@
+local M={{1,0,0,2},{0,1,0,3},{0,0,1,4},{0,0,0,1}} local function mul(m,v) local r={0,0,0,0} for i=1,4 do local s=0 for j=1,4 do s=s+m[i][j]*v[j] end r[i]=s end return r end local v={1,2,3,1} local n=0 for i=1,200000 do v=mul(M,v) if v[1]>1000 then v={1,2,3,1} end n=n+v[2] end print(n)

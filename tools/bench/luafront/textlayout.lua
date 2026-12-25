@@ -1,0 +1,1 @@
+local adv={} for i=32,126 do adv[string.char(i)]=5+i%6 end local txt=('Lorem ipsum dolor sit amet, consectetur adipiscing elit. '):rep(20) local tot=0 for r=1,60 do local x,lines=0,1 for i=1,#txt do local c=txt:sub(i,i) local w=adv[c] if x+w>300 then x=0 lines=lines+1 end x=x+w end tot=tot+lines*1000+x end print(tot)

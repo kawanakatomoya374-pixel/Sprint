@@ -1,0 +1,1 @@
+local text=("the quick brown fox jumps over the lazy dog and runs away from the angry bear "):rep(500) local c={} for r=1,10 do for w in text:gmatch("%a+") do c[w]=(c[w] or 0)+1 end end local ks={} for k in pairs(c) do ks[#ks+1]=k end table.sort(ks) for i,k in ipairs(ks) do io.write(k,"=",c[k]," ") end print()

@@ -1,0 +1,1 @@
+local C="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" local function enc(s) local o={} for i=1,#s-2,3 do local a,b,c=s:byte(i,i+2) local n=a*65536+b*256+c for k=3,0,-1 do local d=math.floor(n/64^k)%64 o[#o+1]=C:sub(d+1,d+1) end end return table.concat(o) end local s=string.rep("Many hands make light work.",20) local n=0 for i=1,150 do n=n+#enc(s) end print(n)

@@ -1,0 +1,2 @@
+local dirs={{1,0},{1,-1},{0,-1},{-1,0},{-1,1},{0,1}} local function key(q,r) return q..','..r end local cells={} for q=-15,15 do for r=-15,15 do if math.abs(q+r)<=15 then cells[key(q,r)]={q=q,r=r,c=1+(q*r)%3} end end end
+local n=0 for rep=1,12 do local dist={[key(0,0)]=0} local fr={cells[key(0,0)]} local h=1 while h<=#fr do local c=fr[h] h=h+1 for i=1,6 do local d=dirs[i] local k=key(c.q+d[1],c.r+d[2]) local nb=cells[k] if nb and not dist[k] then dist[k]=dist[key(c.q,c.r)]+nb.c fr[#fr+1]=nb end end end for k,v in pairs(dist) do n=n+v end end print(n)

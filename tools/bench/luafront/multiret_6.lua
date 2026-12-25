@@ -1,0 +1,1 @@
+local function dm(a,b) return math.floor(a/b),a%b end local function mm(a,b,c) local lo,hi=a,a if b<lo then lo=b end if b>hi then hi=b end if c<lo then lo=c end if c>hi then hi=c end return lo,hi end local s=0 for i=1,3000000 do local q,r=dm(i,7) local a,b=mm(q%11,r,i%5) s=s+q-r+a*b end print(s)

@@ -1,0 +1,1 @@
+local function shallow(t) local r={} for k,v in pairs(t) do r[k]=v end return r end local src={hp=10,mp=5,name='x',pos=3,1,2,3} local s=0 for i=1,250000 do local c=shallow(src) c.hp=i s=s+c.hp+#c end print(s)

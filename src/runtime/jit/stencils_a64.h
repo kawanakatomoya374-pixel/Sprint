@@ -40,6 +40,7 @@ enum {
     ST_leaf3,
     ST_ucall,
     ST_ucall_v,
+    ST_ucall_t,
     ST_uinvoke,
     ST_uinvoke_d,
     ST_pinvoke,
@@ -333,11 +334,22 @@ enum {
     ST_hget_sk,
     ST_hget_ts,
     ST_hget_tr,
+    ST_hget_kr,
     ST_hset_tr,
     ST_hget_sj,
     ST_hset_sj,
+    ST_hget_sc,
+    ST_hset_sc,
+    ST_hlearn,
     ST_hnth,
+    ST_htypq,
+    ST_htypn,
+    ST_kstr_t,
+    ST_kstr_f,
+    ST_kstr_v,
     ST_hlen0,
+    ST_hmeta_sc,
+    ST_hmeta_sl,
     ST_hmiss0,
     ST_hget_ti,
     ST_hfmod,
@@ -3284,6 +3296,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {1540, 148, 124, 26}, /* leaf3 */
     {1688, 260, 150, 19}, /* ucall */
     {1948, 180, 169, 7}, /* ucall_v */
+    {2128, 0, 176, 0}, /* ucall_t */
     {2128, 304, 176, 24}, /* uinvoke */
     {2432, 304, 200, 24}, /* uinvoke_d */
     {2736, 440, 224, 31}, /* pinvoke */
@@ -3577,11 +3590,22 @@ const JStencil jst_tab[ST_COUNT] = {
     {12568, 184, 1482, 20}, /* hget_sk */
     {12752, 0, 1502, 0}, /* hget_ts */
     {12752, 0, 1502, 0}, /* hget_tr */
+    {12752, 0, 1502, 0}, /* hget_kr */
     {12752, 0, 1502, 0}, /* hset_tr */
     {12752, 0, 1502, 0}, /* hget_sj */
     {12752, 0, 1502, 0}, /* hset_sj */
+    {12752, 0, 1502, 0}, /* hget_sc */
+    {12752, 0, 1502, 0}, /* hset_sc */
+    {12752, 0, 1502, 0}, /* hlearn */
     {12752, 0, 1502, 0}, /* hnth */
+    {12752, 0, 1502, 0}, /* htypq */
+    {12752, 0, 1502, 0}, /* htypn */
+    {12752, 0, 1502, 0}, /* kstr_t */
+    {12752, 0, 1502, 0}, /* kstr_f */
+    {12752, 0, 1502, 0}, /* kstr_v */
     {12752, 0, 1502, 0}, /* hlen0 */
+    {12752, 0, 1502, 0}, /* hmeta_sc */
+    {12752, 0, 1502, 0}, /* hmeta_sl */
     {12752, 0, 1502, 0}, /* hmiss0 */
     {12752, 268, 1502, 19}, /* hget_ti */
     {13020, 0, 1521, 0}, /* hfmod */

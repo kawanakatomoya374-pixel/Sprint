@@ -1,0 +1,1 @@
+local function h(n) n=(n*n*n*15731+n*789221+1376312589)%2147483648 return 1-n/1073741824 end local s=0 for i=0,1500000 do local x=i*0.01 local a=math.floor(x) local f=x-a local u=f*f*(3-2*f) s=s+h(a%64)*(1-u)+h((a+1)%64)*u end print(string.format('%.6f',s))

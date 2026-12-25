@@ -1,0 +1,1 @@
+local n=20000 local p={} for i=1,n do p[i]=i end local function find(x) while p[x]~=x do p[x]=p[p[x]] x=p[x] end return x end local s=1 local c=n for r=1,300000 do s=(s*1103515245+12345)%2147483648 local a=find(s%n+1) s=(s*1103515245+12345)%2147483648 local b=find(s%n+1) if a~=b then p[a]=b c=c-1 end end print(c)

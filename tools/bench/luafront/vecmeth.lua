@@ -1,0 +1,2 @@
+local V={} V.__index=V function V.new(x,y) return setmetatable({x=x,y=y},V) end function V:add(o) return V.new(self.x+o.x,self.y+o.y) end function V:scale(k) return V.new(self.x*k,self.y*k) end function V:len() return math.sqrt(self.x*self.x+self.y*self.y) end
+local ps,vs={}, {} for i=1,1000 do ps[i]=V.new(i,i) vs[i]=V.new(1,0.5) end local s=0 for r=1,1000 do for i=1,1000 do ps[i]=ps[i]:add(vs[i]:scale(0.01)) s=s+ps[i]:len() end end print(ps[1].x,ps[1000].y,s)

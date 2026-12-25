@@ -1,0 +1,1 @@
+local function counter() local c=0 return {inc=function() c=c+1 return c end,get=function() return c end,reset=function() c=0 end} end local s=0 local cs={} for i=1,10 do cs[i]=counter() end for i=1,1000000 do local c=cs[i%10+1] s=s+c.inc() if c.get()>100 then c.reset() end end print(s)

@@ -1,0 +1,1 @@
+local W,H=120,120 local n=0 for r=1,12 do local g={} for i=1,W*H do g[i]=((i*31+r)%7<2) and 1 or 0 end local st={W*60+60} g[W*60+60]=0 while #st>0 do local i=st[#st] st[#st]=nil if g[i]==0 then g[i]=2 n=n+1 local x=(i-1)%W if x>0 then st[#st+1]=i-1 end if x<W-1 then st[#st+1]=i+1 end if i>W then st[#st+1]=i-W end if i<=W*(H-1) then st[#st+1]=i+W end end end end print(n)

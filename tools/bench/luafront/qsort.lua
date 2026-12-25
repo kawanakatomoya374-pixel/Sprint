@@ -1,0 +1,2 @@
+local function qs(a,l,r) while l<r do local p=a[math.floor((l+r)/2)] local i,j=l,r while i<=j do while a[i]<p do i=i+1 end while a[j]>p do j=j-1 end if i<=j then a[i],a[j]=a[j],a[i] i=i+1 j=j-1 end end if j-l<r-i then qs(a,l,j) l=i else qs(a,i,r) r=j end end end
+local a,x={},42 for i=1,300000 do x=(x*1103515245+12345)%2147483648 a[i]=x end qs(a,1,#a) local ok=true for i=2,#a do if a[i-1]>a[i] then ok=false end end print(ok,a[1],a[#a])

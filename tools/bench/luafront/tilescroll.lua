@@ -1,0 +1,1 @@
+local M={} for y=0,63 do M[y]={} for x=0,63 do M[y][x]=(x*y)%5 end end local n=0 for f=1,300 do local cx,cy=f%32,f%17 for y=cy,cy+20 do local row=M[y] for x=cx,cx+30 do local t=row[x] if t>0 then n=n+t*((x-cx)*16+(y-cy)) end end end end print(n)

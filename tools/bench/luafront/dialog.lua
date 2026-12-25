@@ -1,0 +1,1 @@
+local lines={"Hello there traveler","Welcome to the village of Lua","Beware of the dark forest"} local n=0 for f=1,3000 do for _,l in ipairs(lines) do local k=f%#l+1 local s=l:sub(1,k) if s:sub(-1)==" " then n=n+1 end n=n+#s end end for f=1,300 do for _,l in ipairs(lines) do for w in l:gmatch("%S+") do n=n+#w end end end print(n)

@@ -1,0 +1,1 @@
+local score,lives,combo=0,3,1 local function add(n) score=score+n*combo combo=combo+1 if combo>10 then combo=1 end end local function lose() lives=lives-1 if lives<0 then lives=3 combo=1 end end for i=1,5000000 do add(i%5) if i%100==0 then lose() end end print(score,lives,combo)

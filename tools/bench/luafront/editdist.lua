@@ -1,0 +1,1 @@
+local function d(a,b) local p={} for j=0,#b do p[j]=j end for i=1,#a do local c={[0]=i} for j=1,#b do local k=a:byte(i)==b:byte(j) and 0 or 1 c[j]=math.min(p[j]+1,c[j-1]+1,p[j-1]+k) end p=c end return p[#b] end local s=0 for i=1,200 do s=s+d('kitten sitting on the mat '..i,'sitting kitten at the mall '..i*7) end print(s)

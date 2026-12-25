@@ -1,0 +1,1 @@
+local L={} for i=1,2000 do L[i]=i..","..(i*3%101)..",name"..i..","..(i/4) end local s=0 for r=1,10 do for i=1,#L do local a,b,n,f=L[i]:match("^(%d+),(%d+),(%w+),([%d%.]+)$") s=s+tonumber(a)+tonumber(b)+#n+tonumber(f) end end print(s)

@@ -1,0 +1,3 @@
+local function class(b) local c={} c.__index=c if b then setmetatable(c,b) end c.new=function(...) local o=setmetatable({},c) if o.init then o:init(...) end return o end return c end
+local A=class() function A:init(x) self.x=x end function A:move(d) self.x=self.x+d end function A:name() return "a" end local B=class(A) function B:move(d) A.move(self,d*2) end local C=class(B) function C:hp() return self.x%7 end
+local L={} for i=1,30 do L[i]=(i%3==0 and A or i%3==1 and B or C).new(i) end local s=0 for r=1,40000 do for i=1,30 do local o=L[i] o:move(1) if o.hp then s=s+o:hp() end s=s+#o:name() end end print(s)

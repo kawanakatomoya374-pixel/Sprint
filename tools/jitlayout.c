@@ -41,6 +41,7 @@ int main(void) {
     P("L_SSTR_DP", offsetof(SString, dp));
     P("L_SSTR_HASH", offsetof(SString, hash));
     P("L_CELL_V", offsetof(SCell, v));
+    P("L_PROTO_CFAST", offsetof(Proto, cfast));
     P("L_PROTO_JUNIT", offsetof(Proto, junit));
     P("L_JU_ENTRY", offsetof(JitUnit, entry));
     P("L_JU_KT", offsetof(JitUnit, kt));
@@ -62,6 +63,7 @@ int main(void) {
     P("L_TAB_IDXCAP", offsetof(STable, idxcap));
     P("L_TAB_RUN", offsetof(STable, run));
     P("L_TAB_VERSION", offsetof(STable, version));
+    P("L_TAB_NAMES", offsetof(STable, names));
     P("L_VM_LKT", offsetof(VM, lk_t));
     P("L_VM_LKE", offsetof(VM, lk_e));
     P("L_VM_LKK", offsetof(VM, lk_k));
