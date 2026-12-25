@@ -313,6 +313,7 @@ enum {
     ST_alen,
     ST_slen,
     ST_f2i,
+    ST_fkey,
     ST_tick1,
     ST_gntag,
     ST_gobj_mod,
@@ -332,6 +333,7 @@ enum {
     ST_hget_sk,
     ST_hget_ts,
     ST_hget_ti,
+    ST_hfmod,
     ST_hset_ti,
     ST_hset_sk,
     ST_hset_ts,
@@ -340,6 +342,7 @@ enum {
     ST_hconcat,
     ST_htrace,
     ST_hnat,
+    ST_hleq,
     ST_ff_fn,
     ST_ff_ia0,
     ST_ff_ia1,
@@ -3547,6 +3550,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {11512, 20, 1356, 4}, /* alen */
     {11532, 32, 1360, 6}, /* slen */
     {11564, 52, 1366, 6}, /* f2i */
+    {11616, 0, 1372, 0}, /* fkey */
     {11616, 28, 1372, 4}, /* tick1 */
     {11644, 24, 1376, 4}, /* gntag */
     {11668, 28, 1380, 6}, /* gobj_mod */
@@ -3566,6 +3570,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {12568, 184, 1482, 20}, /* hget_sk */
     {12752, 0, 1502, 0}, /* hget_ts */
     {12752, 288, 1502, 19}, /* hget_ti */
+    {13040, 0, 1521, 0}, /* hfmod */
     {13040, 292, 1521, 20}, /* hset_ti */
     {13332, 212, 1541, 21}, /* hset_sk */
     {13544, 0, 1562, 0}, /* hset_ts */
@@ -3574,6 +3579,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {13704, 88, 1584, 13}, /* hconcat */
     {13792, 164, 1597, 25}, /* htrace */
     {13956, 112, 1622, 19}, /* hnat */
+    {14068, 0, 1641, 0}, /* hleq */
     {14068, 44, 1641, 8}, /* ff_fn */
     {14112, 16, 1649, 3}, /* ff_ia0 */
     {14128, 16, 1652, 3}, /* ff_ia1 */

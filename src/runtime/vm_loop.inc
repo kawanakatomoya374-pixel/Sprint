@@ -874,6 +874,7 @@ extern void opstat_note(unsigned op);
                 SArray *a = AS_ARRAY(arr);
                 sp--;
                 if (nargs + a->len > 255) { (void)vm_set_error(vm, E_TYPE, "too many arguments (limit 255)"); RAISE(); }
+                if (vm->lua && sp + a->len + 8 > vm->stack_end) { (void)vm_set_error(vm, E_RUNTIME, "stack overflow"); RAISE(); }
                 if (sp + a->len + 8 > vm->stack_end) vm_fatal(vm, RS_MEMORY, "operand stack overflow");
                 for (int64_t i = 0; i < a->len; i++) PUSH(array_get(a, i));
                 nargs += (int)a->len;
@@ -1198,6 +1199,12 @@ extern void opstat_note(unsigned op);
         case OP_FINALLY_BEGIN:
         case OP_TRY_BEGIN: {
             int32_t off = I32();
+            if (vm->nh >= vm->hcap && vm->lua) {
+                SYNC();
+                if (!co_grow(vm)) { (void)vm_set_error(vm, E_RUNTIME, "stack overflow"); RAISE(); }
+                sp = vm->sp;
+                LOAD_FRAME();
+            }
             if (vm->nh >= vm->hcap) { SYNC(); vm_fatal(vm, RS_MEMORY, "try nesting limit exceeded"); }
             Handler *h = &vm->handlers[vm->nh++];
             h->frame = vm->nframes - 1;
@@ -2124,6 +2131,14 @@ extern void opstat_note(unsigned op);
                                    p->name ? p->name : "<anonymous>", p->nparams, p->nparams == 1 ? "" : "s", nargs);
                 RAISE();
             }
+            while (vm->lua && (vm->nframes >= vm->max_frames || fv + 1 + p->nlocals + p->max_stack + 8 > vm->stack_end)) {   /* an error like any other there */
+                const ptrdiff_t at = fv - vm->stack;
+                SYNC();
+                if (!co_grow(vm)) { (void)vm_set_error(vm, E_RUNTIME, "stack overflow"); RAISE(); }
+                sp = vm->sp;
+                fv = vm->stack + at;
+                LOAD_FRAME();
+            }
             if (vm->nframes >= vm->max_frames) {
                 SYNC();
                 vm_fatal(vm, RS_MEMORY, "call depth limit exceeded (%d)", vm->max_frames);
@@ -2206,6 +2221,7 @@ extern void opstat_note(unsigned op);
         vm->cur_co = co;
         co->status = CO_RUNNING;
         exec_load(vm, &co->st);
+        co->depth = vm->native_depth;
         if (!co->started) {
             co->started = 1;
             SFunc *f = co->fn;

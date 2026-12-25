@@ -226,7 +226,8 @@ static STable *native_methods(VM *vm, const NativeClass *c) {
 const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k) {
     const STable *t = NULL;
     int64_t e;
-    if (o.type == T_NATIVE && vm->lua_native) {
+    if (is_str(o)) t = vm->lua_str;
+    else if (o.type == T_NATIVE && vm->lua_native) {
         const NativeClass *c = AS_NATIVE(o)->cls;
         if (vm->lua_ncls == c) t = vm->lua_ntab;
         else if ((e = table_find_int(vm->lua_native, (int64_t)(uintptr_t)c)) >= 0) { t = AS_TABLE(vm->lua_native->ents[e].val); vm->lua_ncls = c; vm->lua_ntab = t; }
@@ -2046,7 +2047,7 @@ int lua_pure_native(const NativeDesc *d) {
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
         {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
-        {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}};
+        {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;
 }

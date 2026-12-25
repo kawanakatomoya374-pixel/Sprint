@@ -814,7 +814,7 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
         if (in->a != SP_TIR_NO_VALUE && in->a < nv && rep[in->a]) in->a = rep[in->a];
         if (in->b != SP_TIR_NO_VALUE && in->b < nv && rep[in->b] && in->op != SP_TIR_PHI) in->b = rep[in->b];
         if (in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) { if (in->aux < nv && rep[in->aux]) in->aux = rep[in->aux]; continue; }
-        ok = in->op == SP_TIR_UCELL || (in->op == SP_TIR_CGUARD && in->b == SP_TIR_NO_VALUE && (in->aux == 0U || in->aux == 1U || in->aux == 6U || in->aux == 7U)) ||
+        ok = in->op == SP_TIR_UCELL || (in->op == SP_TIR_CGUARD && in->b == SP_TIR_NO_VALUE && (in->aux == 0U || in->aux == 1U || in->aux == 6U || in->aux == 7U || (in->aux == 8U && !calls))) ||
              (in->op == SP_TIR_FLOAD && !(in->imm & TIR_RAW));
         const int again = in->op == SP_TIR_CGUARD && in->aux == 5U;   /* two references that differ: looked at for repeats only */
         if ((!ok && !again) || in->a == SP_TIR_NO_VALUE || in->a >= nv) continue;
@@ -904,6 +904,25 @@ int sp_tir_share_ents(SpTraceIR *ir) {
     for (size_t i = 0U; i < out; i++)
         if (ir->inst[i].op == SP_TIR_PHI && ir->inst[i].b < nv && rep[ir->inst[i].b]) ir->inst[i].b = rep[ir->inst[i].b];
     free(rep);
+    return did;
+}
+
+/* A write to an entry of a table is made through the table instead of the address its check gave: the write barrier wants the table, and the address
+ * need not be held until the iteration's end, where the writes are made. Without `all` only writes of references, which need the barrier.
+ * Returns how many writes changed, -1 on error. */
+int sp_tir_store_tables(SpTraceIR *ir, int all) {
+    int did = 0;
+    if (!ir) return -1;
+    for (size_t i = 0U; i < ir->count; i++) {
+        SpTIRInst *in = &ir->inst[i];
+        if (in->op != SP_TIR_FSTORE || (in->imm & (TIR_RAW | TIR_VIA_ENTS)) != 0U || (!all && in->type != SP_TIR_T_REF)) continue;
+        for (size_t j = 0U; j < i; j++) {
+            const SpTIRInst *d = &ir->inst[j];
+            if (d->dst != in->a) continue;
+            if (tir_base_kind(d) == TIR_BASE_ENTS) { in->a = d->a; in->imm |= TIR_VIA_ENTS; did++; }
+            break;
+        }
+    }
     return did;
 }
 
@@ -1709,6 +1728,12 @@ int sp_tir_emit_runguard(SpTraceIR *ir, SpTIRValue table, int64_t first) {
     SpTIRType t;
     if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF || first < 0 || first > 127) return 0;
     return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 7U, (uint64_t)first, 0, NULL);
+}
+/* deoptimise when the table has a metatable */
+int sp_tir_emit_nometa(SpTraceIR *ir, SpTIRValue table) {
+    SpTIRType t;
+    if (!tir_value_type(ir, table, &t) || t != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_CGUARD, SP_TIR_T_REF, table, SP_TIR_NO_VALUE, 8U, 0U, 0, NULL);
 }
 /* deoptimise unless references a and b differ (two objects the trace treats as distinct: their fields cannot alias) */
 int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b) {
@@ -2684,7 +2709,7 @@ int sp_tir_dump(const SpTraceIR *ir, FILE *out) {
             break;
         case SP_TIR_FSTORE:
             if (in->imm & TIR_RAW) { if (fprintf(out, " raw[v%" PRIu32 "] type=%" PRIu64 " = v%" PRIu32, in->a, in->imm & 0xffU, in->aux) < 0) return 0; break; }
-            if (fprintf(out, " v%" PRIu32 ".%" PRIu64 " = v%" PRIu32, in->a, in->imm, in->aux) < 0) return 0;
+            if (fprintf(out, " v%" PRIu32 ".%s%" PRIu64 " = v%" PRIu32, in->a, in->imm & TIR_VIA_ENTS ? "ents." : "", in->imm & ~TIR_VIA_ENTS, in->aux) < 0) return 0;
             break;
         case SP_TIR_CGUARD:
             if (fprintf(out, " v%" PRIu32 " class=%#" PRIx64, in->a, in->imm) < 0) return 0;

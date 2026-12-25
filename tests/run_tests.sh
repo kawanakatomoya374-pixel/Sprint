@@ -83,6 +83,11 @@ for f in tests/cases/lua/*.sp; do
     if [ "$("$SPRINT" lua "$b.lua" 2>/dev/null)" = "$(cat "$b.out")" ]; then pass=$((pass+1))
     else fail=$((fail+1)); echo "FAIL sprint lua $b.lua"; fi
 done
+# programs for the command alone (it has more room for calls than a Sprint program that imports the module); the collector checks its write barriers
+for f in tests/cases/lua/cli/*.lua; do
+    if [ "$(SPRINT_GC_VERIFY=1 "$SPRINT" lua "$f" 2>/dev/null)" = "$(cat "${f%.lua}.out")" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "FAIL sprint lua $f"; fi
+done
 # program images: compile, run the image, compare with the source run; corrupted images are rejected
 img=build/test-image.spc
 check_img() { # name, source, expected-out-file, expected-rc

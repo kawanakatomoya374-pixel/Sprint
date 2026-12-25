@@ -54,6 +54,7 @@ class Var:
     let val = nil
     let int = false
     let fl = false      # holds fractions (class Floats)
+    let num = false     # the variable of a numeric `for`
     let el = false      # a table with fractions in it
     func init(self, name):
         self.name = name
@@ -463,6 +464,12 @@ class Floats:
             case "num":
                 if L.find(e.a, "^%-?%d+$") != nil:
                     e.a = f"{e.a}.0"
+            case "loc":         # the variable of a loop: certainly a number
+                if e.a.num and not e.a.set and not e.a.fl:
+                    e.b = N("loc", e.line, e.a)
+                    e.c = N("num", e.line, "0.0")
+                    e.k = "bin"
+                    e.a = "+"
             case "par":
                 self.write(e.a)
             case "un":
@@ -680,6 +687,7 @@ class Parser:
                     self.need("do")
                     self.scopes.append({})
                     let v = self.declare(first)
+                    v.num = true
                     let body = self.block()
                     self.scopes.pop()
                     self.need("end")
@@ -1201,6 +1209,13 @@ class Gen:
                 return f"H[1]({[own, ...self.arglist(args)].join(', ')})"
         let d = STD[s] if s != nil else nil
         if d != nil and len(args) >= d[1] and (d[2] < 0 or len(args) <= d[2]):
+            if (s == "math.max" or s == "math.min") and len(args) > 2:    # of two at a time: compiled code has that inline
+                let al = self.arglist(args, -1)
+                if not al[len(al) - 1].starts_with("..."):
+                    let m = al[0]
+                    for k in range(1, len(al)):
+                        m = f"{d[0]}({m}, {al[k]})"
+                    return m
             # table.insert(t, f()) takes one value of f: more would be a mistake, and the usual call need not build an argument array
             return f"{d[0]}({self.arglist(args, 2 if s == 'table.insert' and len(args) == 2 else d[2]).join(', ')})"
         if n.a.k == "loc" and not n.a.a.set and n.a.a.fun != nil:

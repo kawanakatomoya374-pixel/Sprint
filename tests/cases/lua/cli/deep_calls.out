@@ -1,0 +1,25 @@
+1000	true	1000
+5000	true	5000
+20000	true	20000
+false
+false	stack overflow
+10	true	deep
+10
+100	true	deep
+100
+600	true	deep
+600
+3000	true	deep
+3000
+10000	true	deep
+10000
+true	false
+100	ok
+1000	ok
+5000	ok
+20	true	x
+60	true	x
+150	true	x
+20	true	0
+60	true	0
+150	true	0

@@ -82,6 +82,7 @@ int sp_tir_set_phi_backedge(SpTraceIR *ir, SpTIRValue phi, SpTIRValue backedge);
 int sp_tir_emit_binary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue b, SpTIRValue *out);
 int sp_tir_emit_unary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue *out);
 int sp_tir_emit_runguard(SpTraceIR *ir, SpTIRValue table, int64_t first);
+int sp_tir_emit_nometa(SpTraceIR *ir, SpTIRValue table);
 int sp_tir_emit_neguard(SpTraceIR *ir, SpTIRValue a, SpTIRValue b);
 int sp_tir_emit_sget(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTIRValue table, SpTIRValue key, int absent, SpTIRValue *out);
 int sp_tir_emit_alen(SpTraceIR *ir, SpTIRValue array, SpTIRValue *out);
@@ -103,6 +104,7 @@ int sp_tir_emit_fstore(SpTraceIR *ir, SpTIRValue object, uint32_t slot, SpTIRVal
  * (integers, pointers) or F64. No checks: the bounds and the view's layout are guarded by ordinary guards before it. */
 #define TIR_NUM 0x80U   /* beside the tag T_FLOAT of an FLOAD / ALOAD: an integer is taken too, as a float (Lua code has one kind of number) */
 #define TIR_RAW (UINT64_C(1) << 40)
+#define TIR_VIA_ENTS (UINT64_C(1) << 41)   /* an FSTORE whose object is a table: the place is counted from the table's entries, whose address is read at the store */
 int sp_tir_emit_rload(SpTraceIR *ir, SpTIRType type, unsigned tc, SpTIRValue addr, SpTIRValue *out);
 int sp_tir_emit_rstore(SpTraceIR *ir, SpTIRValue addr, unsigned tc, SpTIRValue value);
 int sp_tir_emit_newinst(SpTraceIR *ir, uint64_t cls, SpTIRValue *out);
@@ -111,6 +113,7 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist);
 int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_early_guards(SpTraceIR *ir);
 int sp_tir_share_ents(SpTraceIR *ir);
+int sp_tir_store_tables(SpTraceIR *ir, int all);
 int sp_tir_spill_values(SpTraceIR *ir, unsigned want);
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);

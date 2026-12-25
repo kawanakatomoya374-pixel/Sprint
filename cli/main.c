@@ -50,6 +50,8 @@ static void print_diag(const Diag *d, int json) {
     }
 }
 
+static int lua_program;   /* sprint lua, sprint love: room for calls as deep as LuaJIT takes them */
+
 #define MAX_ALLOW 16
 typedef struct Opts {
     int json, deterministic;
@@ -143,6 +145,7 @@ static int cmd_file(const char *cmd, const char *program, int argc, char **argv)
     limits_default(&lim);
     if (o.max_heap) lim.max_heap_bytes = o.max_heap;
     if (o.max_instr) lim.max_instructions = o.max_instr;
+    if (lua_program) { lim.max_call_depth = 40000; lim.max_operand_stack = 1048576; lim.max_handlers = 20000; }
     int caps = CAP_STDIO_READ | CAP_STDIO_WRITE | (o.deny_clock ? 0 : CAP_CLOCK);
     if (o.allow_random || o.allow_all) caps |= CAP_RANDOM;
     if (o.allow_ffi) caps |= CAP_FFI; /* deliberately not part of --allow-all */
@@ -150,6 +153,11 @@ static int cmd_file(const char *cmd, const char *program, int argc, char **argv)
     if (o.allow_asm) caps |= CAP_ASM; /* likewise: running machine code is a separate, stronger grant */
     VM *vm = vm_new(&lim, caps);
     vm->deterministic = o.deterministic;
+#if defined(__linux__) || defined(__APPLE__)
+    if (lua_program) vm->max_reentry = 1000;   /* some 2 KB of the 8 MB stack each */
+#else
+    if (lua_program) vm->max_reentry = 190;
+#endif
     if (o.max_ms) {
         struct timespec ts;
         (void)SP_WALLCLOCK(ts);
@@ -307,6 +315,7 @@ static int cmd_lua(int love, int argc, char **argv) {
     if (love) av[n++] = save;
     for (; i < argc; i++) av[n++] = argv[i];
     int rc;
+    lua_program = 1;
     do rc = cmd_file("run", love ? "import lovelua\nlovelua.main()\n" : "import lua\nlua.main()\n", n, av);
     while (love && rc == 213);       /* love.event.quit("restart") */
     free(av);

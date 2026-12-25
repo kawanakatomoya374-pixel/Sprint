@@ -126,7 +126,7 @@ static int ta_field_store(TraceAsm *a, uint8_t src, uint8_t ra, uint32_t slot, u
 static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls) { (void)a; return 0; }
 #endif
 #ifndef TA64_HAVE_ta_new_inst_raw
-static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) { (void)a; return 0; }
+static int ta_new_inst_raw(TraceAsm *a, uint64_t cls, int table) { (void)a; (void)cls; (void)table; return 0; }
 #endif
 #ifndef TA64_HAVE_ta_push
 static int ta_push(TraceAsm *a, uint8_t reg) { (void)a; return 0; }

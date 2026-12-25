@@ -891,6 +891,7 @@ static int vm_call_exact(VM *vm, SpValue fnv, int argc, const SpValue *argv, SpV
 #endif
     if (fnv.type == T_CLASS) fnv = v_obj(T_FUNCTION, AS_CLASS(fnv)->ctor);
     if (check_callable(vm, &fnv, argc)) return 1;
+    if (vm->lua && (vm->native_depth >= vm->max_reentry || vm->nframes >= vm->max_frames || vm->sp + argc + 1024 > vm->stack_end)) return vm_set_error(vm, E_RUNTIME, "stack overflow");
     if (vm->native_depth >= vm->max_reentry) vm_fatal(vm, RS_MEMORY, "native re-entry limit exceeded");
     SpValue *fv = vm->sp;
     if (fv + argc + 8 > vm->stack_end) vm_fatal(vm, RS_MEMORY, "operand stack overflow");

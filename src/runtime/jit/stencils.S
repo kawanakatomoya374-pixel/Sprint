@@ -1795,6 +1795,22 @@ ST f2i                          # slot H0 <- to_int(float slot H1); NaN, infinit
     movq $T_INT,H0(%r12)
     mov %rax,H0+8(%r12)
 
+ST fkey                         # slot H0 <- slot H1 as the key of a table: a float that is a whole number as an integer, anything else as it is
+    mov H1(%r12),%rcx
+    movsd H1+8(%r12),%xmm0
+    movq %xmm0,%rdx
+    cmp $T_FLOAT,%rcx
+    jne 1f
+    cvttsd2si %xmm0,%rax
+    cvtsi2sd %rax,%xmm1
+    ucomisd %xmm0,%xmm1
+    jne 1f
+    jp 1f
+    mov %rax,%rdx
+    mov $T_INT,%ecx
+1:  mov %rcx,H0(%r12)
+    mov %rdx,H0+8(%r12)
+
 # one step of budget for an inlined call (the interpreter ticks once per call)
 ST tick1                        # H0 = offsetof(VM, ileft)
     subq $1,H0(%rbx)
@@ -2350,6 +2366,57 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
 
 # table[int] = scalar where the container was seen to be a table: an existing key is overwritten in place (a nil/bool/int/float value
 # needs no write barrier and nil would delete); a new key, any other type or a table without an index goes through the helper.
+ST hfmod                        # slot H0 <- slot H1 % slot H2 as a float; whole numbers of 32 bits here, the rest by HQ
+    cmpq $T_FLOAT,H1(%r12)
+    jne 9f
+    cmpq $0,H1+8(%r12)              # -0.0 has its own result
+    js 9f
+    movsd H1+8(%r12),%xmm0
+    cvttsd2si %xmm0,%rax
+    cvtsi2sd %rax,%xmm1
+    ucomisd %xmm0,%xmm1
+    jne 9f
+    jp 9f
+    mov H2+8(%r12),%rcx
+    cmpq $T_INT,H2(%r12)
+    je 1f
+    cmpq $T_FLOAT,H2(%r12)
+    jne 9f
+    movsd H2+8(%r12),%xmm0
+    cvttsd2si %xmm0,%rcx
+    cvtsi2sd %rcx,%xmm1
+    ucomisd %xmm0,%xmm1
+    jne 9f
+    jp 9f
+1:  mov %rax,%rdx
+    or %rcx,%rdx
+    shr $32,%rdx
+    jnz 9f
+    lea -1(%rcx),%edx
+    test %ecx,%edx                  # a power of two (or zero): a mask
+    jz 2f
+    xor %edx,%edx
+    div %ecx
+    jmp 4f
+2:  test %ecx,%ecx
+    jz 9f
+    and %eax,%edx
+4:  cvtsi2sd %rdx,%xmm0
+    movq $T_FLOAT,H0(%r12)
+    movsd %xmm0,H0+8(%r12)
+    jmp 3f
+9:  mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    lea H2(%r12),%rdx
+    lea H0(%r12),%rcx
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
+
+# table[int] = scalar where the container was seen to be a table: an existing key is overwritten in place (a nil/bool/int/float value
+# needs no write barrier and nil would delete); a new key, any other type or a table without an index goes through the helper.
 ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
     cmpq $T_TABLE,H1(%r12)
     jne 9f
@@ -2604,6 +2671,57 @@ ST hnat                         # slot H0 <- HQ2(vm, the H2 args from slot H1) t
     call *%rax
     test %eax,%eax
     jz JIT_X
+
+ST hleq                         # Lua's ==: slot H0 <- slot H1 == slot H1+16 where that is a look at the two slots, else as hnat
+    mov H1(%r12),%rcx
+    mov H1+8(%r12),%rdx
+    mov H1+16+8(%r12),%rsi
+    xor %eax,%eax
+    cmp H1+16(%r12),%rcx
+    jne 1f                          # another type
+    cmp $T_FLOAT,%rcx
+    je 5f
+    cmp %rsi,%rdx
+    je 2f                           # the same object, integer or bool; nil has the payload 0 or whatever it had
+    test %rcx,%rcx
+    je 2f
+    cmp $T_INT,%rcx
+    je 4f
+    cmp $T_BOOL,%rcx
+    je 9f
+    cmp $T_STRING,%rcx
+    jne 9f
+    mov L_SSTR_LEN(%rdx),%ecx       # strings: another length or hash
+    cmp L_SSTR_LEN(%rsi),%ecx
+    jne 4f
+    jmp 9f
+1:  cmp $T_FLOAT,%rcx               # an integer beside a float may be equal
+    je 9f
+    cmpq $T_FLOAT,H1+16(%r12)
+    jne 4f
+    jmp 9f
+5:  movq %rdx,%xmm0
+    ucomisd H1+16+8(%r12),%xmm0
+    jne 4f
+    jp 4f
+2:  mov $1,%eax
+4:  movq $T_BOOL,H0(%r12)
+    mov %rax,H0+8(%r12)
+    jmp 3f
+9:
+    lea H3(%r12),%rax
+    mov %rax,L_VM_SP(%rbx)
+    mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    mov $H2,%edx
+    lea H0(%r12),%rcx
+    movabs $HQ2,%r8
+    mov $H4,%r9d
+    movabs $HQ,%rax
+    call *%rax
+    test %eax,%eax
+    jz JIT_X
+3:
 
 # ---- direct calls of prepared ffi functions (numeric-only signatures; see ffi_jit_info in lib_ffi.c) ------------------
 # The compiled call flushes the callee and its arguments to their slots, then: ff_fn checks that the callee is the prepared
@@ -3285,9 +3403,9 @@ ST tr_leaf_call
     mov 48(%rsp),%rdx
     mov 56(%rsp),%rcx
     mov 64(%rsp),%rax
+    test %r10,%r10              # before dst is written: it may be r10
     .byte HB0, 0x8b, HB1, 0x24  # mov dst, (%rsp)
-    add $88,%rsp
-    test %r10,%r10
+    lea 88(%rsp),%rsp
 
 # table[int] read inside a trace, the probe inline (the caller pushed the table, then the key; r10 = the helper used for a table without an
 # index). The payload of an integer value lands in dst (HB0/HB1 as in tr_leaf_call); flags: non-zero when the key is absent or its value is not an

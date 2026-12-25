@@ -84,7 +84,7 @@ def co(r, d=0):
     return "i > %d" % r.randint(1, 250)
 
 def st(r, d=0):
-    c = r.randrange(26 if d < 2 else 9)
+    c = r.randrange(30 if d < 2 else 9)
     if c == 0: return "m = num(%s)" % nu(r)
     if c == 1: return "n = num(%s)" % nu(r)
     if c == 2: return "%s = %s" % (r.choice("pq"), ob(r))
@@ -110,6 +110,10 @@ def st(r, d=0):
     if c == 22: return "for a = 1, 3 do for b = 1, 4 do z1[a] = num(z1[a] * 0.5 + L[a * 4 + b]) end end"
     if c == 23: return "s = #s > 9 and 'k' or s .. K[i % 3 + 1]"
     if c == 24: return "L[i %% 40 + 1] = num((%s) %% %s) U[i %% 40 + 1] = new(i, 2)" % (nu(r, 1), r.choice(["7", "2.5", "-3", "0.75"]))
+    if c == 25: return "do local v = %s[%s] if v then n = num(n + v) else m = num(m + 1) end end" % (r.choice(["D", "T"]), ke(r))
+    if c == 26: return "if %s == %s then acc = num(acc + 1) else n = num(n + 0.5) end" % (r.choice(["p", "L[i % 40 + 1]", "K[i % 3 + 1]", "z1[i % 3 + 1]", "i % 4", "m", "s"]), r.choice(["q", "p", "L[i % 7 + 1]", "K[i % 4 + 1]", "z1[1]", "D.c", "m", "n", "s"]))
+    if c == 27: return "do local h = (i %% 20 + 1) %s z1[2] = num(L[h] or 0.5) L[h] = num(L[h + 1] or i) end" % r.choice(["/ 2 * 2", "* 2 / 4", "+ 0.0", "/ 1"])
+    if c == 28: return "acc = num(acc + (i / %s) %% %s)" % (r.choice(["2", "0.5", "-1", "3"]), r.choice(["2", "8", "5", "2.0", "-4"]))
     return "p, q = q, p"
 
 def prog(seed):
@@ -141,7 +145,7 @@ def main():
             with open(f, "w") as o: o.write(prog(s))
             want = run([luajit, "-joff", f])
             if want.startswith("failed"): errs += 1
-            for e in ({}, {"SPRINT_JIT_THRESHOLD": "1", "SPRINT_TRACE_MIN_ITERS": "1"}):
+            for e in ({"SPRINT_GC_VERIFY": "1", "SPRINT_GC_NURSERY_KB": "64"}, {"SPRINT_JIT_THRESHOLD": "1", "SPRINT_TRACE_MIN_ITERS": "1"}, {"SPRINT_GC_VERIFY": "1", "SPRINT_JIT_THRESHOLD": "1", "SPRINT_TRACE_MIN_ITERS": "1", "SPRINT_GC_NURSERY_KB": "4"}):
                 got = run([sprint, "lua", f], dict(os.environ, **e))
                 if got != want:
                     bad += 1

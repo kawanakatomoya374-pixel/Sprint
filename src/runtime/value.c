@@ -573,37 +573,62 @@ void co_block_pool_drain(void) {
     }
 }
 
+/* the parts of a block for so many slots; blk NULL: the size only */
+static size_t co_layout(char *blk, int64_t slots, ExecState *s) {
+    const int64_t nf = slots / 8 > 16 ? slots / 8 : 16, nd = slots / 16 > 8 ? slots / 16 : 8,
+                  nh = (slots / 16 > 16 ? slots / 16 : 16) + nd,   /* a `defer` in a function has a handler, too */
+                  nv = slots / 4 > 32 ? slots / 4 : 32;
+    if (blk) {
+        s->stack = (SpValue *)(void *)blk;
+        s->stack_end = s->stack + slots;
+        s->frames = (Frame *)(void *)s->stack_end;
+        s->max_frames = (int)nf;
+        s->handlers = (Handler *)(void *)(s->frames + nf);
+        s->hcap = (int)nh;
+        s->drecs = (DeferRec *)(void *)(s->handlers + nh);
+        s->drcap = (int)nd;
+        s->dvals = (SpValue *)(void *)(s->drecs + nd);
+        s->dvcap = (int)nv;
+    }
+    return (size_t)slots * sizeof(SpValue) + (size_t)nf * sizeof(Frame) + (size_t)nh * sizeof(Handler) + (size_t)nd * sizeof(DeferRec) + (size_t)nv * sizeof(SpValue);
+}
+
 SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t slots) {
-    int64_t nf = slots / 8 > 16 ? slots / 8 : 16;
-    int64_t nh = slots / 16 > 16 ? slots / 16 : 16;
-    int64_t nd = slots / 16 > 8 ? slots / 16 : 8;
-    nh += nd;   /* a `defer` in a function has a handler, too */
-    int64_t nv = slots / 4 > 32 ? slots / 4 : 32;
-    size_t sz = (size_t)slots * sizeof(SpValue) + (size_t)nf * sizeof(Frame) + (size_t)nh * sizeof(Handler) +
-                (size_t)nd * sizeof(DeferRec) + (size_t)nv * sizeof(SpValue);
+    const size_t sz = co_layout(NULL, slots, NULL);
     SCoroutine *co = new_obj(vm, sizeof *co, T_COROUTINE, 1);
     co->fn = fn;
     char *blk = co_block_alloc(vm, sz);
     co->block = blk;
     co->block_size = sz;
-    ExecState *s = &co->st;
-    s->stack = (SpValue *)(void *)blk;
-    s->sp = s->stack;
-    s->stack_end = s->stack + slots;
-    blk += (size_t)slots * sizeof(SpValue);
-    s->frames = (Frame *)(void *)blk;
-    s->max_frames = (int)nf;
-    blk += (size_t)nf * sizeof(Frame);
-    s->handlers = (Handler *)(void *)blk;
-    s->hcap = (int)nh;
-    blk += (size_t)nh * sizeof(Handler);
-    s->drecs = (DeferRec *)(void *)blk;
-    s->drcap = (int)nd;
-    blk += (size_t)nd * sizeof(DeferRec);
-    s->dvals = (SpValue *)(void *)blk;
-    s->dvcap = (int)nv;
+    (void)co_layout(blk, slots, &co->st);
+    co->st.sp = co->st.stack;
     co->status = CO_SUSPENDED;
     return co;
+}
+
+int co_grow(VM *vm) {
+    SCoroutine *co = vm->cur_co;
+    const int64_t slots = vm->stack_end - vm->stack, more = slots * 4;
+    if (!vm->lua || co == NULL || vm->native_depth != co->depth || slots >= 262144) return 0;   /* a native function's arguments may lie on the stack */
+    const size_t sz = co_layout(NULL, more, NULL);
+    if (vm->bytes + sz > vm->lim.max_heap_bytes) return 0;
+    char *blk = co_block_alloc(vm, sz);
+    ExecState o, n;
+    exec_save(vm, &o);
+    n = o;
+    (void)co_layout(blk, more, &n);
+    n.sp = n.stack + (o.sp - o.stack);
+    memcpy(n.stack, o.stack, (size_t)(o.sp - o.stack) * sizeof(SpValue));
+    for (int i = 0; i < o.nframes; i++) { n.frames[i] = o.frames[i]; n.frames[i].base = n.stack + (o.frames[i].base - o.stack); }
+    for (int i = 0; i < o.nh; i++) { n.handlers[i] = o.handlers[i]; n.handlers[i].sp = n.stack + (o.handlers[i].sp - o.stack); }
+    if (o.ndr) memcpy(n.drecs, o.drecs, (size_t)o.ndr * sizeof(DeferRec));
+    if (o.ndv) memcpy(n.dvals, o.dvals, (size_t)o.ndv * sizeof(SpValue));
+    exec_load(vm, &n);
+    co_block_free(co->block, co->block_size);
+    vm->bytes -= co->block_size;
+    co->block = blk;
+    co->block_size = sz;
+    return 1;
 }
 
 /* what coroutine.resume gives a Lua program: true and the values */

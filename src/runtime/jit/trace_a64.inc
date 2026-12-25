@@ -510,12 +510,14 @@ static int ta_leaf_call(TraceAsm *a, uint8_t dst, uint8_t ra, uint8_t rb, uint64
            ta64_e(a, 0xF100001Fu | (S1 << 5)) && ta_jcc(a, 0x85U, TA_DEOPT);                                   /* cmp x17, #0 ; jne deopt */
 }
 static void *trace_new_inst(VM *vm, SClass *k);
-static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) {   /* r10 = a new instance (flags: EQ when the allocation failed) */
+struct TraceShape;
+static void *trace_new_table(VM *vm, const struct TraceShape *s);
+static int ta_new_inst_raw(TraceAsm *a, uint64_t cls, int table) {   /* r10 = a new instance (flags: EQ when the allocation failed) */
     static const unsigned sv[12] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 14, 15};
     if (!ta64_e(a, 0xD10183FFu)) return 0;                                   /* sub sp, sp, #96 */
     for (unsigned i = 0; i < 12U; i += 2U)
         if (!ta64_e(a, 0xA9000000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
-    if (!ta64_movi(a, S0, (uint64_t)(uintptr_t)&trace_new_inst) || !ta64_movi(a, 1U, cls) ||
+    if (!ta64_movi(a, S0, table ? (uint64_t)(uintptr_t)&trace_new_table : (uint64_t)(uintptr_t)&trace_new_inst) || !ta64_movi(a, 1U, cls) ||
         !ta64_movi(a, S1, (uint64_t)offsetof(VM, ileft)) || !ta64_e(a, 0xCB000000u | (S1 << 16) | (TA64_BP << 5)) ||   /* sub x0, x20, x17 */
         !ta64_e(a, 0xD63F0000u | (S0 << 5))) return 0;                                                               /* blr x16 */
     if (!ta64_e(a, 0xAA0003E0u | (0U << 16) | S0)) return 0;                                                         /* x16 = result */
@@ -523,7 +525,7 @@ static int ta_new_inst_raw(TraceAsm *a, uint64_t cls) {   /* r10 = a new instanc
         if (!ta64_e(a, 0xA9400000u | (i << 15) | (sv[i + 1] << 10) | (31U << 5) | sv[i])) return 0;
     return ta64_e(a, 0x910183FFu) && ta64_e(a, 0xAA0003E0u | (S0 << 16) | 10U) && ta64_e(a, 0xEA00001Fu | (10U << 16) | (10U << 5));   /* add sp ; mov x10, x16 ; tst x10, x10 */
 }
-static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls, int table) { (void)table; return ta_new_inst_raw(a, cls) && ta_reg_mov(a, dst, 10U); }
+static int ta_new_inst(TraceAsm *a, uint8_t dst, uint64_t cls, int table) { return ta_new_inst_raw(a, cls, table) && ta_reg_mov(a, dst, 10U); }
 #define TA64_HAVE_ta_new_inst 1
 #define TA64_HAVE_ta_new_inst_raw 1
 static int ta_ccall(TraceAsm *a, uint64_t fn, uint32_t slot, uint32_t tag) {   /* r10 = fn(vm, &frame[slot], tag) */

@@ -662,6 +662,7 @@ typedef struct SCoroutine {
     struct SCoroutine *resumer;
     void *block;
     size_t block_size;
+    int depth;         /* vm->native_depth when it was resumed */
 } SCoroutine;
 
 enum { SW_NONE = 0, SW_RESUME = 1, SW_CLOSE = 2, SW_YIELD = 3 };
@@ -930,6 +931,7 @@ void array_unpack(VM *vm, SArray *a);                         /* boxed layout, x
 int array_push(VM *vm, SArray *a, SpValue v);
 SArray *array_from(VM *vm, const SpValue *vals, int64_t n);
 SArray *array_slice(VM *vm, const SArray *a, int64_t s, int64_t e);   /* a[s..e) with the same layout */   /* a new array holding vals[0..n) */
+int co_grow(VM *vm);   /* a Lua program's coroutine needs more room: 1 = its stacks moved (reload every pointer into them), 0 = it cannot have more */
 void co_block_free(char *blk, size_t sz);   /* a coroutine's stack block (value.c) */
 void co_block_pool_drain(void);             /* free the pooled blocks of this thread (vm_free) */
 int array_reserve(VM *vm, SArray *a, int64_t need);
