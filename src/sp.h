@@ -443,6 +443,7 @@ struct Proto {
     SpValue *defk;         /* the literal defaults, one per optional parameter (see proto_const_defaults) */
     uint8_t lua;           /* translated from Lua, where an integer and a float of the same value are the same number */
     uint32_t trace_again;  /* 1 + the header of a settled loop that may be recorded once more (see jit.c left_often) */
+    uint8_t own;           /* the Lua front end of the image in the executable: most programs run it for a moment only, so it gets hot later */
 };
 
 /* fills Proto.cfast / cneed on a function's first call from the interpreter (the fields are derived from nparams, nrequired, has_rest, ndefaults, nlocals and
@@ -663,6 +664,8 @@ typedef struct SCoroutine {
     void *block;
     size_t block_size;
     int depth;         /* vm->native_depth when it was resumed */
+    int nested;        /* compiled code resumed it: it runs in an interpreter loop of its own, which ends when it stops (vm_co_run) */
+    SpValue err;       /* the error it ended with, for its resumer to raise */
 } SCoroutine;
 
 enum { SW_NONE = 0, SW_RESUME = 1, SW_CLOSE = 2, SW_YIELD = 3 };
@@ -886,6 +889,8 @@ struct VM {
     SArray *lua_none;       /* no values at all */
     Obj *lua_pass;          /* the value that stops every coroutine around the one that yields it (a waiting thread of the love module) */
     int lazy_trace;         /* the program lives as long as the VM: the call trace of an error is only written when it is asked for */
+    SArray *lua_ch;         /* the 256 one-byte strings, for s:sub(i, i) in traces (made by the first such call) */
+    int co_out;             /* the coroutine that has just stopped was resumed by compiled code (vm_co_run) */
 };
 
 
@@ -957,6 +962,7 @@ SIterator *vm_new_iterator(VM *vm, const IterClass *cls, SpValue held, int64_t a
 SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t stack_slots);
 void vm_co_release(VM *vm, SCoroutine *co);
 SpValue co_suspend(VM *vm, SpValue v);
+int vm_co_run(VM *vm, SpValue *out);
 SpValue lua_resumed(VM *vm, SpValue v);
 void lua_errval(VM *vm, SpValue e, SpValue *out);   /* lib_lua.c: the value a Lua program sees for an error */
 double num_fmod(int lua, double x, double y);
@@ -995,6 +1001,8 @@ int vm_where(const VM *vm, int level, const char **file, int *line);   /* the pl
 int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val);
 int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -1 */
 int lua_pure_native(const NativeDesc *d);
+SpValue lua_wrap_error(VM *vm, SpValue e);
+int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what coroutine.wrap calls: they ask for a switch */
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
 const SString *lua_op_name(const VM *vm, int op);

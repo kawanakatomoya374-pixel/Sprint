@@ -67,13 +67,13 @@ static size_t num_text(SpValue v, char *buf) {
     return strlen(buf);
 }
 static SpValue num_str(VM *vm, SpValue v) {
-    char b[96];
+    SP_NOINIT char b[96];
     const size_t n = num_text(v, b);
     return vstr(vm, b, n);
 }
 /* the number a text spells, as Lua reads it (surrounding blanks allowed, 0x for hexadecimal); 0 = none */
 static int text_num(const char *s, size_t n, SpValue *out) {
-    char b[80];
+    SP_NOINIT char b[80];
     while (n && isspace((unsigned char)*s)) { s++; n--; }
     while (n && isspace((unsigned char)s[n - 1])) n--;
     if (n == 0 || n >= sizeof b) return 0;
@@ -241,7 +241,7 @@ const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k) {
 }
 /* o[k] for an o that is no table. -1 = leave it to Sprint's own rules */
 int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
-    char b[96];
+    SP_NOINIT char b[96];
     if (is_str(o)) {
         if (!vm->lua_str) return -1;
         return table_get(vm, vm->lua_str, k, out, NULL);
@@ -268,7 +268,7 @@ int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out) {
     return -1;
 }
 int lua_setindex_error(VM *vm, SpValue o, SpValue k) {
-    char b[96];
+    SP_NOINIT char b[96];
     if (o.type == T_TABLE) return vm_set_error(vm, E_TYPE, "table index is nil");
     return vm_set_error(vm, E_TYPE, "attempt to index a %s value%s", lname(o), key_text(k, b, sizeof b));
 }
@@ -499,7 +499,7 @@ static int l_concat(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     SString *sep = NULL;
     int64_t i, j;
     size_t total = 0;
-    char b[96];
+    SP_NOINIT char b[96];
     if (arg_tab(vm, "concat", argc, argv, 0, &t)) return 1;
     if (argc > 1 && argv[1].type != T_NIL && arg_str(vm, "concat", argc, argv, 1, &sep)) return 1;
     if (opt_int(vm, "concat", argc, argv, 2, 1, &i)) return 1;
@@ -723,7 +723,7 @@ static int l_getmeta(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 /* ---- basic functions -------------------------------------------------------------------------------------------------- */
 static int l_type(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; const char *n = lname(argv[0]); *ret = vstr(vm, n, strlen(n)); return 0; }
 static int tostr(VM *vm, SpValue v, SpValue *ret) {
-    char b[160];
+    SP_NOINIT char b[160];
     if (is_str(v)) { *ret = v; return 0; }
     if (is_num(v)) { *ret = num_str(vm, v); return 0; }
     const SpValue h = mm(vm, v, MM_TOSTRING);
@@ -948,13 +948,37 @@ static int l_coresume(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     co_switch(vm, AS_CO(argv[0]), 1);
     return co_args(vm, argc - 1, argv + 1);
 }
+/* the error e that ended a coroutine, as the function of coroutine.wrap raises it: a text gets the place of that function's caller in front */
+SpValue lua_wrap_error(VM *vm, SpValue e) {
+    const char *file;
+    int line;
+    char b[400];
+    SpValue v = v_nil();
+    if (e.type != T_ERROR || AS_ERROR(e)->code == E_PANIC) return e;
+    lua_errval(vm, e, &v);
+    int level = 2;   /* 1 is the function of coroutine.wrap */
+    while (level <= vm->nframes && *vm->frames[vm->nframes - level].pc == OP_RETURN) level++;   /* return f(): in Lua a tail call, whose function is gone */
+    if (v.type != T_STRING || !vm_where(vm, level, &file, &line) || line <= 0 || strncmp(file, "<std>", 5) == 0) return e;
+    SpValue t[2] = {vstr(vm, b, (size_t)snprintf(b, sizeof b, "%.300s:%d: ", file, line)), v};
+    if (l_cat(vm, 2, t, &v)) return e;
+    SError *n = vm_make_error(vm, E_USER, AS_STR(vstr(vm, "LuaError", 8)), AS_STR(v));
+    n->data = v;
+    return v_obj(T_ERROR, n);
+}
 /* cogo(co, values): what the function of coroutine.wrap does */
 static int l_cogo(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
+    if (AS_CO(argv[0])->err.type != T_NIL) {   /* compiled code ran it and it failed: the error belongs here */
+        vm->pend_obj = lua_wrap_error(vm, AS_CO(argv[0])->err);
+        AS_CO(argv[0])->err = v_nil();
+        return 1;
+    }
     const char *m = co_stopped(AS_CO(argv[0]));
     if (m) {
         SpValue a[2] = {vstr(vm, m, strlen(m)), v_int(0)};
-        return l_fail(vm, 2, a, ret);
+        (void)l_fail(vm, 2, a, ret);
+        vm->pend_obj = lua_wrap_error(vm, vm->pend_obj);
+        return 1;
     }
     co_switch(vm, AS_CO(argv[0]), 2);
     vm->sw_val = argv[1];
@@ -1173,6 +1197,22 @@ static size_t range(int64_t i, int64_t j, size_t len, size_t *first) {
     return (size_t)(j - i + 1);
 }
 static int l_sub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (argc == 3 && argv[0].type == T_STRING && argv[1].type == T_INT && argv[2].type == T_INT && argv[1].as.i > 0 && argv[2].as.i >= argv[1].as.i) {   /* the usual case */
+        const SString *const o = AS_STR(argv[0]);
+        const uint64_t a = (uint64_t)argv[1].as.i - 1U, e = (uint64_t)argv[2].as.i;
+        if (e <= o->len) {
+            if (e - a == 1U && !vm->lua_ch) {
+                SP_NOINIT SpValue v[256];
+                for (int i = 0; i < 256; i++) v[i] = v_nil();
+                SArray *t = array_from(vm, v, 256);
+                *ret = v_obj(T_ARRAY, t);   /* (keeps it alive) */
+                vm->lua_ch = t;
+                for (int i = 0; i < 256; i++) { const char ch = (char)i; array_set(vm, t, i, vstr(vm, &ch, 1)); }
+            }
+            *ret = e - a == o->len ? argv[0] : vstr(vm, o->dp + a, (size_t)(e - a));
+            return 0;
+        }
+    }
     SString *s;
     int64_t i, j;
     size_t a;
@@ -1194,7 +1234,7 @@ static int l_byte(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 static int l_char(VM *vm, int argc, SpValue *argv, SpValue *ret) {
-    char b[256];
+    SP_NOINIT char b[256];
     for (int i = 0; i < argc; i++) {
         int64_t c;
         if (arg_int(vm, "char", argc, argv, i, &c)) return 1;
@@ -1261,7 +1301,7 @@ typedef struct M {
     const char *cs[MAXCAP];
     ptrdiff_t cl[MAXCAP];
 } M;
-static const char *perr(M *m, const char *msg) { if (!m->err) { m->err = 1; (void)vm_set_error(m->vm, E_VALUE, *msg == 'i' || *msg == 'u' ? "%s" : "malformed pattern (%s)", msg); } return NULL; }
+static const char *perr(M *m, const char *msg) { if (!m->err) { m->err = 1; (void)vm_set_error(m->vm, E_VALUE, *msg == 'i' || *msg == 'u' || msg[strlen(msg) - 1U] == 'n' ? "%s" : "malformed pattern (%s)", msg); } return NULL; }
 /* the end of the single-character class that starts at p */
 static const char *cls_end(M *m, const char *p) {
     const char c = *p++;
@@ -1339,7 +1379,7 @@ static const char *match(M *m, const char *s, const char *p) {
         if (*p == '$' && p + 1 == m->pe) { res = s == m->se ? s : NULL; break; }
         if (*p == '%' && p + 1 < m->pe) {
             if (p[1] == 'b') {
-                if (p + 3 >= m->pe) { (void)perr(m, "missing arguments to '%b'"); break; }
+                if (p + 3 >= m->pe) { (void)perr(m, "unbalanced pattern"); break; }
                 if (s >= m->se || *s != p[2]) break;
                 const char b = p[2], e = p[3];
                 int cont = 1;
@@ -1355,7 +1395,7 @@ static const char *match(M *m, const char *s, const char *p) {
             }
             if (p[1] == 'f') {
                 p += 2;
-                if (p >= m->pe || *p != '[') { (void)perr(m, "missing '[' after '%f'"); break; }
+                if (p >= m->pe || *p != '[') { (void)perr(m, "missing '[' after '%f' in pattern"); break; }
                 const char *ep = cls_end(m, p);
                 if (!ep) break;
                 const unsigned char prev = s == m->s ? 0 : (unsigned char)s[-1], cur = s < m->se ? (unsigned char)*s : 0;
@@ -1365,8 +1405,8 @@ static const char *match(M *m, const char *s, const char *p) {
             }
             if (isdigit((unsigned char)p[1])) {
                 const int l = p[1] - '1';
-                if (l < 0 || l >= m->ncap || m->cl[l] < 0) { (void)perr(m, "invalid capture index"); break; }
-                const size_t n = (size_t)m->cl[l];
+                if (l < 0 || l >= m->ncap || m->cl[l] == CAP_OPEN) { (void)perr(m, "invalid capture index"); break; }
+                const size_t n = (size_t)m->cl[l];   /* (a position is no text: too long for any) */
                 if ((size_t)(m->se - s) < n || memcmp(m->cs[l], s, n) != 0) break;
                 s += n;
                 p += 2;
@@ -1402,6 +1442,232 @@ static const char *match(M *m, const char *s, const char *p) {
     }
     m->depth--;
     return res;
+}
+/* A pattern that is used again and again is translated once: its classes become bits of one table, a repetition that never has to give anything back
+ * is taken in one go, and the texts it can begin with are known. Whatever is wrong or unusual about a pattern stays with match() above. */
+enum { PC_END, PC_ONE, PC_CH, PC_OPT, PC_REP, PC_ALL, PC_LAZY, PC_OPEN, PC_POS, PC_CLOSE, PC_EOS, PC_BAL, PC_FRONT, PC_BACK, PC_ITEMS = 40, PC_SLOTS = 64, PC_WARM = 3 };
+typedef struct { uint8_t op, a, b, lo; uint32_t set; } PItem;   /* PC_REP: lo = the fewest turns; PC_ALL: the same without giving back */
+typedef struct {
+    uint32_t len;
+    int state, ncap;       /* state: how often it was seen, -1 = left to match(), INT_MAX = translated */
+    int first;             /* the only byte it can begin with, -1 = one of the set `begin`, -2 = nothing is known */
+    uint32_t begin;
+    PItem it[PC_ITEMS];
+    uint32_t bits[256];
+    char text[64];
+} PProg;
+static _Thread_local PProg *pc_slot[PC_SLOTS];
+
+/* what must come next at item i: a set, 0 = the end or nothing certain (*end: the end of the text or of the pattern) */
+static uint32_t pc_next(const PItem *it, int *end) {
+    *end = 0;
+    while (it->op == PC_OPEN || it->op == PC_POS || it->op == PC_CLOSE) it++;
+    if (it->op == PC_END || it->op == PC_EOS) *end = 1;
+    return it->op == PC_ONE || it->op == PC_CH || (it->op == PC_REP && it->lo) ? it->set : 0U;
+}
+static int pc_translate(PProg *g, VM *vm, const char *p, size_t len) {
+    M m;
+    int n = 0, nset = 0, open[MAXCAP], nopen = 0, closed[MAXCAP] = {0};
+    const char *const pe = p + len;
+    memset(&m, 0, offsetof(M, cs));
+    m.vm = vm;
+    m.pe = pe;
+    memset(g->bits, 0, sizeof g->bits);
+    g->ncap = 0;
+    while (p < pe) {
+        if (n >= PC_ITEMS - 1) return 0;
+        PItem *t = &g->it[n++];
+        *t = (PItem){PC_END, 0, 0, 0, 0};
+        if (*p == '(') {
+            const int pos = p + 1 < pe && p[1] == ')';
+            if (g->ncap >= MAXCAP) return 0;
+            t->op = pos ? PC_POS : PC_OPEN;
+            t->a = (uint8_t)g->ncap++;
+            if (pos) closed[t->a] = 1; else open[nopen++] = t->a;
+            p += pos ? 2 : 1;
+            continue;
+        }
+        if (*p == ')') {
+            if (nopen == 0) return 0;
+            t->op = PC_CLOSE;
+            t->a = (uint8_t)open[--nopen];
+            closed[t->a] = 1;
+            p++;
+            continue;
+        }
+        if (*p == '$' && p + 1 == pe) { t->op = PC_EOS; p++; continue; }
+        if (*p == '%' && p + 1 < pe) {
+            if (p[1] == 'b') {
+                if (p + 3 >= pe) return 0;
+                t->op = PC_BAL; t->a = (uint8_t)p[2]; t->b = (uint8_t)p[3];
+                p += 4;
+                continue;
+            }
+            if (isdigit((unsigned char)p[1])) {
+                const int l = p[1] - '1';
+                if (l < 0 || l >= g->ncap || !closed[l]) return 0;
+                t->op = PC_BACK; t->a = (uint8_t)l;
+                p += 2;
+                continue;
+            }
+        }
+        const int front = *p == '%' && p + 1 < pe && p[1] == 'f';
+        if (front) { p += 2; if (p >= pe || *p != '[') return 0; }
+        /* one class: well formed when cls_end() would find its end */
+        const char *ep = p + 1;
+        if (*p == '%') { if (ep >= pe) return 0; ep++; }
+        else if (*p == '[') {
+            if (ep < pe && *ep == '^') ep++;
+            do {
+                if (ep >= pe) return 0;
+                if (*ep++ == '%') { if (ep >= pe) return 0; ep++; }
+            } while (ep >= pe || *ep != ']');
+            ep++;
+        }
+        if (nset >= 32) return 0;
+        t->set = 1U << nset++;
+        for (int c = 0; c < 256; c++) {
+            const char ch = (char)c;
+            m.se = &ch + 1;
+            if (front ? in_set((unsigned char)c, p, ep - 1) : single(&m, &ch, p, ep)) g->bits[c] |= t->set;
+        }
+        const char q = ep < pe ? *ep : 0;
+        if (front) t->op = PC_FRONT;
+        else if (q == '?') { t->op = PC_OPT; ep++; }
+        else if (q == '*' || q == '+') { t->op = PC_REP; t->lo = q == '+'; ep++; }
+        else if (q == '-') { t->op = PC_LAZY; ep++; }
+        else if (*p != '.' && *p != '%' && *p != '[') { t->op = PC_CH; t->a = (uint8_t)*p; }
+        else t->op = PC_ONE;
+        p = ep;
+    }
+    if (nopen != 0) return 0;
+    g->it[n] = (PItem){PC_END, 0, 0, 0, 0};
+    for (int i = 0; i < n; i++) {
+        PItem *t = &g->it[i];
+        if (t->op != PC_REP) continue;
+        int end;
+        const uint32_t nx = pc_next(t + 1, &end);
+        int both = !end && nx == 0U;
+        for (int c = 0; c < 256 && nx; c++) if ((g->bits[c] & t->set) && (g->bits[c] & nx)) both = 1;
+        if (!both) t->op = PC_ALL;
+    }
+    int end;
+    const PItem *f = g->it;
+    g->begin = pc_next(f, &end);
+    while (f->op == PC_OPEN || f->op == PC_POS) f++;
+    if (f->op == PC_ALL && f->lo) g->begin = f->set;
+    g->first = f->op == PC_CH || f->op == PC_BAL ? f->a : g->begin ? -1 : -2;
+    return 1;
+}
+/* the translation of a pattern met more than a few times, else NULL */
+static const PProg *pc_get(VM *vm, const SString *p) {
+    if (p->len == 0 || p->len > sizeof ((PProg *)0)->text) return NULL;
+    const unsigned char *t = (const unsigned char *)p->dp;
+    PProg **sl = &pc_slot[(p->len * 7U + t[0] * 5U + t[p->len / 2U] * 11U + t[p->len - 1U] * 3U) % PC_SLOTS], *g = *sl;
+    if (!g) {
+        g = *sl = malloc(sizeof *g);
+        if (!g) return NULL;
+        g->len = 0;
+    }
+    if (g->len != p->len || memcmp(g->text, t, p->len) != 0) {
+        g->len = p->len;
+        memcpy(g->text, t, p->len);
+        g->state = 1;
+        return NULL;
+    }
+    if (g->state == INT_MAX) return g;
+    if (g->state < 0 || ++g->state <= PC_WARM) return NULL;
+    g->state = pc_translate(g, vm, p->dp + (t[0] == '^'), p->len - (t[0] == '^')) ? INT_MAX : -1;   /* (the callers see to a ^) */
+    return g->state < 0 ? NULL : g;
+}
+static const char *pc_match(M *m, const PProg *g, const char *s, const PItem *it) {
+    const uint32_t *const bits = g->bits;
+    const char *const se = m->se;
+#define PC_IN(q) (bits[(unsigned char)*(q)] & it->set)
+    for (;; it++) {
+        switch (it->op) {
+        case PC_END: return s;
+        case PC_CH: if (s >= se || (uint8_t)*s != it->a) return NULL; s++; break;
+        case PC_ONE: if (s >= se || !PC_IN(s)) return NULL; s++; break;
+        case PC_OPT:
+            if (s < se && PC_IN(s)) {
+                const char *r = pc_match(m, g, s + 1, it + 1);
+                if (r) return r;
+            }
+            break;
+        case PC_ALL: {
+            const char *const s0 = s;
+            while (s < se && PC_IN(s)) s++;
+            if (s == s0 && it->lo) return NULL;
+            break;
+        }
+        case PC_REP: {
+            const char *q = s;
+            while (q < se && PC_IN(q)) q++;
+            for (const char *const lo = s + it->lo; q >= lo; q--) {
+                const char *r = pc_match(m, g, q, it + 1);
+                if (r) return r;
+            }
+            return NULL;
+        }
+        case PC_LAZY:
+            for (;; s++) {
+                const char *r = pc_match(m, g, s, it + 1);
+                if (r) return r;
+                if (s >= se || !PC_IN(s)) return NULL;
+            }
+        case PC_OPEN: m->cs[it->a] = s; m->cl[it->a] = CAP_OPEN; break;
+        case PC_POS: m->cs[it->a] = s; m->cl[it->a] = CAP_POS; break;
+        case PC_CLOSE: m->cl[it->a] = s - m->cs[it->a]; break;
+        case PC_EOS: return s == se ? s : NULL;
+        case PC_BAL: {
+            if (s >= se || (uint8_t)*s != it->a) return NULL;
+            int cont = 1;
+            for (s++; s < se; s++) {
+                if ((uint8_t)*s == it->b) { if (--cont == 0) break; }
+                else if ((uint8_t)*s == it->a) cont++;
+            }
+            if (s >= se) return NULL;
+            s++;
+            break;
+        }
+        case PC_FRONT:
+            if ((bits[s == m->s ? 0 : (unsigned char)s[-1]] & it->set) || !(bits[s < se ? (unsigned char)*s : 0] & it->set)) return NULL;
+            break;
+        case PC_BACK: {
+            const size_t n = (size_t)m->cl[it->a];
+            if ((size_t)(se - s) < n || memcmp(m->cs[it->a], s, n) != 0) return NULL;
+            s += n;
+            break;
+        }
+        default: return NULL;
+        }
+    }
+#undef PC_IN
+}
+/* the first match at q or later (only at q: anchor; the pattern without its ^ begins at pp), *at = where it begins; NULL: none, or an error (m->err) */
+static const char *search(M *m, const PProg *g, const char *q, const char *pp, int anchor, const char **at) {
+    if (!g) {
+        do {
+            m->ncap = 0;
+            const char *e = match(m, q, pp);
+            if (e || m->err) { *at = q; return e; }
+        } while (q++ < m->se && !anchor);
+        return NULL;
+    }
+    m->ncap = g->ncap;
+    if (anchor) { *at = q; return pc_match(m, g, q, g->it); }
+    for (;; q++) {
+        if (g->first >= 0) {
+            if (q >= m->se || (q = memchr(q, g->first, (size_t)(m->se - q))) == NULL) return NULL;
+        } else if (g->first == -1) {
+            while (q < m->se && !(g->bits[(unsigned char)*q] & g->begin)) q++;
+            if (q >= m->se) return NULL;
+        }
+        const char *e = pc_match(m, g, q, g->it);
+        if (e) { *at = q; return e; }
+        if (q >= m->se) return NULL;
+    }
 }
 static int cap_val(M *m, int i, const char *s, const char *e, SpValue *out) {
     if (i >= m->ncap) {
@@ -1451,24 +1717,19 @@ static int find_or_match(VM *vm, const char *fn, int argc, SpValue *argv, SpValu
             return 0;
         }
     }
-    M m;
+    SP_NOINIT M m;
     m_init(&m, vm, s, p);
     const char *pp = p->dp, *q = s->dp + init - 1;
     const int anchor = p->len && *pp == '^';
     pp += anchor;
-    do {
-        m.ncap = 0;
-        const char *e = match(&m, q, pp);
-        if (m.err) return 1;
-        if (e) {
-            if (!find) return caps(&m, q, e, NULL, ret);
-            const SpValue r[2] = {v_int(q - s->dp + 1), v_int(e - s->dp)};
-            SArray *a = array_from(vm, r, 2);
-            if (m.ncap == 0) { *ret = v_obj(T_ARRAY, a); return 0; }
-            return caps(&m, q, e, a, ret);
-        }
-    } while (q++ < m.se && !anchor);
-    return 0;
+    const char *const e = search(&m, pc_get(vm, p), q, pp, anchor, &q);
+    if (m.err) return 1;
+    if (!e) return 0;
+    if (!find) return caps(&m, q, e, NULL, ret);
+    const SpValue r[2] = {v_int(q - s->dp + 1), v_int(e - s->dp)};
+    SArray *a = array_from(vm, r, 2);
+    if (m.ncap == 0) { *ret = v_obj(T_ARRAY, a); return 0; }
+    return caps(&m, q, e, a, ret);
 }
 /* scan(text, pos, line, [kinds, values, lines], names) -> [pos, line]: the plain tokens from pos on - names, keywords, operators, decimal integers, strings
  * without an escape, comments to the end of the line - go to the three lists. It stops at anything else, which the lexer in luafront.sp takes.
@@ -1549,6 +1810,15 @@ static int l_scan(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int l_find(VM *vm, int argc, SpValue *argv, SpValue *ret) { return find_or_match(vm, "find", argc, argv, ret, 1); }
 static int l_match(VM *vm, int argc, SpValue *argv, SpValue *ret) { return find_or_match(vm, "match", argc, argv, ret, 0); }
 /* gnext([s, pattern, position]) -> the next match of gmatch, nil at the end */
+/* gstate(s, p): what gnext goes on from, nil when one of them is no text */
+static int l_gstate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (!is_text(argv[0]) || !is_text(argv[1])) return 0;
+    SpValue v[3] = {argv[0], argv[1], v_int(0)};
+    for (int i = 0; i < 2; i++) if (is_num(v[i])) v[i] = num_str(vm, v[i]);
+    *ret = v_obj(T_ARRAY, array_from(vm, v, 3));
+    return 0;
+}
 static int l_gnext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
     SArray *st = AS_ARRAY(argv[0]);
@@ -1557,11 +1827,11 @@ static int l_gnext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const SpValue pos = array_get(st, 2);
     SString *s, *p;
     if (arg_str(vm, "gmatch", 2, v, 0, &s) || arg_str(vm, "gmatch", 2, v, 1, &p)) return 1;
-    M m;
+    SP_NOINIT M m;
     m_init(&m, vm, s, p);
-    for (const char *q = s->dp + pos.as.i; q <= m.se; q++) {
-        m.ncap = 0;
-        const char *e = match(&m, q, p->dp);
+    const char *q = s->dp + pos.as.i;
+    if (q <= m.se) {
+        const char *const e = search(&m, p->len && p->dp[0] == '^' ? NULL : pc_get(vm, p), q, p->dp, 0, &q);   /* a ^ is a character here */
         if (m.err) return 1;
         if (e) {
             if (caps(&m, q, e, NULL, ret)) return 1;
@@ -1581,19 +1851,22 @@ static int l_gsub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (by.type == T_FUNCTION && vm->in_pure) return 1;
     Buf b = {0};
     SpValue res[2] = {v_nil(), v_nil()};
-    M m;
+    SP_NOINIT M m;
     m_init(&m, vm, s, p);
     const char *pp = p->dp, *q = s->dp;
     const int anchor = p->len && *pp == '^';
     pp += anchor;
+    const int whole = r != NULL && !memchr(r->dp, '%', r->len);   /* the replacement is put as it is */
     while (n < max) {
-        m.ncap = 0;
-        const char *e = match(&m, q, pp);
+        const char *q0 = q, *e = search(&m, pc_get(vm, p), q, pp, anchor, &q);   /* (a function called for a match may use other patterns) */
         if (m.err) goto fail;
-        if (e) {
+        if (!e) { q = q0; break; }
+        if (q > q0) put(&b, q0, (size_t)(q - q0));
+        {
             n++;
             SpValue v = v_nil();
-            if (r) {
+            if (whole) put(&b, r->dp, r->len);
+            else if (r) {
                 for (uint32_t i = 0; i < r->len; i++) {
                     if (r->dp[i] != '%') { put(&b, r->dp + i, 1); continue; }
                     i++;
@@ -1613,7 +1886,7 @@ static int l_gsub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
                     int found = 0;
                     if (table_get(vm, AS_TABLE(by), k[1], &v, &found) || (!found && l_miss(vm, 2, k, &v))) goto fail;
                 } else {
-                    SpValue av[MAXCAP];
+                    SP_NOINIT SpValue av[MAXCAP];
                     const int nc = m.ncap ? m.ncap : 1;
                     for (int i = 0; i < nc; i++) if (cap_val(&m, i, q, e, &av[i])) goto fail;
                     if (vm_call(vm, by, nc, av, &v)) goto fail;   /* the string and the pattern are arguments: they stay alive and never move */
@@ -1621,13 +1894,13 @@ static int l_gsub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
                 }
                 if (!truthy(v)) put(&b, q, (size_t)(e - q));
                 else if (is_text(v)) {
-                    char nb[96];
+                    SP_NOINIT char nb[96];
                     if (is_str(v)) put(&b, AS_STR(v)->dp, AS_STR(v)->len);
                     else put(&b, nb, num_text(v, nb));
                 } else { (void)vm_set_error(vm, E_TYPE, "invalid replacement value (a %s)", lname(v)); goto fail; }
             }
         }
-        if (e && e > q) q = e;
+        if (e > q) q = e;
         else if (q < m.se) { put(&b, q, 1); q++; }
         else break;
         if (anchor) break;
@@ -1662,7 +1935,7 @@ static double off_tie(double v, const char *spec, char c, int *up) {
         const double y = shift >= 0 ? a * pow10_of(shift) : a / pow10_of(-shift), r = y - floor(y);
         if (y < 1e14 && (r < 0.49 || r > 0.51)) return v;
     }
-    char b[560];
+    SP_NOINIT char b[560];
     const int more = 30, n = snprintf(b, sizeof b, fixed ? "%.*f" : "%.*e", (p & 127) + more, a);
     if (n <= 0 || n >= (int)sizeof b) return v;
     const char *e = fixed ? NULL : strchr(b, 'e'), *t = (e ? e : b + n) - more;
@@ -1785,7 +2058,7 @@ static int l_format(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             if (tostr(vm, v, &t)) goto fail;
             const SString *ts = AS_STR(t);
             if (sn == 1 || (ts->len >= 100 && !memchr(spec, '.', sn))) { put(&b, ts->dp, ts->len); break; }
-            char tb[512];
+            SP_NOINIT char tb[512];
             const size_t tl = ts->len < sizeof tb - 1 ? ts->len : sizeof tb - 1;
             memcpy(tb, ts->dp, tl);
             tb[tl] = 0;
@@ -2032,7 +2305,7 @@ const NativeDesc lib_lua_fns[] = {
     {"band", 1, -1, l_band}, {"bor", 1, -1, l_bor}, {"bxor", 1, -1, l_bxor}, {"bnot", 1, 1, l_bnot}, {"tobit", 1, 1, l_tobit}, {"bswap", 1, 1, l_bswap},
     {"lshift", 2, 2, l_lshift}, {"rshift", 2, 2, l_rshift}, {"arshift", 2, 2, l_arshift}, {"rol", 2, 2, l_rol}, {"ror", 2, 2, l_ror}, {"tohex", 1, 2, l_tohex},
     {"sub", 2, 3, l_sub}, {"byte", 1, 3, l_byte}, {"char", 0, -1, l_char}, {"upper", 1, 1, l_upper}, {"lower", 1, 1, l_lower}, {"reverse", 1, 1, l_reverse},
-    {"rep", 2, 3, l_rep}, {"scan", 5, 5, l_scan}, {"hex", 1, 1, l_hex}, {"find", 2, 4, l_find}, {"match", 2, 3, l_match}, {"gnext", 1, 1, l_gnext}, {"gsub", 3, 4, l_gsub}, {"format", 1, -1, l_format},
+    {"rep", 2, 3, l_rep}, {"scan", 5, 5, l_scan}, {"hex", 1, 1, l_hex}, {"find", 2, 4, l_find}, {"match", 2, 3, l_match}, {"gnext", 1, 1, l_gnext}, {"gstate", 2, 2, l_gstate}, {"gsub", 3, 4, l_gsub}, {"format", 1, -1, l_format},
     {"sort", 1, 2, l_sort},
     {"cocreate", 1, 1, l_cocreate}, {"resume", 1, -1, l_coresume}, {"yield", 0, -1, l_coyield}, {"cogo", 2, 2, l_cogo}, {"copass", 1, 1, l_copass},
     {"fail", 0, 2, l_fail}, {"where", 0, 1, l_where}, {"enable", 1, 1, l_enable}, {"globals", 0, 0, l_globals}, {"put", 1, 1, l_put}, {"load", 4, 4, l_load},
@@ -2044,9 +2317,10 @@ int lua_pure_native(const NativeDesc *d) {
     for (const NativeDesc *q = lib_lua_fns; q->name; q++) { if (q == d) return 1; if (q->fn == l_sort) return 0; }
     return 0;
 }
+int lua_co_native(const NativeDesc *d) { return d->fn == l_coresume || d->fn == l_cogo; }
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
-        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
+        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
         {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;

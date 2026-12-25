@@ -158,6 +158,7 @@ static void blacken(VM *vm, Obj *o) {
         mark_obj(vm, (Obj *)co->fn);
         if (co->status == CO_SUSPENDED && co->block) mark_exec(vm, &co->st);
         mark_obj(vm, (Obj *)co->waiting);
+        mark_val(vm, co->err);
         break;
     }
     case T_CLASS: {
@@ -286,6 +287,7 @@ static void each_child(VM *vm, Obj *o, ChildFn f, void *ctx) {
         f(vm, o, v_obj(T_FUNCTION, co->fn), ctx);
         if (co->status == CO_SUSPENDED && co->block) exec_children(vm, o, &co->st, f, ctx);
         if (co->waiting) f(vm, o, v_obj(T_COROUTINE, co->waiting), ctx);
+        if (co->err.type != T_NIL) f(vm, o, co->err, ctx);
         break;
     }
     case T_CLASS: {
@@ -356,6 +358,7 @@ static void gc_mark_roots(VM *vm) {
     if (vm->lua_pass) mark_obj(vm, vm->lua_pass);
     mark_val(vm, vm->uncaught);
     if (vm->lua_str) mark_obj(vm, &vm->lua_str->h);
+    if (vm->lua_ch) mark_obj(vm, &vm->lua_ch->h);
     if (vm->lua_native) mark_obj(vm, &vm->lua_native->h);
     if (vm->lua_globals) mark_obj(vm, &vm->lua_globals->h);
     mark_val(vm, vm->lua_put);

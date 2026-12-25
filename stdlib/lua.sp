@@ -388,11 +388,12 @@ func t_new(a = 0, h = 0):
 func t_clear(t):
     for k, v in L.pairs(t):
         t[k] = nil
-func s_gmatch(s = nil, p = nil):
+func gmatch_bad(s, p):
     for i, v in [s, p]:
         if type(v) not in ["string", "int", "float"]:
             fail(f"bad argument #{i + 1} to 'gmatch' (string expected, got {type_name(v)})")
-    let state = [L.tostring(s), L.tostring(p), 0]
+func s_gmatch(s = nil, p = nil):
+    let state = L.gstate(s, p) ?? gmatch_bad(s, p)
     return func(): L.gnext(state)
 
 # ---- coroutines -------------------------------------------------------------

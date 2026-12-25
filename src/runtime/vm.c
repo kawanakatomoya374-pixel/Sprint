@@ -727,6 +727,7 @@ static RunStatus run_loop(VM *vm) {
     }
     const int trace_jit_enabled = SP_JIT_TRACE && vm->jit_on && (es & 2);
     const int trace_record_enabled = es & 1;
+    const int co = vm->sw_kind == SW_RESUME;   /* for vm_co_run */
     VMTraceCapture *trace_cap = NULL; /* created lazily by the variants at the first loop back edge */
     RunCold cold;
     cold.nargs = 0; cold.call_kind = FK_NORMAL; cold.defer_mode = FK_NORMAL;
@@ -740,8 +741,30 @@ static RunStatus run_loop(VM *vm) {
         else if (st == RS_SW_NORMAL) recording = 0;
         else break;
     }
-    if (trace_cap) vm_trace_capture_end(trace_cap);
+    if (trace_cap) {
+        /* a loop whose turns end in a yield is never seen whole: do not begin to record it at every resume */
+        if (co && trace_cap->active && !trace_cap->is_side) proto_trace_reject((Proto *)(uintptr_t)trace_cap->root, trace_cap->header);
+        vm_trace_capture_end(trace_cap);
+    }
     return st;
+}
+
+/* Compiled code resumes a coroutine: a native function has just named it (vm->sw_*). It runs in an interpreter loop of its own until it stops or
+ * ends; *out is what the resumer gets. 0: it ended with an error, which is in its err now. */
+int vm_co_run(VM *vm, SpValue *out) {
+    void *const rsp = vm->jit_rsp;
+    const int fmax = vm->jit_fmax;
+    Frame *const flim = vm->jit_flim;
+    vm->sw_co->nested = 1;
+    vm->native_depth++;
+    const RunStatus st = run_loop(vm);
+    vm->native_depth--;
+    vm->jit_rsp = rsp;
+    vm->jit_fmax = fmax;
+    vm->jit_flim = flim;
+    if (st != RS_OK) return 0;
+    *out = vm->bret;
+    return 1;
 }
 
 

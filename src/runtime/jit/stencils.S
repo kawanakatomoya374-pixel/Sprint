@@ -2333,12 +2333,7 @@ ST hget_ti                      # slot H0 <- table(H1)[int(H2)]; HQ = the helper
     jne 2f
     cmp %rdx,8(%rcx)
     jne 2f
-5:  mov %rdi,L_VM_LKT(%rbx)
-    mov %r8,L_VM_LKE(%rbx)
-    mov %rdx,L_VM_LKK(%rbx)
-    mov L_TAB_VERSION(%rdi),%rax
-    mov %rax,L_VM_LKVER(%rbx)
-    mov 16(%rcx),%rax
+5:  mov 16(%rcx),%rax
     mov 24(%rcx),%rdx
     mov %rax,H0(%r12)
     mov %rdx,H0+8(%r12)

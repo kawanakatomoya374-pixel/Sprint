@@ -1977,11 +1977,6 @@ ST hget_ti                              // slot H0 <- table(H1)[int(H2)]: the ha
     ldr x9, [x8, #8]
     cmp x9, x3
     b.ne 2f
-    str x1, [x19, #L_VM_LKT]
-    str x7, [x19, #L_VM_LKE]
-    str x3, [x19, #L_VM_LKK]
-    ldr x10, [x1, #L_TAB_VERSION]
-    str x10, [x19, #L_VM_LKVER]
     ldr x9, [x8, #16]
     ldr x10, [x8, #24]
     str x9, [x20, :lo12:H0]

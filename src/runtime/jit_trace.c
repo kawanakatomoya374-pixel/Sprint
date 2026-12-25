@@ -4235,6 +4235,16 @@ static const char *trace_lua_byte(SpTraceIR *ir, SpTIRValue str, SpTIRValue at, 
     if (ir->value_types[str] != SP_TIR_T_REF || trace_ir_runtime_type(ir, str) != (uint8_t)T_STRING || ir->value_types[at] != SP_TIR_T_I64) return "string byte: operands";
     return sp_tir_emit_const_i64(ir, 1, &one) && sp_tir_emit_binary(ir, SP_TIR_ISUB, at, one, &at) && sp_tir_emit_sload(ir, str, at, out) ? NULL : "string byte";
 }
+/* s:sub(i, i) of a character that is there: its byte picks one of the 256 strings */
+static const char *trace_lua_ch(SpTraceIR *ir, SpTIRValue str, SpTIRValue at, SpTIRValue to, SpTIRValue *out) {
+    SArray *const t = g_tvm->lua_ch;
+    int64_t i = 0, j = 0;
+    SpTIRValue b, ar;
+    if (t == NULL || (at != to && !(trace_const_i64(ir, at, &i) && trace_const_i64(ir, to, &j) && i == j))) return "string sub: not one character";
+    const char *const why = trace_lua_byte(ir, str, at, &b);
+    if (why != NULL) return why;
+    return sp_tir_emit_const_ref(ir, (uint8_t)T_ARRAY, (uint64_t)(uintptr_t)t, &ar) && sp_tir_emit_aload(ir, SP_TIR_T_REF, (uint8_t)T_STRING, ar, b, out) ? NULL : "string sub";
+}
 static const char *trace_lua_bit(SpTraceIR *ir, int what, SpTIRValue x, SpTIRValue y, SpTIRValue *out) {
     static const char *const bad = "bit operation: operands";
     const int one = what >= 18;
@@ -4794,6 +4804,7 @@ static int trace_const_i64(const SpTraceIR *ir, SpTIRValue v, int64_t *out) {
     return 0;
 }
 
+enum { TRACE_LONG_BODY = 200 };   /* bytes of bytecode */
 enum { PATH_OPS_MAX = 1024 };   /* bytecode instructions of one recorded iteration, callees included */
 static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpValue *mslots, uint32_t stack_depth, uint32_t header,
                                const TraceStep *steps, unsigned count, SpTraceIR *ir,
@@ -6518,7 +6529,13 @@ walked:
                     stack[depth++] = r;
                     break;
                 }
-                if (nf != NULL && nf->nat != NULL && g_tvm->lua && (n == 1U || n == 2U) && lua_trace_native(nf->nat) >= 6 && (n == 2U) == (lua_trace_native(nf->nat) < 18)) {   /* s:byte(i), bit.band kept in a variable */
+                if (nf != NULL && nf->nat != NULL && g_tvm->lua && n == 3U && lua_trace_native(nf->nat) == 7) {   /* s:sub(i, i) */
+                    if (ir->value_types[fv] == SP_TIR_T_REF && !trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf)) goto done;
+                    if ((why = trace_lua_ch(ir, args[0], args[1], args[2], &r)) != NULL) goto done;
+                    stack[depth++] = r;
+                    break;
+                }
+                if (nf != NULL && nf->nat != NULL && g_tvm->lua && (n == 1U || n == 2U) && lua_trace_native(nf->nat) != 7 && lua_trace_native(nf->nat) >= 6 && (n == 2U) == (lua_trace_native(nf->nat) < 18)) {   /* s:byte(i), bit.band kept in a variable */
                     const int lk = lua_trace_native(nf->nat);
                     if (ir->value_types[fv] == SP_TIR_T_REF && !trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf)) goto done;
                     if ((why = lk == 6 ? trace_lua_byte(ir, args[0], args[1], &r) : trace_lua_bit(ir, lk, args[0], n == 2U ? args[1] : args[0], &r)) != NULL) goto done;
@@ -6786,7 +6803,7 @@ walked:
                 {
                     const SpTIRValue av[2] = {a2, b2};
                     const int lk2 = lua_trace_native(AS_FUNC(fvn)->nat);
-                    if (lk2 >= 5) {
+                    if (lk2 >= 5 && lk2 != 7) {
                         if (!trace_guard_once(ir, &gs, 1, recv, (uint64_t)(uintptr_t)md)) goto done;
                         if (lk2 == 22) {   /* Lua's a == b */
                             stack[depth++] = a2;
@@ -8095,7 +8112,9 @@ int jit_trace_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue 
         if (budget_before >= vm->ileft) root->entry_iters += budget_before - vm->ileft;
         if (root->entries >= 4096U) {
             const uint64_t need = min_iters > 0 && root->sunk != 0U ? ((uint64_t)min_iters + 3U) / 4U : (uint64_t)(min_iters > 0 ? min_iters : 0);
-            if (root->entry_iters * (1U + (uint64_t)root->turns) < root->entries * need && !root->dead) {   /* (an iteration with unrolled inner loops counts for all their turns) */
+            /* the longer the iteration, the fewer of them pay for an entry */
+            const uint64_t len = root->exit_pc > root->header ? root->exit_pc - root->header : 1U, w = len > TRACE_LONG_BODY ? len : TRACE_LONG_BODY;
+            if (root->entry_iters * (1U + (uint64_t)root->turns) * w / TRACE_LONG_BODY < root->entries * need && !root->dead) {   /* (an iteration with unrolled inner loops counts for all their turns) */
                 root->dead = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu entries ran %llu iterations)\n",

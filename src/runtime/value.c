@@ -602,6 +602,7 @@ SCoroutine *vm_new_coroutine(VM *vm, SFunc *fn, int64_t slots) {
     co->block_size = sz;
     (void)co_layout(blk, slots, &co->st);
     co->st.sp = co->st.stack;
+    co->err = v_nil();
     co->status = CO_SUSPENDED;
     return co;
 }
@@ -648,6 +649,7 @@ SpValue lua_resumed(VM *vm, SpValue v) {
 static SCoroutine *co_leave(VM *vm) {
     SCoroutine *co = vm->cur_co;
     exec_save(vm, &co->st);
+    if (co->nested) { co->nested = 0; vm->co_out = 1; }
     co->status = CO_SUSPENDED;
     if ((co->h.marked & 6U) == 2U) gc_remember(vm, &co->h);   /* an old coroutine's stack now holds values the collector has not seen */
     exec_load(vm, &co->caller);

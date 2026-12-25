@@ -525,7 +525,8 @@ Program *image_decode_from(VM *vm, const uint8_t *buf, size_t len, int own, char
         if (!own) sp_source_hash(d.pg, got);
         if (!own && memcmp(got, want_src, 32) != 0) bad = derr(&d, "source hash mismatch");
     }
-    if (!bad) bad = verify_program(d.pg, err, errsz);
+    if (!bad && !own) bad = verify_program(d.pg, err, errsz);   /* (the executable's own image was checked when it was built) */
+    if (!bad && own) for (int i = 0; i < d.pg->nprotos; i++) d.pg->protos[i]->own = strstr(d.pg->mods[d.pg->protos[i]->mod].file, "luafront") != NULL;
     for (uint32_t i = 0; i < d.nfree; i++) free(d.strs[i]);
     free(d.strs);
     free(d.slen);

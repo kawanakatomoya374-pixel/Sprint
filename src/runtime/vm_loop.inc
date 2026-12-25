@@ -89,7 +89,7 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
                 if (!trace_cap && trace_record_enabled) \
                     (void)fprintf(stderr, "trace-record: nesting limit reached; recorder disabled\n"); \
             } \
-            int trace_done_ = (trace_cap && (trace_cap->active || !proto_trace_blocked(proto, (uint32_t)((HDR) - proto->code)))) ? \
+            int trace_done_ = (trace_cap && (trace_cap->active || ((!proto->own || proto->jhot == 1) && !proto_trace_blocked(proto, (uint32_t)((HDR) - proto->code))))) ? \
                 vm_trace_capture_edge(trace_cap, proto, proto->code, (HDR), base, sp) : 0; \
             int trace_ran_ = 0; \
             if (trace_done_ && trace_jit_enabled && trace_cap && !trace_cap->overflow) { \
@@ -306,6 +306,7 @@ extern void opstat_note(unsigned op);
 #define OPSTAT(IP) ((void)0)
 #endif
 #define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); COVSTEP(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
+    if (__builtin_expect(vm->sw_kind == SW_RESUME, 0)) goto do_resume;   /* vm_co_run */
     for (;;) {
         ipc = pc;
         TRACE_STEP(ipc);
@@ -1019,6 +1020,7 @@ extern void opstat_note(unsigned op);
                     vm_co_release(vm, co);
                     sp = vm->sp;
                     LOAD_FRAME();
+                    if (co->nested) { co->nested = 0; vm->bret = r; RET(RS_OK); }
                     if (wasfor) pc = fexit;
                     else PUSH(r);
                     continue;
@@ -2105,6 +2107,7 @@ extern void opstat_note(unsigned op);
                     vm->sw_val = v_nil();
                     sp = vm->sp;
                     LOAD_FRAME();
+                    if (vm->co_out) { vm->co_out = 0; vm->bret = yr; RET(RS_OK); }
                     PUSH(yr);
                     continue;
                 }
@@ -2188,7 +2191,7 @@ extern void opstat_note(unsigned op);
 #if SP_JIT && !RUN_LOOP_RECORDING
             if ((nf->kind == FK_NORMAL || nf->kind == FK_CTOR || nf->kind == FK_DROP) &&
                 (p->has_rest ? (p->ndefaults == 0 && nargs >= p->nparams)    /* the rest array is built above, as the unit expects */
-                             : ((nargs == p->nparams && p->ndefaults == 0) || (p->ndefaults > 0 && (lit_defaults || (nargs == p->nparams && p->defk_state == 1)))))) {
+                             : ((nargs == p->nparams && p->ndefaults == 0) || (p->ndefaults > 0 && (lit_defaults || (nargs == p->nparams && (p->defk_state ? p->defk_state == 1 : proto_const_defaults(p)))))))) {
                 JitUnit *ju = p->junit;     /* methods and constructors reach compiled code here */
                 if (!ju) {
                     if (p->jcall > 1) p->jcall--;
@@ -2371,12 +2374,20 @@ extern void opstat_note(unsigned op);
                     PUSH(v_nil());
                     break;
                 }
+                if (co->nested && !lua1) {   /* the resumer is compiled code: it raises the error itself (l_cogo) */
+                    co->nested = 0;
+                    co->err = ev;
+                    if ((co->h.marked & 6U) == 2U) gc_remember(vm, &co->h);
+                    RET(RS_ERROR);
+                }
                 if (lua1) {   /* coroutine.resume: false and the error's value */
                     SpValue er[2] = {v_bool(0), v_nil()};
                     lua_errval(vm, ev, &er[1]);
+                    if (co->nested) { co->nested = 0; vm->bret = v_obj(T_ARRAY, array_from(vm, er, 2)); RET(RS_OK); }
                     PUSH(v_obj(T_ARRAY, array_from(vm, er, 2)));
                     break;
                 }
+                if (co->lua_mode == 2U) { SYNC(); ev = lua_wrap_error(vm, ev); }
                 continue;
             }
             if (top == 0) {
