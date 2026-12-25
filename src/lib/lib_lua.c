@@ -77,6 +77,15 @@ static int text_num(const char *s, size_t n, SpValue *out) {
     while (n && isspace((unsigned char)*s)) { s++; n--; }
     while (n && isspace((unsigned char)s[n - 1])) n--;
     if (n == 0 || n >= sizeof b) return 0;
+    {   /* the usual texts: a few digits, a plain decimal */
+        const size_t k = s[0] == '-';
+        size_t q = k;
+        int64_t v = 0;
+        double d;
+        if (n - k <= 18U) while (q < n && (unsigned)(s[q] - '0') < 10U) v = v * 10 + (s[q++] - '0');
+        if (q == n && n > k) { *out = k && v == 0 ? v_float(-0.0) : v_int(k ? -v : v); return 1; }
+        if (sp_dec_num(s, n, &d)) { *out = v_float(d); return 1; }
+    }
     memcpy(b, s, n);
     b[n] = 0;
     size_t i = b[0] == '-' || b[0] == '+';
@@ -2317,6 +2326,7 @@ int lua_pure_native(const NativeDesc *d) {
     for (const NativeDesc *q = lib_lua_fns; q->name; q++) { if (q == d) return 1; if (q->fn == l_sort) return 0; }
     return 0;
 }
+int lua_co_yields(const NativeDesc *d) { return d->fn == l_coyield; }
 int lua_co_native(const NativeDesc *d) { return d->fn == l_coresume || d->fn == l_cogo; }
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {

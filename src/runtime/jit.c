@@ -64,7 +64,9 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
 void jit_free_proto(Proto *p) { (void)p; }
 void jit_configure(VM *vm) { vm->jit_on = 0; }
 #endif
-void jit_run(VM *vm, JitUnit *u, SpValue *base) { (void)vm; (void)u; (void)base; }
+int jit_run(VM *vm, JitUnit *u, SpValue *base) { (void)vm; (void)u; (void)base; return 1; }
+int jit_co_resume(VM *vm, SCoroutine *co, SpValue v) { (void)vm; (void)co; (void)v; return 1; }
+void jit_co_drop(SCoroutine *co) { (void)co; }
 void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) { (void)p; (void)mark; (void)vm; }
 
 #else
@@ -2459,6 +2461,15 @@ static int jh_luafloor(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nativ
     }
     return jh_lua(vm, argv, argc, dst, fn, want);
 }
+/* the value number argv[1] of what a call gave: a list, or the value itself */
+static int jh_luanth(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)vm; (void)argc; (void)fn; (void)want;
+    const int64_t i = argv[1].type == T_INT ? argv[1].as.i : 0;
+    if (argv[0].type != T_ARRAY) { *dst = i == 0 ? argv[0] : v_nil(); return 1; }
+    const SArray *a = AS_ARRAY(argv[0]);
+    *dst = (uint64_t)i < (uint64_t)a->len ? array_get(a, i) : v_nil();
+    return 1;
+}
 /* a field an object does not have itself: in the table(s) its metatable's __index leads to */
 static int jh_luamiss(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     if (argv[0].type == T_TABLE && argv[1].type == T_STRING && vm->lua_names[0] != NULL) {
@@ -2687,11 +2698,13 @@ static int do_cmp_int(JC *c, uint32_t pc, int len, uint32_t *skip) {
     return do_cmp_branch(c, OP_EQ, jop, tpc, npc, npc + 5U - (pc + (uint32_t)len), skip);
 }
 static int emit_coresume(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd);
+static int emit_coyield(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd);
 static int do_native(JC *c, uint32_t pc, int len, int pm, int argc, const NativeDesc *nd, uint32_t *skip) {
     const int pb = c->dep - 1;
     double o;
     int is_sqrt = strcmp(nd->name, "sqrt") == 0;
     double (*lf)(double) = is_sqrt ? NULL : libm_fn(nd->name);
+    if (SP_JIT_X86 && lua_co_yields(nd) && c->cur_ic == 0) return emit_coyield(c, pc, len, pm, argc, nd);
     if (lua_co_native(nd) && argc >= nd->min_args && c->cur_ic == 0) return emit_coresume(c, pc, len, pm, argc, nd);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
         const int is_min = argc == 2 && (!strcmp(nd->name, "min") || !strcmp(nd->name, "min2")), is_max = argc == 2 && (!strcmp(nd->name, "max") || !strcmp(nd->name, "max2"));
@@ -2954,7 +2967,7 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
         /* for k, v in pairs(t): no iterator is made, FOR_PREP right behind gets the table itself */
         if (m != 0 && c->code[pc] == OP_INVOKE && c->code[pc + 4U] == OP_FOR_PREP && c->cur_ic == 0) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lfor);
         const int lk = lua_trace_native(nd);
-        return emit_nat_h(c, pc, pf, argc, nd, rty, rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : jh_lua);
+        return emit_nat_h(c, pc, pf, argc, nd, rty, rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
     }
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
 }
@@ -3806,6 +3819,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (f->kind != EK_K && f->hint && f->hint->type == T_CLASS) return do_construct(c, pc, len, argc, AS_CLASS(*f->hint));
     if (c->vm->lua && f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->nat && !site_poly(c->p, pc)) {   /* s:find(...), or a library function held in a variable */
         const NativeDesc *nd = AS_FUNC(*f->hint)->nat;
+        if (SP_JIT_X86 && lua_co_yields(nd) && c->cur_ic == 0) return emit_coyield(c, pc, len, pf, argc, nd);
         if (lua_co_native(nd) && argc >= nd->min_args && c->cur_ic == 0) return emit_coresume(c, pc, len, pf, argc, nd);
         if ((math_pure_native(nd) || lua_pure_native(nd)) && argc >= nd->min_args && (nd->max_args == -1 || argc <= nd->max_args)) {
             if (!emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_luavalue)) return 0;
@@ -7331,8 +7345,13 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     if (r->inl_extent && (vm->nframes >= vm->jit_fmax || (char *)base + r->inl_extent > (char *)vm->stack_end)) return 0;
     uint64_t before = vm->ileft;
     r->active++;
+    JRegion *const act = vm->jit_act;
+    SpValue *const abase = vm->jit_abase;
+    vm->jit_act = r; vm->jit_abase = base;
     int id = r->fn(vm, base, r->kt, fr);
+    vm->jit_act = act; vm->jit_abase = abase;
     r->active--;
+    if (id == JIT_YIELDED) return id;
     r->nent++;
     r->work += before - vm->ileft;
     jit_finish(vm, id);                 /* before any reset below: it reads this region's exit table */
@@ -7398,17 +7417,22 @@ JitUnit *jit_call_hot(VM *vm, SFunc *fn, SpValue *base) {
     return p->junit;
 }
 
-void jit_run(VM *vm, JitUnit *u, SpValue *base) {
+int jit_run(VM *vm, JitUnit *u, SpValue *base) {
     JRegion *r = u->owner;
     Frame *fr = &vm->frames[vm->nframes - 1];
     int fm = vm->nframes + 3000;
     vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
     vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
+    JRegion *const act = vm->jit_act;
+    SpValue *const abase = vm->jit_abase;
+    vm->jit_act = r; vm->jit_abase = base;
     int id = u->tramp(vm, base, u->kt, fr);
+    vm->jit_act = act; vm->jit_abase = abase;
+    if (id == JIT_YIELDED) return id;
     if (id < 0) {                       /* returned: the result sits below the base, the frame is gone */
         vm->sp = base;
         r->oks++;
-        return;
+        return 1;
     }
     int settle = 0;
     if (id == 0 && ++r->fails > 64 && r->fails > r->oks) {   /* it keeps refusing its callers' arguments */
@@ -7429,6 +7453,103 @@ void jit_run(VM *vm, JitUnit *u, SpValue *base) {
         if (f->fn->proto == r->proto) unit_recompile(vm, r->proto->jit, r, f);
         if (vm->jit_dbg) (void)fprintf(stderr, "jit: %s refused its arguments too often: compiled again\n", r->proto->name ? r->proto->name : "?");
     }
+    return 1;
 }
+
+#if SP_JIT_X86
+/* enter compiled code behind the call it stopped at: rdi = VM, rsi = SCoroutine.jy, edx = what the helper returns now (1: go on, 0: leave through the call's exit) */
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl sp_jit_co_enter\n"
+        ".hidden sp_jit_co_enter\n"
+        ".type sp_jit_co_enter,@function\n"
+        "sp_jit_co_enter:\n"
+        "    endbr64\n"
+        "    push %rbx\n    push %r12\n    push %r13\n    push %r14\n    push %r15\n    push %rbp\n"
+        "    sub $8,%rsp\n"
+        "    mov %rdi,%rbx\n"
+        "    mov %rsp," XSTR(L_VM_JRSP) "(%rbx)\n"
+        "    mov " XSTR(L_VM_SLOTS) "(%rbx),%r14\n"
+        "    mov (%rsi),%rbp\n    mov 8(%rsi),%r11\n    mov 16(%rsi),%r12\n    mov 24(%rsi),%r13\n    mov 32(%rsi),%r15\n"
+        "    mov 48(%rsi),%rcx\n"
+        "1:  sub $8,%rcx\n"                                /* the native stack, from its top down */
+        "    js 2f\n"
+        "    push 56(%rsi,%rcx)\n"
+        "    jmp 1b\n"
+        "2:  mov %edx,%eax\n"
+        "    jmp *%r11\n"
+        ".size sp_jit_co_enter,.-sp_jit_co_enter\n");
+extern int sp_jit_co_enter(VM *vm, const uint64_t *jy, int eax);
+_Static_assert(offsetof(SCoroutine, jstk) == offsetof(SCoroutine, jy) + 56U, "sp_jit_co_enter");
+/* coroutine.yield in compiled code. The coroutine keeps the registers and the piece of native stack below the region's entry; its frames and slots are
+ * where the interpreter would have them, and the code is where a collection is allowed: nothing else is needed to go on later. */
+static int jh_coyield(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)want;
+    SCoroutine *const co = vm->cur_co;
+    JRegion *const r = vm->jit_act;
+    SpValue v = v_nil();
+    const uint64_t len = (uint64_t)(uintptr_t)vm->jit_rsp - vm->jy[0];
+    if (co == NULL || r == NULL || vm->native_depth != co->depth || len > sizeof co->jstk) return 0;
+    if (argv[-1].type == T_FUNCTION ? AS_FUNC(argv[-1])->nat == NULL || AS_FUNC(argv[-1])->nat->fn != fn : argv[-1].type != T_MODULE) return 0;
+    for (int i = 0; i < vm->nframes; i++) if (vm->frames[i].kind != FK_NORMAL && vm->frames[i].kind != FK_CTOR && vm->frames[i].kind != FK_DROP) return 0;
+    if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    if (fn(vm, (int)argc, argv, &v) != 2) return 0;
+    vm->sw_kind = SW_NONE;
+    memcpy(co->jy, vm->jy + 1, 5U * sizeof co->jy[0]);
+    co->jy[6] = len;
+    memcpy(co->jstk, (const void *)(uintptr_t)vm->jy[0], (size_t)len);
+    co->jr = r;
+    co->jdst = dst;
+    co->jbase = vm->jit_abase;
+    co->jframe = vm->nframes - 1;
+    while (co->jframe > 0 && vm->frames[co->jframe].base != co->jbase) co->jframe--;
+    r->active++;
+    co->wants = 1U;
+    v = co_suspend(vm, vm->sw_val);
+    vm->sw_val = v_nil();
+    if (vm->co_out) vm->bret = v; else *vm->sp++ = v;
+    return 2;
+}
+static int emit_coyield(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd) {
+    if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    c->hq2 = (uint64_t)(uintptr_t)nd->fn;
+    EM(ST_hcoy, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), 0xff, (uint64_t)(uintptr_t)jh_coyield);
+    c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    c->st[c->dep - 1].hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+int jit_co_resume(VM *vm, SCoroutine *co, SpValue v) {
+    JRegion *const r = co->jr, *const act = vm->jit_act;
+    SpValue *const abase = vm->jit_abase, *const base = co->jbase;
+    const int drop = vm->frames[co->jframe].kind == FK_DROP, fm = vm->nframes + 3000;
+    co->jr = NULL;
+    *co->jdst = v;
+    co->wants = 0;
+    vm->jit_fmax = fm < vm->max_frames - 1 ? fm : vm->max_frames - 1;
+    vm->jit_flim = vm->jit_fmax > 0 ? &vm->frames[vm->jit_fmax - 1] : NULL;
+    vm->jit_act = r; vm->jit_abase = base;
+    const int id = sp_jit_co_enter(vm, co->jy, !co->closing);
+    vm->jit_act = act; vm->jit_abase = abase;
+    r->active--;
+    if (id == JIT_YIELDED) return id;
+    if (id < 0) vm->sp = drop ? base - 1 : base;   /* a function unit returned: the result sits below the base, the frame is gone */
+    else jit_finish(vm, id);
+    return 1;
+}
+void jit_co_drop(SCoroutine *co) {
+    if (co->jr != NULL) co->jr->active--;
+    co->jr = NULL;
+}
+#else
+static int emit_coyield(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd) { (void)pc; (void)len; (void)pf; (void)argc; (void)nd; FAIL("yield"); }
+int jit_co_resume(VM *vm, SCoroutine *co, SpValue v) { (void)vm; (void)co; (void)v; return 1; }
+void jit_co_drop(SCoroutine *co) { (void)co; }
+#endif
 
 #endif

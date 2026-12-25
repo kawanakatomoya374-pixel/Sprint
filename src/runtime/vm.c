@@ -757,7 +757,22 @@ int vm_co_run(VM *vm, SpValue *out) {
     Frame *const flim = vm->jit_flim;
     vm->sw_co->nested = 1;
     vm->native_depth++;
-    const RunStatus st = run_loop(vm);
+    SCoroutine *const co = vm->sw_co;
+    RunStatus st;
+    if (co->jr != NULL && !co->closing) {   /* it stopped in compiled code, and most likely stops there again: what the interpreter does at do_resume, without it */
+        const SpValue v = co->lua_mode == 0U || vm->sw_n == 0 ? v_obj(T_ARRAY, vm->lua_none) : vm->sw_val;
+        vm->sw_kind = SW_NONE;
+        vm->sw_val = v_nil();
+        exec_save(vm, &co->caller);
+        co->resumer = vm->cur_co;
+        if (vm->cur_co) vm->cur_co->status = CO_NORMAL;
+        vm->cur_co = co;
+        co->status = CO_RUNNING;
+        exec_load(vm, &co->st);
+        co->depth = vm->native_depth;
+        if (jit_co_resume(vm, co, v) == JIT_YIELDED) { vm->co_out = 0; st = RS_OK; }
+        else st = run_loop(vm);
+    } else st = run_loop(vm);
     vm->native_depth--;
     vm->jit_rsp = rsp;
     vm->jit_fmax = fmax;

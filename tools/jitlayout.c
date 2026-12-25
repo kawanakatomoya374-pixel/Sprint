@@ -65,6 +65,7 @@ int main(void) {
     P("L_VM_LKE", offsetof(VM, lk_e));
     P("L_VM_LKK", offsetof(VM, lk_k));
     P("L_VM_LKVER", offsetof(VM, lk_ver));
+    P("L_VM_JY", offsetof(VM, jy));
     P("L_CLS_DFLT", offsetof(SClass, dflt));
     P("L_INST_NSLOTS", offsetof(SInstance, nslots));
     P("L_VM_BYTES", offsetof(VM, bytes));

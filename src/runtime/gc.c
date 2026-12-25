@@ -226,7 +226,7 @@ static void free_obj(VM *vm, Obj *o) {
     case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents - (((STable *)o)->idx ? 0 : ((STable *)o)->idxcap)); free(((STable *)o)->idx); break;
     case T_FUNCTION: if (!o->icap) free(((SFunc *)o)->up); break;
     case T_CLASS: free(((SClass *)o)->dflt); break;
-    case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
+    case T_COROUTINE: jit_co_drop((SCoroutine *)o); co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
     case T_NATIVE: {
         SNativeObj *no = (SNativeObj *)o;
         if (no->cls->release) no->cls->release(no->data);
@@ -541,7 +541,7 @@ void vm_free(VM *vm) {
         case T_TABLE: if (!table_inline((STable *)o)) free(((STable *)o)->ents - (((STable *)o)->idx ? 0 : ((STable *)o)->idxcap)); free(((STable *)o)->idx); break;
         case T_FUNCTION: if (!o->icap) free(((SFunc *)o)->up); break;
         case T_CLASS: free(((SClass *)o)->dflt); break;
-        case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;
+        case T_COROUTINE: co_block_free(((SCoroutine *)o)->block, ((SCoroutine *)o)->block_size); break;   /* (the compiled code it may stop in is gone with the program) */
         case T_NATIVE: {
             SNativeObj *no = (SNativeObj *)o;
             if (no->cls->release) no->cls->release(no->data);

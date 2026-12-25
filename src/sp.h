@@ -666,6 +666,10 @@ typedef struct SCoroutine {
     int depth;         /* vm->native_depth when it was resumed */
     int nested;        /* compiled code resumed it: it runs in an interpreter loop of its own, which ends when it stops (vm_co_run) */
     SpValue err;       /* the error it ended with, for its resumer to raise */
+    struct JRegion *jr;   /* stopped inside compiled code: the region the interpreter had entered (its code stays while this is set), NULL otherwise */
+    SpValue *jdst, *jbase;   /* where the values of the next resume go; the base of the frame the region was entered with */
+    int jframe;        /* that frame */
+    uint64_t jy[7], jstk[32];   /* rbp, address, r12, r13, r15, unused, length of the native stack between the entry and the call; the stack */
 } SCoroutine;
 
 enum { SW_NONE = 0, SW_RESUME = 1, SW_CLOSE = 2, SW_YIELD = 3 };
@@ -895,6 +899,9 @@ struct VM {
     uint64_t trace_lleft;   /* the budget when a trace was last left for another reason: that iteration goes round the chain of variants */
     uint32_t trace_round;   /* ... and those not tried yet (+ 1) */
     uint64_t trace_key;     /* the class, prototype or object found where a trace expected another one */
+    uint64_t jy[6];         /* compiled code at a call that may stop its coroutine: rsp, rbp, the address behind the call, r12, r13, r15 */
+    struct JRegion *jit_act;   /* the region the interpreter entered last ... */
+    SpValue *jit_abase;     /* ... and its frame's base */
 };
 
 
@@ -1006,6 +1013,7 @@ int table_set_raw(VM *vm, STable *t, SpValue key, SpValue val);
 int64_t table_find_any(VM *vm, STable *t, SpValue key);      /* entry index or -1 */
 int lua_pure_native(const NativeDesc *d);
 SpValue lua_wrap_error(VM *vm, SpValue e);
+int lua_co_yields(const NativeDesc *d);          /* coroutine.yield */
 int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what coroutine.wrap calls: they ask for a switch */
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
@@ -1236,7 +1244,10 @@ int jit_pure_is_bool(const Proto *p);   /* p->pure returns a bool, not an int */
 void jit_pure_free(Proto *p);
 int jit_pure_enter(VM *vm, Proto *p, const SpValue *args, uint64_t *left, int64_t *out);
 /* Run a unit whose frame is already pushed (nf = top frame, base = its base); state as for jit_site. */
-void jit_run(VM *vm, JitUnit *u, SpValue *base);
+int jit_run(VM *vm, JitUnit *u, SpValue *base);   /* JIT_YIELDED: a coroutine stopped in there */
+enum { JIT_YIELDED = 0x7ffffffe };
+int jit_co_resume(VM *vm, SCoroutine *co, SpValue v);   /* a coroutine that stopped in compiled code goes on there: 1 or JIT_YIELDED */
+void jit_co_drop(SCoroutine *co);                       /* it never will */
 void jit_free_proto(Proto *p);
 void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm); /* GC: objects compiled code refers to */
 void jit_configure(VM *vm);

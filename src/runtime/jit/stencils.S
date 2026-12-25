@@ -2667,6 +2667,40 @@ ST hnat                         # slot H0 <- HQ2(vm, the H2 args from slot H1) t
     test %eax,%eax
     jz JIT_X
 
+ST hcoy                         # as hnat, for a function that may stop the running coroutine: then (2) this code is left as it stands, and entered again behind the call
+    lea H3(%r12),%rax
+    mov %rax,L_VM_SP(%rbx)
+    mov %rsp,L_VM_JY(%rbx)
+    mov %rbp,L_VM_JY+8(%rbx)
+    lea 1f(%rip),%rax
+    mov %rax,L_VM_JY+16(%rbx)
+    mov %r12,L_VM_JY+24(%rbx)
+    mov %r13,L_VM_JY+32(%rbx)
+    mov %r15,L_VM_JY+40(%rbx)
+    mov %rbx,%rdi
+    lea H1(%r12),%rsi
+    mov $H2,%edx
+    lea H0(%r12),%rcx
+    movabs $HQ2,%r8
+    mov $H4,%r9d
+    movabs $HQ,%rax
+    call *%rax
+1:  test %eax,%eax
+    jz JIT_X
+    cmp $1,%eax
+    je 2f
+    mov L_VM_JRSP(%rbx),%rsp
+    add $8,%rsp
+    pop %rbp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    mov $0x7ffffffe,%eax        # (JIT_YIELDED)
+    ret
+2:
+
 ST hleq                         # Lua's ==: slot H0 <- slot H1 == slot H1+16 where that is a look at the two slots, else as hnat
     mov H1(%r12),%rcx
     mov H1+8(%r12),%rdx

@@ -213,6 +213,40 @@ static int parse_int_text(const char *s, size_t n, int64_t *out) {
     return 1;
 }
 
+/* A plain decimal number ([+-]digits[.digits][e[+-]digits]) whose digits make an integer below 2^53 and whose power of ten is exact: one multiplication or
+ * division then rounds correctly, as strtod would. 0: another kind of text, or not that simple. */
+int sp_dec_num(const char *s, size_t n, double *out) {
+    static const double pw[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const char *p = s, *const end = s + n, *first;
+    const int neg = p < end && *p == '-';
+    uint64_t m = 0U;
+    long e10 = 0;
+    ptrdiff_t nd;
+    if (p < end && (*p == '-' || *p == '+')) p++;
+    first = p;
+    while (p < end && (unsigned)(*p - '0') < 10U) m = m * 10U + (uint64_t)(*p++ - '0');
+    nd = p - first;
+    if (p < end && *p == '.') {
+        const char *const f = ++p;
+        while (p < end && (unsigned)(*p - '0') < 10U) m = m * 10U + (uint64_t)(*p++ - '0');
+        nd += p - f;
+        e10 = -(long)(p - f);
+    }
+    if (nd < 1 || nd > 18 || m > (UINT64_C(1) << 53)) return 0;
+    if (p < end && (*p == 'e' || *p == 'E')) {
+        int x = 0, ng;
+        p++;
+        ng = p < end && *p == '-';
+        if (p < end && (*p == '-' || *p == '+')) p++;
+        if (p >= end || end - p > 3) return 0;
+        while (p < end && (unsigned)(*p - '0') < 10U) x = x * 10 + (*p++ - '0');
+        e10 += ng ? -x : x;
+    }
+    if (p != end || e10 < -22 || e10 > 22) return 0;
+    const double d = e10 < 0 ? (double)m / pw[-e10] : (double)m * pw[e10];
+    *out = neg ? -d : d;
+    return 1;
+}
 int sp_parse_int_text(const char *s, size_t n, int64_t *out) { return parse_int_text(s, n, out); }   /* the JIT's to_int helper */
 
 static int n_to_int(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -258,7 +292,9 @@ static int n_to_float(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         if (ok) {
             buf[bl] = 0;
             char *end;
-            double d = strtod(buf, &end);
+            double d;
+            if (sp_dec_num(buf, bl, &d)) { *ret = v_float(d); return 0; }
+            d = strtod(buf, &end);
             if (bl > 0 && *end == 0 && !isinf(d)) { *ret = v_float(d); return 0; }
         }
         return vm_set_error(vm, E_VALUE, "invalid float literal: \"%s\"", s->dp);

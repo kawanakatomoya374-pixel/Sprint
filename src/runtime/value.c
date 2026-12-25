@@ -671,6 +671,7 @@ SpValue co_suspend(VM *vm, SpValue v) {
 }
 
 void vm_co_release(VM *vm, SCoroutine *co) {
+    jit_co_drop(co);
     if (co->block) {
         co_block_free(co->block, co->block_size);
         vm->bytes -= co->block_size;

@@ -342,6 +342,7 @@ enum {
     ST_hconcat,
     ST_htrace,
     ST_hnat,
+    ST_hcoy,
     ST_hleq,
     ST_ff_fn,
     ST_ff_ia0,
@@ -3578,6 +3579,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {13684, 88, 1584, 13}, /* hconcat */
     {13772, 164, 1597, 25}, /* htrace */
     {13936, 112, 1622, 19}, /* hnat */
+    {14048, 0, 1641, 0}, /* hcoy */
     {14048, 0, 1641, 0}, /* hleq */
     {14048, 44, 1641, 8}, /* ff_fn */
     {14092, 16, 1649, 3}, /* ff_ia0 */

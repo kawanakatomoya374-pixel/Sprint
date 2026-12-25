@@ -56,6 +56,7 @@
 #define L_VM_LKE 30872
 #define L_VM_LKK 30880
 #define L_VM_LKVER 30888
+#define L_VM_JY 39520
 #define L_CLS_DFLT 80
 #define L_INST_NSLOTS 24
 #define L_VM_BYTES 12528

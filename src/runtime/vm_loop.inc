@@ -117,7 +117,9 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
                 if (proto->jhot > 1) proto->jhot--; \
                 else { \
                     vm->ileft = left; \
-                    if (jit_site(vm, proto, (HDR), base, sp)) { left = vm->ileft; sp = vm->sp; LOAD_FRAME(); JR = pc; SIDE_REQ(); } \
+                    const int js_ = jit_site(vm, proto, (HDR), base, sp); \
+                    if (__builtin_expect(js_ == JIT_YIELDED, 0)) goto co_yielded; \
+                    if (js_) { left = vm->ileft; sp = vm->sp; LOAD_FRAME(); JR = pc; SIDE_REQ(); } \
                 } \
             } \
             /* A loop recording just started (or ended): continue in the other interpreter variant. The cold state \
@@ -771,7 +773,7 @@ extern void opstat_note(unsigned op);
                         }
                         if (ju) {
                             vm->ileft = left;
-                            jit_run(vm, ju, nb);
+                            if (__builtin_expect(jit_run(vm, ju, nb) == JIT_YIELDED, 0)) goto co_yielded;
                             left = vm->ileft;
                             sp = vm->sp;
                             LOAD_FRAME();
@@ -2200,7 +2202,7 @@ extern void opstat_note(unsigned op);
                 if (ju) {
                     const int nfr = vm->nframes, drop = nf->kind == FK_DROP;
                     SYNC();
-                    jit_run(vm, ju, nb);
+                    if (__builtin_expect(jit_run(vm, ju, nb) == JIT_YIELDED, 0)) goto co_yielded;
                     left = vm->ileft;
                     sp = vm->sp;
                     if (drop && vm->nframes < nfr) sp--;
@@ -2255,6 +2257,11 @@ extern void opstat_note(unsigned op);
             co->waiting = NULL;
             sp = vm->sp;
             goto do_resume;
+        } else if (co->jr != NULL) {   /* it stopped in compiled code */
+            const SpValue v = co->lua_mode == 0U || vm->sw_n == 0 ? v_obj(T_ARRAY, vm->lua_none) : vm->sw_val;
+            vm->sw_val = v_nil();
+            if (jit_co_resume(vm, co, v) == JIT_YIELDED) goto co_yielded;
+            left = vm->ileft;
         } else if (co->wants) {
             co->wants = 0;
             *vm->sp++ = co->lua_mode == 0U || vm->sw_n == 0 ? v_obj(T_ARRAY, vm->lua_none) : vm->sw_val;
@@ -2267,6 +2274,14 @@ extern void opstat_note(unsigned op);
             ev = take_pending(vm);
             goto unwind;
         }
+        continue;
+    }
+
+    co_yielded: {   /* a coroutine stopped inside compiled code: its resumer goes on, the values are on its stack (or in bret for vm_co_run) */
+        left = vm->ileft;
+        if (vm->co_out) { vm->co_out = 0; RET(RS_OK); }
+        sp = vm->sp;
+        LOAD_FRAME();
         continue;
     }
 
