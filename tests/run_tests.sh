@@ -77,6 +77,12 @@ for f in tests/repl/*.in; do
     if [ "$out" = "$(cat "$b.out")" ] && [ "$rc" = "$exp_rc" ]; then pass=$((pass+1))
     else fail=$((fail+1)); echo "FAIL repl $f (rc=$rc, expected $exp_rc)"; fi
 done
+# sprint lua FILE: the command (it runs the image built into the binary, if there is one) gives what the module gives
+for f in tests/cases/lua/*.sp; do
+    b=${f%.sp}
+    if [ "$("$SPRINT" lua "$b.lua" 2>/dev/null)" = "$(cat "$b.out")" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "FAIL sprint lua $b.lua"; fi
+done
 # program images: compile, run the image, compare with the source run; corrupted images are rejected
 img=build/test-image.spc
 check_img() { # name, source, expected-out-file, expected-rc

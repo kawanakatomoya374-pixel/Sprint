@@ -611,7 +611,7 @@ static int z_deflate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t level = opt_int(vm, argc, argv, 1, 6, "level", &bad);
     if (bad) return 1;
     if (level < 0 || level > 9) return vm_set_error(vm, E_VALUE, "compress.deflate: level must be 0 to 9");
-    ZOut o = {NULL, 0, 0, (size_t)1 << 40, 0};
+    ZOut o = {NULL, 0, 0, SIZE_MAX / 4, 0};
     if (deflate_run(&o, p, n, (int)level)) { free(o.d); return vm_set_error(vm, E_MEMORY, "compress.deflate: out of memory"); }
     *ret = typed_u8_from(vm, o.d ? o.d : (const uint8_t *)"", o.len);
     free(o.d);

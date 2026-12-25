@@ -478,7 +478,7 @@ static int dec_debug(Dec *d, Rd *s) {
     return s->bad || s->pos != s->n ? derr(d, "debug section size mismatch") : 0;
 }
 
-static int dec_container(const uint8_t *buf, size_t len, Rd sec[6], int *nsec, uint8_t want_src[32], char *err, size_t errsz) {
+static int dec_container(const uint8_t *buf, size_t len, int own, Rd sec[6], int *nsec, uint8_t want_src[32], char *err, size_t errsz) {
     Dec tmp = {NULL, NULL, NULL, NULL, 0, 0, err, errsz};
     if (len < 96) return derr(&tmp, "image too short");
     if (memcmp(buf, "SPRC", 4) != 0) return derr(&tmp, "bad magic");
@@ -491,8 +491,8 @@ static int dec_container(const uint8_t *buf, size_t len, Rd sec[6], int *nsec, u
     if (feats != 0) return derr(&tmp, "unsupported required features 0x%x", feats);
     if (psize > (uint64_t)len || (uint64_t)len != 64u + psize + 32u) return derr(&tmp, "file length does not match payload size");
     uint8_t digest[32];
-    sp_sha256(buf + 64, (size_t)psize, digest);
-    if (memcmp(digest, buf + 64 + psize, 32) != 0) return derr(&tmp, "checksum mismatch");
+    if (!own) sp_sha256(buf + 64, (size_t)psize, digest);
+    if (!own && memcmp(digest, buf + 64 + psize, 32) != 0) return derr(&tmp, "checksum mismatch");
     memcpy(want_src, buf + 32, 32);
     Rd r = {buf + 64, (size_t)psize, 0, 0};
     *nsec = (flags & 1u) ? 6 : 5;
@@ -509,19 +509,21 @@ static int dec_container(const uint8_t *buf, size_t len, Rd sec[6], int *nsec, u
     return r.pos != r.n ? derr(&tmp, "trailing bytes after sections") : 0;
 }
 
-Program *image_decode(VM *vm, const uint8_t *buf, size_t len, char *err, size_t errsz) {
+Program *image_decode(VM *vm, const uint8_t *buf, size_t len, char *err, size_t errsz) { return image_decode_from(vm, buf, len, 0, err, errsz); }
+/* own: the image is a part of this very executable (cli/boot_img.c): no checksum, all the other checks stay */
+Program *image_decode_from(VM *vm, const uint8_t *buf, size_t len, int own, char *err, size_t errsz) {
     Dec d = {program_new(), vm, NULL, NULL, 0, 0, err, errsz};
     Rd sec[6];
     d.pg->hostvm = vm;
     int nsec = 0;
     uint8_t want_src[32], got[32];
     err[0] = 0;
-    int bad = dec_container(buf, len, sec, &nsec, want_src, err, errsz) || dec_strings(&d, &sec[0]) ||
+    int bad = dec_container(buf, len, own, sec, &nsec, want_src, err, errsz) || dec_strings(&d, &sec[0]) ||
               dec_modules(&d, &sec[1]) || dec_protos(&d, &sec[2]) || dec_classes(&d, &sec[3]) ||
               dec_links(&d, &sec[4]) || (nsec == 6 && dec_debug(&d, &sec[5]));
     if (!bad) {
-        sp_source_hash(d.pg, got);
-        if (memcmp(got, want_src, 32) != 0) bad = derr(&d, "source hash mismatch");
+        if (!own) sp_source_hash(d.pg, got);
+        if (!own && memcmp(got, want_src, 32) != 0) bad = derr(&d, "source hash mismatch");
     }
     if (!bad) bad = verify_program(d.pg, err, errsz);
     for (uint32_t i = 0; i < d.nfree; i++) free(d.strs[i]);

@@ -359,6 +359,12 @@ int sp_tir_emit_aload(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTI
     if (!tir_value_type(ir, array, &ta) || ta != SP_TIR_T_REF || !tir_value_type(ir, index, &tb) || tb != SP_TIR_T_I64) return 0;
     return tir_append(ir, SP_TIR_ALOAD, elem_type, array, index, 0U, (uint64_t)elem_tag, 1, out);
 }
+/* table[key] with a string that is only known at run time (aux 8 | 64); absent: the key is expected not to be there (| 16) */
+int sp_tir_emit_sget(SpTraceIR *ir, SpTIRType elem_type, uint8_t elem_tag, SpTIRValue table, SpTIRValue key, int absent, SpTIRValue *out) {
+    SpTIRType ta, tb;
+    if (!tir_value_type(ir, table, &ta) || ta != SP_TIR_T_REF || !tir_value_type(ir, key, &tb) || tb != SP_TIR_T_REF) return 0;
+    return tir_append(ir, SP_TIR_ALOAD, elem_type, table, key, absent ? 8U | 64U | 16U : 8U | 64U, (uint64_t)elem_tag, 1, out);
+}
 int sp_tir_emit_alen(SpTraceIR *ir, SpTIRValue array, SpTIRValue *out) {
     SpTIRType ta;
     if (!tir_value_type(ir, array, &ta) || ta != SP_TIR_T_REF) return 0;
@@ -1855,7 +1861,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             break;
         case SP_TIR_ALOAD:
             if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
-                !tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != SP_TIR_T_I64 ||
+                !tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != ((in->aux & 64U) ? SP_TIR_T_REF : SP_TIR_T_I64) ||
                 in->imm > 255U) {
                 tir_error(message, message_size, "invalid array load operands");
                 goto done;

@@ -53,6 +53,8 @@ class Var:
     let fun = nil
     let val = nil
     let int = false
+    let fl = false      # holds fractions (class Floats)
+    let el = false      # a table with fractions in it
     func init(self, name):
         self.name = name
 
@@ -65,6 +67,7 @@ class Fun:
     let rets = []       # the expression lists of its return statements
     let multi = false
     let jumps = false   # has a goto
+    let fl = false      # gives fractions (class Floats)
     func init(self, id, name):
         self.id = id
         self.name = name
@@ -291,7 +294,173 @@ func as_float(n):
     if x.k == "num" and len(x.a) >= 8 and L.find(x.a, "^%-?%d+$") != nil and (len(x.a) > 9 or to_int(x.a) >= 16777216 or to_int(x.a) <= -16777216):
         x.a = f"{x.a}.0"
 
+# Every number of Lua is a float; here an integer literal is an integer. A variable that starts as 0 and holds fractions later would change its type on
+# the way, which is what compiled code likes least. So the places that hold fractions are looked for - variables, fields (by name), the elements of
+# tables, what functions take and give - and integer literals that go to such a place are written as floats. It is the same number either way.
+const FLOATS = {"math.sqrt": true, "math.sin": true, "math.cos": true, "math.tan": true, "math.asin": true, "math.acos": true, "math.atan": true, "math.atan2": true, "math.exp": true,
+    "math.log": true, "math.pow": true, "math.rad": true, "math.deg": true, "math.pi": true, "math.huge": true, "os.clock": true, "love.timer.getDelta": true, "love.timer.getTime": true}
+class Floats:
+    let facts = []      # [place, expression]: a Var, a Fun, the name of a field, or [table expression]
+    let calls = []
+    let funs = {}       # by the name of the field they are kept in
+    let fields = {}
+    let more = false
+    func init(self):
+        self.facts = []
+        self.calls = []
+        self.funs = {}
+        self.fields = {}
+    func put(self, t, e):   # t = e
+        if t.k == "loc":
+            self.facts.append([t.a, e])
+        elif t.k == "idx" and t.b.k == "str":
+            self.facts.append([t.b.a, e])
+            if e.k == "fn":
+                self.funs[t.b.a] = (self.funs[t.b.a] ?? [])
+                self.funs[t.b.a].append(e.a)
+        elif t.k == "idx":
+            self.facts.append([[t.a], e])
+    func path(self, e):     # "math.sin" of an expression
+        if e.k == "glob":
+            return e.a
+        if e.k == "loc" and not e.a.set and e.a.val != nil and (e.a.val.k == "idx" or e.a.val.k == "glob"):
+            return self.path(e.a.val)
+        if e.k == "idx" and e.b.k == "str" and (e.a.k == "glob" or e.a.k == "idx"):
+            let p = self.path(e.a)
+            return f"{p}.{e.b.a}" if p != nil else nil
+        return nil
+    func is_fl(self, e):
+        match e.k:
+            case "num":
+                return e.a.find(".") >= 0 and not e.a.ends_with(".0")
+            case "loc":
+                return e.a.fl
+            case "par":
+                return self.is_fl(e.a)
+            case "un":
+                return e.a == "-" and self.is_fl(e.b)
+            case "bin":
+                if e.a == "/":
+                    return true
+                if e.a == "+" or e.a == "-" or e.a == "*" or e.a == "%" or e.a == "^" or e.a == "or":
+                    return self.is_fl(e.b) or self.is_fl(e.c)
+                return e.a == "and" and self.is_fl(e.c)
+            case "idx":
+                if e.b.k == "str":
+                    return self.fields[e.b.a] ?? FLOATS[self.path(e) ?? ""] ?? false
+                return self.elems(e.a)
+            case "call":
+                if e.a.k == "loc" and e.a.a.fun != nil:
+                    return e.a.a.fun.fl
+                let p = self.path(e.a)
+                if p != nil and (FLOATS[p] or (p == "math.random" and len(e.b) == 0)):
+                    return true
+                if (p == "math.max" or p == "math.min" or p == "math.abs" or p == "math.fmod") and len(e.b) > 0:
+                    return self.is_fl(e.b[0]) or self.is_fl(e.b[len(e.b) - 1])
+                return e.a.k == "idx" and e.a.b.k == "str" and self.gives(e.a.b.a)
+            case "meth":
+                return self.gives(e.b)
+            case _:
+                return false
+    func gives(self, name):
+        for f in self.funs[name] ?? []:
+            if f.fl:
+                return true
+        return false
+    func elems(self, e):    # has the table fractions in it?
+        if e.k == "loc":
+            return e.a.el
+        if e.k == "idx":
+            return (self.fields[f"{e.b.a}[]"] ?? false) if e.b.k == "str" else self.elems(e.a)
+        if e.k == "tab":
+            for it in e.a:
+                if (it[0] == nil or it[0].k != "str") and self.is_fl(it[1]):
+                    return true
+        return false
+    func mark(self, t):     # the elements of the table t are fractions
+        if t.k == "loc" and not t.a.el:
+            t.a.el = true
+            self.more = true
+        elif t.k == "idx" and t.b.k == "str":
+            if not self.fields[f"{t.b.a}[]"]:
+                self.fields[f"{t.b.a}[]"] = true
+                self.more = true
+        elif t.k == "idx":
+            self.mark(t.a)
+    func solve(self):
+        for c in self.calls:    # what a function is called with goes to its parameters
+            let fs = nil
+            let at = 0
+            if c.k == "meth":
+                fs = self.funs[c.b]
+                at = 1
+            elif c.a.k == "loc" and c.a.a.fun != nil:
+                fs = [c.a.a.fun]
+            elif c.a.k == "idx" and c.a.b.k == "str":
+                fs = self.funs[c.a.b.a]
+            let args = c.c if c.k == "meth" else c.b
+            for f in fs ?? []:
+                for i, x in args:
+                    if i + at < len(f.params):
+                        self.facts.append([f.params[i + at], x])
+        for _ in range(8):
+            self.more = false
+            for x in self.facts:
+                let t = x[0]
+                let e = x[1]
+                if type(t) == "string":
+                    if not self.fields[t] and self.is_fl(e):
+                        self.fields[t] = true
+                        self.more = true
+                    if not self.fields[f"{t}[]"] and self.elems(e):
+                        self.fields[f"{t}[]"] = true
+                        self.more = true
+                elif type(t) == "array":
+                    if self.is_fl(e) or self.elems(e):
+                        self.mark(t[0])
+                else:
+                    if not t.fl and self.is_fl(e):
+                        t.fl = true
+                        self.more = true
+                    if t is Var and not t.el and self.elems(e):
+                        t.el = true
+                        self.more = true
+            if not self.more:
+                break
+        for x in self.facts:
+            let t = x[0]
+            if self.fields[t] if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t.fl:
+                self.write(x[1])
+            if x[1].k == "tab" and ((self.fields[f"{t}[]"] ?? false) if type(t) == "string" else self.elems(t[0]) if type(t) == "array" else t is Var and t.el):
+                for it in x[1].a:
+                    if it[0] == nil or it[0].k != "str":
+                        self.write(it[1])
+    func write(self, e):    # an integer literal as a float
+        match e.k:
+            case "num":
+                if L.find(e.a, "^%-?%d+$") != nil:
+                    e.a = f"{e.a}.0"
+            case "par":
+                self.write(e.a)
+            case "un":
+                if e.a == "-":
+                    self.write(e.b)
+            case "bin":
+                if e.a == "or":
+                    self.write(e.b)
+                    self.write(e.c)
+                elif e.a == "and":
+                    self.write(e.c)
+                elif e.a == "+" or e.a == "-" or e.a == "*" or e.a == "%":   # i * 5 as i * 5.0
+                    if e.c.k == "num":
+                        self.write(e.c)
+                    elif e.b.k == "num":
+                        self.write(e.b)
+            case _:
+                pass
+
 class Parser:
+    let fl = nil
     let ks = []
     let vs = []
     let ls = []
@@ -308,6 +477,7 @@ class Parser:
         self.vs = t[1]
         self.ls = t[2]
         self.name = name
+        self.fl = Floats()
         self.gset = {}
         self.scopes = []
         self.funs = []
@@ -443,6 +613,7 @@ class Parser:
                             v.fun = es[i].a
                         else:
                             v.val = es[i]
+                        self.fl.facts.append([v, es[i]])
                 return N("local", line, vars, es)
             case "if":
                 self.p += 1
@@ -489,6 +660,9 @@ class Parser:
                     let body = self.block()
                     self.scopes.pop()
                     self.need("end")
+                    self.fl.facts.append([v, a])
+                    if c != nil:
+                        self.fl.facts.append([v, c])
                     return N("for", line, v, a, b, c, body)
                 let ns = self.names(first)
                 self.need("in")
@@ -523,6 +697,7 @@ class Parser:
                         break
                 let f = self.function(name, method)
                 self.assigned(target)
+                self.fl.put(target, f)
                 return N("set", line, [target], [f])
             case "return":
                 self.p += 1
@@ -531,6 +706,8 @@ class Parser:
                 if q != "eof" and q != "end" and q != "else" and q != "elseif" and q != "until" and q != ";":
                     es = self.exprs()
                 self.fs.rets.append(es)
+                if len(es) > 0:
+                    self.fl.facts.append([self.fs, es[0]])
                 return N("ret", line, es)
             case "break":
                 self.p += 1
@@ -558,6 +735,9 @@ class Parser:
                 if t.k != "loc" and t.k != "glob" and t.k != "idx":
                     self.fail("cannot assign")
                 self.assigned(t)
+            for i, t in targets:
+                if i < len(es):
+                    self.fl.put(t, es[i])
             return N("set", line, targets, es)
         if e.k != "call" and e.k != "meth":
             self.fail("syntax error")
@@ -602,8 +782,10 @@ class Parser:
                 self.p += 1
                 let m = self.ident()
                 e = N("meth", line, e, m, self.args())
+                self.fl.calls.append(e)
             elif k == "(" or k == "str" or k == "{":
                 e = N("call", line, e, self.args())
+                self.fl.calls.append(e)
             else:
                 return e
     func args(self):
@@ -629,6 +811,7 @@ class Parser:
                 let key = N("str", line, self.ident())
                 self.p += 1
                 items.append([key, self.named(key.a)])
+                self.fl.put(N("idx", line, key, key), items[len(items) - 1][1])
             elif k == "[":
                 self.p += 1
                 let key = self.expr(0)
@@ -1313,6 +1496,7 @@ func changes_env(ps):
 export func translate(src, name, as_function = false, env = 0):
     let ps = Parser(src, name)
     let main = ps.chunk()
+    ps.fl.solve()
     let g = Gen(name, ps.gset)
     let cells = changes_env(ps)
     g.own_env = env == 2 or cells

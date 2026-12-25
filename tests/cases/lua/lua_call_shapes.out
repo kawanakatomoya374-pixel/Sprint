@@ -1,0 +1,9 @@
+3758500 3753750 3756750 13545000 46500 10069 3000 4507500 19893
+1517948	1000	2	nil	3	4000
+2000
+63000
+1125375	5998	375	375	0	0
+2	true	375	10	1
+false	tests/cases/lua/lua_call_shapes.lua:57: attempt to index a nil value (key 'a')
+false	tests/cases/lua/lua_call_shapes.lua:58: attempt to call a nil value
+false	tests/cases/lua/lua_call_shapes.lua:3: attempt to perform arithmetic on a table value

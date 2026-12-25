@@ -1016,6 +1016,17 @@ ST ucall
     UC_CHECKS H1
     UC_EFFECT H1, 0, HQ
 
+// the same after jh_lua_args, which has checked everything and has filled every local of the callee
+ST ucall_v
+    ldr x0, [x20, :lo12:H0+8]
+    ldr x1, [x0, #L_SFUNC_PROTO]
+    ldr x2, [x1, #L_PROTO_JUNIT]
+    LDI32 8, H0
+    add x8, x20, x8
+    add x8, x8, #16
+    ldr w5, [x19, #L_VM_NFRAMES]
+    UC_EFFECT 0x7fff, 0, HQ
+
 // method call on an instance: slot H0 = receiver, H1 more arguments, the method value is constant H2 (kt)
 .macro UINVOKE kind
     ldr x0, [x21, :lo12:H2+8]

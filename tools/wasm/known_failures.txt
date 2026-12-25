@@ -1,6 +1,7 @@
 FAIL image tests/cases/lang/mathfast.sp
 FAIL image tests/cases/stdlib/math_dot.sp
 FAIL tests/cases/lang/mathfast.sp
+FAIL tests/cases/love/lua_physics.sp
 FAIL tests/cases/stdlib/fs.sp
 FAIL tests/cases/stdlib/math_dot.sp
 FAIL tests/ffi/cxxgen

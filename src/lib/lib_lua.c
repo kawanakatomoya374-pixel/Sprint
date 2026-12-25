@@ -1556,9 +1556,13 @@ static int l_format(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             {
                 int up = 0;
                 const double d = off_tie(dbl(x), spec, c, &up);
+#ifdef FE_UPWARD
                 if (up) (void)fesetround(d > 0.0 ? FE_UPWARD : FE_DOWNWARD);
                 n = snprintf(out, sizeof out, spec, d);
                 if (up) (void)fesetround(FE_TONEAREST);
+#else   /* WebAssembly has one rounding mode: the next number away from zero is past the tie */
+                n = snprintf(out, sizeof out, spec, up ? nextafter(d, d > 0.0 ? HUGE_VAL : -HUGE_VAL) : d);
+#endif
             }
             put(&b, out, (size_t)n);
             break;

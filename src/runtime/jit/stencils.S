@@ -620,6 +620,14 @@ ST ucall
     UC_CHECKS H1
     UC_EFFECT H1, 0, $0, $0, HQ
 
+# the same after jh_lua_args, which has checked everything and has filled every local of the callee
+ST ucall_v
+    mov H0+8(%r12),%rax
+    mov L_SFUNC_PROTO(%rax),%rcx
+    mov L_PROTO_JUNIT(%rcx),%rdx
+    lea H0+16(%r12),%r8
+    UC_EFFECT 0x7fffffff, 0, $0, $0, HQ
+
 # method call on an instance: slot H0 = receiver, H1 more arguments, the method value is constant H2 (kt). Moves the
 # receiver and arguments up one slot and puts the method below them, exactly like the interpreter does.
 .macro UINVOKE kind

@@ -98,7 +98,7 @@ RUNTIME_SRC := src/runtime/value.c src/runtime/table.c src/runtime/format.c \
                src/runtime/jit.c src/runtime/jit_trace.c src/runtime/jit_pure.c src/runtime/jit_pure_a64.c
 LIB_SRC     := src/lib/lib.c src/lib/lib_math.c src/lib/lib_str.c src/lib/lib_array.c src/lib/lib_table.c src/lib/lib_sys.c src/lib/lib_co.c src/lib/lib_ext.c src/lib/lib_gfx.c src/lib/lib_love.c src/lib/lib_phys.c src/lib/lib_ldata.c src/lib/lib_gl.c src/lib/lib_ttf.c src/lib/lib_snd.c src/lib/lib_joy.c src/lib/lib_lua.c src/lib/font_ja.c src/lib/lib_ffi.c src/lib/lib_x11.c src/lib/lib_win32.c src/lib/lib_typed.c src/lib/lib_vt.c src/lib/lib_zip.c $(wildcard sprintssl/c/*.c) lpcc/c/lpcc_mod.c lpcc/cc/lpcc.c
 LIBSRC := $(FRONT_SRC) $(RUNTIME_SRC) $(LIB_SRC) $(GEN)/bundled.c
-CLISRC := cli/main.c cli/tool_fmt.c cli/tool_lint.c cli/repl.c
+CLISRC := cli/main.c cli/tool_fmt.c cli/tool_lint.c cli/repl.c cli/boot_img.c
 ALLSRC := $(LIBSRC) $(CLISRC)
 
 REL_OBJ := $(patsubst %.c,$(BUILD)/rel/%.o,$(ALLSRC))
@@ -145,7 +145,19 @@ $(BUILD)/libsprint.a: $(filter-out $(BUILD)/rel/cli/%,$(REL_OBJ))
 
 debug: $(BUILD)/sprint-san
 
-$(BUILD)/sprint: $(REL_OBJ)
+# sprint-boot compiles the programs behind `sprint lua` and `sprint love`, which then are a part of sprint (cli/boot_img.c)
+BOOT_DIR = $(BUILD)/boot
+$(BUILD)/sprint-boot: $(REL_OBJ)
+	$(CC) $(CFLAGS_REL) $(LDHARDEN) -o $@ $^ -lm -ldl
+
+$(BOOT_DIR)/boot_img.o: $(BUILD)/sprint-boot cli/boot_img.c cli/boot_img.h
+	@mkdir -p $(BOOT_DIR)
+	printf 'import lua\nlua.main()\n' > '$(BOOT_DIR)/<lua>'
+	printf 'import lovelua\nlovelua.main()\n' > '$(BOOT_DIR)/<love>'
+	cd $(BOOT_DIR) && ../sprint-boot compile -o lua.spc '<lua>' && ../sprint-boot compile -o love.spc '<love>'
+	$(CC) $(CFLAGS_REL) -DSP_BOOT_DIR='"$(BOOT_DIR)"' -c -o $@ cli/boot_img.c
+
+$(BUILD)/sprint: $(filter-out $(BUILD)/rel/cli/boot_img.o,$(REL_OBJ)) $(BOOT_DIR)/boot_img.o
 	$(CC) $(CFLAGS_REL) $(LDHARDEN) -o $@ $^ -lm -ldl
 
 $(BUILD)/sprint-san: $(DBG_OBJ)

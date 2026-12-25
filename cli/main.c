@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <sys/stat.h>
 #include "sp.h"
+#include "boot_img.h"
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -115,7 +116,9 @@ static int cmd_file(const char *cmd, const char *program, int argc, char **argv)
     char *src = program ? copy_text(program) : sp_read_file(path, &len);
     if (src && program) len = strlen(src);
     if (!src) { (void)fprintf(stderr, "sprint: cannot read '%s'\n", path); return 3; }
-    int is_img = len >= 4 && memcmp(src, "SPRC", 4) == 0;
+    size_t own_len = 0;
+    const uint8_t *own = program && strcmp(path, "<lua>") == 0 ? sp_boot_image(0, &own_len) : program && strcmp(path, "<love>") == 0 ? sp_boot_image(1, &own_len) : NULL;
+    int is_img = own != NULL || (len >= 4 && memcmp(src, "SPRC", 4) == 0);
     if (strcmp(cmd, "exec") == 0 && !is_img) {
         (void)fprintf(stderr, "%s: LoadError: not a program image (use 'sprint run' for source files)\n", path);
         free(src);
@@ -177,7 +180,7 @@ static int cmd_file(const char *cmd, const char *program, int argc, char **argv)
     verr[0] = 0;
     int rc = 0;
     if (is_img) {
-        prog = image_decode(vm, (const uint8_t *)src, len, verr, sizeof verr);
+        prog = own ? image_decode_from(vm, own, own_len, 1, verr, sizeof verr) : image_decode(vm, (const uint8_t *)src, len, verr, sizeof verr);
         free(src);
         if (!prog) {
             (void)fprintf(stderr, "%s: LoadError: %s\n", path, verr);

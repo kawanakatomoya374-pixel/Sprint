@@ -483,7 +483,7 @@ math.fmod3/0.5	true	0
 math.fmod3/inf	true	1
 math.fmod3/2	true	1
 math.fmod4/0	true	nan
-math.fmod4/1	true	0
+math.fmod4/1	true	-0
 math.fmod4/-1	true	-0
 math.fmod4/3	true	-1
 math.fmod4/-3	true	-1

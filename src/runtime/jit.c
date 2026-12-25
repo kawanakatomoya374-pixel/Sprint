@@ -2365,6 +2365,8 @@ static int jh_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
 static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_mkrest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
+static int jh_lua_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_pure(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_arrmethod(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 static int jh_sends(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
@@ -3283,6 +3285,50 @@ static int forwards_rest(const JC *c, uint32_t pc) {
            c->code[3] == OP_LOAD_LOCAL && rd16(c->code + 4) == 0U && c->code[pc + 2] == OP_RETURN;
 }
 
+/* Lua: a call of a function not known when compiled, or with another number of arguments than it has parameters, or with a list to be spread: the
+ * helper does what the interpreter does with the arguments and the rest is an ordinary call */
+static int do_call_lua(JC *c, uint32_t pc, int len, int argc, int spread) {
+    const int pf = c->dep - 1 - argc;
+    if (pf < c->d0 || c->cur_ic != 0) FAIL("call: lua");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    const int x = exit_for(c, pc, c->dep);
+    if (x < 0) FAIL("out of memory");
+    c->xe = x;
+    c->hq2 = 0U;
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), spread, (uint64_t)(uintptr_t)jh_lua_args);
+    EM(ST_ucall_v, soff(c, pf), 0, 0, 0, 0, (uint64_t)(uintptr_t)(c->p->code + pc + (uint32_t)len));
+    c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    r->hint = call_result_hint(c, pc + (uint32_t)len);
+    return after_call(c, pc + (uint32_t)len);
+}
+/* Lua: a pure native called with a list to be spread; the callee's or its module's entry is below the arguments */
+static int do_native_spread(JC *c, uint32_t pc, int argc, const NativeDesc *nd, int member) {
+    const int pf = c->dep - 1 - argc;
+    if (!(math_pure_native(nd) || lua_pure_native(nd))) FAIL("spread call: native not pure");
+    if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
+    c->xe = gexit(c);
+    if (c->xe < 0) FAIL("out of memory");
+    c->hq2 = (uint64_t)(uintptr_t)nd;
+    EM(ST_hnat, soff(c, pf), soff(c, pf + 1), argc, soff(c, c->dep), member, (uint64_t)(uintptr_t)jh_lua_spread);
+    c->dep -= argc + 1;
+    Ent *r = push(c, EK_MEM, TY_UNK, 0);
+    if (!r) return 0;
+    r->ppc = pc;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+static int do_invoke_spread(JC *c, uint32_t pc) {
+    const unsigned kix = rd16(c->code + pc + 1);
+    const int argc = c->code[pc + 3] + 1, pm = c->dep - 1 - argc;
+    if (!c->vm->lua || pm < c->d0 || kix >= (unsigned)c->p->nconsts || c->p->consts[kix].type != T_STRING || c->st[pm].kind != EK_MOD) FAIL("spread call of a method");
+    const SpValue *mv = &c->vm->slots[c->mslot[c->st[pm].idx]];
+    SpValue fv;
+    if (mv->type != T_MODULE || !table_get_sstr(AS_MODULE(*mv)->exports, AS_STR(c->p->consts[kix]), &fv) || fv.type != T_FUNCTION || !AS_FUNC(fv)->nat) FAIL("spread call of a method");
+    return do_native_spread(c, pc, argc, AS_FUNC(fv)->nat, 1);
+}
 /* CALL_SPREAD: f(x, ..., ...arr) of a function known when compiled; the array length must equal the number of remaining parameters (checked at run
  * time by jh_spread, which leaves for the interpreter otherwise) */
 static int do_call_spread(JC *c, uint32_t pc, int len) {
@@ -3290,6 +3336,10 @@ static int do_call_spread(JC *c, uint32_t pc, int len) {
     if (pf < c->d0 || c->cur_ic != 0) FAIL("call_spread");
     Ent *f = &c->st[pf];
     const Proto *kp = (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION) ? AS_FUNC(*f->hint)->proto : NULL;
+    if (c->vm->lua) {
+        if (f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->nat && f->kind != EK_K) return do_native_spread(c, pc, nb + 1, AS_FUNC(*f->hint)->nat, 0);
+        return do_call_lua(c, pc, len, nb + 1, 1);
+    }
     if (kp && kp != c->p) wait_for_callee(c, kp);
     if (!kp || kp == c->p || !kp->junit || kp->ndefaults != 0 || kp->nparams > 12 ||
         (kp->has_rest ? kp->nparams < nb || kp->nlocals <= kp->nparams : kp->nparams <= nb) ||
@@ -3545,6 +3595,10 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         if (q && q->name && argc >= nd->min_args && (nd->max_args == -1 || argc <= nd->max_args)) return emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_natvalue);
     }
     if (f->kind != EK_K && f->hint && f->hint->type == T_CLASS) return do_construct(c, pc, len, argc, AS_CLASS(*f->hint));
+    if (c->vm->lua && c->cur_ic == 0) {
+        const Proto *lp = f->hint && f->hint->type == T_FUNCTION && !site_poly(c->p, pc) ? AS_FUNC(*f->hint)->proto : NULL;
+        if (lp == NULL || lp->nparams != argc || lp->has_rest) return do_call_lua(c, pc, len, argc, 0);
+    }
     if (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->proto && AS_FUNC(*f->hint)->proto->has_rest && c->cur_ic == 0)
         return do_call_rest(c, pc, len, argc, pf, AS_FUNC(*f->hint)->proto);
     if (!flush_from(c, c->d0, c->dep)) return 0;
@@ -3877,6 +3931,14 @@ static int jh_fprep(VM *vm, const SpValue *ops, unsigned s, SpValue *dst) {
     (void)dst;
     SpValue *st = vm->frames[vm->nframes - 1].base + s;
     const SpValue it = ops[0];
+    if (vm->lua && it.type == T_ITERATOR) {
+        const int64_t lf = lua_for_state(AS_ITER(it));
+        if (lf == 0) return 0;
+        st[0] = AS_ITER(it)->held;
+        st[1] = v_int(0);
+        st[2] = v_int(lf);
+        return 1;
+    }
     if (it.type != T_STRING && it.type != T_TABLE && it.type != T_ARRAY) return 0;
     st[0] = it;
     st[1] = v_int(0);
@@ -4292,6 +4354,47 @@ static int jh_spread_rest(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Na
     for (int64_t i = 0; i < take; i++) argv[nb + (unsigned)i] = array_get(a, i);
     argv[want] = v_obj(T_ARRAY, ra);
     return 1;
+}
+/* Lua: the arguments argv[0 .. argc) of the function argv[-1] (want: the last one is a list whose elements are meant) become what it expects:
+ * missing ones are nil, surplus ones are dropped or gathered, the other locals are nil. Nothing is changed when the call cannot be made here. */
+static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)dst; (void)fn;
+    enum { ARGS_MAX = 48 };
+    if (argv[-1].type != T_FUNCTION) return 0;
+    const Proto *kp = AS_FUNC(argv[-1])->proto;
+    const SArray *a = want ? (argv[argc - 1U].type == T_ARRAY ? AS_ARRAY(argv[argc - 1U]) : NULL) : NULL;
+    if (kp == NULL || kp->junit == NULL || kp->ndefaults != 0 || (want && a == NULL) || vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    const unsigned fixed = argc - (want ? 1U : 0U), np = (unsigned)kp->nparams;
+    const int64_t total = (int64_t)fixed + (a != NULL ? a->len : 0);
+    if ((const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+    SArray *ra = NULL;
+    if (kp->has_rest) {
+        const int64_t extra = total > (int64_t)np ? total - (int64_t)np : 0;
+        SpValue tmp[ARGS_MAX];
+        if (extra > ARGS_MAX) return 0;
+        if (vm->bytes >= vm->gc_next) vm_gc(vm);
+        for (int64_t i = 0; i < extra; i++) tmp[i] = (int64_t)np + i < (int64_t)fixed ? argv[(int64_t)np + i] : array_get(a, (int64_t)np + i - (int64_t)fixed);
+        ra = array_from(vm, tmp, extra);   /* everything is still on the stack here; nothing allocates after this */
+    }
+    for (unsigned i = fixed; i < np && (int64_t)i < total; i++) argv[i] = array_get(a, (int64_t)(i - fixed));   /* the list itself goes with its slot: a stays valid, nothing collects */
+    for (int64_t i = total < (int64_t)np ? total : (int64_t)np; i < kp->nlocals; i++) argv[i] = v_nil();
+    if (ra != NULL) argv[np] = v_obj(T_ARRAY, ra);
+    return 1;
+}
+/* Lua: a pure native with the elements of the list argv[argc - 1] as its last arguments; want: argv[-1] is its module, else the function itself */
+static int jh_lua_spread(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    enum { ARGS_MAX = 48 };
+    const NativeDesc *nd = (const NativeDesc *)(uintptr_t)fn;
+    SpValue *top = argv + argc;
+    if (argv[argc - 1U].type != T_ARRAY || (!want && (argv[-1].type != T_FUNCTION || AS_FUNC(argv[-1])->nat != nd))) return 0;
+    const SArray *a = AS_ARRAY(argv[argc - 1U]);
+    int64_t n = (int64_t)argc - 1 + a->len;
+    if (a->len > ARGS_MAX || top + n + 8 > vm->stack_end) return 0;
+    if (nd->max_args >= 0 && n > nd->max_args) n = nd->max_args;
+    if (n < nd->min_args) return 0;
+    for (int64_t i = 0; i < n; i++) top[i] = i < (int64_t)argc - 1 ? argv[i] : array_get(a, i - ((int64_t)argc - 1));   /* a copy above: the interpreter may have to repeat the call */
+    vm->sp = top + n;
+    return jh_lua(vm, top, (unsigned)n, dst, nd->fn, 0xffU);
 }
 /* the forwarding case of jh_spread_rest (forwards_rest): the array stays where it is and becomes the callee's rest array */
 static int jh_spread_move(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
@@ -5507,9 +5610,14 @@ static int do_for_prep(JC *c, uint32_t pc) {
     const Ent *pe = &c->st[pa];
     const SpValue *ps = pe->kind == EK_K ? &c->kt[pe->idx] : pe->ty == TY_UNK ? pe->hint : NULL;
     if (ps && pe->kind == EK_LOC && ps->type == T_NIL) ps = NULL;
-    if (ps && (ps->type == T_STRING || ps->type == T_TABLE)) {
+    int lua_it = 0;   /* for k, v in L.pairs(t): the iterator turns into the state of a loop over the table */
+    if (c->vm->lua && pc >= 4U && c->code[pc - 4U] == OP_INVOKE && c->code[pc - 1U] == 1U && rd16(c->code + pc - 3U) < (unsigned)c->p->nconsts && c->p->consts[rd16(c->code + pc - 3U)].type == T_STRING) {
+        const SString *nm = AS_STR(c->p->consts[rd16(c->code + pc - 3U)]);
+        lua_it = (nm->len == 5U && memcmp(nm->dp, "pairs", 5U) == 0) || (nm->len == 6U && memcmp(nm->dp, "ipairs", 6U) == 0);
+    }
+    if (lua_it || (ps && (ps->type == T_STRING || ps->type == T_TABLE))) {
         static const SpValue sample[2] = {{.type = T_STRING}, {.type = T_TABLE}};
-        const int isstr = ps->type == T_STRING;
+        const int isstr = !lua_it && ps->type == T_STRING;
         if (c->cur_ic != 0) FAIL("for-in inside an inlined call");
         if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
         c->xe = gexit(c);
@@ -6221,6 +6329,7 @@ static int walk(JC *c) {
             ok = do_call(c, pc, len, &skip);
             break;
         case OP_CALL_SPREAD: ok = do_call_spread(c, pc, len); break;
+        case OP_INVOKE_SPREAD: ok = do_invoke_spread(c, pc); break;
         case OP_RETURN: case OP_RETURN_NIL: ok = do_return(c, op); reach = 0; break;
         case OP_LOAD_UPVAL: ok = do_load_upval(c, pc); break;
         case OP_STORE_UPVAL: ok = do_store_upval(c, pc); break;
@@ -6254,7 +6363,7 @@ static int op_allowed(int op, int unit) {
     case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE:
     case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: case OP_NOT: case OP_TEST_HAS: case OP_TEST_ARRAY:
     case OP_GET_INDEX: case OP_SET_INDEX: case OP_INVOKE: case OP_INVOKE_NAMED: case OP_RANGE_PREP: case OP_RANGE_NEXT: case OP_FOR_PREP: case OP_FOR_NEXT: case OP_CONCAT: case OP_NEW_ARRAY: case OP_NEW_TABLE:
-    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
+    case OP_LOAD_LINK: case OP_CALL: case OP_CALL_SPREAD: case OP_INVOKE_SPREAD: case OP_LOAD_UPVAL: case OP_STORE_UPVAL: case OP_GET_MEMBER: case OP_SET_MEMBER: case OP_RAISE_ERR: case OP_MATCH_FAIL: case OP_THROW: case OP_POW:
     case OP_FINALLY_BEGIN: case OP_RETHROW_WITH: case OP_TRY_BEGIN: case OP_TRY_END: case OP_MAKE_CELL: case OP_LOAD_CELL: case OP_STORE_CELL: case OP_CLOSURE:
         return 1;
     case OP_RETURN: case OP_RETURN_NIL: case OP_DEFER_SCOPE: case OP_DEFER_INVOKE: case OP_RUN_DEFERS: case OP_DEFER_CHECK: case OP_DEFER_MEMBER:

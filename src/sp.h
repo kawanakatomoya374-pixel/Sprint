@@ -1131,6 +1131,7 @@ void sp_sha256(const void *data, size_t len, uint8_t out[32]);
 void sp_source_hash(const Program *pg, uint8_t out[32]);
 uint8_t *image_encode(const Program *pg, size_t *out_len);
 Program *image_decode(VM *vm, const uint8_t *buf, size_t len, char *err, size_t errsz);
+Program *image_decode_from(VM *vm, const uint8_t *buf, size_t len, int own, char *err, size_t errsz);
 void prog_quicken(Program *pg);
 
 /* no mmap / dlopen / machine-code ffi on these targets (WebAssembly and Windows use the heap and a stubbed ffi) */

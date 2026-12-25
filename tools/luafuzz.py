@@ -4,7 +4,7 @@ import os, random, subprocess, sys, tempfile
 
 PRE = """local V = {} V.__index = V V.zero = 0
 local function new(x, y) return setmetatable({x = x, y = y}, V) end
-V.__add = function(a, b) if type(b) == "number" then return new(a.x + b, a.y) end if type(a) == "number" then return new(a + b.x, b.y) end return new(a.x + b.x, a.y - b.y) end
+V.__add = function(a, b) if type(b) == "number" then return new(a.x + b, a.y) end if type(a) == "number" then return new(a + b.x, b.y) end return new((a.x + b.x) % 1000003, a.y - b.y) end   -- (below 2^53: Sprint's integers are exact beyond it)
 V.__mul = function(a, k) if type(a) == "number" then a, k = k, a end return new(a.x * k % 1001, a.y * k % 77) end
 function V:len() return self.x * 2 + self.y end
 function V:set(x) self.x = x return self end
@@ -16,11 +16,18 @@ local function sum(a, b, c) return a + (b or 1) + (c or 2) end
 local function num(v) if v ~= v or v > 1e9 or v < -1e9 then return 1 end return v end
 local L, T, U = {}, {a = 1, b = 2.5, c = 3}, {}
 for i = 1, 40 do L[i] = i * 3 % 17 U[i] = i % 5 == 0 and neww(i, 2) or new(i, i * 2) end
+local K, D = {"a", "b", "c", "zz", "yy"}, {a = 1, b = 0, c = 2.5}
+local function rest(a, ...) local t = {...} return a + #t + (t[1] or 0.5) end
+local function count(...) return select("#", ...) end
+local function many(...) return ... end
+local F = {function(a) return a + 1 end, function(a, b) return a - (b or 2) end, function(a, ...) return a + select("#", ...) end, sum, rest, function() return 4 end}
+local function app(f, ...) return f(...) end
+local T0, acc, z0, z1 = {x = 1, y = 0.5}, 0, 0, {0, 0, 0}
 local p, q, m, n, s = new(1, 2), neww(3, 4), 5, 0.5, "k"
 """
 
 def nu(r, d=0):   # a number
-    c = r.randrange(17 if d < 2 else 6)
+    c = r.randrange(30 if d < 2 else 6)
     if c == 0: return str(r.choice([0, 1, 2, 3, 7, -4, 0.25, 10]))
     if c == 1: return r.choice("mni")
     if c == 2: return r.choice("pq") + "." + r.choice("xy")
@@ -37,7 +44,25 @@ def nu(r, d=0):   # a number
     if c == 13: return "math.floor(num(%s) / 3)" % nu(r, d + 1)
     if c == 14: return "bit.%s(math.floor(num(%s)), %d)" % (r.choice(["band", "bor", "bxor", "lshift", "rshift", "arshift", "rol"]), nu(r, d + 1), r.randint(0, 40))
     if c == 15: return "(p.zero + %s)" % nu(r, d + 1)
+    if c == 17: return "(T[%s] or 3)" % ke(r)
+    if c == 18: return "(D[%s] or %s)" % (ke(r), nu(r, d + 1))
+    if c == 19: return "F[%s](%s)" % (r.choice(["i % 6 + 1", "1", "2", "3", "4", "5", "6", "i % 2 + 1", "i % 2 + 4"]), ", ".join(nu(r, d + 1) for _ in range(r.randint(1, 4))))
+    if c == 20: return "rest(%s)" % ar(r, d)
+    if c == 21: return "count(%s)" % ar(r, d)
+    if c == 22: return "app(F[i %% %d + 1], %s)" % (r.randint(1, 6), ar(r, d))
+    if c == 23: return "math.%s(%s)" % (r.choice(["max", "min"]), ar(r, d))
+    if c == 24: return "bit.%s(%s)" % (r.choice(["band", "bor", "bxor"]), "math.floor(num(%s)), many(i, %d)" % (nu(r, d + 1), r.randint(0, 9)))
+    if c == 25: return "(select(%d, %s) or 1)" % (r.randint(1, 2), ar(r, d))
+    if c == 26: return r.choice(["acc", "z0", "z1[i % 3 + 1]"])
+    if c == 27: return "p[%s]" % r.choice(["i % 2 == 0 and 'x' or 'y'", "'x'"])
+    if c == 28: return "select(2, pcall(sum, %s))" % nu(r, d + 1)
     return "#s"
+
+def ke(r): return r.choice(["K[i % 5 + 1]", "K[i % 3 + 1]", "K[i % 40 + 1] or 'a'", "K[1]", "'a'"])
+
+def ar(r, d):   # an argument list that ends in several values, or not
+    a = [nu(r, d + 1) for _ in range(r.randint(1, 2))]
+    return ", ".join(a + r.choice([[], ["V.pair(p)"], ["many(1, 2, 3)"], ["many(%s)" % nu(r, d + 1)], ["many()"], ["unpack(z1)"]]))
 
 def ob(r, d=0, par=0):   # an object
     c = r.randrange(7 if d < 2 else 3)
@@ -59,7 +84,7 @@ def co(r, d=0):
     return "i > %d" % r.randint(1, 250)
 
 def st(r, d=0):
-    c = r.randrange(15 if d < 2 else 9)
+    c = r.randrange(25 if d < 2 else 9)
     if c == 0: return "m = num(%s)" % nu(r)
     if c == 1: return "n = num(%s)" % nu(r)
     if c == 2: return "%s = %s" % (r.choice("pq"), ob(r))
@@ -74,6 +99,16 @@ def st(r, d=0):
     if c == 11: return "do local t = {x = %s, y = 1} t.z = %s m = num(t.x + t.z + t.y) %s end" % (nu(r, 1), nu(r, 1), r.choice(["", "T.e = t", "U[3].t = t", "t.x = 3 n = t.x"]))
     if c == 12: return "for j = 1, %d do m = num(m + L[j] * %s) end" % (r.randint(1, 5), r.choice(["j", "n", "p.x"]))
     if c == 13: return "for k, v in ipairs({%s, %s}) do n = num(n + v * k) end" % (nu(r, 1), nu(r, 1))
+    if c == 14: return "D[%s] = %s" % (ke(r), r.choice(["nil", "num(%s)" % nu(r)]))
+    if c == 15: return "D[%s] = num((D[%s] or 0) + %s)" % (ke(r), ke(r), nu(r, 1))
+    if c == 16: return "T[K[i %% 3 + 1]] = num(%s) m = T.%s" % (nu(r, 1), r.choice("abc"))
+    if c == 17: return "for _, v in ipairs(L) do acc = num(acc + v * %s) end" % r.choice(["1", "n", "0.5"])
+    if c == 18: return "for k, v in pairs(%s) do acc = num(acc + v) end" % r.choice(["T0", "z1", "L"])
+    if c == 19: return "z0 = num(z0 + %s)" % nu(r, 1)
+    if c == 20: return "z1[i %% 3 + 1] = num(z1[i %% 3 + 1] + %s)" % nu(r, 1)
+    if c == 21: return "do local a, b, c = V.pair(%s) m = num(a + (b or 3) + (c or 4)) end" % ob(r, 1)
+    if c == 22: return "for a = 1, 3 do for b = 1, 4 do z1[a] = num(z1[a] * 0.5 + L[a * 4 + b]) end end"
+    if c == 23: return "s = #s > 9 and 'k' or s .. K[i % 3 + 1]"
     return "p, q = q, p"
 
 def prog(seed):
@@ -85,7 +120,8 @@ def prog(seed):
     out.append("""local h = 0
 local function f(v) return string.format("%.10g", v + 0) end   -- + 0: -0 and 0 are the same here
 for i = 1, 40 do h = (h * 3 + num(L[i]) + num(U[i].x) + num(U[i].y)) % 100003 end
-print(f(m), f(n), f(p.x), f(p.y), f(q.x), f(q.y), f(T.a), f(T.b), f(T.c), type(T.d), f(h), getmetatable(p) == V, getmetatable(q) == W)
+for i = 1, 5 do h = (h * 3 + num(D[K[i]] or 7)) % 100003 end
+print(f(acc), f(z0), f(z1[1]), f(z1[2]), f(z1[3]), s, f(m), f(n), f(p.x), f(p.y), f(q.x), f(q.y), f(T.a), f(T.b), f(T.c), type(T.d), f(h), getmetatable(p) == V, getmetatable(q) == W)
 """)
     return "\n".join(out)
 

@@ -435,7 +435,7 @@ static int d_pack(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             put(&b, s.p, s.n);
             for (size_t k = s.n; k < (size_t)size && !b.bad; k++) put1(&b, 0);
         } else if (o == K_STR) {
-            if (size < 8 && s.n >= (size_t)1 << (size * 8)) { rc = vm_set_error(vm, E_VALUE, "bad argument #%d to 'pack' (string length does not fit in given size)", arg); break; }
+            if (size < 8 && (uint64_t)s.n >= (uint64_t)1 << (size * 8)) { rc = vm_set_error(vm, E_VALUE, "bad argument #%d to 'pack' (string length does not fit in given size)", arg); break; }
             pack_int(&b, s.n, h.little, size, 0);
             put(&b, s.p, s.n);
             total += s.n;
