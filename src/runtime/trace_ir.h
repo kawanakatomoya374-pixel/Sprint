@@ -130,6 +130,7 @@ int sp_tir_elide_store_checks(SpTraceIR *ir);
 /* a store that needs no check, no write barrier and no call: it can stand at the end of the iteration */
 int sp_tir_store_plain(const SpTraceIR *ir, const SpTIRInst *in);
 int sp_tir_elide_bounds(SpTraceIR *ir);
+void sp_tir_low32(SpTraceIR *ir);   /* leaves out cuts to 32 bits (ISHR with aux == 2) whose upper half nothing looks at */
 int sp_tir_narrow(SpTraceIR *ir);   /* 32-bit rotates and redundant masks from bit-width analysis (ISHR with aux == 1 is ror32); entry guards for the loop-carried assumptions */
 int sp_tir_elide_tags(SpTraceIR *ir);
 int sp_tir_emit_sload(SpTraceIR *ir, SpTIRValue string, SpTIRValue index, SpTIRValue *out);

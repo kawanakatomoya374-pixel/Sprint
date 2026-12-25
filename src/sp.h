@@ -1226,6 +1226,7 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
 /* 0 = not run, 1 = trace ran, 2 = MISS restored and side recording requested. */
 uint64_t jit_trace_inner_ticks(const Proto *p, uint32_t header, uint32_t here);
 int jit_trace_has(const Proto *p, uint32_t header);
+int jit_trace_runs_long(const Proto *p, uint32_t header);   /* it has a trace that takes many turns each time it is entered */
 int jit_trace_known(const Proto *p, uint32_t header);
 int jit_trace_unrolled(const Proto *p, uint32_t header, uint32_t here);
 int jit_trace_revive(const Proto *p, uint32_t header); /* a trace demoted for variant hopping comes back when no region can take the loop */

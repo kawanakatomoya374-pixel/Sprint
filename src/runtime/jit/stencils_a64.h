@@ -332,6 +332,13 @@ enum {
     ST_thas,
     ST_hget_sk,
     ST_hget_ts,
+    ST_hget_tr,
+    ST_hset_tr,
+    ST_hget_sj,
+    ST_hset_sj,
+    ST_hnth,
+    ST_hlen0,
+    ST_hmiss0,
     ST_hget_ti,
     ST_hfmod,
     ST_hset_ti,
@@ -3569,6 +3576,13 @@ const JStencil jst_tab[ST_COUNT] = {
     {12568, 0, 1482, 0}, /* thas */
     {12568, 184, 1482, 20}, /* hget_sk */
     {12752, 0, 1502, 0}, /* hget_ts */
+    {12752, 0, 1502, 0}, /* hget_tr */
+    {12752, 0, 1502, 0}, /* hset_tr */
+    {12752, 0, 1502, 0}, /* hget_sj */
+    {12752, 0, 1502, 0}, /* hset_sj */
+    {12752, 0, 1502, 0}, /* hnth */
+    {12752, 0, 1502, 0}, /* hlen0 */
+    {12752, 0, 1502, 0}, /* hmiss0 */
     {12752, 268, 1502, 19}, /* hget_ti */
     {13020, 0, 1521, 0}, /* hfmod */
     {13020, 292, 1521, 20}, /* hset_ti */

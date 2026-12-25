@@ -526,7 +526,10 @@ Program *image_decode_from(VM *vm, const uint8_t *buf, size_t len, int own, char
         if (!own && memcmp(got, want_src, 32) != 0) bad = derr(&d, "source hash mismatch");
     }
     if (!bad && !own) bad = verify_program(d.pg, err, errsz);   /* (the executable's own image was checked when it was built) */
-    if (!bad && own) for (int i = 0; i < d.pg->nprotos; i++) d.pg->protos[i]->own = strstr(d.pg->mods[d.pg->protos[i]->mod].file, "luafront") != NULL;
+    if (!bad && own) for (int i = 0; i < d.pg->nprotos; i++) {   /* the Lua front end and what sets the Lua library up: compiling them takes longer than they run */
+        Proto *const p = d.pg->protos[i];
+        p->own = strstr(d.pg->mods[p->mod].file, "luafront") != NULL || (p->name != NULL && strcmp(p->name, "setup") == 0);
+    }
     for (uint32_t i = 0; i < d.nfree; i++) free(d.strs[i]);
     free(d.strs);
     free(d.slen);

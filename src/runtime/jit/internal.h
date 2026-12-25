@@ -28,6 +28,8 @@ struct JitProto {
     uint8_t *efb;            /* per parameter: how often the function's compiled code refused it on entry; ety / ecls = the type and the class it wanted */
     uint8_t *ety;
     const SClass **ecls;
+    uint32_t again[8];       /* loops whose traces were given up after their first turns and may be recorded once more */
+    uint32_t nagain;
 };
 
 /* one per traced inner loop a region JIT code entered through htrace: once the trace has been run through the full path and left

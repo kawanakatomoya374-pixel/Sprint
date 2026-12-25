@@ -1474,10 +1474,16 @@ class Gen:
         self.emit(f"let {e} = {b} + 0")
         let st = to_string(step)
         let head = f"while {x} <= {e}:" if step > 0 else f"while {x} >= {e}:"
-        if step == 0:
+        let q = 0.0
+        if step == 0 and s.d.k == "num" and "x" not in s.d.a and "X" not in s.d.a:   # a step written as a number has a known sign
+            q = to_float(s.d.a)
+        if q > 0 or q < 0:
+            st = self.ex(s.d)
+            head = f"while {x} <= {e}:" if q > 0 else f"while {x} >= {e}:"
+        elif step == 0:
             st = self.tmp()
             self.emit(f"let {st} = {self.ex(s.d)} + 0")
-            head = f"while ({x} <= {e} if {st} > 0 else {x} >= {e}):"
+            head = f"while (({st} > 0 and {x} <= {e}) or ({st} <= 0 and {x} >= {e})):"
         self.enter(head, s.e, stats, i)
         self.ind += 1
         self.emit(f"let {v.name} = {x}")

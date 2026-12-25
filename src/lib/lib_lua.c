@@ -342,7 +342,10 @@ static int64_t tlen(STable *t) {
     while (t->nent > 0 && t->ents[t->nent - 1].key.type == T_NIL) t->nent--;
     if (t->nent == 0) return 0;
     const SpValue lk = t->ents[t->nent - 1].key;
-    if (lk.type == T_INT && lk.as.i > 0 && lk.as.i <= t->count && table_find_int(t, lk.as.i + 1) < 0) return lk.as.i;
+    /* of the borders of a list with holes, the end: where entries were taken out (they still count in nent), and where the first ones went (a queue)
+     * or never were, as long as more than half of the list is there -- which is when LuaJIT keeps it in the array part */
+    if (lk.type == T_INT && lk.as.i > 0 && (lk.as.i <= t->nent || lk.as.i / 2 < t->count) && table_find_int(t, lk.as.i + 1) < 0 &&
+        (lk.as.i <= t->nent || t->nent > t->count || t->run != 0U)) return lk.as.i;
     if (table_find_int(t, 1) < 0) return 0;
     int64_t lo = 1, hi = 2;
     while (table_find_int(t, hi) >= 0) { lo = hi; hi *= 2; }
@@ -427,6 +430,14 @@ static int l_unpack(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (arg_tab(vm, "unpack", argc, argv, 0, &t) || opt_int(vm, "unpack", argc, argv, 1, 1, &i)) return 1;
     if (opt_int(vm, "unpack", argc, argv, 2, argc > 2 && argv[2].type != T_NIL ? 0 : tlen(t), &j)) return 1;
     if (j >= i && (uint64_t)j - (uint64_t)i >= 100000U) return vm_set_error(vm, E_VALUE, "too many results to unpack");
+    if (j >= i && j - i < 16) {
+        SP_NOINIT SpValue b[16];
+        const int64_t n = j - i + 1, at = t->run != 0U && t->run != SP_RUN_FAR ? i + 1 - (int64_t)t->run : -1;
+        if (at >= 0 && at + n <= t->nent) for (int64_t k = 0; k < n; k++) b[k] = t->ents[at + k].val;
+        else for (int64_t k = 0; k < n; k++) b[k] = geti(t, i + k);
+        *ret = v_obj(T_ARRAY, array_from(vm, b, n));
+        return 0;
+    }
     SArray *a = vm_new_array(vm, j >= i ? j - i + 1 : 0);
     for (int64_t k = i; k <= j; k++) if (array_push(vm, a, geti(t, k))) return 1;
     *ret = v_obj(T_ARRAY, a);
@@ -471,6 +482,20 @@ static int l_mv(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 static int l_one(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (void)argc; *ret = one(argv[0]); return 0; }
 /* nth(v, i): the i-th (from 0) of the values a call gave */
+/* L.ok(r): what pcall gives for a function that returned r: true and its value or values */
+static int l_ok(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    SpValue b[16];
+    (void)argc;
+    b[0] = v_bool(1);
+    if (argv[0].type != T_ARRAY) { b[1] = argv[0]; *ret = v_obj(T_ARRAY, array_from(vm, b, 2)); return 0; }
+    SArray *const a = AS_ARRAY(argv[0]);
+    const int64_t n = a->len < 15 ? a->len : 15;
+    for (int64_t i = 0; i < n; i++) b[i + 1] = array_get(a, i);
+    SArray *const to = array_from(vm, b, n + 1);
+    *ret = v_obj(T_ARRAY, to);
+    for (int64_t i = n; i < a->len; i++) array_push(vm, to, array_get(a, i));
+    return 0;
+}
 static int l_nth(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)vm; (void)argc;
     const int64_t i = argv[1].type == T_INT ? argv[1].as.i : 0;
@@ -2306,7 +2331,7 @@ static int l_load(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 const NativeDesc lib_lua_fns[] = {
     /* compiled code may call everything up to `sort`: a failing call has changed nothing */
-    {"miss", 2, 2, l_miss}, {"one", 1, 1, l_one}, {"cat", 1, -1, l_cat}, {"eq", 2, 2, l_eq}, {"size", 1, 1, l_len}, {"nth", 2, 2, l_nth}, {"mv", 1, 1, l_mv},
+    {"miss", 2, 2, l_miss}, {"one", 1, 1, l_one}, {"cat", 1, -1, l_cat}, {"eq", 2, 2, l_eq}, {"size", 1, 1, l_len}, {"nth", 2, 2, l_nth}, {"mv", 1, 1, l_mv}, {"ok", 1, 1, l_ok},
     {"insert", 2, 3, l_insert}, {"remove", 1, 2, l_remove}, {"unpack", 1, 3, l_unpack}, {"concat", 1, 4, l_concat},
     {"ext", 3, 3, l_ext}, {"join", 1, -1, l_join}, {"arr", 1, 1, l_arr}, {"select", 2, 2, l_select}, {"pick", 2, 2, l_pick}, 
     {"next", 1, 2, l_next}, {"pairs", 1, 1, l_pairs}, {"ipairs", 1, 1, l_ipairs},
@@ -2332,7 +2357,7 @@ int lua_co_yields(const NativeDesc *d) { return d->fn == l_coyield; }
 int lua_co_native(const NativeDesc *d) { return d->fn == l_coresume || d->fn == l_cogo; }
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
-        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
+        {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_char, -1}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
         {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;

@@ -77,6 +77,41 @@
 .endm
 
 
+# a value (not nil) into the entry at r8 of the table in rdi: H3 = its slot
+.macro TAB_PUT
+    mov H3(%r12),%rcx
+    mov H3+8(%r12),%rdx
+    mov %rcx,16(%r8)
+    mov %rdx,24(%r8)
+    cmp $T_FLOAT,%rcx
+    jbe 72f
+    mov %rdi,%rax
+    WB_RAX_RCX
+72:
+.endm
+# the entry of the string in rdx in the table in rdi, if that has no index and all strings on the way are interned: 5b with it in r8; else 9f
+.macro TAB_SMALL_FIND
+    cmpb $1,L_OBJ_XT(%rdx)
+    jne 9f
+    cmpq $L_TAB_SMALL,L_TAB_CAP(%rdi)
+    ja 9f
+    mov L_TAB_ENTS(%rdi),%r8
+    mov L_TAB_NENT(%rdi),%rcx
+    shl $5,%rcx
+    add %r8,%rcx
+    jmp 82f
+81: cmpq $T_STRING,(%r8)
+    jne 84f
+    mov 8(%r8),%rax
+    cmp %rdx,%rax
+    je 5b
+    cmpb $1,L_OBJ_XT(%rax)
+    jne 9f
+84: add $32,%r8
+82: cmp %rcx,%r8
+    jne 81b
+    jmp 9f
+.endm
 # Barrier stencils for code the region emitter writes by hand: the object is in rax; every register but the flags is preserved.
 ST wbk                          # the value is known to be a reference
     push %rcx
@@ -2280,6 +2315,207 @@ ST hget_ts                      # slot H0 <- table(H1)[string(H2)]; HQ = the hel
     jz JIT_X
 3:
 
+# `t[i] ?? miss` where t was seen to hold consecutive integer keys (STable.run): a value that is there goes straight to H0 and the code
+# on to JIT_T; everything else to the code behind this stencil. hset_tr: `t[i] = number or bool` of an entry that exists, the same way.
+ST hget_tr                      # slot H0 <- table(H1)[int(H2)], then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $T_INT,H2(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    mov H2+8(%r12),%rdx
+    movl L_TAB_RUN(%rdi),%ecx       # first key + 1; 0: no run, UINT32_MAX: a far one
+    test %ecx,%ecx
+    jle 7f
+    inc %rdx
+    sub %rcx,%rdx
+8:  cmp L_TAB_NENT(%rdi),%rdx
+    jae 9f
+    shl $5,%rdx
+    add L_TAB_ENTS(%rdi),%rdx
+    mov 16(%rdx),%rax
+    mov 24(%rdx),%rcx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rcx,H0+8(%r12)
+    jmp JIT_T
+7:  je 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    sub 8(%rcx),%rdx
+    jmp 8b
+9:
+
+ST hset_tr                      # table(H1)[int(H2)] <- slot H3, then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $T_INT,H2(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    mov H2+8(%r12),%r8
+    movl L_TAB_RUN(%rdi),%ecx
+    test %ecx,%ecx
+    jle 7f
+    inc %r8
+    sub %rcx,%r8
+8:  cmp L_TAB_NENT(%rdi),%r8
+    jae 4f
+    cmpq $0,H3(%r12)
+    je 6f
+    shl $5,%r8
+    add L_TAB_ENTS(%rdi),%r8
+    TAB_PUT
+    jmp JIT_T
+6:  lea 1(%r8),%rax                 # nil: the last one goes (unless it is the only one)
+    cmp L_TAB_NENT(%rdi),%rax
+    jne 5f
+    test %r8,%r8
+    jz 9f
+    mov %r8,L_TAB_NENT(%rdi)
+    decq L_TAB_COUNT(%rdi)
+    incq L_TAB_VERSION(%rdi)
+    shl $5,%r8
+    add L_TAB_ENTS(%rdi),%r8
+    xor %eax,%eax
+    mov %rax,(%r8)
+    mov %rax,8(%r8)
+    mov %rax,16(%r8)
+    mov %rax,24(%r8)
+    jmp JIT_T
+7:  je 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    sub 8(%rcx),%r8
+    jmp 8b
+5:  test %r8,%r8                    # or the first of several (t_drop_first)
+    jnz 9f
+    cmpb $0,L_OBJ_XT(%rdi)
+    jne 9f
+    cmpq $(L_TAB_SMALL + 1),L_TAB_CAP(%rdi)
+    jbe 9f
+    addq $32,L_TAB_ENTS(%rdi)
+    decq L_TAB_CAP(%rdi)
+    incl L_TAB_IDXCAP(%rdi)
+    decq L_TAB_NENT(%rdi)
+    decq L_TAB_COUNT(%rdi)
+    incq L_TAB_VERSION(%rdi)
+    movl L_TAB_RUN(%rdi),%ecx
+    mov $-1,%eax
+    lea 1(%rcx),%edx
+    cmp $101,%ecx                   # above 100, SP_RUN_FAR too
+    cmovae %eax,%edx
+    mov %edx,L_TAB_RUN(%rdi)
+    jmp JIT_T
+4:  jne 9f                          # the key behind the last one: appended where there is room
+    cmpq $0,H3(%r12)
+    je 9f
+    cmp L_TAB_CAP(%rdi),%r8
+    jae 9f
+    cmpq $0,L_TAB_META(%rdi)
+    jne 9f
+    mov H2+8(%r12),%rdx
+    shl $5,%r8
+    add L_TAB_ENTS(%rdi),%r8
+    movq $T_INT,(%r8)
+    mov %rdx,8(%r8)
+    incq L_TAB_NENT(%rdi)
+    incq L_TAB_COUNT(%rdi)
+    incq L_TAB_VERSION(%rdi)
+    TAB_PUT
+    jmp JIT_T
+9:
+
+# the same two for a constant name (HQ = the key, H4 = its entry when the code was made, H2 = that entry's offset)
+ST hget_sj                      # slot H0 <- table(H1).name, then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    cmpq $H4,L_TAB_NENT(%rdi)
+    jbe 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    movabs $HQ,%rdx
+    cmp %rdx,H2+8(%rcx)
+    jne 9f
+    cmpq $T_STRING,H2(%rcx)
+    jne 9f
+    mov H2+16(%rcx),%rax
+    mov H2+24(%rcx),%rdx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp JIT_T
+9:
+
+ST hset_sj                      # table(H1).name <- slot H3, then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    cmpq $0,H3(%r12)
+    je 9f
+    mov H1+8(%r12),%rdi
+    cmpq $H4,L_TAB_NENT(%rdi)
+    jbe 9f
+    mov L_TAB_ENTS(%rdi),%r8
+    movabs $HQ,%rdx
+    add $H2,%r8
+    cmp %rdx,8(%r8)
+    jne 9f
+    cmpq $T_STRING,(%r8)
+    jne 9f
+    TAB_PUT
+    jmp JIT_T
+9:
+
+ST hnth                         # slot H0 <- result number H2 of slot H1 (an array of results, or the only one), then JIT_T; H3 = 8 * H2, H4 = 16 * H2
+    mov H1(%r12),%rax
+    mov H1+8(%r12),%rcx
+    cmp $T_ARRAY,%rax
+    jne 5f
+    cmpq $H2,L_SARRAY_LEN(%rcx)
+    jle 6f
+    movzbl L_OBJ_XT(%rcx),%eax
+    mov L_SARRAY_ITEMS(%rcx),%rdx
+    lea -1(%rax),%esi
+    cmp $(T_FLOAT - 1),%esi
+    ja 4f
+    mov H3(%rdx),%rcx               # numbers or bools, packed
+    jmp 3f
+4:  mov H4(%rdx),%rax
+    mov H4+8(%rdx),%rcx
+    jmp 3f
+5:  mov $H2,%edx
+    test %edx,%edx
+    je 3f
+6:  xor %eax,%eax
+    xor %ecx,%ecx
+3:  mov %rax,H0(%r12)
+    mov %rcx,H0+8(%r12)
+    jmp JIT_T
+
+ST hlen0                        # slot H0 <- length of the list H1 (a table without holes, or an empty one), then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    mov L_TAB_NENT(%rdi),%rax
+    test %rax,%rax
+    je 1f
+    cmpl $2,L_TAB_RUN(%rdi)
+    jne 9f
+1:  movq $T_INT,H0(%r12)
+    mov %rax,H0+8(%r12)
+    jmp JIT_T
+9:
+
+ST hmiss0                       # slot H0 <- nil where table(H1) (which lacks the key) has no metatable, then JIT_T
+    cmpq $T_TABLE,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    cmpq $0,L_TAB_META(%rdi)
+    jne 9f
+    movq $0,H0(%r12)
+    movq $0,H0+8(%r12)
+    jmp JIT_T
+9:
+
 # table[int] where the container was seen to be a table: the hash probe of table_find_int inline (the same hash, mask and linear
 # probe); a hit also records the lookup in vm->lk_* like jh_getidx does. A miss, a tombstone-only chain, a key that is not an int,
 # a table without an index, or any other container goes through the helper.
@@ -2417,10 +2653,8 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     jne 9f
     cmpq $T_INT,H2(%r12)
     jne 9f
-    mov H3(%r12),%rax
-    dec %rax
-    cmp $2,%rax
-    ja 9f
+    cmpq $0,H3(%r12)
+    je 9f
     mov H1+8(%r12),%rdi
     mov L_TAB_IDX(%rdi),%rsi
     mov H2+8(%r12),%rdx
@@ -2477,10 +2711,8 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     jne 2f
     cmp %rdx,8(%r8)
     jne 2f
-5:  mov H3(%r12),%rax
-    mov H3+8(%r12),%rdx
-    mov %rax,16(%r8)
-    mov %rdx,24(%r8)
+5:
+    TAB_PUT
     jmp 3f
 2:  inc %rax
     and %r9,%rax
@@ -2507,26 +2739,22 @@ ST hset_ti                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
 ST hset_sk                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 = the stack top published to the collector
     cmpq $T_TABLE,H1(%r12)
     jne 9f
-    mov H3(%r12),%rax
-    dec %rax
-    cmp $2,%rax
-    ja 9f
+    cmpq $0,H3(%r12)
+    je 9f
     mov H1+8(%r12),%rdi
+    mov H2+8(%r12),%rdx
     cmpq $H4,L_TAB_NENT(%rdi)
-    jbe 9f
+    jbe 6f
     mov $H4,%r8d
     shl $5,%r8
     add L_TAB_ENTS(%rdi),%r8
     cmpq $T_STRING,(%r8)
-    jne 9f
-    mov H2+8(%r12),%rdx
+    jne 6f
     cmp %rdx,8(%r8)
-    jne 9f
-    mov H3(%r12),%rax
-    mov H3+8(%r12),%rdx
-    mov %rax,16(%r8)
-    mov %rdx,24(%r8)
+    jne 6f
+5:  TAB_PUT
     jmp 3f
+6:  TAB_SMALL_FIND
 9:  lea H0(%r12),%rax
     mov %rax,L_VM_SP(%rbx)
     mov %rbx,%rdi
@@ -2546,16 +2774,14 @@ ST hset_ts                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     jne 9f
     cmpq $T_STRING,H2(%r12)
     jne 9f
-    mov H3(%r12),%rax
-    dec %rax
-    cmp $2,%rax
-    ja 9f
+    cmpq $0,H3(%r12)
+    je 9f
     mov H1+8(%r12),%rdi
-    cmp %rdi,L_VM_LKT(%rbx)
-    jne 9f
     mov H2+8(%r12),%rdx
+    cmp %rdi,L_VM_LKT(%rbx)
+    jne 6f
     cmp %rdx,L_VM_LKK(%rbx)
-    jne 9f
+    jne 6f
     mov L_TAB_VERSION(%rdi),%rax
     not %rax
     cmp %rax,L_VM_LKVER(%rbx)
@@ -2565,11 +2791,9 @@ ST hset_ts                      # HQ(vm, slot H1, slot H2, slot H3) stores; H0 =
     js 9f
     shl $5,%r8
     add L_TAB_ENTS(%rdi),%r8
-    mov H3(%r12),%rax
-    mov H3+8(%r12),%rdx
-    mov %rax,16(%r8)
-    mov %rdx,24(%r8)
+5:  TAB_PUT
     jmp 3f
+6:  TAB_SMALL_FIND
 9:  lea H0(%r12),%rax
     mov %rax,L_VM_SP(%rbx)
     mov %rbx,%rdi

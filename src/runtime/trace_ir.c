@@ -299,9 +299,30 @@ static int tir_is_float_compare(SpTIROp op) {
     return op >= SP_TIR_FCMP_EQ && op <= SP_TIR_FCMP_GE;
 }
 
+/* the instruction that gives v (they are numbered in order) */
+static const SpTIRInst *tir_def(const SpTraceIR *ir, SpTIRValue v) {
+    for (size_t i = ir->count; i-- > 0U && ir->count - i <= 256U; ) if (ir->inst[i].dst == v) return &ir->inst[i];
+    return NULL;
+}
+static int tir_f64_const(const SpTraceIR *ir, SpTIRValue v, double *x) {
+    const SpTIRInst *const d = tir_def(ir, v);
+    if (d == NULL || d->op != SP_TIR_CONST_F64) return 0;
+    memcpy(x, &d->imm, sizeof *x);
+    return 1;
+}
 int sp_tir_emit_binary(SpTraceIR *ir, SpTIROp op, SpTIRValue a,
                        SpTIRValue b, SpTIRValue *out) {
     SpTIRType at, bt, result_type;
+    double k;
+    if (op == SP_TIR_FDIV && tir_f64_const(ir, b, &k) && k > 0x1p-1000 && k < 0x1p1000) {   /* by a power of two: times its inverse, which is exact */
+        uint64_t bits;
+        memcpy(&bits, &k, sizeof bits);
+        if ((bits & UINT64_C(0xFFFFFFFFFFFFF)) == 0U) return sp_tir_emit_const_f64(ir, 1.0 / k, &b) && sp_tir_emit_binary(ir, SP_TIR_FMUL, a, b, out);
+    }
+    if (op == SP_TIR_FADD && tir_f64_const(ir, b, &k) && k <= 0.0 && k >= 0.0) {   /* x + 0.0 makes 0.0 of -0.0; an integer has no -0.0 */
+        const SpTIRInst *const d = tir_def(ir, a);
+        if (d != NULL && d->op == SP_TIR_I2F) { *out = a; return 1; }
+    }
     if (!tir_value_type(ir, a, &at) || !tir_value_type(ir, b, &bt) || at != bt) {
         return 0;
     }
@@ -327,6 +348,8 @@ int sp_tir_emit_unary(SpTraceIR *ir, SpTIROp op, SpTIRValue a, SpTIRValue *out) 
     }
     if (op == SP_TIR_I2F) {
         if (at != SP_TIR_T_I64) return 0;
+        const SpTIRInst *const d = tir_def(ir, a);
+        if (d != NULL && d->op == SP_TIR_CONST_I64) return sp_tir_emit_const_f64(ir, (double)(int64_t)d->imm, out);
         return tir_append(ir, op, SP_TIR_T_F64, a, SP_TIR_NO_VALUE, 0U, 0U, 1, out);
     }
     if (!((op == SP_TIR_INEG && at == SP_TIR_T_I64) ||
@@ -1516,6 +1539,68 @@ int sp_tir_narrow(SpTraceIR *ir) {
 done:
     free(w); free(cand); free(drop); free(dep); free(phibit); free(cv); free(isk); free(rep); free(remap); free(defi); free(out); free(types);
     return rc;
+}
+static int tir_const_in_range(const SpTraceIR *ir, SpTIRValue v);
+/* 32-bit words again, from the other end: where only the low 32 bits of a value count (a shift, xor, and, or that is cut to 32 bits later),
+ * cutting its operand to 32 bits first is left out; and of `cut(x) ^ cut(y)` one cut remains: `cut(x ^ y)`. */
+void sp_tir_low32(SpTraceIR *ir) {
+    const size_t n = ir->count, nv = (size_t)ir->nvalues + 1U;
+    uint8_t *const full = (uint8_t *)calloc(nv, 1U), *const uses = (uint8_t *)calloc(nv, 1U);
+    size_t *const def = (size_t *)calloc(nv, sizeof *def);
+    size_t cuts = 0U;
+    if (full == NULL || uses == NULL || def == NULL) goto done;
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->dst != SP_TIR_NO_VALUE && in->dst < nv) def[in->dst] = i;
+        if (in->op == SP_TIR_ISHR && in->aux == 2U) cuts++;
+        if (in->op == SP_TIR_PHI && in->a < nv && in->b < nv) full[in->a] = full[in->b] = 1U;   /* the next turn looks at all of it, and so does whoever goes on after the loop */
+    }
+    if (cuts < 2U) goto done;
+#define TIR_LOW_MASK(v) ((v) < nv && ir->inst[def[v]].op == SP_TIR_CONST_I64 && ir->inst[def[v]].dst == (v) && ir->inst[def[v]].imm <= UINT64_C(0xFFFFFFFF))
+    for (size_t i = n; i-- > 0U; ) {
+        SpTIRInst *const in = &ir->inst[i];
+        int fa = 1, fb = 1;   /* is more than the low half of each operand looked at? */
+        switch (in->op) {
+        case SP_TIR_ISHR: if (in->aux != 0U) fa = 0; break;
+        case SP_TIR_ISHL: if (in->aux == 0U && tir_const_in_range(ir, in->b)) fa = full[in->dst]; break;
+        case SP_TIR_IAND: fa = full[in->dst] && !TIR_LOW_MASK(in->b); fb = full[in->dst] && !TIR_LOW_MASK(in->a); break;
+        case SP_TIR_IOR: case SP_TIR_IXOR: fa = fb = full[in->dst]; break;
+        default: break;
+        }
+        for (unsigned side = 0U; side < 2U; side++) {
+            SpTIRValue *const v = side ? &in->b : &in->a;
+            if (*v == SP_TIR_NO_VALUE || *v >= nv) continue;
+            if (side ? fb : fa) { full[*v] = 1U; continue; }
+            for (;;) {
+                const SpTIRInst *const d = &ir->inst[def[*v]];
+                if (d->dst != *v || in->op == SP_TIR_PHI) break;
+                if (d->op == SP_TIR_ISHR && d->aux == 2U) *v = d->a;
+                else if (d->op == SP_TIR_IAND && ir->inst[def[d->b]].op == SP_TIR_CONST_I64 && ir->inst[def[d->b]].imm == UINT64_C(0xFFFFFFFF)) *v = d->a;
+                else break;
+            }
+        }
+        if ((in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) && in->aux < nv) full[in->aux] = 1U;
+    }
+#undef TIR_LOW_MASK
+    for (size_t i = 0U; i < n; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->a != SP_TIR_NO_VALUE && in->a < nv && uses[in->a] < 255U) uses[in->a]++;
+        if (in->b != SP_TIR_NO_VALUE && in->b < nv && uses[in->b] < 255U) uses[in->b]++;
+        if ((in->op == SP_TIR_ASTORE || in->op == SP_TIR_FSTORE) && in->aux < nv) uses[in->aux] = 255U;
+    }
+    for (size_t i = 0U; i < n; i++) {
+        SpTIRInst *const in = &ir->inst[i];
+        if ((in->op != SP_TIR_IXOR && in->op != SP_TIR_IOR && in->op != SP_TIR_IAND) || in->a >= nv || in->b >= nv || in->a == in->b) continue;
+        SpTIRInst *x = &ir->inst[def[in->a]], *y = &ir->inst[def[in->b]];
+        if (x->op != SP_TIR_ISHR || x->aux != 2U || y->op != SP_TIR_ISHR || y->aux != 2U || x->dst != in->a || y->dst != in->b) continue;
+        if (def[in->a] > def[in->b]) { SpTIRInst *const t = x; x = y; y = t; }
+        if (uses[y->dst] != 1U) continue;
+        const SpTIRInst cut = *y;
+        y->op = in->op; y->aux = in->aux; y->imm = in->imm; y->b = x->a;   /* the later cut's place gets the operation, the operation's the cut */
+        in->op = cut.op; in->aux = cut.aux; in->imm = cut.imm; in->a = y->dst; in->b = cut.b;
+    }
+done:
+    free(full); free(uses); free(def);
 }
 #pragma GCC diagnostic pop
 

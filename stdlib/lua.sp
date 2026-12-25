@@ -118,13 +118,13 @@ func b_assert(...a):
 func b_pcall(f, ...a):
     try:
         let r = f(...a)
-        return [true, ...L.mv(r)]
+        return L.ok(r)
     catch e:
         return [false, L.errval(e)]
 func b_xpcall(f, h, ...a):
     try:
         let r = f(...a)
-        return [true, ...L.mv(r)]
+        return L.ok(r)
     catch e:
         last_trace = e.trace
         defer set_trace(nil)
