@@ -2757,7 +2757,7 @@ static void ir_opt(void) {
     if (hl) ir_licm();
     free(uses); free(defs);
     ir_copyprop();
-    if (lv & 2) { ir_lvn(0); ir_dce(); ir_coalesce(); }
+    if (lv & 2) { ir_lvn(lv & 16 ? 0 : 2); ir_dce(); ir_coalesce(); }
     ir_taildup();
     int j = 0;                                      /* a jump to the label that follows is no jump */
     for (int i = 0; i < ir_n; i++) {

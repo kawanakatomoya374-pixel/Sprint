@@ -91,10 +91,21 @@ int memcmp(const void *x, const void *y, size_t n) {
     while (n--) { if (*a != *b) return *a - *b; a++; b++; }
     return 0;
 }
-//@ strcmp : __ctz64
+//@ strcmp : __ctz64 __strcmp_long
 int __ctz64(unsigned long);
+int __strcmp_long(const char *, const char *);
 int strcmp(const char *a, const char *b) {      /* sixteen bytes at a time, as long as neither read crosses into the next page */
-    if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
+    for (int t = 0; t < 2; t++) {               /* most strings end or differ early */
+        if (((unsigned long)a & 4095) > 4088 || ((unsigned long)b & 4095) > 4088) break;
+        unsigned long x = *(const unsigned long *)a, y = *(const unsigned long *)b, z = ((x - 0x0101010101010101UL) & ~x & 0x8080808080808080UL) | (x ^ y);
+        if (z) { int k = __ctz64(z) & 56; return (int)(x >> k & 255) - (int)(y >> k & 255); }
+        a += 8; b += 8;
+    }
+    return __strcmp_long(a, b);
+}
+//@ __strcmp_long : __ctz64
+int __ctz64(unsigned long);
+int __strcmp_long(const char *a, const char *b) {
     for (;;) {
         unsigned long p = 4096 - ((unsigned long)a & 4095), q = 4096 - ((unsigned long)b & 4095);
         long i = 0;

@@ -2276,7 +2276,7 @@ static void conv(Type *a, Type *b) {
         a = &tLONG;
     }
     if (b->c != 1) return;
-    if (b->sz > a->sz && a->sz < 8) return;
+    if (b->sz > a->sz && (a->un || !b->un || b->sz == 8)) return;         /* a negative signed char as an unsigned short needs its upper bits cleared */
     if (b->sz == a->sz && b->un == a->un) return;
     if (b->sz == 1) i_ext(8, b->un, RAX);
     else if (b->sz == 2) i_ext(16, b->un, RAX);

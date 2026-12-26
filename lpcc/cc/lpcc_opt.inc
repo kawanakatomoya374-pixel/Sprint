@@ -21,7 +21,8 @@ static int ox_ops(IrIns *i, int **p) {  /* every operand the instruction reads (
 
 /* ---- dominators of the basic blocks ---- */
 static int *bb_of, *bb_idom, bb_n, bb_capi;     /* the block of every instruction, the immediate dominator of every block (-1: unreachable) */
-static void ir_doms(void) {
+static int *bb_beg, *bb_ord, bb_nord, *bb_in, *bb_out, *bb_ph, *bb_pn, *bb_pb;      /* first instruction; reverse postorder; interval in the dominator tree; the predecessors: a list from bb_ph through bb_pn */
+static void ir_doms(int keep) {
     int n = ir_n, nb = 0, nlab = labpos.n - ir_lab0;
     if (n + 2 > bb_capi) { bb_capi = n * 2 + 64; bb_of = realloc(bb_of, sizeof(int) * (size_t)bb_capi); bb_idom = realloc(bb_idom, sizeof(int) * (size_t)bb_capi); if (!bb_of || !bb_idom) ir_bail(); }
     int *lb = malloc(sizeof(int) * (size_t)(nlab + 1)), *w = malloc(sizeof(int) * (size_t)(n + 2) * 6);
@@ -65,8 +66,28 @@ static void ir_doms(void) {
             }
         }
     }
+    if (keep) {
+        i64 z = (i64)nb + 2;
+        int ne = 0;
+        free(bb_beg);
+        for (int q = 0; q < np; q++) for (int k = 0;; k++) { int s; DM_SUCC(ord[q], k, s); if (s == -2) break; ne++; }
+        bb_beg = malloc(sizeof(int) * (size_t)(z * 5 + ne * 2 + 2));
+        if (!bb_beg) ir_bail();
+        bb_ord = bb_beg + z; bb_in = bb_ord + z; bb_out = bb_in + z; bb_ph = bb_out + z; bb_pn = bb_ph + z; bb_pb = bb_pn + ne + 1;
+        for (int b = 0; b < nb; b++) { bb_beg[b] = b ? end[b - 1] + 1 : 0; bb_ph[b] = -1; bb_in[b] = 0; bb_out[b] = 0; }
+        bb_beg[nb] = n; bb_nord = np; ne = 0;
+        for (int q = np - 1; q >= 0; q--) {
+            int b = ord[q];
+            bb_ord[np - 1 - q] = b;
+            for (int k = 0;; k++) { int s; DM_SUCC(b, k, s); if (s == -2) break; if (s >= 0) { bb_pb[ne] = b; bb_pn[ne] = bb_ph[s]; bb_ph[s] = ne++; } }
+        }
+        for (int q = 0; q < np; q++) { int b = ord[q]; bb_out[b]++; if (b) bb_out[bb_idom[b]] += bb_out[b]; }          /* sizes of the subtrees, then places */
+        for (int q = np - 1; q >= 0; q--) { int b = ord[q], s = bb_out[b]; if (b) { int d = bb_idom[b]; bb_in[b] = it[d]; it[d] += s; } else bb_in[b] = 0; it[b] = bb_in[b] + 1; }
+        for (int q = 0; q < np; q++) { int b = ord[q]; bb_out[b] += bb_in[b]; }
+    }
     free(lb); free(w);
 }
+static int bb_dom(int x, int y) { return bb_in[x] <= bb_in[y] && bb_in[y] < bb_out[x]; }       /* after ir_doms(1), reachable blocks */
 static int ir_domd(int a, int b) {              /* instruction a is executed before every execution of b */
     int x = bb_of[a], y = bb_of[b];
     if (x == y) return a < b;
@@ -81,8 +102,8 @@ typedef struct { int a, c, lab, sz, dv, fromst; u8 cc, kind, fl; i64 imm; Id *sy
 static Vn *vt; static int vt_n, vt_cap;
 static int *vt_of, *vt_st, vt_blk, vt_nv;       /* the value number a register holds, valid when vt_st is the current block */
 static int *vt_defs, *vt_di;
-static int vt_hash[1024], vt_hst[1024];
-static Vm vm_a[32]; static int vm_n, vm_x, vt_call;
+static int vt_hash[1024], vt_hst[1024], vt_hblk;
+static Vm vm_a[32]; static int vm_n, vm_x, vt_call, vt_ncall;      /* vt_call: which call was the last one */
 static IrIns *vo_a; static int vo_n, vo_cap;
 static u8 *vt_esc;
 
@@ -102,9 +123,13 @@ static int vn_bits(u64 v) { int b = 0; while (b < 64 && v >> b) b++; return b; }
 static void vn_setk(Vn *n, i64 v) { n->kc = 1; n->kv = v; n->zx = (u8)(v < 0 ? 64 : vn_bits((u64)v)); n->sx = (u8)(vn_bits((u64)(v < 0 ? ~v : v)) + 1); if (n->sx > 64) n->sx = 64; }
 static int ir_domd(int a, int b);
 static int vt_dom, vt_cur;                      /* dominators are there; the instruction being numbered */
+static int vt_gl, vt_b, *vt_db, *vt_gn;           /* numbering over the dominator tree: the block, and for a register with one definition its block and number */
 static void vn_grow(void) {             /* the tables follow new registers */
     if (ir_nv < vt_nv) return;
     int nc = ir_nv * 2 + 64;
+    vt_db = realloc(vt_db, sizeof(int) * (size_t)nc); vt_gn = realloc(vt_gn, sizeof(int) * (size_t)nc);
+    if (!vt_db || !vt_gn) ir_bail();
+    for (int v = vt_nv; v < nc; v++) vt_db[v] = -1;
     vt_of = realloc(vt_of, sizeof(int) * (size_t)nc); vt_st = realloc(vt_st, sizeof(int) * (size_t)nc); vt_defs = realloc(vt_defs, sizeof(int) * (size_t)nc); vt_di = realloc(vt_di, sizeof(int) * (size_t)nc);
     if (!vt_of || !vt_st || !vt_defs || !vt_di) ir_bail();
     for (int v = vt_nv; v < nc; v++) { vt_st[v] = 0; vt_defs[v] = 0; vt_di[v] = -1; }
@@ -161,7 +186,7 @@ static int vn_nndef(const IrIns *x) {
     case IR_LOAD: return x->k == LD_BZ || x->k == LD_WZ;
     case IR_SETCC: return 1;
     case IR_UN: return x->k != UN_BSWAP;
-    case IR_EXT: return (!x->sg && x->w < 32) || vn_nn(x->a);
+    case IR_EXT: return x->w < 32 ? !x->sg : vn_nn(x->a);
     case IR_SEL: return vn_nn(x->c);
     case IR_BIN:
         if (x->sg) return 0;
@@ -191,36 +216,126 @@ static void vn_nonneg(void) {
         for (int i = 0; i < ir_n; i++) { const IrIns *x = &ir_a[i]; if (x->d >= 0 && vt_nn[x->d] && !vn_nndef(x)) { vt_nn[x->d] = 0; again = 1; } }
     }
 }
+/* Numbering over the dominator tree.  A block starts with what its immediate dominator ends with, except for the registers with several
+   definitions that are written on some path between the two: those get a new number there (a phi). */
+typedef struct { int b, n, next; } Vr;
+static Vr *vr_a; static int vr_n, vr_cap, *vr_h, vr_hcap;      /* per register: its number at the end of a block */
+static int *vt_mi, vt_micap, vt_mw;                             /* index among the registers with several definitions; words of a set of them */
+static u32 *vk_def, *vk_kill; static u8 *vk_st, *vk_mem;        /* per block: written in it; written between the dominator and it (vk_st 0: nothing, 1: the set, 2: everything); memory: 1 store, 2 call */
+static int *vk_mark, *vk_stk, vk_gen, vk_work;
+static int *vt_tl, vt_tn, vt_tcap;                              /* registers with several definitions numbered in this block */
+static void vr_put(int v, int b, int n) {
+    if (vr_n == vr_cap) { vr_cap = vr_cap ? vr_cap * 2 : 1024; vr_a = realloc(vr_a, sizeof(Vr) * (size_t)vr_cap); if (!vr_a) ir_bail(); }
+    vr_a[vr_n].b = b; vr_a[vr_n].n = n; vr_a[vr_n].next = vr_h[v]; vr_h[v] = vr_n++;
+}
+static void vt_touch(int v) {
+    if (vt_tn == vt_tcap) { vt_tcap = vt_tcap ? vt_tcap * 2 : 256; vt_tl = realloc(vt_tl, sizeof(int) * (size_t)vt_tcap); if (!vt_tl) ir_bail(); }
+    vt_tl[vt_tn++] = v;
+}
+static int vk_has(int b, int v) { int m = vt_mi[v]; return vk_st[b] == 2 || (vk_st[b] == 1 && vk_kill[(size_t)b * (size_t)vt_mw + (size_t)(m >> 5)] >> (m & 31) & 1); }
+static int vn_fresh(int v);
+static int vn_enter(int v) {            /* the number of a register at the start of the block vt_b */
+    int n;
+    if (vt_defs[v] == 1) {              /* one definition: the same number wherever that dominates */
+        if (v < ir_np) { if (vt_db[v] < 0) { vt_db[v] = 0; vt_gn[v] = vn_fresh(v); } return vt_gn[v]; }
+        if (vt_db[v] >= 0 && bb_dom(vt_db[v], vt_b)) return vt_gn[v];
+        return vn_fresh(v);
+    }
+    if (v >= vr_hcap || vt_mi[v] < 0) return vn_fresh(v);
+    vt_touch(v);
+    int x = vt_b;
+    if (!x || vk_has(x, v)) return vn_fresh(v);
+    while (x) {
+        x = bb_idom[x];
+        for (int r = vr_h[v]; r >= 0; r = vr_a[r].next) if (vr_a[r].b == x) return vr_a[r].n;
+        if (vk_has(x, v)) break;
+    }
+    n = vn_fresh(v);
+    vr_put(v, x, n);
+    return n;
+}
+static void vk_block(int b) {           /* what is written between the immediate dominator of b and b */
+    int d = bb_idom[b], sp = 0;
+    vk_st[b] = 0; vk_mem[b] = 0;
+    if (!b) { if (bb_ph[b] >= 0) { vk_st[b] = 2; vk_mem[b] = 3; } return; }
+    if (bb_pn[bb_ph[b]] < 0 && bb_pb[bb_ph[b]] == d) return;
+    if (vk_work > 3000000) { vk_st[b] = 2; vk_mem[b] = 3; return; }
+    vk_gen++;
+    u32 *k = vk_kill + (size_t)b * (size_t)vt_mw;
+    memset(k, 0, sizeof(u32) * (size_t)vt_mw);
+    vk_mark[d] = vk_gen; vk_stk[sp++] = b;
+    while (sp) {
+        int y = vk_stk[--sp];
+        for (int e = bb_ph[y]; e >= 0; e = bb_pn[e]) {
+            int q = bb_pb[e];
+            if (vk_mark[q] == vk_gen) continue;
+            vk_mark[q] = vk_gen; vk_stk[sp++] = q;
+            const u32 *f = vk_def + (size_t)q * (size_t)vt_mw;
+            for (int w = 0; w < vt_mw; w++) k[w] |= f[w];
+            vk_mem[b] |= vk_mem[bb_n + q];
+            vk_work += vt_mw + 2;
+        }
+    }
+    vk_st[b] = 1;
+}
+static void vk_init(void) {             /* after ir_doms(1) */
+    int nm = 0;
+    if (ir_nv > vt_micap) { vt_micap = ir_nv * 2; vt_mi = realloc(vt_mi, sizeof(int) * (size_t)vt_micap); vr_h = realloc(vr_h, sizeof(int) * (size_t)vt_micap); if (!vt_mi || !vr_h) ir_bail(); }
+    for (int v = 0; v < ir_nv; v++) { vt_mi[v] = vt_defs[v] > 1 ? nm++ : -1; vr_h[v] = -1; }
+    vr_hcap = ir_nv; vr_n = 0; vt_mw = (nm + 31) >> 5; vk_work = 0; vk_gen = 0;
+    size_t z = (size_t)bb_n * (size_t)vt_mw + 1;
+    free(vk_def); free(vk_st); free(vk_mark);
+    vk_def = calloc(z * 2, sizeof(u32)); vk_st = calloc((size_t)bb_n * 3 + 1, 1); vk_mark = calloc((size_t)bb_n * 2 + 2, sizeof(int));
+    if (!vk_def || !vk_st || !vk_mark) ir_bail();
+    vk_kill = vk_def + z; vk_mem = vk_st + bb_n; vk_stk = vk_mark + bb_n + 1;
+    for (int b = 0; b < bb_n; b++) for (int i = bb_beg[b]; i < bb_beg[b + 1]; i++) {
+        const IrIns *x = &ir_a[i];
+        u32 *f = vk_def + (size_t)b * (size_t)vt_mw;
+        if (x->d >= 0 && vt_mi[x->d] >= 0) f[vt_mi[x->d] >> 5] |= 1u << (vt_mi[x->d] & 31);
+        if (x->op == IR_CALL) { vk_mem[bb_n + b] |= 2; if (x->c >= 0 && vt_mi[x->c] >= 0) f[vt_mi[x->c] >> 5] |= 1u << (vt_mi[x->c] & 31); }
+        if (x->op == IR_STORE || x->op == IR_FSTORE || x->op == IR_COPY || x->op == IR_RMW) vk_mem[bb_n + b] |= 1;
+    }
+}
 static int vn_of(int v) {
     if (v >= vt_nv) vn_grow();
     if (vt_st[v] == vt_blk) return vt_of[v];
+    if (vt_gl) { int n = vn_enter(v); vt_st[v] = vt_blk; vt_of[v] = n; return n; }
     if (vt_dom && v >= ir_np && vt_defs[v] == 1 && vt_di[v] >= 0 && !ir_fl[v]) {           /* a copy made in a block that dominates this one */
         const IrIns *x = &ir_a[vt_di[v]];
         if (x->op == IR_MOV && x->d == v && vt_defs[x->a] == 1 && (x->a < ir_np || (vt_di[x->a] >= 0 && ir_domd(vt_di[x->a], vt_di[v]))) && ir_domd(vt_di[v], vt_cur)) { int m = vn_of(x->a); vt_st[v] = vt_blk; vt_of[v] = m; return m; }
     }
+    int n = vn_fresh(v);
+    vt_st[v] = vt_blk; vt_of[v] = n;
+    return n;
+}
+static int vn_fresh(int v) {
     int n = vn_new();
     vt[n].h = v;
-    vt_st[v] = vt_blk; vt_of[v] = n;
     vn_facts(n, v);
     if (vn_nn(v) && vt[n].zx > 31) { vt[n].zx = 31; if (vt[n].sx > 32) vt[n].sx = 32; }
     return n;
 }
-static int vn_live(int h, int n) { return h >= 0 && vt_st[h] == vt_blk && vt_of[h] == n; }
+static int vn_live(int h, int n) { return h >= 0 && (vt_gl ? vn_of(h) == n : vt_st[h] == vt_blk && vt_of[h] == n); }
+static int vx_ok(int h, int i, int ld);
 static int vn_holder(int n) {
-    if (vn_live(vt[n].h, n)) return vt[n].h;
-    if (vn_live(vt[n].h2, n)) { vt[n].h = vt[n].h2; return vt[n].h; }
+    if (vn_live(vt[n].h, n) && (!vt_gl || vx_ok(vt[n].h, vt_cur, 0))) return vt[n].h;
+    if (vn_live(vt[n].h2, n) && (!vt_gl || vx_ok(vt[n].h2, vt_cur, 0))) { vt[n].h = vt[n].h2; return vt[n].h; }
     return -1;
 }
-static void vn_def(int d, int n) {
+static void vn_set(int d, int n) {       /* the register d holds n from here */
     if (d >= vt_nv) vn_grow();
     vt_st[d] = vt_blk; vt_of[d] = n;
+    if (vt_gl) { if (vt_defs[d] == 1) { vt_db[d] = vt_b; vt_gn[d] = n; } else if (d < vr_hcap && vt_mi[d] >= 0) vt_touch(d); }
+}
+static void vn_def(int d, int n) {
+    vn_set(d, n);
     int h = vn_holder(n);
     if (h < 0) vt[n].h = d;
     else if (h != d) { if (vt_defs[d] > 1 && vt_defs[h] == 1 && !vt[n].kc) { vt[n].h2 = h; vt[n].h = d; } else if (!vn_live(vt[n].h2, n)) vt[n].h2 = d; }     /* prefer the variable to the temporary it was copied from */
 }
 static unsigned vn_h(int op, int k, int a, int b, i64 imm) { u64 x = (u64)op * 31 + (u64)k; x = x * 1000003 ^ (u64)a; x = x * 1000003 ^ (u64)b; x = x * 1000003 ^ (u64)imm; return (unsigned)(x ^ x >> 21) & 1023; }
 static int vn_find(const IrIns *x, int a, int b, i64 imm, unsigned h) {
-    if (vt_hst[h] != vt_blk) { vt_hst[h] = vt_blk; vt_hash[h] = -1; }
+    if (vt_hst[h] != vt_hblk) { vt_hst[h] = vt_hblk; vt_hash[h] = -1; }
     for (int n = vt_hash[h]; n >= 0; n = vt[n].next) {
         Vn *t = &vt[n];
         if (t->op == x->op && t->k == x->k && t->w == x->w && t->sg == x->sg && t->cc == x->cc && t->a == a && t->b == b && t->imm == imm && t->sym == x->sym) return n;
@@ -232,7 +347,7 @@ static int vn_add(const IrIns *x, int a, int b, i64 imm, unsigned h) {
     Vn *t = &vt[n];
     t->nsw = x->op == IR_BIN && x->ntab == 1;
     t->op = x->op; t->k = x->k; t->w = x->w; t->sg = x->sg; t->cc = x->cc; t->a = a; t->b = b; t->imm = imm; t->sym = x->sym;
-    if (vt_hst[h] != vt_blk) { vt_hst[h] = vt_blk; vt_hash[h] = -1; }
+    if (vt_hst[h] != vt_hblk) { vt_hst[h] = vt_hblk; vt_hash[h] = -1; }
     t->next = vt_hash[h]; vt_hash[h] = n;
     return n;
 }
@@ -247,7 +362,7 @@ static int vn_kreg(i64 v) {
     vn_grow();
     c.d = d; vt_defs[d] = 1;
     vo_put(&c);
-    vt_st[d] = vt_blk; vt_of[d] = n; vt[n].h = d;
+    vn_set(d, n); vt[n].h = d;
     return d;
 }
 static int vn_isk(int v, i64 *k) { int n = vn_of(v); if (!vt[n].kc) return 0; *k = vt[n].kv; return 1; }
@@ -353,7 +468,7 @@ static int vm_find(const Vm *k, int fl) {
 static void vn_call(void) {             /* a call may write everything whose address is known outside; values are not kept in registers across it for the sake of an address or an extension */
     int q = 0;
     for (int m = 0; m < vm_n; m++) { Vm *e = &vm_a[m]; int s = e->lab ? e->lab : e->a >= 0 ? vt[e->a].oslot : 0; if (s && !vt_esc[s - 1]) vm_a[q++] = *e; }
-    vm_n = q; vt_call++;
+    vm_n = q; vt_call = ++vt_ncall;
 }
 /* which slots have an address that leaves the memory operands (needs vt_defs / vt_di) */
 static void vn_escapes(void) {
@@ -536,7 +651,58 @@ static void vn_simplify(IrIns *x) {
         }
     }
 }
-static int ir_lvn(int first) {
+typedef struct { int sb, se, m0, mn, cv; } Vb;          /* a finished block: its instructions in vo_a, its known memory in vs_a */
+static Vb *vb_a; static int vb_cap; static Vm *vs_a; static int vs_n, vs_cap;
+static int *vx_calls, *vx_uses, vx_cap;         /* calls before each instruction, reads of each register: before the pass */
+static void vx_init(void) {
+    int z = (ir_n > ir_nv ? ir_n : ir_nv) + 2;
+    if (z > vx_cap) { vx_cap = z * 2; free(vx_calls); vx_calls = malloc(sizeof(int) * (size_t)vx_cap * 2); if (!vx_calls) ir_bail(); vx_uses = vx_calls + vx_cap; }
+    for (int v = 0; v < ir_nv; v++) vx_uses[v] = 0;
+    int c = 0;
+    for (int i = 0; i < ir_n; i++) {
+        vx_calls[i] = c;
+        if (ir_a[i].op == IR_CALL) c++;
+        int *p[OX_MAXOPS], n = ox_ops(&ir_a[i], p);
+        for (int k = 0; k < n; k++) vx_uses[*p[k]]++;
+    }
+    vx_calls[ir_n] = c;
+}
+/* Is it worth reading h, computed in another block, in place of the instruction i?  Registers are allocated by ranges of the code: one that
+   covers a call needs a saved register or a slot; and a load that the next instruction can take as its memory operand is free. */
+static int vx_ok(int h, int i, int ld) {
+    if (!vt_gl || h >= vr_hcap || vt_di[h] < 0 || vt_defs[h] != 1) return 1;
+    int d = vt_di[h];
+    if (bb_of[d] == vt_b) return 1;
+    int a = d < i ? d : i, b = d < i ? i : d;
+    if (vx_calls[a + 1] != vx_calls[b]) return 0;
+    if (ld && i + 1 < ir_n && vx_uses[h] <= 1 && vx_uses[ir_a[i].d] == 1) {
+        const IrIns *y = &ir_a[i + 1];
+        if ((y->op == IR_CJMP || y->op == IR_SETCC || y->op == IR_BIN) && y->sg == 0 && (y->a == ir_a[i].d || y->b == ir_a[i].d)) return 0;
+    }
+    return 1;
+}
+static void vb_enter(int b) {
+    vt_b = b; vt_blk++; vt_tn = 0; vm_n = 0; vm_x = 0;
+    vk_block(b);
+    vt_call = b && !(vk_mem[b] & 2) ? vb_a[bb_idom[b]].cv : ++vt_ncall;
+    if (b && !(vk_mem[b] & 1)) {
+        const Vb *d = &vb_a[bb_idom[b]];
+        for (int m = 0; m < d->mn; m++) vm_a[vm_n++] = vs_a[d->m0 + m];
+        if (vk_mem[b] & 2) { int q = 0; for (int m = 0; m < vm_n; m++) { Vm *e = &vm_a[m]; int s = e->lab ? e->lab : e->a >= 0 ? vt[e->a].oslot : 0; if (s && !vt_esc[s - 1]) vm_a[q++] = *e; } vm_n = q; }
+    }
+    vb_a[b].sb = vo_n;
+}
+static void vb_leave(void) {
+    int b = vt_b;
+    vb_a[b].se = vo_n; vb_a[b].cv = vt_call;
+    for (int k = 0; k < vt_tn; k++) { int v = vt_tl[k]; if (vr_h[v] < 0 || vr_a[vr_h[v]].b != b) vr_put(v, b, vt_of[v]); }
+    if (vs_n + vm_n > vs_cap) { vs_cap = (vs_n + vm_n) * 2 + 256; vs_a = realloc(vs_a, sizeof(Vm) * (size_t)vs_cap); if (!vs_a) ir_bail(); }
+    vb_a[b].m0 = vs_n; vb_a[b].mn = vm_n;
+    memcpy(vs_a + vs_n, vm_a, sizeof(Vm) * (size_t)vm_n); vs_n += vm_n;
+}
+static int ir_lvn(int first) {          /* 1: in the shape the generator made; 0: within extended basic blocks; 2: over the dominator tree */
+    int global = first == 2;
+    if (global) first = 0;
     int nv = ir_nv, changed = 0;
     if (!ir_n) return 0;
     if (!vt_esc) { vt_esc = malloc(IR_MAXSL + 8); if (!vt_esc) ir_bail(); }
@@ -555,15 +721,31 @@ static int ir_lvn(int first) {
     }
     vn_nonneg();
     vn_escapes();
-    if ((vt_dom = !first)) ir_doms();
-    vo_n = 0; vt_blk++; vt_n = 0; vm_n = 0; vm_x = 0;
-    int dead = 0;
-    for (int i = 0; i < ir_n; i++) {
+    if ((vt_dom = !first)) ir_doms(global);
+    vo_n = 0; vt_blk++; vt_hblk++; vt_n = 0; vm_n = 0; vm_x = 0;
+    int dead = 0, q0 = 0;
+    if (global) {
+        vk_init(); vx_init();
+        if (bb_n > vb_cap) { vb_cap = bb_n * 2; vb_a = realloc(vb_a, sizeof(Vb) * (size_t)vb_cap); if (!vb_a) ir_bail(); }
+        for (int b = 0; b < bb_n; b++) { vb_a[b].sb = vb_a[b].se = 0; vb_a[b].mn = 0; }
+        for (int v = 0; v < vt_nv; v++) vt_db[v] = -1;
+        vs_n = 0; vt_gl = 1;
+        vb_enter(0);
+    }
+    for (int i = 0;; i++) {
+        if (global && i == bb_beg[vt_b + 1]) {          /* the next block in reverse postorder: its dominator is done */
+            vb_leave();
+            if (++q0 == bb_nord) break;
+            dead = 0;
+            vb_enter(bb_ord[q0]);
+            i = bb_beg[vt_b];
+        }
+        if (i >= ir_n) break;
         IrIns y = ir_a[i], *x = &y;
         vt_cur = i;
         if (x->op == IR_LABEL) {
             if (x->lab >= ir_lab0 && !lref[x->lab - ir_lab0]) { changed = 1; continue; }       /* nobody jumps here */
-            dead = 0; vt_blk++; vt_n = 0; vm_n = 0; vm_x = 0;
+            if (!global) { dead = 0; vt_blk++; vt_hblk++; vt_n = 0; vm_n = 0; vm_x = 0; }
             vo_put(x);
             continue;
         }
@@ -623,7 +805,7 @@ static int ir_lvn(int first) {
                 Vm *e = &vm_a[m];
                 int h = vn_holder(e->dv);
                 IrIns z; memset(&z, 0, sizeof z); z.b = z.c = -1; z.d = x->d; z.a = h;
-                int ok = h >= 0 && ir_fl[h] == ir_fl[x->d];
+                int ok = h >= 0 && ir_fl[h] == ir_fl[x->d] && vx_ok(h, i, 1);
                 if (vt[e->dv].kc && !fl) { ok = 1; z.a = h = vn_kreg(vt[e->dv].kv); }
                 if (ok) {
                     if (fl) z.op = IR_FMOV;
@@ -677,7 +859,7 @@ static int ir_lvn(int first) {
             vo_put(x);
             vn_call();
             if (x->d >= 0) { int n = vn_new(); vn_def(x->d, n); }
-            if (x->c >= 0) { int n = vn_new(); vt_st[x->c] = vt_blk; vt_of[x->c] = n; }         /* only the copy after the call reads it: it never stands for the value */
+            if (x->c >= 0) { int n = vn_new(); vn_set(x->c, n); }         /* only the copy after the call reads it: it never stands for the value */
             break;
         case IR_CONST: {
             unsigned h = vn_h(IR_CONST, 0, -1, -1, x->imm);
@@ -699,7 +881,7 @@ static int ir_lvn(int first) {
                     if (x->d == x->a) step = 1;
                     for (int q = i + 1; q < ir_n && q <= i + 2; q++) if ((ir_a[q].op == IR_MOV) && ir_a[q].a == ir_a[i].d && ir_a[q].d == ir_a[i].a) step = 1;
                 }
-                if (r >= 0 && !step) { changed = 1; vn_mkmov(x, r); if (r != x->d) { vo_put(x); vn_def(x->d, n); } break; }
+                if (r >= 0 && !step && vx_ok(r, i, 0)) { changed = 1; vn_mkmov(x, r); if (r != x->d) { vo_put(x); vn_def(x->d, n); } break; }
             } else {
                 n = vn_add(x, va, vb, x->imm, h);
                 Vn *t = &vt[n];
@@ -736,6 +918,20 @@ static int ir_lvn(int first) {
     }
     free(lref);
     if (vo_n > ir_cap) { ir_cap = vo_n + 64; ir_a = realloc(ir_a, sizeof(IrIns) * (size_t)ir_cap); if (!ir_a) ir_bail(); }
+    if (global) {
+        int n = 0;
+        vt_gl = 0;
+        for (int b = 0; b < bb_n; b++) {
+            if (bb_idom[b] < 0) for (int i = bb_beg[b]; i < bb_beg[b + 1]; i++) free(ir_a[i].args);           /* unreachable */
+        }
+        IrIns *w = malloc(sizeof(IrIns) * (size_t)(vo_n + 1));
+        if (!w) ir_bail();
+        for (int b = 0; b < bb_n; b++) for (int i = vb_a[b].sb; i < vb_a[b].se; i++) w[n++] = vo_a[i];
+        memcpy(ir_a, w, sizeof(IrIns) * (size_t)n);
+        free(w);
+        ir_n = n;
+        return changed;
+    }
     memcpy(ir_a, vo_a, sizeof(IrIns) * (size_t)vo_n);
     ir_n = vo_n;
     return changed;
