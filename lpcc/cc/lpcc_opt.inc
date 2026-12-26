@@ -4,17 +4,12 @@
 
 
 static int ox_ops(IrIns *i, int **p) {  /* every operand the instruction reads (the operands of ir_uses and the call arguments) */
-    int n = 0;
-    switch (i->op) {
-    case IR_MOV: case IR_EXT: case IR_UN: case IR_FUN: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: case IR_VSPLATI: case IR_VHSUM: case IR_XBIT: case IR_FHI: case IR_JTAB: p[n++] = &i->a; break;
-    case IR_FLOAD: case IR_LOAD: if (i->a >= 0) p[n++] = &i->a; if (i->c >= 0) p[n++] = &i->c; break;
-    case IR_FSTORE: case IR_RMW: case IR_STORE: if (i->a >= 0) p[n++] = &i->a; p[n++] = &i->b; if (i->c >= 0) p[n++] = &i->c; break;
-    case IR_FBIN: if (i->sg) { p[n++] = &i->a; if (i->b >= 0) p[n++] = &i->b; if (i->c >= 0) p[n++] = &i->c; break; }      /* fall through */
-    case IR_BIN: case IR_SETCC: case IR_VIOP: case IR_FPACK: case IR_CJMP: case IR_COPY: if (i->sg == 1) { if (i->a >= 0) p[n++] = &i->a; if (i->b >= 0) p[n++] = &i->b; if (i->c >= 0) p[n++] = &i->c; break; } p[n++] = &i->a; p[n++] = &i->b; break;
-    case IR_SEL: p[n++] = &i->a; p[n++] = &i->b; p[n++] = &i->c; p[n++] = &i->d; break;
-    case IR_RET: if (i->a >= 0) p[n++] = &i->a; if (i->c >= 0) p[n++] = &i->c; break;
-    case IR_CALL: for (int k = 0; k < i->nargs; k++) p[n++] = &i->args[k]; break;
-    }
+    unsigned m = ox_mask(i);
+    int n = (int)(m & 1) & (i->a >= 0);
+    p[0] = &i->a;
+    if (m & 2) { p[n] = &i->b; n += i->b >= 0; }
+    if (m & 4) { p[n] = &i->c; n += i->c >= 0; if (m & 8) p[n++] = &i->d; }
+    if (i->op == IR_CALL) for (int k = 0; k < i->nargs; k++) p[n++] = &i->args[k];
     return n;
 }
 #define OX_MAXOPS 64
@@ -119,7 +114,7 @@ static int vn_new(void) {
     n->a = n->b = n->h = n->h2 = n->next = -1; n->zx = n->sx = 64; n->born = vt_call;
     return vt_n++;
 }
-static int vn_bits(u64 v) { int b = 0; while (b < 64 && v >> b) b++; return b; }
+static int vn_bits(u64 v) { int b = 0; if (v >> 32) { b = 32; v >>= 32; } if (v >> 16) { b += 16; v >>= 16; } if (v >> 8) { b += 8; v >>= 8; } while (v) { b++; v >>= 1; } return b; }
 static void vn_setk(Vn *n, i64 v) { n->kc = 1; n->kv = v; n->zx = (u8)(v < 0 ? 64 : vn_bits((u64)v)); n->sx = (u8)(vn_bits((u64)(v < 0 ? ~v : v)) + 1); if (n->sx > 64) n->sx = 64; }
 static int ir_domd(int a, int b);
 static int vt_xm;                               /* LPCC_XM: switches for experiments */
@@ -993,10 +988,14 @@ static void ir_dce(void) {
     for (int v = 0; v < nv; v++) gi[v] = -1;
     for (int b = 0; b < nb; b++) for (int i = bs[b]; i < bs[b + 1]; i++) {           /* registers read before the block writes them */
         IrIns *x = &ir_a[i];
-        int *p[OX_MAXOPS], k = ox_ops(x, p);
-        if (on + k > ocap) { ocap = ocap * 2 + 64; ov = realloc(ov, sizeof(int) * (size_t)ocap); if (!ov) ir_bail(); }
+        if (on + OX_MAXOPS > ocap) { ocap = ocap * 2 + OX_MAXOPS; ov = realloc(ov, sizeof(int) * (size_t)ocap); if (!ov) ir_bail(); }
         os[i] = on;                                                                  /* the operands are read three times: kept in a row */
-        for (int q = 0; q < k; q++) { int v = *p[q]; ov[on++] = v; if (st[v] != b + 1 && gi[v] < 0) { gl[ng] = v; gi[v] = ng++; } }
+        unsigned m = ox_mask(x);
+        ov[on] = x->a; on += (int)(m & 1) & (x->a >= 0);
+        ov[on] = x->b; on += (int)(m >> 1 & 1) & (x->b >= 0);
+        if (m & 4) { ov[on] = x->c; on += x->c >= 0; if (m & 8) ov[on++] = x->d; }
+        else if (x->op == IR_CALL) for (int k = 0; k < x->nargs; k++) ov[on++] = x->args[k];
+        for (int q = os[i]; q < on; q++) { int v = ov[q]; if (st[v] != b + 1 && gi[v] < 0) { gl[ng] = v; gi[v] = ng++; } }
         if (x->d >= 0 && x->op != IR_SEL) st[x->d] = b + 1;
         if (x->op == IR_CALL && x->c >= 0) st[x->c] = b + 1;
     }
@@ -1013,7 +1012,7 @@ static void ir_dce(void) {
         u64 *u = use + (size_t)W * (size_t)b, *d = def + (size_t)W * (size_t)b;
         for (int i = bs[b]; i < bs[b + 1]; i++) {
             IrIns *x = &ir_a[i];
-            for (int q = os[i]; q < os[i + 1]; q++) { int g = gi[ov[q]]; if (g >= 0 && !BGET(d, g)) BSET(u, g); }
+            for (int q = os[i]; q < os[i + 1]; q++) { int g = gi[ov[q]]; if (g >= 0) u[g >> 6] |= ~d[g >> 6] & 1ULL << (g & 63); }
             if (x->d >= 0 && gi[x->d] >= 0) BSET(d, gi[x->d]);
             if (x->op == IR_CALL && x->c >= 0 && gi[x->c] >= 0) BSET(d, gi[x->c]);
         }
@@ -1051,7 +1050,7 @@ static void ir_dce(void) {
     }
     free(ov); free(os); free(in); free(bs); free(lb); free(gi); free(st); free(gl);
     int j = 0;
-    for (int i = 0; i < n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; ir_a[j++] = ir_a[i]; }
+    for (int i = 0; i < n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; if (j != i) ir_a[j] = ir_a[i]; j++; }
     ir_n = j;
 }
 
@@ -1093,7 +1092,7 @@ static void ir_coalesce(void) {
     free(uses); free(defs); free(di);
     if (!hit) return;
     int j = 0;
-    for (int i = 0; i < n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; ir_a[j++] = ir_a[i]; }
+    for (int i = 0; i < n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; if (j != i) ir_a[j] = ir_a[i]; j++; }
     ir_n = j;
 }
 

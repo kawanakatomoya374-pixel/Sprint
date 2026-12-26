@@ -1848,10 +1848,10 @@ static int ir_vvec[64], ir_nvv;
 static const int IR_CS[6] = {RBX, 12, 13, 14, 15, RBP};
 static int getenv_r11(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOR11") != NULL; return v; }
 static int ir_nofp;
-static int ir_F;
+static int ir_F, ir_FX, ir_FS;                 /* without a frame pointer: rsp + ir_F is the base of the slots; ir_FS: what `sub rsp` takes after the pushes; ir_FX: added for places above the frame (stack arguments) */
 #define IR_SB (ir_nofp ? RSP : RBP)
 #define IR_ISCS(r) ((r) == RBX || (r) >= 12 || (r) == RBP)
-static i64 ir_so(i64 o) { return ir_nofp ? o + ir_F : o; }
+static i64 ir_so(i64 o) { return ir_nofp ? o + ir_F + (o > 0 ? ir_FX : 0) : o; }
 static const int IR_CL[6] = {RSI, RDI, 8, 9, 10, 11};      /* r11 is the target register of an indirect call: not for values that live around one */
 #define IR_NCL (getenv_r11() ? 5 : 6)
 #define IR_IMM_OK(v) (ir_imm[v] && !ir_need[v])
@@ -1862,35 +1862,27 @@ static void ir_use(int v, int pos) {
     if (ir_s[v] > pos) ir_s[v] = pos;
     if (ir_e[v] < pos) ir_e[v] = pos;
 }
+/* which fields an instruction reads: 1 a, 2 b, 4 c, 8 d; 16: c too when sg == 1 (a memory operand), 32: c too when sg is set.  A field below 0 is not there.
+ * (A table and additions instead of a switch: these loops run over every instruction many times, and the jumps were guessed wrong half the time) */
+static const u8 ox_m[64] = {
+    [IR_MOV] = 1, [IR_EXT] = 1, [IR_UN] = 1, [IR_FUN] = 1, [IR_FMOV] = 1, [IR_I2F] = 1, [IR_F2I] = 1, [IR_F2F] = 1, [IR_FSPLAT] = 1, [IR_VSPLATI] = 1, [IR_VHSUM] = 1, [IR_XBIT] = 1, [IR_FHI] = 1, [IR_JTAB] = 1,
+    [IR_LOAD] = 5, [IR_FLOAD] = 5, [IR_RET] = 5, [IR_STORE] = 7, [IR_FSTORE] = 7, [IR_RMW] = 7, [IR_SEL] = 15,
+    [IR_BIN] = 3 | 16, [IR_SETCC] = 3 | 16, [IR_VIOP] = 3 | 16, [IR_FPACK] = 3 | 16, [IR_CJMP] = 3 | 16, [IR_COPY] = 3 | 16, [IR_FBIN] = 3 | 32};
+static inline unsigned ox_mask(const IrIns *i) { unsigned m = ox_m[i->op]; return m | (m >> 2 & (unsigned)(i->sg == 1) << 2) | (m >> 3 & (unsigned)(i->sg != 0) << 2); }
 static void ir_uses(IrIns *i, int *u, int *n) {
-    *n = 0;
-    switch (i->op) {
-    case IR_MOV: case IR_EXT: case IR_UN: case IR_FUN: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: case IR_VSPLATI: case IR_VHSUM: case IR_FHI: case IR_XBIT: u[(*n)++] = i->a; break;
-    case IR_FLOAD:
-    case IR_LOAD: if (i->a >= 0) u[(*n)++] = i->a; if (i->c >= 0) u[(*n)++] = i->c; break;
-    case IR_FSTORE: case IR_RMW:
-    case IR_STORE: if (i->a >= 0) u[(*n)++] = i->a; u[(*n)++] = i->b; if (i->c >= 0) u[(*n)++] = i->c; break;
-    case IR_SEL: u[(*n)++] = i->a; u[(*n)++] = i->b; u[(*n)++] = i->c; u[(*n)++] = i->d; break;
-    case IR_FBIN: if (i->sg) { u[(*n)++] = i->a; if (i->b >= 0) u[(*n)++] = i->b; if (i->c >= 0) u[(*n)++] = i->c; break; }
-    case IR_BIN: case IR_SETCC: case IR_VIOP: case IR_FPACK: case IR_CJMP: if (i->sg == 1) { if (i->a >= 0) u[(*n)++] = i->a; if (i->b >= 0) u[(*n)++] = i->b; if (i->c >= 0) u[(*n)++] = i->c; break; } u[(*n)++] = i->a; u[(*n)++] = i->b; break;
-    case IR_JTAB: u[(*n)++] = i->a; break;
-    case IR_COPY: u[(*n)++] = i->a; u[(*n)++] = i->b; break;
-    case IR_RET: if (i->a >= 0) u[(*n)++] = i->a; if (i->c >= 0) u[(*n)++] = i->c; break;
-    }
+    unsigned m = ox_mask(i);
+    int k = 0;
+    u[k] = i->a; k += (int)(m & 1) & (i->a >= 0);
+    if (m & 2) { u[k] = i->b; k += i->b >= 0; }
+    if (m & 4) { u[k] = i->c; k += i->c >= 0; if (m & 8) u[k++] = i->d; }
+    *n = k;
 }
 /* uses[v]++ for every operand of x (the same operands ir_uses lists), without the intermediate array */
 static void ir_count_uses(IrIns *i, int *uses) {
-    switch (i->op) {
-    case IR_MOV: case IR_EXT: case IR_UN: case IR_FUN: case IR_FMOV: case IR_I2F: case IR_F2I: case IR_F2F: case IR_FSPLAT: case IR_VSPLATI: case IR_VHSUM: case IR_FHI: case IR_XBIT: case IR_JTAB: uses[i->a]++; break;
-    case IR_FLOAD:
-    case IR_LOAD: if (i->a >= 0) uses[i->a]++; if (i->c >= 0) uses[i->c]++; break;
-    case IR_FSTORE: case IR_RMW:
-    case IR_STORE: if (i->a >= 0) uses[i->a]++; uses[i->b]++; if (i->c >= 0) uses[i->c]++; break;
-    case IR_SEL: uses[i->a]++; uses[i->b]++; uses[i->c]++; uses[i->d]++; break;
-    case IR_FBIN: if (i->sg) { uses[i->a]++; if (i->b >= 0) uses[i->b]++; if (i->c >= 0) uses[i->c]++; break; }
-    case IR_BIN: case IR_SETCC: case IR_VIOP: case IR_FPACK: case IR_CJMP: case IR_COPY: if (i->sg == 1) { if (i->a >= 0) uses[i->a]++; if (i->b >= 0) uses[i->b]++; if (i->c >= 0) uses[i->c]++; break; } uses[i->a]++; uses[i->b]++; break;
-    case IR_RET: if (i->a >= 0) uses[i->a]++; if (i->c >= 0) uses[i->c]++; break;
-    }
+    unsigned m = ox_mask(i);
+    if (m & 1 && i->a >= 0) uses[i->a]++;
+    if (m & 2 && i->b >= 0) uses[i->b]++;
+    if (m & 4) { if (i->c >= 0) uses[i->c]++; if (m & 8) uses[i->d]++; }
     for (int k = 0; k < i->nargs; k++) uses[i->args[k]]++;
 }
 static int ir_imm_slot(IrIns *i, int which);
@@ -1941,10 +1933,18 @@ static void ir_subst_rng(int from, int to, int lo, int hi) {
 }
 static int ir_lb, ir_lcnt;
 static int ir_lab0;
+static int *ir_lref, ir_lrefc;           /* how many jumps go to each label, as of the last ir_lpos_fill */
 static void ir_lpos_fill(int *lp) {
     int lo = ir_lb, hi = ir_lb + ir_lcnt - 1;
-    for (int i = 0; i < ir_lcnt; i++) lp[i] = -1;
-    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= lo && ir_a[i].lab <= hi) lp[ir_a[i].lab - lo] = i;
+    if (ir_lcnt > ir_lrefc) { ir_lrefc = ir_lcnt * 2 + 64; ir_lref = realloc(ir_lref, sizeof(int) * (size_t)ir_lrefc); if (!ir_lref) ir_bail(); }
+    for (int i = 0; i < ir_lcnt; i++) { lp[i] = -1; ir_lref[i] = 0; }
+    for (int i = 0; i < ir_n; i++) {
+        const IrIns *x = &ir_a[i];
+        int o = x->op;
+        if (o == IR_LABEL) { if (x->lab >= lo && x->lab <= hi) lp[x->lab - lo] = i; }
+        else if (o == IR_JMP || o == IR_CJMP) { if (x->lab >= lo && x->lab <= hi) ir_lref[x->lab - lo]++; }
+        else if (o == IR_JTAB) for (int q = 0; q < x->ntab; q++) if (x->args[q] >= lo && x->args[q] <= hi) ir_lref[x->args[q] - lo]++;
+    }
 }
 static int *ir_lpos_new(void) {         /* index of each label of this function in the IR, -1 when it is not there */
     int lo = ir_lab0, hi = labpos.n - 1;
@@ -1987,18 +1987,15 @@ static int ir_reads_in(int v, int lo, int hi) {         /* how many operands in 
 /* [L, jx] is a loop only if it is entered through its head (by the entry jump of a rotated loop, at L-1, or by falling in): a jump into it from outside
  * (a goto, a switch, a backward `goto err` that makes the code from the label look like a loop) means nothing may be placed before it or assumed once per iteration */
 static int ir_side_entry(int L, int at, int jx, const int *lpos) {
-    for (int m = 0; m < ir_n; m++) {
-        if (m >= at && m <= jx) continue;
-        if (ir_a[m].op == IR_JTAB) {                   /* the targets of a jump table are entries as well */
-            for (int q = 0; q < ir_a[m].ntab; q++) { int tl = ir_a[m].args[q]; if (tl >= ir_lb && tl < ir_lb + ir_lcnt) { int tq = IR_LP(lpos, tl); if (tq >= L && tq <= jx) return 1; } }
-            continue;
-        }
-        if (ir_a[m].op != IR_JMP && ir_a[m].op != IR_CJMP) continue;
-        if (ir_a[m].lab < ir_lb || ir_a[m].lab >= ir_lb + ir_lcnt) continue;
-        int t = IR_LP(lpos, ir_a[m].lab);
-        if (t >= L && t <= jx) return 1;       /* a jump to the head itself skips the code placed before it */
+    int all = 0;                                 /* the jumps to labels in [L, jx], without those that [at, jx] itself holds (jump tables count as well) */
+    for (int m = at; m <= jx; m++) {
+        const IrIns *x = &ir_a[m];
+        int o = x->op;
+        if (o == IR_LABEL) { if (m >= L && x->lab >= ir_lb && x->lab < ir_lb + ir_lcnt) all += ir_lref[x->lab - ir_lb]; }
+        else if (o == IR_JMP || o == IR_CJMP) { int t = IR_LP(lpos, x->lab); if (t >= L && t <= jx) all--; }
+        else if (o == IR_JTAB) for (int q = 0; q < x->ntab; q++) { int t = IR_LP(lpos, x->args[q]); if (t >= L && t <= jx) all--; }
     }
-    return 0;
+    return all != 0;                             /* (a jump to the head itself skips the code placed before it) */
 }
 static int ir_cval(int v, i64 *out);
 static int ir_iv_try(void) {
@@ -2656,7 +2653,7 @@ static void ir_opt(void) {
     if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; e = getenv("LPCC_XM"); vt_xm = e ? atoi(e) : 0; }
     if (!(vt_xm & 4)) ir_selfloop(ir_self);
     if (!ir_envb(1)) ir_rotate();
-    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } if (!(vt_xm & 2)) { ir_lvn(2); ir_dce(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce(); if (!(vt_xm & 131072) && !ir_volf && ir_has_loop() && ir_gprom()) { ir_lvn(2); ir_dce(); } ir_coalesce(); }
+    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } int hl0 = ir_has_loop(); if (!(vt_xm & 2) && hl0 && ir_n < 3000) { ir_lvn(2); ir_dce(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce(); if (!(vt_xm & 131072) && !ir_volf && hl0 && ir_gprom()) { ir_lvn(2); ir_dce(); } ir_coalesce(); }
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -3650,7 +3647,7 @@ static void ir_pmove(int n, const int *dst, const int *src) {
             done = 0;
         }
         int i = pend[done];
-        if (imv[i]) i_mov_ri(dr[i], ir_cv[src[i]]);
+        if (imv[i]) { if (ir_cv[src[i]]) i_mov_ri(dr[i], ir_cv[src[i]]); else rr(0, 0x31, dr[i], dr[i]); }
         else if (sr[i] >= 0) i_mov_rr(dr[i], sr[i]);
         else if (rav[i]) i_lea(dr[i], IR_SB, ir_so(ir_slots[rav[i] - 1].off));
         else i_ld(dr[i], IR_SB, ir_so(soff[i]), LD_Q);
@@ -3734,6 +3731,7 @@ static void ir_ecmp(IrIns *i) {                 /* the compare of a CJMP, SETCC 
 static int ir_dispi;                        /* the indirect jump, when it is alone in its block */
 static int ir_tlok, ir_nosave, ir_lretu;       /* tail calls may leave the frame; the prologue has not run yet; somebody jumps to the common epilogue */
 /* a call followed by a return of its result: 1 the result need not move, 2 a jump will do */
+static void ir_movi(int r, i64 v) { if (v) i_mov_ri(r, v); else rr(0, 0x31, r, r); }       /* r = v where no flags are waiting */
 static int ir_istail(int k) {
     if (k + 1 >= ir_n || ir_a[k + 1].op != IR_RET) return 0;
     IrIns *c = &ir_a[k], *r = &ir_a[k + 1];
@@ -3743,9 +3741,14 @@ static int ir_istail(int k) {
 static void ir_epi(void) {
     if (ir_frameless || ir_nosave) return;
     int sv = ir_nsl;
-    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_ld(r, IR_SB, ir_so(-8 * sv++), LD_Q);
-    if (ir_nofp) i_alu_ri(A_ADD, RSP, ir_F + 8);
-    else { i_mov_rr(RSP, RBP); i_pop(RBP); }
+    if (ir_nofp) {
+        int sd = sdepth;
+        if (ir_FS) i_alu_ri(A_ADD, RSP, ir_FS);
+        for (int r = 15; r >= 0; r--) if (ir_csused >> r & 1) i_pop(r);
+        sdepth = sd;
+    } else {
+        for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_ld(r, IR_SB, ir_so(-8 * sv++), LD_Q);
+         i_mov_rr(RSP, RBP); i_pop(RBP); }
 }
 static void ir_retn(int lret, int last) {
     if (last) { ir_lretu = 1; return; }                 /* it falls into the common one */
@@ -3764,7 +3767,8 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_CONST: {
         if (IR_IMM_OK(i->d)) break;
         int rd = ir_dst(i->d);
-        i_mov_ri(rd, i->imm); ir_fin(i->d, rd);
+        if (ir_loc[i->d] < 0 && !ir_ra[i->d] && ir_fits(i->imm)) { rm_mem(1, 0xC7, 0, IR_SB, ir_so(ir_slot(i->d))); B4(i->imm); break; }      /* straight into its stack slot */
+        ir_movi(rd, i->imm); ir_fin(i->d, rd);
         break;
     }
     case IR_MOV: {
@@ -4279,7 +4283,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         int dst[8], src[8], ni = 0;
         for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 0) { dst[ni] = -2 - ARG_REGS[(i->args[i->nargs + k] >> 4) & 255]; src[ni] = i->args[k]; ni++; }
         ir_pmove(ni, dst, src);
-        if (i->k) i_mov_ri(RAX, nsse);
+        if (i->k) ir_movi(RAX, nsse);
         int tail = ir_istail((int)(i - ir_a));
         if (tail == 2) {                                /* the frame goes, the callee returns to our caller */
             ir_epi();
@@ -4308,7 +4312,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
             for (int q = 0; q < 2; q++) {
                 int v = q ? i->c : i->a;
                 if (v < 0) continue;
-                if (ir_fl[v]) ir_fto(nfl++, v); else ir_to(nint++ ? RDX : RAX, v);
+                if (ir_fl[v]) ir_fto(nfl++, v); else if (ir_imm[v] && !ir_need[v]) ir_movi(nint++ ? RDX : RAX, ir_cv[v]); else ir_to(nint++ ? RDX : RAX, v);
             }
         }
         ir_retn(lret, last);
@@ -4561,19 +4565,29 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         if (ir_a[i].op == IR_CALL && ir_istail(i) != 2) shp = -1;
     }
     int patch = 0, sv = ir_nsl;
-    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) sv++;
+    int npush = 0;
+    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) npush++;
+    if (!ir_nofp) sv += npush;
     int fbytes = 8 * (sv - 1);
     for (int q = 0; q < ir_nslots; q++) { if (ir_slots[q].fixed) continue; fbytes += ir_slots[q].size; fbytes = align_up(fbytes, ir_slots[q].al); ir_slots[q].off = -fbytes; }
     int outb = 0;
     if (ir_nofp) for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_CALL) { int w = (int)ir_a[i].imm; w += w & 1; if (8 * w > outb) outb = 8 * w; }
-    ir_F = align_up((fbytes > 8 * sv ? fbytes : 8 * sv) + outb, 16);
+    ir_F = align_up(fbytes + outb, 16);
+    ir_FS = ir_F + (npush & 1 ? 0 : 8);
+    ir_FX = ir_FS + 8 * npush - ir_F - 8;
     cfi_begin(clen, !frameless && shp < 0);
     for (int late = 0; late < 2; late++) {              /* the prologue, or the instructions that run before it and then the prologue */
     if (shp > 0 && !late) goto params;
     if (shp < 0 && late) break;
     if (shp > 0) cfi_begin(clen, 1);
     if (!frameless) {
-        if (ir_nofp) { B(0x48); B(0x81); B(0xEC); B4(ir_F + 8); cfi_nofp(ir_F + 16); }
+        if (ir_nofp) {
+            for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) { i_push(r); cfi_save(r, 0); }
+            sdepth = 0;
+            int p0 = clen;
+            if (ir_FS) i_alu_ri(A_SUB, RSP, ir_FS);
+            cfi_nofp(ir_FS + 8 * npush + 8); cfi_push(clen - p0);
+        }
         else {
         i_push(RBP);
         sdepth = 0;
@@ -4584,7 +4598,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         }
     }
     sv = ir_nsl;
-    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) { cfi_save(r, -8 * sv); i_st(IR_SB, ir_so(-8 * sv++), r, 8); }
+    if (!ir_nofp) for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) { cfi_save(r, -8 * sv); i_st(IR_SB, ir_so(-8 * sv++), r, 8); }
     if (late) break;
     params: {
         int dst[8], src[8], ni = 0;
@@ -4606,10 +4620,8 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!ir_lretu) {}
     else if (frameless) i_ret();
     else {
-    sv = ir_nsl;
-    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_ld(r, IR_SB, ir_so(-8 * sv++), LD_Q);
-    if (ir_nofp) i_alu_ri(A_ADD, RSP, ir_F + 8);
-    else { i_mov_rr(RSP, RBP); i_pop(RBP); }
+    sv = ir_nsl + npush;
+    ir_epi();
     i_ret();
     if (!ir_nofp) put32(code, patch, align_up(fbytes > 8 * sv ? fbytes : 8 * sv, 16));
     }
