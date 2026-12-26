@@ -24,7 +24,23 @@ Pipeline per function: builder -> `ir_inl_save` (template for inlining) -> `ir_o
 Switches: `-O0`, `-fno-ir`, `-fno-vec`; `LPCC_IR=0`, `LPCC_NOVEC=1`, `LPCC_IR_STAT=1`, `LPCC_IR_DUMP=1`, `LPCC_IR_MAX=N`.
 Tests: `LPCC_NATIVE=build/lpcc sh lpcc/tests/run.sh` (every `t_*.c` against gcc's output), `sh lpcc/tests/selfhost.sh` (LPCC compiles itself; the result must reproduce itself bit for bit).
 
-## Numbers
+## The passes added in 2026-12 (`lpcc_opt.inc`)
+
+Order in `ir_opt`: `ir_selfloop` (self tail calls) -> `ir_rotate` -> `ir_lvn(1)`, `ir_dce` -> `ir_memx` -> `ir_thread` (with `ir_lvn(0)`, `ir_dce0`) -> `ir_unroll1` -> `ir_sroa` -> `ir_lvn(2)` for functions with loops below 500 instructions -> `ir_bytes` -> `ir_gprom` -> `ir_coalesce`
+-> the loop passes above -> `ir_lvn(2)`, `ir_dce`, `ir_coalesce` -> `ir_taildup`; then `ir_vec` -> `ir_late` (conditional moves, `*p++`, fusing, `ir_jj`, exits) -> `ir_slot_trim` -> `ir_alloc` -> emission through `hp_emit` -> `ir_shorten`.
+
+* `ir_lvn(mode)`: value numbering. 1: the shape the builder made; 0: within extended basic blocks; 2: over the dominator tree, memory included.
+* `ir_dce` does a full liveness analysis; `ir_dce0` only counts uses and is what runs between the passes. After `ir_sroa` it has to be the full one (`structs` gets 11 % slower otherwise).
+* `ir_gprom`: a global that a loop reads and writes lives in a register over the loop, if nothing in the loop can alias it.
+* `IrIns.vol`: set by `ir_new` for memory accesses and calls in a statement that names something volatile. Every pass that merges, moves or drops loads and stores has to look at it.
+* Allocation works on live ranges with holes (`rg_build`), joins copies first (`ru_join`), places units by weight per length, and `ra_swap` then gives a heavy value that found no register one of the callee-saved ones, if what lives there is worth less.
+
+To find the pass behind a difference: `LPCC_XM` (bit mask: 2 middle LVN, 4 self tail calls, 64 memx, 4096 byte loads, 8192 threading, 16384 jump to jump, 32768 call targets in r11, 65536 one load for `c ? p->x : p->y`, 131072 globals in registers, 262144 `ra_swap`, 524288 `*p++`), `LPCC_LVN`, `LPCC_LATE`.
+Bench: `python3 lpcc/tests/bench/run.py -i -c "gcc OLD build/lpcc"`.
+
+Compile time: half of the extra time is branch mispredictions (27M -> 51M on SQLite by callgrind's model), spread flat over all passes; the instructions went from 2.29G to 2.76G. Tried without enough gain: no final `ir_lvn` in functions without loops (-2.7 % compile, SQLite +0.35 %), no `ir_lvn` after threading (-3 %, +0.5 %), malloc settings against page faults (0), a profile-guided build (0).
+
+## Older numbers (before 2026-12; the current ones are in `README.md`)
 
 Instruction counts (valgrind, millions; LPCC / TCC / gcc -O2): sort 46 / 112 / 41, str 956 / 1441 / 838, prime 30 / 116 / 28, mat 136 / 951 / 109, h2 74 / 123 / 60.
 Compile time, LPCC's own 5300 lines, best of 5: IR 36 ms, `-fno-ir` 17.5 ms, TCC about 14 ms (measured in an earlier session; TCC is not installed on the current machine).

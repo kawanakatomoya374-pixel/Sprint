@@ -2,6 +2,8 @@
 
 Status: `-O2`/`-O3` select the heavy mode (`lpcc_opt = 2`); see section 7 for what is built and measured. Default LPCC (`-O`, `-O1`, none) stays as it is: one thread, one pass over the source, the IR path described in `IR_PLAN.md`.
 
+(2026-12: many of the passes designed here are now part of the default mode. The time budget below is not met any more: SQLite takes about 0.42 s by default and 0.61 s with `-O2`, TCC 0.064 s. Current numbers are in `README.md`.)
+
 ## 1. Goal and budget
 
 * `-O2` / `-O3` select the heavy mode. Today they are accepted and mapped to the default (`lpcc_main.c`, `lpcc_opt = 1`); heavy would be `lpcc_opt = 2`.

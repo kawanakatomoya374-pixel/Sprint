@@ -7,7 +7,7 @@ static int ox_ops(IrIns *i, int **p) {  /* every operand the instruction reads (
     unsigned m = ox_mask(i);
     int n = (int)(m & 1) & (i->a >= 0);
     p[0] = &i->a;
-    if (m & 2) { p[n] = &i->b; n += i->b >= 0; }
+    p[n] = &i->b; n += (int)(m >> 1 & 1) & (i->b >= 0);
     if (m & 4) { p[n] = &i->c; n += i->c >= 0; if (m & 8) p[n++] = &i->d; }
     if (i->op == IR_CALL) for (int k = 0; k < i->nargs; k++) p[n++] = &i->args[k];
     return n;
@@ -970,6 +970,40 @@ static int ir_lvn(int first) {          /* 1: in the shape the generator made; 0
 }
 
 /* ---- dead definitions, by liveness over the basic blocks ---- */
+/* The cheap version between the passes: what is read nowhere (but by itself) goes, and what only that read goes with it.  No flow analysis: a dead write to a register read elsewhere stays for ir_dce. */
+static void ir_dce0(void) {
+    int n = ir_n;
+    int *u = calloc((size_t)ir_nv + 1, sizeof(int));
+    if (!u) ir_bail();
+    u++;                                        /* u[-1] takes the operands that are not there */
+    for (int i = 0; i < n; i++) {
+        const IrIns *x = &ir_a[i];
+        unsigned m = ox_mask(x);
+        u[x->a] += (int)(m & 1) & (x->a != x->d);
+        u[x->b] += (int)(m >> 1 & 1) & (x->b != x->d);
+        u[x->c] += (int)(m >> 2 & 1) & (x->c != x->d);
+        if (x->nargs) for (int k = 0; k < x->nargs; k++) u[x->args[k]]++;
+    }
+    int j = n;
+    for (int i = n - 1; i >= 0; i--) {
+        IrIns *x = &ir_a[i];
+        if (x->op == IR_JMP && x->lab == -1) continue;
+        if (x->d >= 0 && !u[x->d]) {
+            if (ir_pure(x) || x->op == IR_SEL || x->op == IR_BIN) {
+                unsigned m = ox_mask(x);
+                u[x->a] -= (int)(m & 1) & (x->a != x->d);
+                u[x->b] -= (int)(m >> 1 & 1) & (x->b != x->d);
+                u[x->c] -= (int)(m >> 2 & 1) & (x->c != x->d);
+                continue;
+            }
+            if (x->op == IR_CALL && x->c < 0) x->d = -1;
+        }
+        if (--j != i) ir_a[j] = *x;
+    }
+    if (j) memmove(ir_a, ir_a + j, sizeof(IrIns) * (size_t)(n - j));
+    ir_n = n - j;
+    free(u - 1);
+}
 static void ir_dce(void) {
     int n = ir_n, nv = ir_nv, nb = 0;
     if (!n) return;

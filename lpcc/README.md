@@ -32,7 +32,7 @@ AVX/AVX2/FMA (VEX encoding, `xmm0-15` / `ymm0-15`): vmovups/vmovaps/vmovdqu/vmov
 
 | 3062 line program (395 KB) | LPCC | TCC 0.9.27 | gcc -O0 |
 |---|---|---|---|
-| compile time | 17 ms | 17 ms | 1900 ms |
+| compile time (`-fno-ir`; the default takes about 10x as long, see "The IR backend") | 17 ms | 17 ms | 1900 ms |
 | generated program (fib(36) + 1e8 loop) | 0.12-0.16 s | 0.30 s | 0.34 s |
 | code size | 445 KB | 404 KB | 555 KB |
 
@@ -54,7 +54,7 @@ Known gaps: `__STDC_NO_COMPLEX__` is still defined although `_Complex` works (co
 ## Optimisation levels
 
 `-O1` (the default; `-Os` means the same; `-O2`/`-O3` is the heavy mode: more inlining and optimisation for more compile time): the IR backend where it applies, and in the one-pass path register variables, direct operands, argument registers, 32-bit division, jump layout. `-fno-ir`: only the one-pass path. `-O0`: no register variables (every local lives in the frame; much slower code, useful for debugging with a debugger). The Sprint module takes the level as the fifth argument: `lpcc.compile(src, name, obj, dirs, level)`.
-The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s, LPCC -O1 0.13-0.16 s, gcc -O1 0.12 s, gcc -O2 0.06 s. Floating point code is about 1.5-2x slower than TCC / gcc -O1.
+The benchmark (fib(36) + 1e8 loop): gcc -O0 0.35 s, TCC 0.30 s, LPCC -O0 0.37 s, LPCC -O1 0.13-0.16 s, gcc -O1 0.12 s, gcc -O2 0.06 s. (These are from the one-pass generator; for the IR backend see "Where LPCC stands".)
 
 ## Memory and CPU (measured with a tiny fork/exec launcher, max RSS and user+sys time, best of 15)
 
@@ -91,44 +91,51 @@ Objects are compiled by LPCC (`-D__GNUC__=4 -D__GNUC_MINOR__=8` for projects tha
 
 | project | result |
 |---|---|
-| Lua 5.4.7 | builds, runs; fib(32) 0.16 s vs gcc -O2 0.10 s (was 3x slower: the interpreter loop bailed out of the IR path on a `c ? voidcall : voidcall`, and big loops hoisted hundreds of values into stack slots) |
+| Lua 5.4.7 | builds, runs; a mixed script 15.4 ms vs 13.4 ms with gcc -O2 (204M instructions vs 185M) |
 | LuaJIT 2.1 | builds entirely with LPCC (needs `.eh_frame`), JIT works; fib(32) 0.013 s vs 0.020 s of the system LuaJIT |
-| SQLite 3.46.0 amalgamation | builds in 0.14 s (gcc -O2: 17 s); identical output to the gcc build on a 26k-line script (joins, indexes, window functions, JSON, triggers, VACUUM, integrity_check) at -O0, -fno-ir and the default; run time 0.32 s vs 0.18 s |
+| SQLite 3.46.0 amalgamation | builds in about 0.42 s (`-fno-ir` 0.12 s, TCC 0.064 s, gcc -O2 about 24 s); identical output to the gcc build on a script with joins, indexes, window functions, JSON, VACUUM and integrity_check; run time 50 ms, the same as with gcc -O2 (604M instructions vs 556M), code size 30 % smaller |
 | Sprint itself | all 20+ C files built by LPCC; the test suite gives the same result as the gcc build (829 passed) and the benchmarks run at the same speed |
 
 What these found (all fixed, with tests in `lpcc/tests/t_compat1.c`, `t_sqlite_fixes.c`): parameters were not counted as definitions (constant folding, immediates), values defined in a rotated loop condition were not live around the back edge, `sizeof`/`typeof` left stale peephole records, `++c` on narrow objects, elided braces in local initializers, `.eh_frame`, and many preprocessor and header gaps.
 
-## Where LPCC stands against gcc -O2 and TCC (run-time, min of 7 runs, noisy shared machine)
+## Where LPCC stands against gcc -O2 and TCC
 
-| program | gcc -O2 | TCC | LPCC | LPCC speed relative to gcc -O2 |
+39 small C programs (`lpcc/tests/bench/c`: ciphers, sorting, hashing, matrices, string work, interpreters, recursion, floating point ...), measured with `python3 lpcc/tests/bench/run.py` (2026-12, shared 4-core machine; geometric means, gcc -O2 = 1):
+
+| | gcc -O2 | gcc -O1 | LPCC | TCC 0.9.27 |
 |---|---|---|---|---|
-| quicksort 5 x 2M ints | 0.66 s | 1.17 s | 0.89 s | ~74 % |
-| sieve of Eratosthenes 5e7 | 0.31 s | 0.55 s | 0.32 s | ~99 % |
-| hash table probing + string hashing | 0.56 s | 0.98 s | 0.93 s | ~60 % (about half of it is `sprintf`) |
-| 300x300 double matrix multiply | 0.026 s | 0.163 s | 0.086 s | ~30 % (gcc vectorises and hoists the row address; LPCC does neither) |
-| string hash loop | 0.149 s | | 0.281 s | ~53 % |
+| run time | 1 | 1.07 | **0.98** | 2.72 |
+| instructions executed (`-i`) | 1 | | **1.09** | 3.04 |
 
-The timings above are from the one-pass generator, before the IR backend. Instruction counts (valgrind, small inputs, millions; one-pass LPCC -> LPCC with IR / TCC / gcc -O2):
-quicksort 62 -> 46 / 112 / 41, sieve 34 -> 30 / 116 / 28, hash 1228 -> 956 / 1441 / 838, matrix 463 -> 136 / 951 / 109, string hash 93 -> 74 / 123 / 60.
-Vectorised element-wise loops (4096 elements, SSE2): `double` add / axpy and `float` scale 0.046 s (gcc -O2: 0.045 s), `int` add / sum / dot 0.044 s (gcc -O2: 0.042 s).
+The run time includes the start of the program, and most of them run for 3 to 50 ms: an LPCC program is static and starts faster, which flatters it by a few percent; the instruction count is the fairer number.
+Two runs of the time table differ by about 3 %, and single programs by up to 40 %.
 
-Floating point expressions are evaluated in xmm8-xmm13 and hot `float`/`double` locals live in xmm14/xmm15 (stored around calls); array indexing keeps the base in r8-r10; dense `switch` statements use a jump table.
+Clearly behind gcc -O2 (instructions): `strfn` 3.5x (LPCC's own string functions use SSE2, glibc's AVX2), `lex` 1.7x, `fsum` and `matf` 1.5x, `structs` 1.5x, `lcs` 1.3x. By time: `strfn` 2.1x, `rec` (plain recursion; gcc unrolls it into itself) 2.0x, `json`, `nbody` and `tree` 1.3x.
+Ahead of it: `alloc` 0.4x (LPCC's malloc), `life` 0.7x, `aes`, `image`, `fannkuch`, `floyd` 0.85x.
 
-Integer / pointer code with the IR backend is at roughly 80-95 % of gcc -O2 by instruction count (matrix multiply: 80 %, with its outer loop vectorised).
+In the one-pass path (`-fno-ir`, and functions the IR cannot take): floating point expressions are evaluated in xmm8-xmm13 and hot `float`/`double` locals live in xmm14/xmm15 (stored around calls); array indexing keeps the base in r8-r10; dense `switch` statements use a jump table.
 
 ## The IR backend
 
-Passes (all inside `lpcc_ir.inc`; `IR_PLAN.md` has the details): expression and statement builder with `&&` / `||` turned into jumps, inlining of small functions, dead code removal, local load CSE, loop-invariant code motion,
+Passes (`lpcc_ir.inc` and `lpcc_opt.inc`; `IR_PLAN.md` has the details): expression and statement builder with `&&` / `||` turned into jumps, inlining of small functions, self tail calls as loops, loop rotation,
+value numbering over the dominator tree (common expressions, loads and stores, constants, ranges), small `memcpy` / `memset` as moves, jump threading, unrolling of short counted loops, scalar replacement of structs and arrays, byte loads joined into one, globals kept in registers over loops, loop-invariant code motion,
 induction-variable strength reduction with loop-test replacement, address-mode folding, an SSE2 vectoriser (element-wise `float` / `double` / `int` / `long` loops with a run-time overlap check, integer sum and dot
-reductions, one outer-loop case for matrix multiply; indexes such as `c[i*n+j]` are split into a loop-invariant base and the counter so loops over pointer arguments vectorise; a function whose vector registers do not fit goes back to the scalar IR), linear-scan register allocation, frameless leaf functions.
+reductions, one outer-loop case for matrix multiply; a function whose vector registers do not fit goes back to the scalar IR), conditional moves, memory operands and read-modify-write instructions, register allocation on live ranges with holes and copy joining, `push` / `pop` prologues without a frame pointer, short jumps.
+A `volatile` access is made exactly as written; the rest of its function is optimised as usual.
 A function the backend cannot take (`asm`, `_Atomic`, `_Generic`, `va_list` functions, unsupported conversions, ...) silently falls back to the one-pass path, so correctness never depends on it.
 Floating point reductions are not vectorised (the result would change; gcc does not either without `-ffast-math`).
 
 Switches: `-O0` (no IR, no register variables), `-fno-ir` (one-pass path, register variables kept), `-fno-vec`; environment `LPCC_IR=0`, `LPCC_NOVEC=1`, and for debugging `LPCC_IR_STAT=1` (which functions went through the IR
 and why the others did not), `LPCC_IR_DUMP=1` (optimised IR), `LPCC_IR_MAX=N` (IR for the first N functions only, to bisect a miscompile).
 
-Compile time (LPCC compiling its own 5300 lines, best of 5): IR path about 37 ms, `-fno-ir` about 17.5 ms, `-O0` about 17 ms; TCC measured about 14 ms earlier, so the IR path is about 2.6x TCC and the one-pass path about 1.2x.
-Small files stay below TCC. The target of 2x TCC with the IR on is not reached yet; `-fno-ir` is the fast-compile mode. Where the time goes and what was tried is in `IR_PLAN.md`.
+Compile time (CPU time, minimum of 12, same machine):
+
+| | LPCC | LPCC `-O2` | LPCC `-fno-ir` | TCC 0.9.27 | gcc -O2 |
+|---|---|---|---|---|---|
+| SQLite (one 9 MB file) | 420 ms | about 610 ms | 115 ms | 64 ms | about 24 s |
+| LPCC itself (one file) | 240 ms | about 350 ms | 28 ms | 25 ms | |
+
+The IR path costs 6.5 to 10 times the time of TCC. In 2026-12 it became about 1.4 times slower (SQLite 305 -> 420 ms) in exchange for code that runs 1.8 times as fast on the 39 programs. It misses the earlier target of 2x TCC (and `-O2` the target of 4x); `-fno-ir` is the fast-compile mode at 1.1 to 1.8x TCC. Where the time goes and what was tried is in `IR_PLAN.md`.
 
 ## Third-party builds and embedding
 

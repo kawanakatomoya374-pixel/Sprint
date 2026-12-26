@@ -2665,7 +2665,7 @@ static void ir_opt(void) {
     if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; e = getenv("LPCC_XM"); vt_xm = e ? atoi(e) : 0; }
     if (!(vt_xm & 4)) ir_selfloop(ir_self);
     if (!ir_envb(1)) ir_rotate();
-    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } int hl0 = ir_has_loop(); if (!(vt_xm & 2) && hl0 && ir_n < 3000) { ir_lvn(2); ir_dce(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce(); if (!(vt_xm & 131072) && hl0 && ir_gprom()) { ir_lvn(2); ir_dce(); } ir_coalesce(); }
+    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce0(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce0(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } int hl0 = ir_has_loop(); if (!(vt_xm & 2) && hl0 && ir_n < 500) { ir_lvn(2); ir_dce0(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce0(); if (!(vt_xm & 131072) && hl0 && ir_gprom()) { ir_lvn(2); ir_dce0(); } ir_coalesce(); }
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();

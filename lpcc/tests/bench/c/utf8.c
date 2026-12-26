@@ -1,0 +1,3 @@
+#include <stdio.h>
+static unsigned char b[90000];static int dec(const unsigned char**p){const unsigned char*s=*p;unsigned c=*s;if(c<0x80){*p=s+1;return c;}if(c<0xe0){*p=s+2;return (c&31)<<6|(s[1]&63);}if(c<0xf0){*p=s+3;return (c&15)<<12|(s[1]&63)<<6|(s[2]&63);}*p=s+4;return (c&7)<<18|(s[1]&63)<<12|(s[2]&63)<<6|(s[3]&63);}
+int main(){unsigned char*o=b;for(int i=0;i<30000;i++){int c=i%5==0?0x3042+i%80:i%7==0?0xe9:'a'+i%26;if(c<0x80)*o++=c;else if(c<0x800){*o++=0xc0|c>>6;*o++=0x80|(c&63);}else{*o++=0xe0|c>>12;*o++=0x80|(c>>6&63);*o++=0x80|(c&63);}}unsigned s=0;for(int r=0;r<150;r++){const unsigned char*p=b;while(p<o)s=s*31+dec(&p);}printf("%u\n",s);return 0;}
