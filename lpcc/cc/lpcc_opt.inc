@@ -832,7 +832,7 @@ static int ir_lvn(int first) {          /* 1: in the shape the generator made; 0
         case IR_LOAD: case IR_FLOAD: {
             Vm key;
             vm_key(&key, x);
-            int fl = x->op == IR_FLOAD, m = ir_volf || x->k == 8 && fl ? -1 : vm_find(&key, fl);
+            int fl = x->op == IR_FLOAD, m = x->vol || x->k == 8 && fl ? -1 : vm_find(&key, fl);
             if (m >= 0) {
                 Vm *e = &vm_a[m];
                 int h = vn_holder(e->dv);
@@ -863,20 +863,20 @@ static int ir_lvn(int first) {          /* 1: in the shape the generator made; 0
             vn_range(&vt[n], x);
             vo_put(x);
             vn_def(x->d, n);
-            if (!ir_volf && !(fl && x->k == 8)) { key.dv = n; key.fl = (u8)fl; key.kind = x->k; key.fromst = 0; vm_put(&key); }
+            if (!x->vol && !(fl && x->k == 8)) { key.dv = n; key.fl = (u8)fl; key.kind = x->k; key.fromst = 0; vm_put(&key); }
             break;
         }
         case IR_STORE: case IR_FSTORE: {
             Vm key;
             vm_key(&key, x);
             int fl = x->op == IR_FSTORE, vn = vn_of(x->b);
-            if (!ir_volf && !(fl && x->k == 8)) {
+            if (!x->vol && !(fl && x->k == 8)) {
                 int m = vm_find(&key, fl);
                 if (m >= 0 && vm_a[m].dv == vn) { changed = 1; break; }        /* the memory holds it already */
             }
             vm_kill(&key);
             vo_put(x);
-            if (!ir_volf && !(fl && x->k == 8)) { key.dv = vn; key.fl = (u8)fl; key.kind = 0; key.fromst = 1; vm_put(&key); }
+            if (!x->vol && !(fl && x->k == 8)) { key.dv = vn; key.fl = (u8)fl; key.kind = 0; key.fromst = 1; vm_put(&key); }
             break;
         }
         case IR_COPY: {
@@ -1117,6 +1117,7 @@ static int ir_gprom(void) {
         int ng = 0, ok = 1, st = 0, fw = 0;             /* fw: the furthest forward jump target so far */
         for (int i = L; i <= jx && ok; i++) {
             IrIns *x = &ir_a[i];
+            if (x->vol) ok = 0;
             switch (x->op) {
             case IR_CONST: case IR_MOV: case IR_UN: case IR_EXT: case IR_SETCC: case IR_LABEL: case IR_LOAD: case IR_ADDRSYM: case IR_ADDRSLOT:
             case IR_FCONST: case IR_FMOV: case IR_FLOAD: case IR_I2F: case IR_F2I: case IR_F2F: break;
@@ -1430,7 +1431,7 @@ static void sr_atom_mem(Sr *s, int o, int store, int a, int lab, i64 off) {     
     y->lab = lab; y->imm = off;
 }
 static int ir_sroa(void) {
-    if (!ir_nslots || ir_volf) return 0;
+    if (!ir_nslots) return 0;
     int any = 0;
     for (int s = 0; s < ir_nslots; s++) if (!ir_slots[s].fixed && ir_slots[s].size <= SR_MAX) any = 1;
     if (!any) return 0;
@@ -1450,12 +1451,13 @@ static int ir_sroa(void) {
             int m = sr_mem(x, &sl, &o), sz = vn_msize(x), f = x->op == IR_FLOAD || x->op == IR_FSTORE;
             if (m == 0) continue;
             Sr *s = &sr_a[sl];
-            if (m < 0 || o < 0 || o + sz > SR_MAX || sz > 8 || x->k == 8 && f) { s->cand = 0; continue; }
+            if (m < 0 || o < 0 || o + sz > SR_MAX || sz > 8 || x->k == 8 && f || x->vol) { s->cand = 0; continue; }
             if (!s->cand) continue;
             s->acc[o] |= (u8)sz; s->direct = 1;
             if (f) s->fk[o] |= (u8)sz;
             if (x->op == IR_STORE || x->op == IR_FSTORE) for (int q = 0; q < sz; q++) s->wr[o + q] = 1;
         } else if (x->op == IR_COPY) {
+            if (x->vol) { if (sr_ref(x, x->a, &sl, &o)) sr_a[sl].cand = 0; if (x->k != 1 && sr_ref(x, x->b, &sl, &o)) sr_a[sl].cand = 0; continue; }
             if (sr_ref(x, x->a, &sl, &o)) { if (o < 0 || o + x->imm > SR_MAX || x->imm > 64) sr_a[sl].cand = 0; else if (sr_a[sl].cand) for (int q = 0; q < x->imm; q++) sr_a[sl].wr[o + q] = 1; }
             if (x->k != 1 && sr_ref(x, x->b, &sl, &o) && (o < 0 || o + x->imm > SR_MAX || x->imm > 64)) sr_a[sl].cand = 0;
         } else if (x->op == IR_FBIN && x->sg && x->lab) sr_a[x->lab - 1].cand = 0;
@@ -1676,7 +1678,7 @@ static int ir_ifconv(void) {
                     IrIns *l1 = &ir_a[i + 1], *l2 = &ir_a[k + 2];
                     int mv = k == i + 3 && e == k + 4 && l1[1].op == IR_MOV && l2[1].op == IR_MOV && l1[1].a == l1->d && l2[1].a == l2->d && l1[1].d == l2[1].d;      /* the loads go through a register of their own */
                     if (mv && !(l1->d < lt_cap && l2->d < lt_cap && lt_use[l1->d] == (l1->d == l2->d ? 2 : 1) && lt_use[l2->d] == (l1->d == l2->d ? 2 : 1))) mv = 0;
-                    if ((mv || (k == i + 2 && e == k + 3 && l1->d == l2->d)) && l1->op == IR_LOAD && l2->op == IR_LOAD && l1->a >= 0 && l1->a == l2->a && l1->c < 0 && l2->c < 0 && l1->sym == l2->sym && l1->lab == l2->lab && l1->w == l2->w
+                    if ((mv || (k == i + 2 && e == k + 3 && l1->d == l2->d)) && l1->op == IR_LOAD && l2->op == IR_LOAD && !l1->vol && !l2->vol && l1->a >= 0 && l1->a == l2->a && l1->c < 0 && l2->c < 0 && l1->sym == l2->sym && l1->lab == l2->lab && l1->w == l2->w
                         && l1->k == l2->k && l1->sg == l2->sg && !(vt_xm & 65536)) {      /* c ? p->x : p->y: one load, the condition picks the offset */
                         i64 df = l2->imm - l1->imm;
                         i64 ad = df < 0 ? -df : df;
@@ -1719,7 +1721,7 @@ static int ir_ifconv(void) {
     return 1;
 }
 static int lt_clear(int from, int to, const IrIns *l, int stores) {     /* the memory operand of l means the same at `to` as at `from` */
-    if (to - from > 40) return 0;
+    if (to - from > 40 || l->vol) return 0;
     for (int m = from + 1; m < to; m++) {
         IrIns *y = &ir_a[m];
         int o = y->op;
@@ -1827,10 +1829,43 @@ static void ir_jj(void) {
     for (int i = 0; i < ir_n; i++) if (ir_a[i].op != IR_JMP || ir_a[i].lab >= 0) ir_a[j++] = ir_a[i];
     ir_n = j;
 }
+/* `t = p; p = p + k; .. [t] ..`  (*p++): [p - k] needs no t */
+static void ir_postinc(void) {
+    int hit = 0;
+    for (int i = 1; i < ir_n; i++) {
+        IrIns *x = &ir_a[i];
+        if (x->op != IR_BIN || x->k != B_ADD || x->w != 64 || x->sg || x->d != x->a || x->b < ir_np || x->b >= lt_cap || lt_def[x->b] != 1 || ir_a[lt_di[x->b]].op != IR_CONST) continue;
+        i64 k = ir_a[lt_di[x->b]].imm;
+        int p = x->d, t = -1, m = i - 1;
+        for (; m >= 0 && m > i - 6; m--) {
+            IrIns *y = &ir_a[m];
+            if (y->op == IR_LABEL || y->op == IR_JMP || y->op == IR_CJMP || y->op == IR_CALL || y->op == IR_JTAB) break;
+            if (y->op == IR_MOV && y->a == p && y->d >= ir_np && y->d < lt_cap && lt_def[y->d] == 1) { t = y->d; break; }
+            if (y->d == p) break;
+        }
+        if (t < 0 || k < -4096 || k > 4096 || ir_reads_in(t, m, i)) continue;
+        int left = lt_use[t], e = i;
+        while (left > 0 && ++e < ir_n && e < i + 40) {
+            IrIns *y = &ir_a[e];
+            int r = ir_reads(y, t);
+            if (r && !(r == 1 && y->a == t && !y->vol && !y->sym && !y->lab && ir_fits(y->imm - k) && (y->op == IR_LOAD || y->op == IR_FLOAD || y->op == IR_STORE || y->op == IR_FSTORE))) break;
+            left -= r;
+            if (left && (y->op == IR_LABEL || y->op == IR_JMP || y->op == IR_JTAB || y->op == IR_RET || y->d == p || (y->op == IR_CALL && y->c == p))) break;
+        }
+        if (left) continue;
+        for (int q = i + 1; q <= e; q++) if (ir_a[q].a == t && ir_reads(&ir_a[q], t)) { ir_a[q].a = p; ir_a[q].imm -= k; }
+        lt_del(m); hit = 1;
+    }
+    if (!hit) return;
+    int j = 0;
+    for (int i = 0; i < ir_n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; if (j != i) ir_a[j] = ir_a[i]; j++; }
+    ir_n = j;
+}
 static void ir_late(void) {
     static int lv = -1;
     if (lv < 0) { const char *e = getenv("LPCC_LATE"); lv = e ? atoi(e) : 15; }
     if (lv & 1) for (int t = 0; t < 4 && ir_ifconv(); t++) {}
+    if (!(vt_xm & 524288)) { lt_count(); ir_postinc(); }
     if (lv & 2) ir_fuse();
     if (!(vt_xm & 16384)) ir_jj();
     ir_dce();
@@ -1872,8 +1907,8 @@ static int mx_split(int sz, int *o, int *w) {
 static void vo_back(void);
 static void ir_memx(void) {
     int hit = 0;
-    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_CALL && ir_a[i].sym && ir_a[i].sym->bi >= 40) hit = 1;
-    if (!hit || ir_volf) return;
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_CALL && ir_a[i].sym && ir_a[i].sym->bi >= 40 && !ir_a[i].vol) hit = 1;
+    if (!hit) return;
     int nv = ir_nv, *cd = calloc((size_t)nv + 1, sizeof(int)), *z = calloc((size_t)nv + 1, sizeof(int));       /* cd: the constant that defines it, + 1 (-1: other definitions); z: uses that ask something else than "is it 0" */
     if (!cd || !z) ir_bail();
     for (int v = 0; v < ir_np; v++) cd[v] = -1;
@@ -1892,7 +1927,7 @@ static void ir_memx(void) {
     vo_n = 0;
     for (int i = 0; i < ir_n; i++) {
         IrIns y = ir_a[i];
-        int b = y.op == IR_CALL && y.sym && !y.sym->lstatic ? y.sym->bi : 0;
+        int b = y.op == IR_CALL && y.sym && !y.vol && !y.sym->lstatic ? y.sym->bi : 0;
         if (b < 40 || y.nargs != 3 || y.imm || y.k || y.c >= 0) { vo_put(&y); continue; }
         int A = y.args[0], B = y.args[1], K = y.args[2], o[2], w[2], ok = A < nv && B < nv && K < nv && cd[K] > 0 && !ir_fl[A] && !ir_fl[B];
         for (int k = 0; k < 3; k++) if (y.args[3 + k] != k << 4) ok = 0;
@@ -2064,7 +2099,7 @@ static int by_store(int i, int *act) {          /* byte stores that together wri
 }
 static int ir_bytes(void) {
     int nl_ = 0, ns = 0, nst = 0, nv = ir_nv, n = ir_n, done = 0;
-    if (ir_volf) return 0;
+    for (int i = 0; i < n; i++) if (ir_a[i].vol) return 0;
     for (int i = 0; i < n; i++) { nl_ += ir_a[i].op == IR_LOAD && (ir_a[i].k == LD_BZ || ir_a[i].k == LD_BS); ns += ir_a[i].op == IR_BIN && ir_a[i].k == B_SHL; }
     for (int i = 0; i < n; i++) nst += ir_a[i].op == IR_STORE && ir_a[i].w == 1;
     if (nl_ < 2 || !ns) nl_ = 0;
@@ -2176,7 +2211,7 @@ static int th_known(int v, int i, i64 *k) {     /* the value of v before the ins
 #define TH_MAX 6
 static int ir_thread(void) {
     int n = ir_n, nv = ir_nv, nlab = labpos.n - ir_lab0, done = 0, any = 0;
-    if (ir_volf || n < 6) return 0;
+    if (n < 6) return 0;
     for (int i = 1; i < n && !any; i++) any = ir_a[i].op == IR_LABEL;
     if (!any) return 0;
     int *w = malloc(sizeof(int) * (size_t)(nv * 3 + nlab + n * 4 + 8));
@@ -2288,7 +2323,6 @@ static int ir_thread(void) {
 }
 static void ir_selfloop(Id *self) {
     int hit = 0;
-    if (ir_volf) return;
     for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_CALL && ir_a[i].sym == self) hit = 1;
     if (!hit || !tl_ok()) return;
     int *lpos = ir_lpos_new(), top = -1;
@@ -2623,6 +2657,54 @@ static int ra_pick(int v, int h, int crosses, long wt, int hv, const int *hs, in
     }
     return pick;
 }
+/* The order above (weight per length) fills the callee-saved registers with short values first, and a value that is used all over a big function can end up in memory
+ * although it is worth more than everything in its way: such a value takes the register, and what lived there looks for another place. */
+static void ra_swap(const int *order, int nu) {
+    int cd[48], nc = 0, nr = ir_nofp ? 6 : 5;
+    for (int q = 0; q < nu; q++) {                      /* the heaviest values in memory that live across calls */
+        int u = order[q], out = 0, k;
+        if (ir_fl[u] || !ru_x[u] || ru_w[u] < 8) continue;
+        for (int v = u; v >= 0 && !out; v = ru_nx[v]) if (ir_loc[v] >= 0 || (ir_shp > 0 && v < ir_np) || ir_ra[v]) out = 1;
+        if (out) continue;
+        if (nc < 48) k = nc++; else if (ru_w[cd[47]] < ru_w[u]) k = 47; else continue;
+        for (; k > 0 && ru_w[cd[k - 1]] < ru_w[u]; k--) cd[k] = cd[k - 1];
+        cd[k] = u;
+    }
+    if (!nc) return;
+    int nv = ir_nv, *at = malloc(sizeof(int) * (size_t)(nv + 1) * 2), *ev = at + nv + 1, n = 0;
+    if (!at) ir_bail();
+    for (int v = 0; v < nv; v++) if (ru_p[v] >= 0 && !ir_fl[v] && ir_loc[v] >= 0 && IR_ISCS(ir_loc[v])) at[n++] = v;
+    for (int q = 0; q < nc; q++) {
+        int u = cd[q], best = -1;
+        long bw = 0;
+        for (int k = 0; k < nr; k++) {
+            int r = IR_CS[k];
+            long w = 0;
+            if (rg_hit(ra_occ + ra_W * (size_t)r, ru_h[u])) for (int i = 0; i < n && w < ru_w[u]; i++) if (ir_loc[at[i]] == r && ru_meet(rg_h[at[i]], ru_h[u])) w += ir_wt[at[i]];
+            if (best < 0 || w < bw) { best = r; bw = w; }
+        }
+        if (bw + (bw >> 2) + 4 >= ru_w[u]) continue;
+        int ne = 0;
+        for (int i = 0; i < n; i++) if (ir_loc[at[i]] == best && ru_meet(rg_h[at[i]], ru_h[u])) { ev[ne++] = at[i]; ir_loc[at[i]] = -1; ir_sv[at[i]] = 0; }
+        u64 *o = ra_occ + ra_W * (size_t)best;
+        memset(o, 0, ra_W * 8);
+        int j = 0;
+        for (int i = 0; i < n; i++) if (ir_loc[at[i]] >= 0) { if (ir_loc[at[i]] == best) rg_take(o, rg_h[at[i]]); at[j++] = at[i]; }
+        n = j;
+        for (int v = u; v >= 0; v = ru_nx[v]) { ir_loc[v] = best; at[n++] = v; }
+        rg_take(o, ru_h[u]);
+        ir_csused |= 1 << best;
+        for (int i = 1; i < ne; i++) { int v = ev[i], k = i; for (; k > 0 && ir_wt[ev[k - 1]] < ir_wt[v]; k--) ev[k] = ev[k - 1]; ev[k] = v; }
+        for (int i = 0; i < ne; i++) {
+            int v = ev[i], sv = 0, r = ra_pick(v, rg_h[v], rg_hit(ra_calls, rg_h[v]), ir_wt[v], ra_hr[v], NULL, 0, &sv);
+            if (r < 0) continue;
+            ir_loc[v] = r; ir_sv[v] = (u8)sv;
+            rg_take(ra_occ + ra_W * (size_t)r, rg_h[v]);
+            if (IR_ISCS(r)) { ir_csused |= 1 << r; at[n++] = v; }
+        }
+    }
+    free(at);
+}
 /* cand: the values that want a register, hr: the register a value travels in (or -1); fills ir_loc, ir_sv, ir_csused */
 /* A parameter that lives in the frame is still in the register it came in until something writes that register: read it there. */
 static int ir_skipn;                    /* instructions the last one emitted took along */
@@ -2770,6 +2852,7 @@ static void rg_alloc(int *cand, int no, const int *hr, const int *depth) {
                 if (any || one) break;
             }
         }
+        if (!(vt_xm & 262144)) ra_swap(order, nu);
         int conflict = 0;           /* a spilled index is loaded into rdx */
         if (!ra_norx) for (int i = 0; i < n && !conflict; i++) {
             IrIns *x = &ir_a[i];
