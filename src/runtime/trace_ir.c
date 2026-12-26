@@ -4,6 +4,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* settings are read once: looking through the environment for every trace took longer than some of the passes */
+const char *sp_tir_spill_debug(void) {
+    static const char *e;
+    static int read;
+    if (!read) { e = getenv("SPRINT_TRACE_JIT_SPILLDBG"); read = 1; }
+    return e;
+}
+static const char *fwd_env(void) {
+    static const char *e;
+    static int read;
+    if (!read) { e = getenv("SPRINT_TRACE_FWD"); read = 1; }
+    return e;
+}
+
 #define SP_TIR_MAX_INST UINT32_C(65536)
 #define SP_TIR_NO_VALUE UINT32_C(0)
 #define SP_TIR_NO_EXIT UINT32_MAX
@@ -464,7 +478,7 @@ int sp_tir_forward_fields(SpTraceIR *ir) {
     SpTIRInst *copy = NULL;
     SpTIRValue *remap = NULL;
     int rc = -1;
-    const char *e = getenv("SPRINT_TRACE_FWD");
+    const char *e = fwd_env();
     if (e && e[0] == '0') return 0;
     for (size_t i = 0U; i < n; i++) {
         const SpTIRInst *in = &ir->inst[i];
@@ -606,7 +620,7 @@ int sp_tir_forward_arrays(SpTraceIR *ir) {
     SpTIRInst *copy = NULL;
     SpTIRValue *remap = NULL;
     int rc = -1;
-    const char *e = getenv("SPRINT_TRACE_FWD");
+    const char *e = fwd_env();
     if (e && e[0] == '0') return 0;
     for (size_t i = 0U; i < n; i++)   /* a store that happens only under a condition cannot be forwarded to the next iteration */
         if (ir->inst[i].op == SP_TIR_GUARD_TRUE && (ir->inst[i].imm & SP_TIR_GUARD_PRED)) return 0;
@@ -1120,8 +1134,8 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want) {
         spill[ir->inst[best].dst] = 1U;
         nsp++;
     }
-    if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) for (size_t i = 0U; i < n; i++) if (ir->inst[i].op == SP_TIR_PHI) fprintf(stderr, "  phi v%u type=%d bad=%d aux=%u pl=%d uses_a=%u\n", (unsigned)ir->inst[i].dst, (int)ir->inst[i].type, bad[ir->inst[i].dst], (unsigned)ir->inst[i].aux, (int)phi_local[ir->inst[i].dst], uses[ir->inst[i].a]);
-    if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill_phis want=%u got=%u\n", want, nsp);
+    if (sp_tir_spill_debug()) for (size_t i = 0U; i < n; i++) if (ir->inst[i].op == SP_TIR_PHI) fprintf(stderr, "  phi v%u type=%d bad=%d aux=%u pl=%d uses_a=%u\n", (unsigned)ir->inst[i].dst, (int)ir->inst[i].type, bad[ir->inst[i].dst], (unsigned)ir->inst[i].aux, (int)phi_local[ir->inst[i].dst], uses[ir->inst[i].a]);
+    if (sp_tir_spill_debug()) fprintf(stderr, "spill_phis want=%u got=%u\n", want, nsp);
     if (nsp == 0U) { rc = 0; goto done; }
     for (size_t i = 0U; i < n; i++) {   /* the room the rewrite needs */
         const SpTIRInst *in = &ir->inst[i];

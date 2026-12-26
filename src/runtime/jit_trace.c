@@ -2196,6 +2196,8 @@ static size_t ta_pool_limit(size_t n) {
     if (lim < 0) { const char *e = getenv("SPRINT_TRACE_REGS"); lim = e != NULL && atoi(e) > 0 ? atoi(e) : 0; }
     return lim > 0 && (size_t)lim < n ? (size_t)lim : n;
 }
+static const char *trace_debug_env(void);
+static _Thread_local int g_ra_probe;   /* ta_alloc_regs is only asked whether the registers suffice */
 static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t **regs_out) {
     size_t n = (size_t)ir->nvalues + 1U;
     uint8_t *regs = (uint8_t *)malloc(n);
@@ -2369,7 +2371,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
         } else {
             chosen = jit_ra_alloc(isf[in->dst] ? &xbank : &bank, (int32_t)in->dst);
         }
-        if (chosen < 0) { ta_afail = __LINE__; if (getenv("SPRINT_TRACE_JIT_DEBUG")) { fprintf(stderr, "trace-jit: alloc fails at inst %zu (v%u) live:", i, (unsigned)in->dst); for (uint32_t v = 1U; v <= ir->nvalues; v++) if (regs[v] != UINT8_MAX && regs[v] != TA_MEMREG && regs[v] != TA_SPILL && (pinned[v] || last[v] >= (uint32_t)i)) fprintf(stderr, " v%u%s", (unsigned)v, pinned[v] ? "*" : ""); fputc(10, stderr); if (getenv("SPRINT_TRACE_JIT_DUMP_FAIL")) (void)sp_tir_dump(ir, stderr); } goto done; }
+        if (chosen < 0) { ta_afail = __LINE__; if (trace_debug_env()) { fprintf(stderr, "trace-jit: alloc fails at inst %zu (v%u) live:", i, (unsigned)in->dst); for (uint32_t v = 1U; v <= ir->nvalues; v++) if (regs[v] != UINT8_MAX && regs[v] != TA_MEMREG && regs[v] != TA_SPILL && (pinned[v] || last[v] >= (uint32_t)i)) fprintf(stderr, " v%u%s", (unsigned)v, pinned[v] ? "*" : ""); fputc(10, stderr); if (getenv("SPRINT_TRACE_JIT_DUMP_FAIL")) (void)sp_tir_dump(ir, stderr); } goto done; }
         {
             JitRegBank *bk = isf[in->dst] ? &xbank : &bank;
             if (jit_ra_owner(bk, chosen) != (int32_t)in->dst &&
@@ -2377,6 +2379,7 @@ static int ta_alloc_regs(const SpTraceIR *ir, const int32_t *phi_local, uint8_t 
         }
         regs[in->dst] = (uint8_t)chosen;
     }
+    if (g_ra_probe) { ok = 1; goto done; }
     {   /* per instruction: the registers holding values that are live across it (the C-call sequence saves just those) */
         uint32_t *def = (uint32_t *)calloc(n, sizeof *def);
         uint32_t *cm = (uint32_t *)calloc(ir->count ? ir->count : 1U, sizeof *cm);
@@ -3957,7 +3960,6 @@ static int trace_slot_candidate(struct JitProto *jp, const TraceRegion *protect,
     return 1;
 }
 
-static const char *trace_debug_env(void);
 #if SP_JIT_X86
 #include "jit/trace_side.inc"
 #define TRACE_SIDE_FREE(t) trace_side_free((t)->side)
@@ -4196,19 +4198,20 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                     trace_no_spill(ir, phi_local);
                     const int sr = sp_tir_spill_phis(ir, phi_local, spills);
                     if (sr >= 0 && (unsigned)sr < spills) { sall = (unsigned)sr; if (shi > sall) shi = sall; }
-                    if (sr <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill_phis sr=%d verify: %s\n", sr, vmsg); pass_ok = 0; break; }
+                    if (sr <= 0 || !sp_tir_verify(ir, vmsg, sizeof vmsg)) { if (sp_tir_spill_debug()) fprintf(stderr, "spill_phis sr=%d verify: %s\n", sr, vmsg); pass_ok = 0; break; }
                 } else break;
             }
             if (!pass_ok && spills == 0U) { free(orig.inst); free(orig.value_types); goto fail; }
+            g_ra_probe = 1;
             const int good = pass_ok && ta_alloc_regs(ir, phi_local, &probe);
-            free(probe);
+            g_ra_probe = 0;
             if (good && spills > 0U) { sfound = 1; if (shi > spills) shi = spills; if (spills > shi) spills = shi; }
             if (good && (spills == 0U || slo >= shi)) {   /* the registers suffice */
                 if (spills > 0U && trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u loop-carried value(s) kept in their slots\n", spills);
                 free(orig.inst); free(orig.value_types);
                 goto filled;
             }
-            if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) fprintf(stderr, "spill round %u: alloc failed (line %d)\n", spills, ta_afail);
+            if (sp_tir_spill_debug()) fprintf(stderr, "spill round %u: alloc failed (line %d)\n", spills, ta_afail);
             if (spills == 0U) {
                 if (!stables && sp_tir_store_tables(&orig, 1) > 0) stables = 1;   /* first by not holding the addresses of table entries */
                 else spills = shi;
@@ -4232,15 +4235,19 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
         for (unsigned look = 0U; look < 10U; look++) {   /* then the same with references as well, and with what is read in front of the loop */
             const unsigned ps = TRY[look][0] < sall ? TRY[look][0] : sall;
             const int refs = TRY[look][1];
+            if (look == 1U && hopeless == 0) continue;
             if (look == 2U && hopeless == 2) break;
             if (look > 2U && ps <= TRY[look - 1U][0] && TRY[look - 1U][1] == TRY[look][1]) continue;   /* the same as the one before */
-            /* as many as there can be first: when that is not enough nothing is; then the fewest that will do, by halving */
-            unsigned lo = 1U, hi = TRACE_SPILL_MAX, vs = TRACE_SPILL_MAX;
-            for (int found = 0;;) {
+            /* as many as there can be first: when that is not enough nothing is; then the fewest that will do: few usually are enough, and halving after that */
+            static const uint8_t FEW[4] = {4U, 7U, 14U, 28U};
+            unsigned lo = 1U, hi = TRACE_SPILL_MAX, vs = TRACE_SPILL_MAX, few = 0U;
+            SpTraceIR best = *ir;   /* the one with the fewest so far, and its slots */
+            int32_t *bpl = NULL;
+            for (;;) {
                 char vmsg[128];
                 int32_t *pl = NULL;
                 uint8_t *probe = NULL;
-                int good = 0, done_ = 0;
+                int good = 0;
                 free(ir->inst); free(ir->value_types);
                 ir->inst = (SpTIRInst *)malloc(orig.count * sizeof *ir->inst);
                 ir->value_types = (SpTIRType *)malloc(orig.type_capacity * sizeof *ir->value_types);
@@ -4256,26 +4263,33 @@ static int trace_finish_ir(SpTraceIR *ir, uint32_t slot_count, int32_t **phi_loc
                 }
                 if (sp_tir_spill_values(ir, vs, refs) > 0 && sp_tir_verify(ir, vmsg, sizeof vmsg)) {
                     if (!trace_make_phi_local(ir, slot_count, &pl)) break;
+                    g_ra_probe = 1;
                     good = trace_assign_spill_slots(ir, pl, slot_count) && ta_alloc_regs(ir, pl, &probe);
-                    free(probe);
+                    g_ra_probe = 0;
                 }
-                if (getenv("SPRINT_TRACE_JIT_SPILLDBG")) { fprintf(stderr, "stage2 ps=%u vs=%u refs=%d: %s\n", ps, vs, refs, good ? "ok" : "no"); if (!good && getenv("SPRINT_TRACE_JIT_SPILLDBG")[0] == '2') (void)sp_tir_dump(ir, stderr); }
+                if (sp_tir_spill_debug()) { fprintf(stderr, "stage2 ps=%u vs=%u refs=%d: %s\n", ps, vs, refs, good ? "ok" : "no"); if (!good && sp_tir_spill_debug()[0] == '2') (void)sp_tir_dump(ir, stderr); }
                 if (look < 2U) { free(pl); hopeless += !good; break; }
-                if (!found && !good) { free(pl); break; }
-                found = 1;
-                if (good) hi = vs; else lo = vs + 1U;
-                done_ = good && lo >= hi;
-                if (done_) {
+                if (!good) free(pl);
+                if (!good && bpl == NULL) break;
+                if (good) {
+                    if (bpl != NULL) { free(best.inst); free(best.value_types); free(bpl); few = 4U; }
+                    best = *ir; bpl = pl;
+                    ir->inst = NULL; ir->value_types = NULL;
+                    hi = vs;
+                } else lo = vs + 1U;
+                if (hi <= lo + 3U + lo / 3U) {   /* near enough: every look costs a register allocation */
+                    free(ir->inst); free(ir->value_types);
+                    *ir = best;
                     free(phi_local);
-                    phi_local = pl;
-                    if (trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u loop-carried and %u other value(s) kept in scratch slots\n", ps, vs);
+                    phi_local = bpl;
+                    if (trace_debug_env()) fprintf(stderr, "trace-jit: out of registers: %u loop-carried and %u other value(s) kept in scratch slots\n", ps, hi);
                     free(orig.inst); free(orig.value_types);
                     goto filled;
                 }
-                free(pl);
-                if (hi <= lo + 3U + lo / 3U) lo = hi;   /* near enough: every look costs a register allocation */
-                vs = lo >= hi ? hi : (lo + hi) / 2U;
+                while (few < 4U && FEW[few] < lo) few++;
+                vs = few < 4U && FEW[few] < hi ? FEW[few++] : (lo + hi) / 2U;
             }
+            if (bpl != NULL) { free(best.inst); free(best.value_types); free(bpl); }
         }
         /* no luck: put the optimised IR back and let the emitter report the failure as before */
         free(ir->inst); free(ir->value_types);

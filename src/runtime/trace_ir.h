@@ -129,6 +129,7 @@ int sp_tir_spill_phis(SpTraceIR *ir, const int32_t *phi_local, unsigned want);
 int sp_tir_early_guards(SpTraceIR *ir);
 int sp_tir_share_ents(SpTraceIR *ir);
 int sp_tir_store_tables(SpTraceIR *ir, int all);
+const char *sp_tir_spill_debug(void);   /* SPRINT_TRACE_JIT_SPILLDBG */
 int sp_tir_spill_values(SpTraceIR *ir, unsigned want, int refs);   /* refs: references and the addresses of table entries too */
 int sp_tir_forward_fields(SpTraceIR *ir);
 int sp_tir_forward_arrays(SpTraceIR *ir);
