@@ -88,6 +88,7 @@ struct Id {
     Sym *sym;
     Type *tag;
     Id *flab, *glab;        /* "f_name", "g_name" */
+    int nuse;               /* how often the program names it (see ir_once) */
     int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string, 4 .bss */
     i64 loff;
     int lstatic;
@@ -2886,6 +2887,15 @@ static V assign(void) {
     return l;
 }
 
+static int amp_label(int t) {               /* is the && at t the address of a label (nothing it could join stands before it)? */
+    const Tok *k = &toks[t - 1];
+    if (k->k == T_P && k->u.p == P1(')')) {             /* after a cast it is a label too */
+        int d = 0, q = t - 1;
+        for (; q > 0; q--) if (toks[q].k == T_P) { if (toks[q].u.p == P1(')')) d++; else if (toks[q].u.p == P1('(') && --d == 0) break; }
+        return type_start_at(q + 1) && toks[t + 1].k == T_ID && !(q > 0 && toks[q - 1].k == T_ID && toks[q - 1].u.id->kw == KW_SIZEOF);
+    }
+    return k->k == T_P ? k->u.p != P1(')') && k->u.p != P1(']') && k->u.p != P1('}') && k->u.p != P2('+', '+') && k->u.p != P2('-', '-') : k->k == T_ID && k->u.id->kw == KW_RETURN;
+}
 /* a condition: jump to lf when it is false, fall through when true. A plain && chain or || chain jumps directly instead of making a 0/1 value. */
 static void cond_jf(int lf) {
     int pd = 0, nand = 0, nor = 0, other = 0;
@@ -2897,7 +2907,7 @@ static void cond_jf(int lf) {
         else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (pd == 0) break; pd--; }
         else if (pd == 0) {
             if (p == P1(';')) break;
-            if (p == P2('&', '&')) nand++;
+            if (p == P2('&', '&')) nand += amp_label(k) ? 0 : 1;
             else if (p == P2('|', '|')) nor++;
             else if (p == P1(',') || p == P1('?') || is_assign_op(p)) other++;
         }
@@ -2929,7 +2939,7 @@ static void cond_jt(int lt) {
         else if (p == P1(')') || p == P1(']') || p == P1('}')) { if (pd == 0) break; pd--; }
         else if (pd == 0) {
             if (p == P1(';')) break;
-            if (p == P2('&', '&')) nand++;
+            if (p == P2('&', '&')) nand += amp_label(k) ? 0 : 1;
             else if (p == P2('|', '|')) nor++;
             else if (p == P1(',') || p == P1('?') || is_assign_op(p)) other++;
         }
@@ -6443,13 +6453,14 @@ static void insert_code(int at, const u8 *b, int n) {
 
 #include "lpcc_ir.inc"
 static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
+    gotos.n = 0;
     if (ir_function(name, ft, pnames, storage)) return;
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
     sdepth = 0;
     prescan_function();
-    gotos.n = 0;
+    for (int i = 0; i < gotos.n; i++) { gotos.a[i].lab = nl(); gotos.a[i].defpos = -1; }        /* labels named by data the IR attempt has written already */
     frame = 8;
     push_scope();
     Id *flab = lab_f(name);

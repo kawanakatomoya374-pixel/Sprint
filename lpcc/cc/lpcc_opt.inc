@@ -515,7 +515,7 @@ static int vn_foldbin(int k, int w, i64 a, i64 b, i64 *out) {
     case B_ROL: r = sh ? x << sh | x >> (w - sh) : x; break;
     default: return 0;
     }
-    *out = w == 32 ? (i64)(int)(u32)r : (i64)r;
+    *out = w == 32 ? (ir_zxrel ? (i64)(u32)r : (i64)(int)(u32)r) : (i64)r;       /* an extension may have been dropped because a 32-bit instruction clears the upper half */
     return 1;
 }
 static int vn_cctest(int cc, int w, i64 a, i64 b) {
@@ -1457,7 +1457,6 @@ static int ic_const(int lo, int hi, int r, i64 *v) {        /* the arm only sets
 static void ic_sel(int d, int cc, int a, int b, int w, int v) { if (v == d) return; IrIns *y = sr_op(IR_SEL, d, a, b); y->c = v; y->cc = (u8)cc; y->w = (u8)w; }
 static int ir_ifconv(void) {
     int hit = 0, nlab = labpos.n - ir_lab0, *ref = 0;
-    lt_count();
     ref = calloc((size_t)nlab + 1, sizeof(int));
     if (!ref) ir_bail();
     for (int i = 0; i < ir_n; i++) {
@@ -1465,7 +1464,10 @@ static int ir_ifconv(void) {
         if ((x->op == IR_JMP || x->op == IR_CJMP || x->op == IR_JTAB) && x->lab >= ir_lab0) ref[x->lab - ir_lab0]++;
         if (x->op == IR_JTAB) for (int q = 0; q < x->ntab; q++) if (x->args[q] >= ir_lab0) ref[x->args[q] - ir_lab0]++;
     }
-    int n0 = ir_n;
+    int n0 = 0;
+    for (int i = 0; i < ir_n; i++) { if (ir_a[i].op == IR_LABEL && ir_a[i].lab >= ir_lab0 && !ref[ir_a[i].lab - ir_lab0]) continue; ir_a[n0++] = ir_a[i]; }       /* the last round left labels nobody needs */
+    ir_n = n0;
+    lt_count();
     vo_n = 0;
     for (int i = 0; i < n0; i++) {
         IrIns *j = &ir_a[i];
@@ -2016,7 +2018,7 @@ static void rg_alloc(const int *cand, int no, const int *hr, const int *depth) {
         for (int i = 0; i < n; i++) {
             IrIns *x = &ir_a[i];
             int p = i + 1;
-            int bad = x->op == IR_CALL || x->op == IR_COPY || x->op == IR_JTAB || (x->op == IR_RET && x->c >= 0) || (x->op == IR_BIN && (x->k == B_DIV || x->k == B_UDIV || x->k == B_MOD || x->k == B_UMOD || x->k == B_MULH || x->k == B_SMULH));
+            int bad = x->op == IR_CALL || x->op == IR_COPY || (x->op == IR_JTAB && !x->k) || (x->op == IR_RET && x->c >= 0) || (x->op == IR_BIN && (x->k == B_DIV || x->k == B_UDIV || x->k == B_MOD || x->k == B_UMOD || x->k == B_MULH || x->k == B_SMULH));
             if (bad) for (int k = 2 * p - 1; k <= 2 * p + 1; k++) BSET(ra_occ + ra_W * RDX, k);
             if (x->op == IR_CALL && !x->sym) for (int k = 2 * p - 1; k <= 2 * p + 1; k++) BSET(ra_occ + ra_W * 11, k);
         }
