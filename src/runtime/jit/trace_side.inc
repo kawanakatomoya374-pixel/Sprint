@@ -69,6 +69,7 @@ static struct TraceSide *trace_side_new(const SpTraceIR *ir, const int32_t *phi_
         if (in->op == SP_TIR_PARAM) {
             for (size_t k = i; k < n; k++) if (ir->inst[k].op == SP_TIR_PHI && ir->inst[k].a == in->dst) h = trace_side_mix(h, (uint64_t)(uint32_t)phi_local[ir->inst[k].dst]);
         } else if (in->op == SP_TIR_PHI) h = trace_side_mix(h, (uint64_t)(uint32_t)phi_local[in->dst]);
+        else if (in->op == SP_TIR_ICMP_EQ && in->a == in->b && ir->value_types[in->a] == SP_TIR_T_I64) h = trace_side_mix(h, 1U);   /* the `true` of a loop without a condition: the same whatever it is made of */
         else if (in->op == SP_TIR_LDLOC) h = in->a <= ir->nvalues ? vh[in->a] : 0U;
         else if (!trace_side_pure(in) || in->op == SP_TIR_STLOC) h = 0U;
         else {
@@ -227,7 +228,10 @@ again:
         for (uint16_t k = 0U; k < m->entry_count; k++) if ((int32_t)m->entries[k].slot == v->slot[in->dst]) t = m->entries[k].runtime_type;
         for (uint16_t k = 0U; k < xm->entry_count; k++) if ((int32_t)xm->entries[k].slot == v->slot[in->dst]) xt = xm->entries[k].runtime_type;
         if (trace_side_find(x, v->hash[i]) != UINT32_MAX) { if (t != xt) return 0; continue; }
-        if (t == 0U || xt != 0U || nbad >= 16U || v->slot[in->dst] < 0) return 0;
+        /* (X leaves the slot alone, or it would be one of its values; the slot of a module variable is in no map) */
+        if (t == 0U && in->type == SP_TIR_T_I64) t = (uint8_t)T_INT;
+        if (t == 0U && in->type == SP_TIR_T_F64) t = (uint8_t)T_FLOAT;
+        if (t == 0U || (xt != 0U && xt != t) || nbad >= 16U || v->slot[in->dst] < 0) return 0;
         if (!ta_op_mem32(a, 0x81U, 7U, 12U, (uint32_t)v->slot[in->dst] * 16U) || a->len + 4U > sizeof a->bytes) return 0;   /* cmp qword [r12 + slot], type */
         { const uint32_t ty = t; memcpy(&a->bytes[a->len], &ty, 4U); a->len += 4U; }
         if (!ta_jcc_open(a, 0x85U, &bad[nbad++])) return 0;

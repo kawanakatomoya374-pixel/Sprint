@@ -6693,6 +6693,10 @@ static int do_for_prep(JC *c, uint32_t pc) {
     const Ent *pe = &c->st[pa];
     const SpValue *ps = pe->kind == EK_K ? &c->kt[pe->idx] : pe->ty == TY_UNK ? pe->hint : NULL;
     if (ps && pe->kind == EK_LOC && ps->type == T_NIL) ps = NULL;
+    static const SpValue sample[2] = {{.type = T_STRING}, {.type = T_TABLE}};
+    /* the value at hand is only that of the call that is compiled (a function that takes any kind of value): two variables over something that has no such
+     * loop mean a table */
+    if (ps && ps->type <= T_STRING && c->code[pc + 3U] == OP_FOR_NEXT && c->code[pc + 6U] == 2U) ps = &sample[1];
     int lua_it = 0;   /* for k, v in L.pairs(t): the iterator turns into the state of a loop over the table */
     if (c->vm->lua && pc >= 4U && c->code[pc - 4U] == OP_INVOKE && c->code[pc - 1U] == 1U && rd16(c->code + pc - 3U) < (unsigned)c->p->nconsts && c->p->consts[rd16(c->code + pc - 3U)].type == T_STRING) {
         const SString *nm = AS_STR(c->p->consts[rd16(c->code + pc - 3U)]);
@@ -6700,7 +6704,6 @@ static int do_for_prep(JC *c, uint32_t pc) {
     }
     if (!lua_it && c->vm->lua && ps && ps->type == T_ITERATOR && ps->as.o != NULL && lua_for_state(AS_ITER(*ps)) != 0) lua_it = 3;   /* L.known(f, s, c) */
     if (lua_it || (ps && (ps->type == T_STRING || ps->type == T_TABLE))) {
-        static const SpValue sample[2] = {{.type = T_STRING}, {.type = T_TABLE}};
         const int isstr = !lua_it && ps->type == T_STRING;
         if (c->cur_ic != 0) FAIL("for-in inside an inlined call");
         if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;

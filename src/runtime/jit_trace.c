@@ -105,6 +105,8 @@ struct TraceRegion {
     uint8_t ntags, tags[63];      /* the tags its loads expect, in order (ntags 255: more than fit) */
     uint64_t shape;               /* hash of what the trace tests and loads, but for the kinds of the numbers */
     uint8_t obsolete;             /* a later variant of the same path takes everything this one takes: the chain passes it by */
+    uint8_t eqs;                  /* string comparisons of the path */
+    uint8_t loads;                /* it reads fields or elements: a hop (most go on in the middle of the iteration) costs less than what the region JIT does more */
     uint8_t rich;                 /* the path works on tables and objects, where the region JIT is several times slower (Lua code only: Sprint's own objects do well there): worth a hop per iteration */
     TraceBranch br[TRACE_LINKS];  /* the branches of the path */
     TraceGuard kg[TRACE_KEYED];   /* its keyed checks */
@@ -2072,6 +2074,7 @@ static int ta_store_to_fresh(const SpTraceIR *ir, const SpTIRInst *st) {
         if (ir->inst[i].dst == st->a) return ir->inst[i].op == SP_TIR_NEWINST;
     return 0;
 }
+#define TIR_MOD_TEST 2U   /* IMOD, aux: only whether it is 0 matters */
 static int ta_has_alloc(const SpTraceIR *ir) {
     for (size_t i = 0U; i < ir->count; i++)
         if (ir->inst[i].op == SP_TIR_NEWINST || (ir->inst[i].op == SP_TIR_ASTORE && (ir->inst[i].imm & 3U) == 1U)) return 1;
@@ -2079,9 +2082,29 @@ static int ta_has_alloc(const SpTraceIR *ir) {
 }
 static int ta_has_div(const SpTraceIR *ir) {
     for (size_t i = 0U; i < ir->count; i++)
-        if (ir->inst[i].op == SP_TIR_IDIV || ir->inst[i].op == SP_TIR_IMOD) return 1;
+        if (ir->inst[i].op == SP_TIR_IDIV || (ir->inst[i].op == SP_TIR_IMOD && ir->inst[i].aux != TIR_MOD_TEST)) return 1;
     return 0;
 }
+#if SP_JIT_X86
+/* `x % c` that is only compared with 0 (c a constant, no power of two): its value need only be 0 when c divides x, which is a multiplication and a
+ * comparison (TIR_MOD_TEST: see the emission). */
+static void trace_mod_tests(SpTraceIR *ir) {
+    for (size_t i = 0U; i < ir->count; i++) {
+        SpTIRInst *const in = &ir->inst[i];
+        int64_t c;
+        int only = 1;
+        if (in->op != SP_TIR_IMOD || in->type != SP_TIR_T_I64 || !ta_const_i64(ir, in->b, &c) || c < 3 || c >= (int64_t)1 << 31 || (c & (c - 1)) == 0) continue;
+        for (size_t k = 0U; k < ir->count && only; k++) {
+            const SpTIRInst *const u = &ir->inst[k];
+            int64_t z;
+            if (k == i || (u->a != in->dst && u->b != in->dst && u->aux != in->dst)) continue;
+            if ((u->op == SP_TIR_ICMP_EQ || u->op == SP_TIR_ICMP_NE) && u->a == in->dst && u->b != in->dst && ta_const_i64(ir, u->b, &z) && z == 0) continue;
+            if (u->a == in->dst || u->b == in->dst || u->op == SP_TIR_ASTORE || u->op == SP_TIR_FSTORE) only = 0;
+        }
+        if (only) in->aux = TIR_MOD_TEST;
+    }
+}
+#endif
 /* a trace with a shift by a variable count needs rcx for the count: the pool leaves it out (rax and rdx stay last, for divisions) */
 static const uint8_t TA_GPR_POOL_SHIFT[10] = {3U, 6U, 7U, 8U, 9U, 14U, 15U, 5U, 0U, 2U};
 static int ta_has_var_shift(const SpTraceIR *ir) {
@@ -3258,6 +3281,18 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             {
                 int64_t c;
                 const int save = ta_uses_rax_rdx(ir, regs);
+#if SP_JIT_X86
+                if (in->op == SP_TIR_IMOD && in->aux == TIR_MOD_TEST && ta_const_i64(ir, in->b, &c)) {
+                    /* c = m * 2^k, m odd: x / m (exact, by m's inverse) is in range and has k zero bits at its end, or c does not divide x. dst = 0 or -1 */
+                    const unsigned k = (unsigned)__builtin_ctzll((unsigned long long)c);
+                    const uint64_t m = (uint64_t)c >> k, most = (uint64_t)INT64_MAX / m >> k << k;
+                    uint64_t inv = m;
+                    for (unsigned s = 0U; s < 5U; s++) inv *= 2U - m * inv;
+                    if (!ta_reg_mov(a, dst, ra) || !ta_reg_imm(a, 10U, inv) || !ta_reg_imul(a, dst, 10U) || !ta_reg_imm(a, 10U, most) || !ta_reg_binop(a, dst, 10U, 0x01U) ||
+                        (k != 0U && !ta_shift_imm(a, dst, 1U, (uint8_t)k)) || !ta_reg_imm(a, 10U, most * 2U >> k) || !ta_reg_cmp(a, 10U, dst) || !ta_reg_binop(a, dst, dst, 0x19U)) goto done;
+                    break;
+                }
+#endif
                 if (ta_const_i64(ir, in->b, &c) && c > 0 && (c & (c - 1)) == 0) {
                     /* a power of two: floor division is an arithmetic shift, floor modulo a mask; no divide at all */
                     if (!ta_reg_mov(a, dst, ra)) goto done;
@@ -9064,7 +9099,7 @@ static uint64_t trace_type_hash(const SpTraceIR *ir) {
     return h;
 }
 static void trace_note_tags(TraceRegion *t, const SpTraceIR *ir, int lua) {
-    unsigned n = 0U, heavy = 0U;
+    unsigned n = 0U, heavy = 0U, eqs = 0U;
     uint64_t h = UINT64_C(1469598103934665603);
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *in = &ir->inst[i];
@@ -9080,6 +9115,7 @@ static void trace_note_tags(TraceRegion *t, const SpTraceIR *ir, int lua) {
         } else if (in->op >= SP_TIR_PARAM && in->op <= SP_TIR_FNEG) k = 0U;   /* arithmetic follows from the path */
         if (k != 0U && in->op != SP_TIR_I2F) h = (h ^ k) * UINT64_C(1099511628211);
         if (in->op == SP_TIR_UCELL || in->op == SP_TIR_CGUARD || (in->op == SP_TIR_ALOAD && (in->aux & 8U))) heavy++;
+        eqs += in->op == SP_TIR_FFCALL && (in->aux & SP_TIR_FF_STREQ) != 0U;
         if (in->op == SP_TIR_SLOAD) heavy += 4U;   /* so are characters */
         if ((in->op != SP_TIR_FLOAD && in->op != SP_TIR_ALOAD) || (in->imm & TIR_RAW)) continue;
         if (n < sizeof t->tags) t->tags[n] = (uint8_t)in->imm;
@@ -9087,6 +9123,8 @@ static void trace_note_tags(TraceRegion *t, const SpTraceIR *ir, int lua) {
     }
     t->ntags = n <= sizeof t->tags ? (uint8_t)n : UINT8_MAX;
     t->rich = (uint8_t)(lua && heavy >= 4U);
+    t->eqs = (uint8_t)(eqs < 255U ? eqs : 255U);
+    t->loads = (uint8_t)(n != 0U && eqs < 2U);   /* (a row of string comparisons is as short there) */
     t->shape = h;
 }
 /* does the new trace n take every iteration the trace o of the same path takes? */
@@ -9260,6 +9298,9 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
     tr->path_hash = trace_path_hash(steps, count);
     tr->type_hash = trace_type_hash(&ir);
     trace_note_tags(tr, &ir, p->lua != 0U);
+#if SP_JIT_X86
+    trace_mod_tests(&ir);
+#endif
     for (size_t k = 0U; k < ir.count; k++) if (ir.inst[k].op == SP_TIR_NEWINST && ir.inst[k].aux == 1U && tr->sunk < 8U) tr->sunk++;
     tr->is_side = (uint8_t)(is_side != 0);
     tr->parent = parent;
@@ -9367,6 +9408,14 @@ int jit_trace_compile(VM *vm, Proto *p, uint32_t header, const TraceStep *steps,
         if (parent->variant_pending) {   /* a path variant: the parent's deopt continues here */
             tr->is_variant = 1U;
             trace_chain_link(trace_chain_head(parent));
+            /* `match` over strings: the region JIT compares as fast, and never goes from trace to trace */
+            TraceRegion *const rr = trace_root_region(tr);
+            unsigned nv = 0U, eqs = 0U;
+            for (const TraceRegion *q = jp->traces; q != NULL; q = q->next) if (trace_root_region((TraceRegion *)(uintptr_t)q) == rr) { nv++; if (q->eqs > eqs) eqs = q->eqs; }
+            if (rr != NULL && p->lua == 0U && nv >= 4U && eqs >= 3U && !rr->dead && !rr->hop_exempt) {
+                rr->dead = 1; rr->dead_hops = 1; jp->trace_gen++;
+                if (trace_debug_env()) (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%u paths, %u string comparisons)\n", p->name ? p->name : "?", rr->header, nv, eqs);
+            }
         }
     } else if (!trace_index_insert(jp, tr)) {
         free(jp->trace_index);
@@ -9559,9 +9608,9 @@ static int jit_trace_after(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, 
             hr->hops += TRACE_HOPS_MAX - vm->trace_hops;
             hr->hop_iters += budget_before - vm->ileft;
             if (hr->hop_exempt) { hr->hops = 0U; hr->hop_iters = 0U; }
-            else if (hr->hops >= 4096U && hr->hop_iters * (1U + (uint64_t)hr->turns) >= (hr->rich ? hr->hops / 4U : hr->hops * TRACE_HOP_ITERS)) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
+            else if (hr->hops >= 4096U && hr->hop_iters * (1U + (uint64_t)hr->turns) >= (hr->rich || hr->loads ? hr->hops / 4U : hr->hops * TRACE_HOP_ITERS)) { hr->hops = 0U; hr->hop_iters = 0U; hr->hop_bad = 0U; }
             else if (hr->hops >= 4096U && !hr->dead && ++hr->hop_bad < 3U) { hr->hops = 0U; hr->hop_iters = 0U; }   /* a warm-up (paths still being recorded) is not a verdict */
-            if (hr->hops >= 4096U && hr->hop_iters * (1U + (uint64_t)hr->turns) < (hr->rich ? hr->hops / 4U : hr->hops * TRACE_HOP_ITERS) && !hr->dead && !hr->hop_exempt) {
+            if (hr->hops >= 4096U && hr->hop_iters * (1U + (uint64_t)hr->turns) < (hr->rich || hr->loads ? hr->hops / 4U : hr->hops * TRACE_HOP_ITERS) && !hr->dead && !hr->hop_exempt) {
                 hr->dead = 1; hr->dead_hops = 1; jp->trace_gen++;
                 if (trace_debug_env())
                     (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (%llu variant hops over %llu iterations)\n",
