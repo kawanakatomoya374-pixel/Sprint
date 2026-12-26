@@ -94,6 +94,13 @@ static int ir_bin0(int k, int a, int b, int w) { int d = ir_vr(); IrIns *i = ir_
 static void ir_marks(int d) { if (ir_n > 0 && ir_a[ir_n - 1].d == d && ir_a[ir_n - 1].op == IR_BIN && ir_a[ir_n - 1].w == 32) ir_a[ir_n - 1].ntab = 1; }      /* a signed result: overflow is undefined */
 static int ir_bink(int k, int a, i64 c, int w) { int kc = ir_const(c); return ir_bin(k, a, kc, w); }
 /* division by a constant: shifts for powers of two, else a multiplication by the reciprocal (Hacker's Delight, chapter 10). -1: not worth it */
+static int ir_mdv = -1, ir_mda, ir_mdn, ir_mdw; static i64 ir_mdm;      /* the last x % 2^n: its register, x, the instruction after it, the width and 2^n - 1 */
+/* `x % 2^n == c` needs no signed remainder: the low bits decide (with the sign when c > 0).  a: the left side; returns the register to compare with c instead */
+static int ir_modtest(int a, i64 c, int w) {
+    if (a < 0 || a != ir_mdv || w != ir_mdw || c < 0 || c > ir_mdm || (c && w != 32) || ir_mdn > ir_n) return a;
+    for (int i = ir_mdn; i < ir_n; i++) if (ir_a[i].op != IR_CONST) return a;
+    return ir_bink(B_AND, ir_mda, c ? (i64)(int)((u32)ir_mdm | 0x80000000u) : ir_mdm, w);
+}
 static int ir_divk(int k, int a, i64 dv, int w) {
     int sg = k == B_DIV || k == B_MOD, md = k == B_MOD || k == B_UMOD, q;
     u64 d = (u64)dv;
@@ -118,7 +125,7 @@ static int ir_divk(int k, int a, i64 dv, int w) {
         int t = sh == 1 ? a : ir_bink(B_SAR, a, w - 1, w);              /* the bias: 2^sh - 1 for a negative dividend */
         t = ir_bink(B_SHR, t, w - sh, w);
         int s = ir_bin(B_ADD, a, t, w);
-        if (md) { s = ir_bink(B_AND, s, (i64)(ad - 1), w); return ir_bin(B_SUB, s, t, w); }
+        if (md) { s = ir_bink(B_AND, s, (i64)(ad - 1), w); int r = ir_bin(B_SUB, s, t, w); ir_mdv = r; ir_mda = a; ir_mdn = ir_n; ir_mdw = w; ir_mdm = (i64)(ad - 1); return r; }
         q = ir_bink(B_SAR, s, sh, w);
         if (neg) { int z = ir_const(0); q = ir_bin(B_SUB, z, q, w); }
         return q;
@@ -497,6 +504,7 @@ static IrE ir_compare(int p, IrE l, IrE r) {
     case P2('<', '='): cc = un ? CC_BE : CC_LE; break;
     default: cc = un ? CC_AE : CC_GE; break;
     }
+    if ((cc == CC_E || cc == CC_NE) && ir_iskc(b)) a = ir_modtest(a, ir_kvv[b], w);
     return ir_val(ir_setcc(cc, a, b, w), &tINT);
 }
 static IrE ir_fbinop(int p, IrE l, IrE r) {
@@ -591,7 +599,7 @@ static void ir_truth(IrE e, int *a, int *z, int *w) {
     if (e.kind != 3 && IS128(e.ty)) { int lo, hi; ir_get128(e, &lo, &hi); *a = ir_bin(B_OR, lo, hi, 64); *z = ir_const(0); *w = 64; return; }
     *a = ir_rv(e);
     if (ir_isfl(e.ty)) { int d = ir_vrf(); IrIns *i = ir_new(IR_FCONST); i->d = d; i->imm = 0; *z = d; *w = ir_isf32(e.ty) ? 1 : 0; }
-    else { *z = ir_const(0); *w = ir_tw(e.ty); }
+    else { *w = ir_tw(e.ty); *a = ir_modtest(*a, 0, *w); *z = ir_const(0); }
 }
 static IrE ir_ident(void) {
     Id *id = toks[tp].u.id;
@@ -1891,6 +1899,7 @@ static int ir_imm_slot(IrIns *i, int which) {       /* may operand `which` (0 = 
     if (i->op == IR_STORE || i->op == IR_RMW || ((i->op == IR_SETCC || i->op == IR_CJMP) && i->sg == 1)) return which == (i->a >= 0);
     if (i->op == IR_SEL) return i->w > 1 && which == 1;
     if (i->op == IR_BIN && i->sg == 1) return 0;
+    if (i->op == IR_BIN && which == 0 && i->k == B_SUB && !i->sg) return !ir_imm[i->b];
     if (i->op == IR_RET) return which == 0 && i->c < 0 && i->a >= 0 && !ir_fl[i->a];
     if (which != 1) return 0;
     if (i->op == IR_SETCC || i->op == IR_CJMP) return i->w > 1;
@@ -2647,7 +2656,7 @@ static void ir_opt(void) {
     if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; e = getenv("LPCC_XM"); vt_xm = e ? atoi(e) : 0; }
     if (!(vt_xm & 4)) ir_selfloop(ir_self);
     if (!ir_envb(1)) ir_rotate();
-    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } if (!(vt_xm & 2)) { ir_lvn(2); ir_dce(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce(); ir_coalesce(); }
+    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } if (!(vt_xm & 2)) { ir_lvn(2); ir_dce(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce(); if (!(vt_xm & 131072) && !ir_volf && ir_has_loop() && ir_gprom()) { ir_lvn(2); ir_dce(); } ir_coalesce(); }
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -3321,10 +3330,13 @@ static void ir_alloc(void) {
     }
     for (int q = 0; q < nbk; q++) for (int p = bkL[q]; p <= bkJ[q]; p++) depth[p]++;
     free(bkL); free(bkJ); free(fdp);
+    int *csn = calloc((size_t)nv + 1, sizeof(int)); i64 *csv = malloc(sizeof(i64) * (size_t)(nv + 1));        /* a register that only ever gets one constant */
+    if (!csn || !csv) ir_bail();
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
-        if (x->op == IR_CONST && ir_nd[x->d] == 1 && ir_fits(x->imm)) ir_imm[x->d] = 1;
+        if (x->op == IR_CONST && ir_fits(x->imm) && x->d >= ir_np) { if (!csn[x->d]) { csn[x->d] = 1; csv[x->d] = x->imm; } else if (csv[x->d] == x->imm) csn[x->d]++; if (csn[x->d] == ir_nd[x->d]) ir_imm[x->d] = 1; }
     }
+    free(csn); free(csv);
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
         int p = i + 1, u[4], nu, d = depth[p] > 4 ? 4 : depth[p];
@@ -3556,7 +3568,7 @@ static void ir_alu_ri(int w, int op, int r, i64 imm) {
     else { B(0x81); B(0xC0 | (ALU_EXT[op] << 3) | (r & 7)); B4(imm); }
 }
 static void ir_sh_ri(int w, int kind, int r, int n) { rexop(w == 64, 0, r, 0); B(0xC1); B(0xC0 | (kind << 3) | (r & 7)); B(n); }
-static void ir_sh_cl(int w, int kind) { if (w == 64) B(0x48); B(0xD3); B(0xC0 | (kind << 3)); }
+static void ir_sh_cl(int w, int kind, int r) { rexop(w == 64, 0, r, 0); B(0xD3); B(0xC0 | (kind << 3) | (r & 7)); }
 static void ir_un(int w, int kind, int r) { rexop(w == 64, 0, r, 0); B(0xF7); B(0xC0 | (kind << 3) | (r & 7)); }
 static void ir_fx(int pre, int op, int reg, int rm) {
     if (pre) B(pre);
@@ -3813,7 +3825,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         int real = ir_dst(i->d), rd = real;
         if (k == B_ROL) {                               /* rotate left by a constant (or by cl) */
             if (immb || ir_imm[b]) { ir_to(real, a); ir_sh_ri(w, 0, real, (int)(ir_cv[b] & (w - 1))); }
-            else { ir_to(RAX, a); ir_to(RCX, b); ir_sh_cl(w, 0); i_mov_rr(real, RAX); }
+            else { ir_to(RCX, b); ir_to(real, a); ir_sh_cl(w, 0, real); }
             ir_fin(i->d, real);
             break;
         }
@@ -3845,17 +3857,19 @@ static void ir_emit(IrIns *i, int lret, int last) {
                 ir_fin(i->d, real);
                 break;
             }
-            ir_to(RAX, a); ir_to(RCX, b);
-            if (k == B_DIV || k == B_MOD) { if (w == 64) i_cqo(); else B(0x99); ir_un(w, U_IDIV, RCX); }
-            else { B(0x31); B(0xD2); ir_un(w, U_DIV, RCX); }
-            i_mov_rr(real, (k == B_MOD || k == B_UMOD) ? RDX : RAX);
+            int rb = ir_loc[b] >= 0 && ir_loc[b] != RAX && ir_loc[b] != RDX ? ir_loc[b] : RCX, rq = (k == B_MOD || k == B_UMOD) ? RDX : RAX;
+            ir_to(RAX, a);
+            if (rb == RCX) ir_to(RCX, b);
+            if (k == B_DIV || k == B_MOD) { if (w == 64) i_cqo(); else B(0x99); ir_un(w, U_IDIV, rb); }
+            else { B(0x31); B(0xD2); ir_un(w, U_DIV, rb); }
+            if (real != rq) i_mov_rr(real, rq);
             ir_fin(i->d, real);
             break;
         }
         if (k == B_SHL || k == B_SHR || k == B_SAR) {
             int kind = k == B_SHL ? S_SHL : k == B_SHR ? S_SHR : S_SAR;
             if (immb) { ir_to(real, a); ir_sh_ri(w, kind, real, (int)(ir_cv[b] & (w - 1))); }
-            else { ir_to(RAX, a); ir_to(RCX, b); ir_sh_cl(w, kind); i_mov_rr(real, RAX); }
+            else { ir_to(RCX, b); ir_to(real, a); ir_sh_cl(w, kind, real); }
             ir_fin(i->d, real);
             break;
         }
@@ -4380,7 +4394,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     { static int cnt = -1, init; if (!init) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; init = 1; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     ir_tick(-1);
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
-    ir_lab0 = save_lab; ir_zxrel = 0; ir_volf = 0;
+    ir_lab0 = save_lab; ir_zxrel = 0; ir_volf = 0; ir_mdv = -1;
     ir_name = name->s;
     { int hw = ir_nv + 1; if (ir_b01) memset(ir_b01, 0, (size_t)(hw < ir_b01cap ? hw : ir_b01cap)); if (ir_kk) memset(ir_kk, 0, (size_t)(hw < ir_kcap ? hw : ir_kcap)); } if (ir_nv > vt_hi) vt_hi = ir_nv; ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_disp = -1; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
