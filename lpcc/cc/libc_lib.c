@@ -1,3 +1,5 @@
+//@ __ctz64 : 
+int __ctz64(unsigned long x) { int n = 0; while (!(x & 255)) { x >>= 8; n += 8; } while (!(x & 1)) { x >>= 1; n++; } return n; }
 
 //@ exit : atexit
 void __fini(int);
@@ -6,26 +8,29 @@ void exit(int c) { __fini(c); for (;;) ; }
 long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)buf, n); }
 //@ read : 
 long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
-//@ strlen : 
+//@ strlen : __ctz64
+int __ctz64(unsigned long);
 size_t strlen(const char *s) {
     const char *p = s;
-    while (((unsigned long)p & 7) && *p) p++;
-    if (!((unsigned long)p & 7)) {
-        const unsigned long *w = (const unsigned long *)p;
-        while (!((*w - 0x0101010101010101UL) & ~*w & 0x8080808080808080UL)) w++;
-        p = (const char *)w;
-        while (*p) p++;
-    }
-    return p - s;
+    while ((unsigned long)p & 7) { if (!*p) return p - s; p++; }
+    unsigned long z;
+    while (!(z = (*(const unsigned long *)p - 0x0101010101010101UL) & ~*(const unsigned long *)p & 0x8080808080808080UL)) p += 8;
+    return p - s + (__ctz64(z) >> 3);
 }
 //@ memcpy : 
 void *memcpy(void *d, const void *s, size_t n) {
+    struct v { unsigned long a, b; };           /* copied through an SSE register */
     char *a = d; const char *b = s;
     if (n >= 16) {
-        unsigned long t0 = *(unsigned long *)(b + n - 16), t1 = *(unsigned long *)(b + n - 8);
+        struct v t = *(const struct v *)(b + n - 16);
         char *e = a + n - 16;
-        while (n > 16) { unsigned long x = *(unsigned long *)b, y = *(unsigned long *)(b + 8); *(unsigned long *)a = x; *(unsigned long *)(a + 8) = y; a += 16; b += 16; n -= 16; }
-        *(unsigned long *)e = t0; *(unsigned long *)(e + 8) = t1;
+        while (n > 64) {
+            ((struct v *)a)[0] = ((const struct v *)b)[0]; ((struct v *)a)[1] = ((const struct v *)b)[1];
+            ((struct v *)a)[2] = ((const struct v *)b)[2]; ((struct v *)a)[3] = ((const struct v *)b)[3];
+            a += 64; b += 64; n -= 64;
+        }
+        while (n > 16) { *(struct v *)a = *(const struct v *)b; a += 16; b += 16; n -= 16; }
+        *(struct v *)e = t;
     } else if (n >= 8) { unsigned long x = *(unsigned long *)b, y = *(unsigned long *)(b + n - 8); *(unsigned long *)a = x; *(unsigned long *)(a + n - 8) = y; }
     else if (n >= 4) { unsigned x = *(unsigned *)b, y = *(unsigned *)(b + n - 4); *(unsigned *)a = x; *(unsigned *)(a + n - 4) = y; }
     else if (n >= 2) { unsigned short x = *(unsigned short *)b, y = *(unsigned short *)(b + n - 2); *(unsigned short *)a = x; *(unsigned short *)(a + n - 2) = y; }
@@ -34,55 +39,101 @@ void *memcpy(void *d, const void *s, size_t n) {
 }
 //@ memmove : memcpy
 void *memmove(void *d, const void *s, size_t n) {
+    struct v { unsigned long a, b; };
     char *a = d; const char *b = s;
     if (a <= b || a >= b + n || n < 16) return memcpy(d, s, n);
-    unsigned long h0 = *(unsigned long *)b, h1 = *(unsigned long *)(b + 8);
-    char *ae = a + n; const char *be = b + n;
-    while (n > 16) { ae -= 16; be -= 16; unsigned long x = *(unsigned long *)be, y = *(unsigned long *)(be + 8); *(unsigned long *)ae = x; *(unsigned long *)(ae + 8) = y; n -= 16; }
-    *(unsigned long *)a = h0; *(unsigned long *)(a + 8) = h1;
+    struct v h = *(const struct v *)b;
+    while (n > 16) { n -= 16; *(struct v *)(a + n) = *(const struct v *)(b + n); }
+    *(struct v *)a = h;
     return d;
 }
 //@ memset : 
 void *memset(void *d, int c, size_t n) {
+    struct v { unsigned long a, b; } t;
     char *a = d;
     unsigned long v = (unsigned long)(c & 255) * 0x0101010101010101UL;
     if (n >= 16) {
         char *e = a + n - 16;
-        while (n > 16) { *(unsigned long *)a = v; *(unsigned long *)(a + 8) = v; a += 16; n -= 16; }
-        *(unsigned long *)e = v; *(unsigned long *)(e + 8) = v;
+        t.a = v; t.b = v;
+        while (n > 64) { ((struct v *)a)[0] = t; ((struct v *)a)[1] = t; ((struct v *)a)[2] = t; ((struct v *)a)[3] = t; a += 64; n -= 64; }
+        while (n > 16) { *(struct v *)a = t; a += 16; n -= 16; }
+        *(struct v *)e = t;
     } else if (n >= 8) { *(unsigned long *)a = v; *(unsigned long *)(a + n - 8) = v; }
     else if (n >= 4) { *(unsigned *)a = (unsigned)v; *(unsigned *)(a + n - 4) = (unsigned)v; }
     else if (n >= 2) { *(unsigned short *)a = (unsigned short)v; *(unsigned short *)(a + n - 2) = (unsigned short)v; }
     else if (n) *a = (char)c;
     return d;
 }
-//@ memcmp : 
+//@ memcmp : __ctz64
+int __ctz64(unsigned long);
 int memcmp(const void *x, const void *y, size_t n) {
     const unsigned char *a = x, *b = y;
-    while (n >= 8 && *(const unsigned long *)a == *(const unsigned long *)b) { a += 8; b += 8; n -= 8; }
+    while (n >= 8) {
+        unsigned long p = *(const unsigned long *)a, q = *(const unsigned long *)b;
+        if (p != q) { int k = __ctz64(p ^ q) & 56; return (int)(p >> k & 255) - (int)(q >> k & 255); }
+        a += 8; b += 8; n -= 8;
+    }
     while (n--) { if (*a != *b) return *a - *b; a++; b++; }
     return 0;
 }
-//@ strcmp : 
-int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (unsigned char)*a - (unsigned char)*b; }
+//@ strcmp : __ctz64
+int __ctz64(unsigned long);
+int strcmp(const char *a, const char *b) {      /* eight bytes at a time; an 8-byte read never crosses into the next page */
+    for (;;) {
+        if (((unsigned long)a & 4095) <= 4088 && ((unsigned long)b & 4095) <= 4088) {
+            unsigned long x = *(const unsigned long *)a, y = *(const unsigned long *)b, z = (x - 0x0101010101010101UL) & ~x & 0x8080808080808080UL;
+            if (x == y) { if (z) return 0; a += 8; b += 8; continue; }
+            z |= x ^ y;
+            int k = __ctz64(z) & 56;     /* the first byte that ends or differs */
+            return (int)(x >> k & 255) - (int)(y >> k & 255);
+        }
+        if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
+        a++; b++;
+    }
+}
 //@ strncmp : 
 int strncmp(const char *a, const char *b, size_t n) {
-    while (n && *a && *a == *b) { a++; b++; n--; }
-    if (n == 0) return 0;
-    return (unsigned char)*a - (unsigned char)*b;
+    while (n) {
+        if (n >= 8 && ((unsigned long)a & 4095) <= 4088 && ((unsigned long)b & 4095) <= 4088) {
+            unsigned long x = *(const unsigned long *)a;
+            if (x == *(const unsigned long *)b) { if ((x - 0x0101010101010101UL) & ~x & 0x8080808080808080UL) return 0; a += 8; b += 8; n -= 8; continue; }
+        }
+        for (int k = 0; k < 8 && n; k++, n--, a++, b++) if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
+    }
+    return 0;
 }
 //@ strcpy : 
-char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) ; return r; }
+char *strcpy(char *d, const char *s) {
+    char *r = d;
+    while ((unsigned long)s & 7) if (!(*d++ = *s++)) return r;
+    for (;;) {
+        unsigned long x = *(const unsigned long *)s;
+        if ((x - 0x0101010101010101UL) & ~x & 0x8080808080808080UL) break;
+        *(unsigned long *)d = x; d += 8; s += 8;
+    }
+    while ((*d++ = *s++)) ;
+    return r;
+}
 //@ strcat : strcpy strlen
 char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }
 //@ strchr : 
-char *strchr(const char *s, int c) { while (*s) { if (*s == (char)c) return (char *)s; s++; } return c == 0 ? (char *)s : 0; }
+char *strchr(const char *s, int c) {
+    unsigned long m = (unsigned long)(c & 255) * 0x0101010101010101UL;
+    while ((unsigned long)s & 7) { if (*s == (char)c) return (char *)s; if (!*s) return 0; s++; }
+    for (;;) {
+        unsigned long x = *(const unsigned long *)s, y = x ^ m;
+        if ((((x - 0x0101010101010101UL) & ~x) | ((y - 0x0101010101010101UL) & ~y)) & 0x8080808080808080UL) break;
+        s += 8;
+    }
+    while (*s) { if (*s == (char)c) return (char *)s; s++; }
+    return (char)c == 0 ? (char *)s : 0;
+}
 //@ abs : 
 int abs(int x) { return x < 0 ? -x : x; }
 //@ isdigit : 
-int isdigit(int c) { return c >= '0' && c <= '9'; }
+int isdigit(int c) { return (unsigned)c - '0' < 10; }
 //@ isspace : 
-int isspace(int c) { return c == ' ' || (c >= 9 && c <= 13); }
+int isspace(int c) { return c == ' ' | (unsigned)c - 9 < 5; }
 //@ atoi : isspace isdigit
 int atoi(const char *s) {
     int n = 0, neg = 0;
@@ -423,28 +474,47 @@ char *strncpy(char *d, const char *s, size_t n) { size_t i = 0; while (i < n && 
 char *strncat(char *d, const char *s, size_t n) { char *p = d + strlen(d); while (n-- && *s) *p++ = *s++; *p = 0; return d; }
 //@ strrchr : 
 char *strrchr(const char *s, int c) { const char *r = 0; for (;; s++) { if (*s == (char)c) r = s; if (!*s) break; } return (char *)r; }
-//@ strstr : strlen strncmp
-char *strstr(const char *h, const char *n) { size_t l = strlen(n); for (; *h; h++) if (!strncmp(h, n, l)) return (char *)h; return l ? 0 : (char *)h; }
+//@ strstr : strchr
+char *strstr(const char *h, const char *n) {
+    if (!*n) return (char *)h;
+    while ((h = strchr(h, *n))) {
+        size_t i = 1;
+        while (n[i] && h[i] == n[i]) i++;
+        if (!n[i]) return (char *)h;
+        h++;
+    }
+    return 0;
+}
 //@ memchr : 
-void *memchr(const void *s, int c, size_t n) { const unsigned char *p = s; while (n--) { if (*p == (unsigned char)c) return (void *)p; p++; } return 0; }
+void *memchr(const void *s, int c, size_t n) {
+    const unsigned char *p = s;
+    unsigned long m = (unsigned long)(c & 255) * 0x0101010101010101UL;
+    while (n >= 8) {
+        unsigned long y = *(const unsigned long *)p ^ m;
+        if ((y - 0x0101010101010101UL) & ~y & 0x8080808080808080UL) break;
+        p += 8; n -= 8;
+    }
+    while (n--) { if (*p == (unsigned char)c) return (void *)p; p++; }
+    return 0;
+}
 //@ strdup : malloc strlen memcpy
 char *strdup(const char *s) { size_t n = strlen(s) + 1; char *p = malloc(n); memcpy(p, s, n); return p; }
 //@ toupper : 
-int toupper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+int toupper(int c) { return c - (((unsigned)c - 'a' < 26) << 5); }
 //@ tolower : 
-int tolower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+int tolower(int c) { return c + (((unsigned)c - 'A' < 26) << 5); }
 //@ isalpha : 
-int isalpha(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
-//@ isalnum : isalpha isdigit
-int isalnum(int c) { return isalpha(c) || isdigit(c); }
+int isalpha(int c) { return ((unsigned)c | 32) - 'a' < 26; }
+//@ isalnum : 
+int isalnum(int c) { return (((unsigned)c | 32) - 'a' < 26) | ((unsigned)c - '0' < 10); }
 //@ isupper : 
-int isupper(int c) { return c >= 'A' && c <= 'Z'; }
+int isupper(int c) { return (unsigned)c - 'A' < 26; }
 //@ islower : 
-int islower(int c) { return c >= 'a' && c <= 'z'; }
+int islower(int c) { return (unsigned)c - 'a' < 26; }
 //@ isxdigit : 
-int isxdigit(int c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+int isxdigit(int c) { return ((unsigned)c - '0' < 10) | (((unsigned)c | 32) - 'a' < 6); }
 //@ isprint : 
-int isprint(int c) { return c >= 32 && c < 127; }
+int isprint(int c) { return (unsigned)c - 32 < 95; }
 //@ ispunct : isprint isalnum
 int ispunct(int c) { return isprint(c) && c != ' ' && !isalnum(c); }
 //@ labs : 

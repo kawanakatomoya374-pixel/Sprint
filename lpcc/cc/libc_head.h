@@ -317,9 +317,9 @@ static int __builtin_ctzll(unsigned long x) { return (unsigned)x ? __builtin_ctz
 static int __builtin_clz(unsigned x) { int n = 0; if (!(x & 0xffff0000u)) { n += 16; x <<= 16; } if (!(x & 0xff000000u)) { n += 8; x <<= 8; } if (!(x & 0xf0000000u)) { n += 4; x <<= 4; } if (!(x & 0xc0000000u)) { n += 2; x <<= 2; } return n + !(x & 0x80000000u); }
 static int __builtin_clzll(unsigned long x) { return (x >> 32) ? __builtin_clz((unsigned)(x >> 32)) : 32 + __builtin_clz((unsigned)x); }
 static int __builtin_ffs(int x) { return x ? __builtin_ctz((unsigned)x) + 1 : 0; }
-static int __builtin_popcount(unsigned x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
-static int __builtin_popcountl(unsigned long x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
-static int __builtin_popcountll(unsigned long long x) { int n = 0; while (x) { x &= x - 1; n++; } return n; }
+static int __builtin_popcount(unsigned x) { x -= x >> 1 & 0x55555555; x = (x & 0x33333333) + (x >> 2 & 0x33333333); return (int)(((x + (x >> 4)) & 0x0f0f0f0f) * 0x01010101 >> 24); }
+static int __builtin_popcountl(unsigned long x) { x -= x >> 1 & 0x5555555555555555UL; x = (x & 0x3333333333333333UL) + (x >> 2 & 0x3333333333333333UL); return (int)(((x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fUL) * 0x0101010101010101UL >> 56); }
+static int __builtin_popcountll(unsigned long long x) { return __builtin_popcountl(x); }
 static int __builtin_parity(unsigned x) { return __builtin_popcount(x) & 1; }
 static int __builtin_parityl(unsigned long x) { return __builtin_popcountl(x) & 1; }
 static int __builtin_parityll(unsigned long long x) { return __builtin_popcountll(x) & 1; }

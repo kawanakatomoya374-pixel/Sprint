@@ -94,6 +94,7 @@ struct Id {
     int xcls;               /* name class, set when interned: 1 __attribute, 2 setjmp-like (IR), 4 typeof, 8 setjmp/longjmp/vfork, 16 __int128_t */
     int lal, lmark, fmark, fidx;
     int linl, lextern;      /* function: defined with plain `inline` (no external definition by itself), and whether a declaration gives it one (no `inline`, or extern) */         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
+    int bi, inl;            /* a function the IR builder knows (ir_builtin); of a function label: 1 + index of its inline template */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot, dotted;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     const char *asmname;    /* GNU asm label: the symbol this declaration links to */
@@ -172,6 +173,9 @@ static void init_ids(void) {
     intern_s("__thread")->kw = intern_s("_Thread_local")->kw; intern_s("__inline__")->kw = KW_INLINE; intern_s("__inline")->kw = KW_INLINE;
     intern_s("__volatile__")->kw = KW_VOLATILE; intern_s("__restrict")->kw = KW_RESTRICT; intern_s("__restrict__")->kw = KW_RESTRICT;
     ID_default = intern_s("default");
+    static const struct { const char *n; int b; } bi[] = {{"__builtin_ctz", 1}, {"__builtin_ctzl", 2}, {"__builtin_ctzll", 2}, {"__ctz64", 2}, {"__builtin_clz", 3}, {"__builtin_clzl", 4}, {"__builtin_clzll", 4},
+        {"__builtin_bswap32", 5}, {"__builtin_bswap64", 6}, {"__sqrt", 20}, {"fabs", 22}, {"fabsf", 23}, {"__builtin_fabs", 22}, {"__builtin_fabsf", 23}, {"__floor", 24}, {"__ceil", 25}, {"__trunc", 26}, {"__rint", 27}};
+    for (size_t i = 0; i < sizeof bi / sizeof *bi; i++) intern_s(bi[i].n)->bi = bi[i].b;
 }
 
 /* ---------------------------------------------------------------- tokens */
