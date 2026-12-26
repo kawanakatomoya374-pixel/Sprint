@@ -3579,7 +3579,7 @@ static V incdec(V a, int plus, int post) {
         to_x(1, RCX, dbl);
         sse(dbl ? 0xF2 : 0xF3, plus ? 0x58 : 0x5C, 0, 1, 0);
         from_x(RAX, 0, dbl);
-    } else { i_alu_ri(plus ? A_ADD : A_SUB, RAX, step); if (!post && a.ty->c == 1 && a.ty->sz < 4) i_ext(a.ty->sz * 8, a.ty->un, RAX); }   /* ++c on a narrow object yields the wrapped value */
+    } else { i_alu_ri(plus ? A_ADD : A_SUB, RAX, step); if (!post && a.ty->c == 1 && (a.ty->sz < 4 || (a.ty->sz == 4 && a.ty->un))) i_ext(a.ty->sz * 8, a.ty->un, RAX); }   /* ++c on a narrow object yields the wrapped value */
     store_ty(a.ty, RDX);
     if (post) i_mov_rr(RAX, R8);
     return mkv(a.ty, 0);

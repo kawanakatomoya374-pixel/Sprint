@@ -1797,7 +1797,8 @@ static long *ir_wt;
 static char *ir_ab;               /* the block that holds all the per-vreg tables */
 static int *ir_nu;                /* how many operands read each vreg (the whole function) */
 enum { CC_P = 10 };
-static int ir_csused, ir_np, ir_nsl, *ir_sl;
+static int ir_csused, ir_np, ir_nsl, *ir_sl, ir_rgon;       /* ir_rgon: allocated over exact live ranges (rg_*) */
+static int ir_vvec[64], ir_nvv;
 static const int IR_CS[6] = {RBX, 12, 13, 14, 15, RBP};
 static int getenv_r11(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOR11") != NULL; return v; }
 static int ir_nofp;
@@ -2604,9 +2605,9 @@ static void ir_copyprop(void) {
 #include "lpcc_opt.inc"
 static void ir_opt(void) {
     static int lv = -1;
-    if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; }
+    if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; e = getenv("LPCC_XM"); vt_xm = e ? atoi(e) : 0; }
     if (!ir_envb(1)) ir_rotate();
-    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } ir_coalesce(); }
+    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } if (!(vt_xm & 2)) { ir_lvn(2); ir_dce(); } ir_coalesce(); }
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -2773,7 +2774,6 @@ static void ir_opt(void) {
 }
 /* ---- SSE vectorizer: `for (i = ..; i < n; i++) c[i] = a[i] op b[i]` style loops (no reductions, no calls) run VF elements at a time ----
  * The scalar loop stays and finishes the remainder; overlapping arrays are detected at run time and take the scalar loop. */
-static int ir_vvec[64], ir_nvv;
 static IrIns *ir_snap;                      /* the IR as it was before the first vectorised loop: the way back when a vector register has to be spilled */
 static int ir_snapn;
 static void ir_snap_save(int n) {
@@ -3354,7 +3354,9 @@ static void ir_alloc(void) {
         int bad = x->op == IR_CALL || x->op == IR_COPY || x->op == IR_JTAB || (x->op == IR_RET && x->c >= 0) || (x->op == IR_BIN && (x->k == B_DIV || x->k == B_UDIV || x->k == B_MOD || x->k == B_UMOD || x->k == B_MULH || x->k == B_SMULH));
         rb[i + 1] = rb[i] + bad;
     }
-    for (int pass = 0; pass < 2; pass++) {
+    { static int m = -1; if (m < 0) { const char *e = getenv("LPCC_RA"); m = e ? atoi(e) : 1; } ir_rgon = m && rg_build(); }
+    if (ir_rgon) rg_alloc(order, no, hr, depth);
+    else { for (int pass = 0; pass < 2; pass++) {
     nres_try = 1; bestcost = -1;
     for (int res = 0; res < nres_try; res++) {
     unsigned resmask = 0;
@@ -3452,6 +3454,7 @@ static void ir_alloc(void) {
             free(sp);
         }
         if (!conflict) break;
+    }
     }
     }
     free(rb);
@@ -4166,7 +4169,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_CALL: {
         int words = (int)i->imm, total = words + (words & 1), nsse = 0;
         int cpos_ = (int)(i - ir_a) + 1;
-        for (int q = 0; q < ir_nsvl; q++) { int v = ir_svl[q]; if (ir_s[v] < cpos_ && cpos_ < ir_e[v] && !ir_svs[v]) { i_st(IR_SB, ir_so(ir_slot(v)), ir_loc[v], 8); ir_svs[v] = 1; } }
+        for (int q = 0; q < ir_nsvl; q++) { int v = ir_svl[q]; if ((ir_rgon ? rg_live(v, 2 * cpos_) : ir_s[v] < cpos_ && cpos_ < ir_e[v]) && !ir_svs[v]) { i_st(IR_SB, ir_so(ir_slot(v)), ir_loc[v], 8); ir_svs[v] = 1; } }
         if (total && !ir_nofp) i_alu_ri(A_SUB, RSP, 8 * total);
         for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 5) ir_to(R11, i->args[k]);
         for (int k = 0; k < i->nargs; k++) {
@@ -4201,7 +4204,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
             if (ir_fl[v]) { int x = nfl++; if (ir_loc[v] >= 0) { if (ir_loc[v] != x) ir_fx(0, 0x28, ir_loc[v], x); } else { B(0xF2); rm_mem(0, 0x0F11, x, IR_SB, ir_so(ir_slot(v))); } }
             else { int r = nint++ ? RDX : RAX; if (ir_loc[v] >= 0) i_mov_rr(ir_loc[v], r); else ir_stv(v, r); }
         }
-        for (int q = 0; q < ir_nsvl; q++) { int v = ir_svl[q]; if (v != i->d && v != i->c && ir_s[v] < cpos_ && cpos_ < ir_e[v]) i_ld(ir_loc[v], IR_SB, ir_so(ir_slot(v)), LD_Q); }
+        for (int q = 0; q < ir_nsvl; q++) { int v = ir_svl[q]; if (v != i->d && v != i->c && (ir_rgon ? rg_live(v, 2 * cpos_) : ir_s[v] < cpos_ && cpos_ < ir_e[v])) i_ld(ir_loc[v], IR_SB, ir_so(ir_slot(v)), LD_Q); }
         if (i->d >= 0) ir_svs[i->d] = 0;
         if (i->c >= 0) ir_svs[i->c] = 0;
         break;
