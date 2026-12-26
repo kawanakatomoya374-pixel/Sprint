@@ -727,6 +727,7 @@ struct Type {
     Type *ptrto;
     int isld;               /* long double: 16 bytes of x87 data; values are computed as double (see tLDV) */
     int cx;                 /* _Complex: 1 float, 2 double (a struct of the real and imaginary parts: they are passed and returned like one) */
+    int cxno, cxd;          /* see cx_in_type */
 };
 static Type tVOID = {K_VOID, 0, 1, 1, 0}, tCHAR = {K_CHAR, 1, 1, 1, 0}, tUCHAR = {K_CHAR, 1, 1, 1, 1}, tSHORT = {K_SHORT, 1, 2, 2, 0}, tUSHORT = {K_SHORT, 1, 2, 2, 1},
     tINT = {K_INT, 1, 4, 4, 0}, tUINT = {K_INT, 1, 4, 4, 1}, tLONG = {K_LONG, 1, 8, 8, 0}, tULONG = {K_LONG, 1, 8, 8, 1},
@@ -1063,6 +1064,8 @@ static void i_ext(int bits, int un, int r) {
     else rr(1, 0x63, r, r);
 }
 static void i_call_sym(Id *name) { B(0xE8); Fix f = {cpos(), name, 0, 0}; VPUSH(fixs, f); B4(0); }
+static void i_jmp_sym(Id *name) { B(0xE9); Fix f = {cpos(), name, 0, 0}; VPUSH(fixs, f); B4(0); }
+static int getenv_notail(void) { static int v = -1; if (v < 0) v = getenv("LPCC_NOTAIL") != NULL; return v; }
 static void i_call_r(int r) { if (r >= 8) B(0x41); B(0xFF); B(0xD0 | (r & 7)); }
 static void i_mov_sym(int r, Id *name) {
     rexop(1, r, 0, 0); B(0x8D); B(((r & 7) << 3) | 5);
@@ -1933,7 +1936,20 @@ static Type *cx_type(int dbl) {
 }
 
 /* does the type mention a complex number (the IR backend does not compute with them)? */
+static int cx_gen = 1;          /* counts the structs completed so far: a "no" that met an incomplete one is remembered until the next one */
+static int cx_open;
+static int cx_walk(Type *t, int depth);
 static int cx_in_type(Type *t, int depth) {
+    if (!t || depth >= 4) return 0;
+    if (t->cxno && depth >= t->cxd) { if (t->cxno < 0) return 0; if (t->cxno == cx_gen) { cx_open = 1; return 0; } }
+    int open = cx_open;
+    cx_open = 0;
+    if (cx_walk(t, depth)) return 1;
+    t->cxno = cx_open ? cx_gen : -1; t->cxd = depth;
+    cx_open |= open;
+    return 0;
+}
+static int cx_walk(Type *t, int depth) {
     while (t && depth < 4) {
         if (t->cx || t->isld) return 1;
         if (t->k == K_PTR || t->k == K_ARR) { t = t->b; continue; }
@@ -1942,7 +1958,7 @@ static int cx_in_type(Type *t, int depth) {
             for (int i = 0; i < t->np; i++) if (cx_in_type(t->params[i], depth + 1)) return 1;
             return 0;
         }
-        if (t->k == K_STRUCT) { for (int i = 0; i < t->nmem; i++) if (cx_in_type(t->mem[i].ty, depth + 1)) return 1; }
+        if (t->k == K_STRUCT) { if (!t->done) cx_open = 1; for (int i = 0; i < t->nmem; i++) if (cx_in_type(t->mem[i].ty, depth + 1)) return 1; }
         return 0;
     }
     return 0;
@@ -2033,6 +2049,7 @@ static Type *struct_spec(int is_union) {
         st->sz = align_up(off, al);
         st->al = al;
         st->done = 1;
+        cx_gen++;
     }
     return st;
 }

@@ -27,6 +27,7 @@ static int ir_envb(int id) {          /* debug switches are looked up once: gete
     return v[id] == 2;
 }
 static int ir_n, ir_cap, ir_nv, ir_lret, ir_nlv;
+static int vt_hi;               /* the most registers a function had since vn_reset */
 static IrVar ir_lv[512];
 static int ir_brk[64], ir_cnt[64], ir_ld;
 static Type *ir_ret;
@@ -2602,10 +2603,12 @@ static void ir_copyprop(void) {
     for (int i = 0; i < ir_n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; ir_a[j++] = ir_a[i]; }
     ir_n = j;
 }
+static Id *ir_self;                     /* the function being compiled */
 #include "lpcc_opt.inc"
 static void ir_opt(void) {
     static int lv = -1;
     if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; e = getenv("LPCC_XM"); vt_xm = e ? atoi(e) : 0; }
+    if (!(vt_xm & 4)) ir_selfloop(ir_self);
     if (!ir_envb(1)) ir_rotate();
     if (lv & 1) { ir_lvn(1); ir_dce(); if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } if (!(vt_xm & 2)) { ir_lvn(2); ir_dce(); } ir_coalesce(); }
     int nv = ir_nv;
@@ -3679,6 +3682,29 @@ static void ir_ecmp(IrIns *i) {                 /* the compare of a CJMP, SETCC 
         else ir_alu(i->w, A_CMP, ra, ir_src(i->b, RCX));
     }
 }
+static int ir_tlok, ir_nosave, ir_lretu;       /* tail calls may leave the frame; the prologue has not run yet; somebody jumps to the common epilogue */
+/* a call followed by a return of its result: 1 the result need not move, 2 a jump will do */
+static int ir_istail(int k) {
+    if (k + 1 >= ir_n || ir_a[k + 1].op != IR_RET) return 0;
+    IrIns *c = &ir_a[k], *r = &ir_a[k + 1];
+    if (r->a >= 0 && (r->a != c->d || r->c != c->c)) return 0;
+    return ir_tlok && c->imm == 0 ? 2 : r->a >= 0;
+}
+static void ir_epi(void) {
+    if (ir_frameless || ir_nosave) return;
+    int sv = ir_nsl;
+    for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_ld(r, IR_SB, ir_so(-8 * sv++), LD_Q);
+    if (ir_nofp) i_alu_ri(A_ADD, RSP, ir_F + 8);
+    else { i_mov_rr(RSP, RBP); i_pop(RBP); }
+}
+static void ir_retn(int lret, int last) {
+    if (last) { ir_lretu = 1; return; }                 /* it falls into the common one */
+    int nc = 0;
+    for (int r = 0; r < 16; r++) nc += ir_csused >> r & 1;
+    if (nc > 3 && !ir_nosave && !ir_frameless) { ir_lretu = 1; i_jmp(lret); return; }
+    ir_epi();
+    i_ret();
+}
 static void ir_emit(IrIns *i, int lret, int last) {
     if (ir_nsvl) {                                  /* a redefinition makes the saved copy stale; a label is a join point */
         if (i->op == IR_LABEL) { for (int q = 0; q < ir_nsvl; q++) ir_svs[ir_svl[q]] = 0; }
@@ -4195,10 +4221,17 @@ static void ir_emit(IrIns *i, int lret, int last) {
         for (int k = 0; k < i->nargs; k++) if ((i->args[i->nargs + k] & 15) == 0) { dst[ni] = -2 - ARG_REGS[(i->args[i->nargs + k] >> 4) & 255]; src[ni] = i->args[k]; ni++; }
         ir_pmove(ni, dst, src);
         if (i->k) i_mov_ri(RAX, nsse);
+        int tail = ir_istail((int)(i - ir_a));
+        if (tail == 2) {                                /* the frame goes, the callee returns to our caller */
+            ir_epi();
+            if (i->sym) i_jmp_sym(i->sym); else { B(0x41); B(0xFF); B(0xE3); }
+            ir_skipn = 1;
+            break;
+        }
         if (i->sym) i_call_sym(i->sym); else { B(0x41); B(0xFF); B(0xD3); }      /* call r11 */
         if (total && !ir_nofp) i_alu_ri(A_ADD, RSP, 8 * total);
         int nint = 0, nfl = 0;
-        for (int q = 0; q < 2; q++) {
+        for (int q = 0; q < 2 && !tail; q++) {
             int v = q ? i->c : i->d;
             if (v < 0) continue;
             if (ir_fl[v]) { int x = nfl++; if (ir_loc[v] >= 0) { if (ir_loc[v] != x) ir_fx(0, 0x28, ir_loc[v], x); } else { B(0xF2); rm_mem(0, 0x0F11, x, IR_SB, ir_so(ir_slot(v))); } }
@@ -4207,6 +4240,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
         for (int q = 0; q < ir_nsvl; q++) { int v = ir_svl[q]; if (v != i->d && v != i->c && (ir_rgon ? rg_live(v, 2 * cpos_) : ir_s[v] < cpos_ && cpos_ < ir_e[v])) i_ld(ir_loc[v], IR_SB, ir_so(ir_slot(v)), LD_Q); }
         if (i->d >= 0) ir_svs[i->d] = 0;
         if (i->c >= 0) ir_svs[i->c] = 0;
+        if (tail) { ir_retn(lret, i + 2 == ir_a + ir_n); ir_skipn = 1; }          /* the result is in its register already */
         break;
     }
     case IR_RET:
@@ -4218,7 +4252,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
                 if (ir_fl[v]) ir_fto(nfl++, v); else ir_to(nint++ ? RDX : RAX, v);
             }
         }
-        if (!last) { if (ir_frameless) i_ret(); else i_jmp(lret); }
+        ir_retn(lret, last);
         break;
     }
 }
@@ -4249,7 +4283,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab; ir_zxrel = 0; ir_volf = 0;
     ir_name = name->s;
-    { int hw = ir_nv + 1; if (ir_b01) memset(ir_b01, 0, (size_t)(hw < ir_b01cap ? hw : ir_b01cap)); if (ir_kk) memset(ir_kk, 0, (size_t)(hw < ir_kcap ? hw : ir_kcap)); } ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
+    { int hw = ir_nv + 1; if (ir_b01) memset(ir_b01, 0, (size_t)(hw < ir_b01cap ? hw : ir_b01cap)); if (ir_kk) memset(ir_kk, 0, (size_t)(hw < ir_kcap ? hw : ir_kcap)); } if (ir_nv > vt_hi) vt_hi = ir_nv; ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
         ir_err_jb = NULL;
         tp = save_tp; labpos.n = save_lab; fixl.n = save_fixl;
@@ -4345,10 +4379,12 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
     for (int t = save_tp; t < tp && !ir_volf; t++) if (toks[t].k == T_ID && (toks[t].u.id->vol || toks[t].u.id->kw == KW_VOLATILE)) ir_volf = 1;
     if (!ir_volf) ir_inl_save(lab_f(name), ft);
+    if (ft->ret->k == K_VOID && ir_n && ir_a[ir_n - 1].op != IR_RET) ir_new(IR_RET);
     ir_tick(0);
     {   /* a short straight-line body (no labels, jumps or calls) has nothing for the loop and CFG passes to find: the light path skips ir_opt */
         int light = lpcc_opt < 2 && ir_n <= 24;
         for (int i = 0; light && i < ir_n; i++) { int o = ir_a[i].op; if (o == IR_LABEL || o == IR_JMP || o == IR_CJMP || o == IR_CALL) light = 0; }
+        ir_self = lab_f(name);
         if (!light) ir_opt();
     }
     ir_tick(1);
@@ -4384,7 +4420,17 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     def_label(flab, 1, cpos());
     if (storage == KW_STATIC) flab->lstatic = 1;
     int frameless = ir_nsl <= 1 && ir_nslots == 0 && ir_csused == 0 && !ft->va;
-    for (int i = 0; i < ir_n && frameless; i++) if (ir_a[i].op == IR_CALL || ir_a[i].op == IR_COPY) frameless = 0;
+    ir_tlok = ir_nofp && !getenv_notail() && tl_ok();
+    for (int i = 0; i < ir_n && frameless; i++) if ((ir_a[i].op == IR_CALL && ir_istail(i) != 2) || ir_a[i].op == IR_COPY) frameless = 0;
+    int shp = ir_shp;
+    if (frameless || !ir_nofp) shp = -1;
+    if (shp > 0) for (int v = 0; v < ir_npv; v++) { int l = ir_loc[ir_pvv[v]]; if (l < 0 || (!ir_fl[ir_pvv[v]] && IR_ISCS(l))) shp = -1; }
+    for (int i = 0; i < shp; i++) {                     /* what comes before the prologue lives in registers it may use freely */
+        int *p[OX_MAXOPS + 1], k = ox_ops(&ir_a[i], p);
+        if (ir_a[i].d >= 0) p[k++] = &ir_a[i].d;
+        for (int q = 0; q < k; q++) { int v = *p[q]; if (IR_IMM_OK(v) || (ir_a[i].op == IR_FCONST) || (ir_loc[v] >= 0 && (ir_fl[v] || !IR_ISCS(ir_loc[v]))) || (ir_loc[v] < 0 && ir_ra[v])) continue; shp = -1; break; }
+        if (ir_a[i].op == IR_CALL && ir_istail(i) != 2) shp = -1;
+    }
     int patch = 0, sv = ir_nsl;
     for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) sv++;
     int fbytes = 8 * (sv - 1);
@@ -4392,7 +4438,11 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int outb = 0;
     if (ir_nofp) for (int i = 0; i < ir_n; i++) if (ir_a[i].op == IR_CALL) { int w = (int)ir_a[i].imm; w += w & 1; if (8 * w > outb) outb = 8 * w; }
     ir_F = align_up((fbytes > 8 * sv ? fbytes : 8 * sv) + outb, 16);
-    cfi_begin(clen, !frameless);
+    cfi_begin(clen, !frameless && shp < 0);
+    for (int late = 0; late < 2; late++) {              /* the prologue, or the instructions that run before it and then the prologue */
+    if (shp > 0 && !late) goto params;
+    if (shp < 0 && late) break;
+    if (shp > 0) cfi_begin(clen, 1);
     if (!frameless) {
         if (ir_nofp) { B(0x48); B(0x81); B(0xEC); B4(ir_F + 8); cfi_nofp(ir_F + 16); }
         else {
@@ -4406,7 +4456,8 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     }
     sv = ir_nsl;
     for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) { cfi_save(r, -8 * sv); i_st(IR_SB, ir_so(-8 * sv++), r, 8); }
-    {
+    if (late) break;
+    params: {
         int dst[8], src[8], ni = 0;
         for (int i = 0; i < ir_npv; i++) if (!ir_pvcls[i]) { dst[ni] = ir_pvv[i]; src[ni] = -2 - ARG_REGS[ir_pvidx[i]]; ni++; }
         ir_pmove(ni, dst, src);
@@ -4414,12 +4465,17 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         for (int i = 0; i < ir_npv; i++) if (ir_pvcls[i]) { int v = ir_pvv[i], x = ir_pvidx[i]; if (ir_loc[v] >= 0) { fd[nf] = ir_loc[v]; fs[nf++] = x; } else { B(0xF2); rm_mem(0, 0x0F11, x, IR_SB, ir_so(ir_slot(v))); } }
         ir_fpmove(nf, fd, fs);
     }
-    ir_frameless = frameless;
+    ir_frameless = frameless; ir_skipn = 0; ir_lretu = 0; ir_nosave = shp > 0;
+    for (int i = 0; i <= shp; i++) { if (ir_skipn) { ir_skipn--; continue; } ir_emit(&ir_a[i], lret, 0); }
+    ir_nosave = 0;
+    }
     ir_skipn = 0;
-    for (int i = 0; i < ir_n; i++) { if (ir_skipn) { ir_skipn--; continue; } ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET); }
+    for (int i = shp > 0 ? shp + 1 : 0; i < ir_n; i++) { if (ir_skipn) { ir_skipn--; continue; } ir_emit(&ir_a[i], lret, i == ir_n - 1 && ir_a[i].op == IR_RET); }
     ir_tick(4);
+    { IrIns *z = ir_n ? &ir_a[ir_n - 1] : NULL; if (!z || !(z->op == IR_JMP || z->op == IR_RET)) ir_lretu = 1; }       /* the end of a void function */
     lab(lret);
-    if (frameless) i_ret();
+    if (!ir_lretu) {}
+    else if (frameless) i_ret();
     else {
     sv = ir_nsl;
     for (int r = 0; r < 16; r++) if (ir_csused >> r & 1) i_ld(r, IR_SB, ir_so(-8 * sv++), LD_Q);
