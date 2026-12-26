@@ -210,6 +210,8 @@ func display_at(i, fn):
     return l[to_int(i) - 1] if i >= 1 and i <= len(l) else nil
 func new_screen(w, h):
     screen = gfx.canvas(w, h)
+    if gpu > 0:
+        _gl.samples(screen, flags["msaa"] ?? 0)
     if len(rts) == 0:
         retarget()
 func read_flags(f, base):
@@ -234,6 +236,30 @@ func read_flags(f, base):
     if f["x"] != nil or f["y"] != nil:
         out["placed"] = true
     return out
+# let the graphics card draw, if there is OpenGL (the environment variable SPRINT_GPU=0 says no); otherwise the program does it itself
+func use_gpu():
+    if real:
+        win.wait_ms = 0          # the frame loop does the waiting
+    gpu_waits = false
+    gpu = win.ctl("gl", flags["vsync"] ?? 1) ?? 0 if real and win != nil else 0
+    if gpu > 0 and not gpu_wanted and (flags["msaa"] ?? 0) < 2:
+        let name = _gl.gpu()[2].lower()
+        if len(_gl.gpu()) < 4 and len([k for k in ["llvmpipe", "softpipe", "swrast", "swiftshader", "software", "basic render"] if k in name]) > 0:
+            win.ctl("nogl")
+            gpu = 0
+            gpu_waits = true
+# something that is slow without OpenGL is about to be used
+func want_gpu():
+    gpu_wanted = true
+    if gpu_waits:
+        use_gpu()
+        if gpu > 0:
+            _gl.samples(screen, flags["msaa"] ?? 0)
+            retarget()
+func no_gpu():
+    if gpu > 0:
+        gpu = 0
+        retarget()
 # gives the window the size and the rest that `flags` says
 func set_window(w, h, f):
     if len(rts) > 0 or rts_ds != nil:
@@ -253,6 +279,7 @@ func set_window(w, h, f):
     if first:
         win = winlib.open(w, h, caption, "native" if real else "headless")
         win.set_raw(true)
+        use_gpu()
     if was and not f.fullscreen:
         win.ctl("full", false)
     if not f.fullscreen:
@@ -387,6 +414,8 @@ func w_getPosition():
 func w_setVSync(v = nil):
     need_number(v, 1, "setVSync")
     flags.vsync = to_int(v)
+    if gpu > 0:
+        use_gpu()
 func w_sleep(on = nil):
     need_bool(on, 1, "setDisplaySleepEnabled")
     screen_on = on
@@ -496,6 +525,7 @@ func close_now():
     if win != nil:
         win.close()
         win = nil
+        no_gpu()
 
 # ---- touches: a window has none of its own; headless runs may send {type: "touch", what: "pressed" | "moved" | "released", id, x, y, pressure}
 func touch_event(ev):

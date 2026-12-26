@@ -213,6 +213,7 @@ func frame():
     pending_shots.clear()
 func shoot(how):
     let d = ImageData(gfx.from_rgba(screen.rgba(), screen.width(), screen.height()))
+    _gl.opaque(d.px)
     if type(how) == "string":
         d.encode("png", how)
     else:
@@ -241,6 +242,9 @@ export func open(options = nil):
     if "windowless" not in o:          # (love.window.setMode opens it later)
         win = winlib.open(screen.width(), screen.height(), caption, backend)
         win.set_raw(true)
+        use_gpu()
+        if gpu > 0:
+            new_screen(screen.width(), screen.height())
         show_cursor()
         if flags.fullscreen:
             set_window(screen.width(), screen.height(), flags)
@@ -338,6 +342,8 @@ func frames(o, step, limit, script, on_frame, at, count):
     if real:
         t_step()
     let due = now()
+    let last = due
+    let quick = 0          # frames that came too fast one after another: the screen does not hold them back after all
     while running and (win == nil or not win.closed) and (limit < 0 or at() < limit):
         let n = count()
         for ev in polled(script, n):
@@ -360,7 +366,14 @@ func frames(o, step, limit, script, on_frame, at, count):
             win.present(screen)
         if on_frame != nil:
             on_frame(n, screen)
-        if real:      # up to 60 frames a second
+        if real and gpu > 0 and (flags["vsync"] ?? 1) == 0:
+            t_sleep(0.001)
+        elif real and gpu == 2 and quick < 20:
+            let t = now()
+            quick = quick + 1 if t - last < 0.003 else 0
+            last = t
+            due = t
+        elif real:      # up to 60 frames a second
             due += 1.0 / 60.0
             let t = now()
             if due > t:
@@ -387,6 +400,7 @@ func finish():
     if win != nil:
         win.close()
         win = nil
+        no_gpu()
     table.clear(keys)
     table.clear(buttons)
     table.clear(scans)

@@ -51,26 +51,25 @@ export class SpriteBatch extends Base:
         let q = nil
         if len(a) > 0 and is_instance(a[0], Quad):
             q = a[0]
-            a = a[1:]
         elif len(a) > 1 and a[0] == nil and a[1] != nil:
             fail("bad argument #1 to 'add' (Quad expected, got nil)")
-        let v = [0, 0, 0, 1, nil, 0, 0, 0, 0]
-        if len(a) > 0 and is_instance(a[0], Transform):
-            v = decomposed(a[0].m)
+        let from_ = 0 if q == nil else 1
+        let tex = self.tex
+        let sw = tex.w
+        let sh = tex.h
+        let done = false
+        if len(a) > from_ and is_instance(a[from_], Transform):
+            a = decomposed(a[from_].m)
+            from_ = 0
+        if q != nil:
+            sw = q.sw
+            sh = q.sh
+            done = _love.sprite(self.data, at, a, from_, q.x, q.y, q.w, q.h, self.color)
         else:
-            for i in range(min2(len(a), 9)):
-                if a[i] != nil:
-                    v[i] = a[i]
-        v[4] ??= v[3]
-        let r = [q.x, q.y, q.w, q.h] if q != nil else default_quad(self.tex)
-        let e = v + r + (self.color ?? [1, 1, 1, 1])
-        if at * 17 >= len(self.data):
-            self.data.extend(e)
-        else:
-            for i in range(17):
-                self.data[at * 17 + i] = e[i]
-        let sw = q.sw if q != nil else self.tex.w
-        let sh = q.sh if q != nil else self.tex.h
+            done = _love.sprite(self.data, at, a, from_, 0, 0, sw, sh, self.color)
+        if not done:
+            for i in range(from_, min2(len(a), from_ + 9)):
+                need_number(a[i], i + 1, "add")
         let z = layer ?? (q.layer if q != nil else 0)
         if self.extra == nil and (z != 0 or sw != self.tex.pw or sh != self.tex.ph):
             self.extra = []
@@ -214,6 +213,8 @@ export class Mesh extends Base:
     let map = nil
     let tex = nil
     let index = nil
+    let vbuf = nil               # verts and index as the renderer keeps them; nil: to be made
+    let ibuf = nil
     let first = nil
     let count = nil
     let atts = nil                # attributes that are switched off or come from_ other meshes: name -> [mesh, name there, per instance, on]
@@ -256,6 +257,7 @@ export class Mesh extends Base:
         return _gl.unpack(_ldata.bytes(d.bytes_()), self.scales)
     # the numbers of a vertex as they are kept
     func one(self, v, at, from_, till):
+        self.vbuf = nil
         for i in range(from_, till):
             let k = self.scales[i]
             let x = v[i - from_] if i - from_ < len(v) else nil
@@ -270,6 +272,7 @@ export class Mesh extends Base:
         if from_ >= self.n or from_ < 0:
             fail(f"Invalid vertex start index (must be between 1 and {self.n})")
         self.index = nil
+        self.vbuf = nil
         if is_instance(v, Data) or is_instance(v, ImageData):
             count ??= self.n - from_
             if from_ + count > self.n:
@@ -341,6 +344,9 @@ export class Mesh extends Base:
             return false
         delete(self.atts, name)
         return true
+    func numbers(self):
+        self.vbuf ??= _gl.buffer(self.verts)
+        return self.vbuf
     func flush(self):
         return nil
     func getVertexCount(self):
@@ -409,7 +415,9 @@ export class Mesh extends Base:
         if instances <= 0:
             return
         let px = paintable(self.tex) if self.tex != nil else nil
-        self.index ??= self.indices()
+        if self.index == nil:
+            self.index = self.indices()
+            self.ibuf = nil
         if not rich:
             if self.plain and self.atts == nil and self.mode != "points" and cull == "none" and instances == 1 and (self.tex == nil or not self.tex.fancy):
                 c.mesh(px, self.verts, self.index)
@@ -421,18 +429,19 @@ export class Mesh extends Base:
         for f in self.fmt:
             if self.atts == nil or f[0] not in self.atts:
                 let [off, comps] = self.attribute(f[0])
-                at.append([f[0], self.verts, off, self.stride, comps, false])
+                at.append([f[0], self.numbers(), off, self.stride, comps, false])
                 placed_ = placed_ or f[0] == "VertexPosition"
         for name, a in self.atts ?? {}:
             if a[3]:
                 let [off, comps] = a[0].attribute(a[1])
-                at.append([name, a[0].verts, off, a[0].stride, comps, a[2]])
+                at.append([name, a[0].numbers(), off, a[0].stride, comps, a[2]])
                 placed_ = placed_ or name == "VertexPosition"
         if not placed_:
             fail("Mesh must have an enabled VertexPosition attribute to be drawn.")
         if cull != "none":
             raster_state(cull)
-        c.verts(px, self.mode == "points", at, self.n, self.index, instances, point_size)
+        self.ibuf ??= _gl.indices(self.index)
+        c.verts(px, self.mode == "points", at, self.n, self.ibuf, instances, point_size)
         if cull != "none":
             raster_state("none")
     override func kinds(self):

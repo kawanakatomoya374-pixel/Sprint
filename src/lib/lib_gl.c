@@ -63,6 +63,7 @@ typedef struct Tex {
     float *z;
     uint8_t *s;
     struct { uint32_t *px; float *f; } u;      /* the pixels, right behind this: one or the other */
+    GTex *gpu;
 } Tex;
 
 static int arg_num(VM *vm, SpValue v, double *out) {
@@ -166,6 +167,8 @@ static void tex_put(Tex *t, size_t at, float *v) {
 }
 
 static const NativeClass tex_class;
+static void tex_sync(Tex *t, int write);
+static void pic_sync(Canvas *c, Tex *t, int write);
 static Tex *tex_peek(SpValue v) { return v.type == T_NATIVE && AS_NATIVE(v)->cls == &tex_class ? (Tex *)AS_NATIVE(v)->data : NULL; }
 #define TEX() Tex *t = tex_peek(argv[0]); (void)argc; (void)ret; if (!t) return vm_set_error(vm, E_TYPE, "expected a texture, not %s", type_name(argv[0]))
 
@@ -221,7 +224,7 @@ static int tm_width(VM *vm, int argc, SpValue *argv, SpValue *ret) { TEX(); *ret
 static int tm_height(VM *vm, int argc, SpValue *argv, SpValue *ret) { TEX(); *ret = v_int(t->h); return 0; }
 static int tm_levels(VM *vm, int argc, SpValue *argv, SpValue *ret) { TEX(); *ret = v_int(t->levels); return 0; }
 static int tm_format(VM *vm, int argc, SpValue *argv, SpValue *ret) { TEX(); *ret = v_obj(T_STRING, vm_new_string(vm, fmt_names[t->fmt], strlen(fmt_names[t->fmt]))); return 0; }
-static int tm_set_sampler(VM *vm, int argc, SpValue *argv, SpValue *ret) { TEX(); return sampler_args(vm, argv + 1, &t->samp); }
+static int tm_set_sampler(VM *vm, int argc, SpValue *argv, SpValue *ret) { TEX(); tex_sync(t, 2); return sampler_args(vm, argv + 1, &t->samp); }
 static int spot(VM *vm, const Tex *t, SpValue *argv, size_t *at) {      /* x, y[, layer, level] */
     int x = 0, y = 0, z = 0, l = 0;
     if (arg_int(vm, argv[2], 0, t->levels - 1 + (t->levels == 0), &l) || arg_int(vm, argv[0], 0, t->lv[l].w - 1, &x) || arg_int(vm, argv[1], 0, t->lv[l].h - 1, &y) || arg_int(vm, argv[3], 0, t->lv[l].d - 1, &z)) return 1;
@@ -233,6 +236,7 @@ static int tm_get(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* get(x
     size_t at = 0;
     float v[4];
     if (spot(vm, t, (SpValue[]){argv[1], argv[2], v_int(0), v_int(0)}, &at)) return 1;
+    tex_sync(t, 0);
     tex_get(t, at, v);
     SArray *a = vm_new_array(vm, 4);
     *ret = v_obj(T_ARRAY, a);
@@ -250,19 +254,21 @@ static int tm_set(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* set(x
     float v[4];
     if (spot(vm, t, (SpValue[]){argv[1], argv[2], v_int(0), v_int(0)}, &at)) return 1;
     for (int i = 0; i < 4; i++) { double d = 0.0; if (arg_num(vm, argv[3 + i], &d)) return 1; v[i] = (float)d; }
+    tex_sync(t, 1);
     tex_put(t, at, v);
     return 0;
 }
 /* what copies move: a rectangle of a canvas or of a layer of a texture */
-typedef struct Area { Canvas *c; Tex *t; int w, h; size_t at; } Area;
+typedef struct Area { Canvas *c; Tex *t; int w, h; size_t at; int z, l; } Area;
 static int area(VM *vm, SpValue o, SpValue layer, SpValue level, Area *r) {
     int z = 0, l = 0;
-    r->c = canvas_peek(o);
+    r->c = canvas_raw(o);
     r->t = tex_peek(o);
+    r->z = r->l = 0;
     if (r->c) { r->w = r->c->w; r->h = r->c->h; r->at = 0; return 0; }
     if (!r->t) return vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(o));
     if (arg_int(vm, level, 0, r->t->levels - 1, &l) || arg_int(vm, layer, 0, r->t->lv[l].d - 1, &z)) return 1;
-    r->w = r->t->lv[l].w; r->h = r->t->lv[l].h;
+    r->w = r->t->lv[l].w; r->h = r->t->lv[l].h; r->z = z; r->l = l;
     r->at = r->t->lv[l].at + (size_t)z * (size_t)r->w * (size_t)r->h;
     return 0;
 }
@@ -274,6 +280,7 @@ static int g_copy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (area(vm, argv[0], argv[1], argv[2], &d) || area(vm, argv[5], argv[6], argv[7], &s)) return 1;
     const int from[6] = {3, 4, 8, 9, 10, 11};
     for (int i = 0; i < 6; i++) if (arg_int(vm, argv[from[i]], -(1 << 24), 1 << 24, &v[i])) return 1;
+    pic_sync(s.c, s.t, 0); pic_sync(d.c, d.t, 1);
     for (int y = 0; y < v[5]; y++) {
         const int dy = v[1] + y, sy = v[3] + y;
         if (dy < 0 || dy >= d.h || sy < 0 || sy >= s.h) continue;
@@ -293,6 +300,7 @@ static int g_copy(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int g_pixels(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     Area s;
     if (area(vm, argv[0], argv[1], argv[2], &s)) return 1;
+    pic_sync(s.c, s.t, 0);
     int fmt = s.c ? F_RGBA8 : s.t->fmt;
     if (argc > 3 && arg_fmt(vm, argv[3], &fmt)) return 1;
     const size_t n = (size_t)s.w * (size_t)s.h, b = fmt_size[fmt];
@@ -312,6 +320,7 @@ static int g_fill(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     Area d;
     int fmt = 0;
     if (area(vm, argv[0], argv[1], argv[2], &d) || arg_fmt(vm, argv[3], &fmt)) return 1;
+    pic_sync(d.c, d.t, 1);
     if (typed_is(argv[4]) && typed_kind(argv[4]) == TK_F32 && fmt == F_RGBA32F) {
         const size_t want = (size_t)d.w * (size_t)d.h * 4;
         if ((size_t)typed_len(argv[4]) < want) return vm_set_error(vm, E_VALUE, "pixels hold %lld numbers, %zu needed", (long long)typed_len(argv[4]), want);
@@ -359,6 +368,7 @@ static int g_blocks(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const size_t size = f < BL_ASTC && half[f] ? 8 : 16, wide = (size_t)((d.w + bw - 1) / bw), high = (size_t)((d.h + bh - 1) / bh), len = (size_t)typed_len(argv[4]);
     if ((size_t)at > len || len - (size_t)at < wide * high * size) return vm_set_error(vm, E_VALUE, "%zu bytes of blocks are needed, there are %zu", wide * high * size, (size_t)at > len ? 0 : len - (size_t)at);
     p += at;
+    pic_sync(d.c, d.t, 1);
     for (size_t y = 0; y < high; y++) for (size_t x = 0; x < wide; x++, p += size) {
         float o[144 * 4];
         if (f <= BL_BC5S) bc_block(f, p, o);
@@ -382,10 +392,11 @@ static int g_blocks(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     return 0;
 }
+static int gpu_mipmaps(Tex *t);
 /* mipmaps(): every level from the one before, 2 x 2 pixels (2 x 2 x 2 in a volume) to one */
 static int tm_mipmaps(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     TEX();
-    if (t->store == ST_DEPTH) return 0;
+    if (t->store == ST_DEPTH || gpu_mipmaps(t)) return 0;
     for (int l = 1; l < t->levels; l++) {
         const Level *a = &t->lv[l - 1], *b = &t->lv[l];
         for (int z = 0; z < b->d; z++) for (int y = 0; y < b->h; y++) for (int x = 0; x < b->w; x++) {
@@ -408,7 +419,8 @@ static int tm_mipmaps(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static const NativeDesc tex_methods[] = {
     {"size", 1, 2, tm_size}, {"width", 1, 1, tm_width}, {"height", 1, 1, tm_height}, {"levels", 1, 1, tm_levels}, {"format", 1, 1, tm_format}, {"set_sampler", 9, 9, tm_set_sampler}, {"get", 3, 3, tm_get},
     {"set", 7, 7, tm_set}, {"mipmaps", 1, 1, tm_mipmaps}, {NULL, 0, 0, NULL}};
-static const NativeClass tex_class = {"texture", tex_methods, NULL, NULL};
+static void tex_release(void *self) { Tex *t = self; if (t->gpu) gpu_drop(t->gpu); t->gpu = NULL; }
+static const NativeClass tex_class = {"texture", tex_methods, tex_release, NULL};
 
 /* ---- reading textures ---- */
 enum { CMP_NONE, CMP_LESS, CMP_LEQUAL, CMP_EQUAL, CMP_GEQUAL, CMP_GREATER, CMP_NOTEQUAL, CMP_ALWAYS, CMP_NEVER };
@@ -423,7 +435,7 @@ typedef struct Bind { const Samp *s; float ysign; long fuel; } Bind;
 static const uint32_t white_px = 0xFFFFFFFFu;
 
 static void samp_of(SpValue v, Samp *s) {
-    const Canvas *c = canvas_peek(v);
+    const Canvas *c = canvas_raw(v);
     const Tex *t = tex_peek(v);
     memset(s, 0, sizeof *s);
     s->levels = 1;
@@ -453,7 +465,7 @@ static void texel(const Samp *s, const Level *l, int x, int y, int z, float *v) 
         if (s->srgb) { v[0] = srgb_table[p >> 16 & 255]; v[1] = srgb_table[p >> 8 & 255]; v[2] = srgb_table[p & 255]; v[3] = (float)(p >> 24) * (1.0f / 255.0f); }
         else { v[0] = (float)(p >> 16 & 255) * (1.0f / 255.0f); v[1] = (float)(p >> 8 & 255) * (1.0f / 255.0f); v[2] = (float)(p & 255) * (1.0f / 255.0f); v[3] = (float)(p >> 24) * (1.0f / 255.0f); }
     } else if (s->f) memcpy(v, &s->f[at * 4], 4 * sizeof *v);
-    else { v[0] = v[1] = v[2] = s->z[at]; v[3] = 1.0f; }
+    else { v[0] = s->z[at]; v[1] = v[2] = 0.0f; v[3] = 1.0f; }
 }
 static int ifloor(float v) { if (!(v > -1e9f)) return -1000000000; if (v > 1e9f) return 1000000000; const int i = (int)v; return i - ((float)i > v); }
 static int cube_face(float x, float y, float z, float *u, float *v) {
@@ -701,12 +713,18 @@ typedef struct Stage {
     Cell (*r)[LANES];
     int dirty, disc, fragout[8], pos, psize, fragcoord, facing, vid, iid, pointcoord, fragdepth, discards, writes_depth, multi;
     int u_model, u_proj, u_mvp, u_normal, u_screen;
+    char *src;          /* for the compiler of a graphics card */
+    int custom, sent;   /* void effect(); does its program know the uniforms? */
 } Stage;
-typedef struct Shader { Stage *vs, *ps; SpValue tex[2][64]; int map[64]; } Shader;
+struct GProg;
+typedef struct Shader { Stage *vs, *ps; SpValue tex[2][64]; int map[64]; struct GProg *prog; } Shader;
+static void prog_free(struct GProg *p);
+static int gpu_shader(Shader *s, const char **err);
+static void gpu_settle(void);
 
 static void stage_free(Stage *s) {
     if (!s) return;
-    free(s->pre); free(s->main); free(s->uni); free(s->in); free(s->out); free(s->names); free(s->val); free(s->kind); free(s->mem);
+    free(s->pre); free(s->main); free(s->uni); free(s->in); free(s->out); free(s->names); free(s->val); free(s->kind); free(s->mem); free(s->src);
     free(s);
 }
 static void *dup_mem(const void *p, size_t n) { void *q = malloc(n + 1); if (q && n) memcpy(q, p, n); return q; }
@@ -737,8 +755,10 @@ static Stage *stage_new(const char *src, size_t n, int pixel, char *err, size_t 
     s->val = dup_mem(x->cval, (size_t)x->nperm * sizeof *x->cval);
     s->kind = dup_mem(x->kind, (size_t)x->nperm);
     s->names = malloc(len);
+    s->src = dup_mem(src, n); s->custom = x->custom;
     s->mem = calloc(1, (size_t)s->nreg * sizeof *s->r + 64);
-    if (!s->uni || !s->in || !s->out || !s->val || !s->kind || !s->names || !s->mem) {
+    if (s->src) s->src[n] = 0;
+    if (!s->src || !s->uni || !s->in || !s->out || !s->val || !s->kind || !s->names || !s->mem) {
         (void)snprintf(err, errlen, "out of memory");
         cx_free(x); free(x); stage_free(s);
         return NULL;
@@ -764,10 +784,11 @@ static Stage *stage_new(const char *src, size_t n, int pixel, char *err, size_t 
 }
 static void uni_set(Stage *s, int reg, const Cell *v, int n) {
     if (reg < 0 || memcmp(&s->val[reg], v, (size_t)n * sizeof *v) == 0) return;
+    s->sent = 0;
     for (int i = 0; i < n; i++) { s->val[reg + i] = v[i]; for (int k = 0; k < LANES; k++) s->r[reg + i][k] = v[i]; }
     s->dirty = 1;
 }
-static void sh_release(void *self) { Shader *s = self; stage_free(s->vs); stage_free(s->ps); s->vs = s->ps = NULL; }
+static void sh_release(void *self) { Shader *s = self; stage_free(s->vs); stage_free(s->ps); s->vs = s->ps = NULL; prog_free(s->prog); s->prog = NULL; }
 static void sh_trace(VM *vm, SNativeObj *o) {
     const Shader *s = o->data;
     for (int k = 0; k < 2; k++) { const Stage *g = k ? s->ps : s->vs; for (int i = 0; g && i < g->nslots; i++) gc_mark(vm, s->tex[k][i]); }
@@ -799,6 +820,8 @@ static int g_shader(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     s->vs = g[0]; s->ps = g[1];
     memcpy(s->map, map, sizeof map);
     for (int k = 0; k < 2; k++) for (int i = 0; i < 64; i++) s->tex[k][i] = v_nil();
+    const char *why = NULL;
+    if (gpu_shader(s, &why)) return vm_set_error(vm, E_VALUE, "%s", why);
     *ret = v_obj(T_NATIVE, o);
     return 0;
 }
@@ -817,6 +840,7 @@ static int sm_uniform(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int sm_send(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     SHADER();
     if (argv[1].type != T_STRING || argv[2].type != T_ARRAY) return vm_set_error(vm, E_TYPE, "send(name, array)");
+    gpu_settle();
     const SArray *a = AS_ARRAY(argv[2]);
     for (int k = 0; k < 2; k++) {
         Stage *g = k ? s->ps : s->vs;
@@ -843,7 +867,8 @@ static int sm_texture(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int at = 0;
     if (argv[1].type != T_STRING) return vm_set_error(vm, E_TYPE, "name must be a string, not %s", type_name(argv[1]));
     if (arg_int(vm, argv[2], 0, 63, &at)) return 1;
-    if (argv[3].type != T_NIL && !canvas_peek(argv[3]) && !tex_peek(argv[3])) return vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(argv[3]));
+    if (argv[3].type != T_NIL && !canvas_raw(argv[3]) && !tex_peek(argv[3])) return vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(argv[3]));
+    gpu_settle();
     for (int k = 0; k < 2; k++) {
         const Stage *g = k ? s->ps : s->vs;
         const int i = uni_find(g, AS_STR(argv[1])->dp);
@@ -863,7 +888,45 @@ static int sm_attribute(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static const NativeDesc sh_methods[] = {{"uniform", 2, 2, sm_uniform}, {"send", 3, 3, sm_send}, {"texture", 4, 4, sm_texture}, {"attribute", 2, 2, sm_attribute}, {NULL, 0, 0, NULL}};
 static const NativeClass sh_class = {"shader", sh_methods, sh_release, sh_trace};
 
+typedef struct GBuf GBuf;
+static GBuf *buf_peek(SpValue v);
+static int g_buffer(VM *vm, int argc, SpValue *argv, SpValue *ret);
+static int g_indices(VM *vm, int argc, SpValue *argv, SpValue *ret);
 #include "gl_draw.inc"
+
+/* opaque(canvas): no pixel of it lets anything through */
+static int g_opaque(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    Canvas *c = canvas_peek(argv[0]);
+    if (!c) return vm_set_error(vm, E_TYPE, "expected a canvas, not %s", type_name(argv[0]));
+    for (size_t i = 0; i < (size_t)c->w * (size_t)c->h; i++) c->px[i] |= 0xFF000000u;
+    return 0;
+}
+/* gpu(): [version, maker, card] of the OpenGL that draws, or nil */
+static int g_gpu(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)argv;
+    if (!G.on) return 0;
+    SArray *a = vm_new_array(vm, 3);
+    *ret = v_obj(T_ARRAY, a);
+    for (int i = 0; i < 3; i++) if (array_push(vm, a, v_obj(T_STRING, vm_new_string(vm, G.info[i], strlen(G.info[i]))))) return 1;
+    const char *force = getenv("SPRINT_GPU");      /* 1: even if the processor does the work of the graphics card */
+    return force && force[0] == '1' ? array_push(vm, a, v_bool(1)) : 0;
+}
+/* samples(picture, n): what is drawn on it has n samples a pixel, as far as the graphics card can; gives how many (0: one) */
+static int g_samples(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    int n = 0;
+    Canvas *c = canvas_raw(argv[0]);
+    Tex *t = tex_peek(argv[0]);
+    if ((!c && !t) || arg_int(vm, argv[1], 0, 64, &n)) return c || t ? 1 : vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(argv[0]));
+    *ret = v_int(0);
+    if (!G.on || (t && (t->dim != 0 || t->levels > 1))) return 0;
+    GTex *g = gt_of(c, t);
+    if (!g) return no_memory(vm);
+    gpu_samples(g, n);
+    *ret = v_int(g->samples);
+    return 0;
+}
 
 /* png_rows(bytes, bytes a row, 16-bit?): each row with the filter byte 0 in front, 16-bit numbers with the high byte first */
 static int g_png_rows(VM *vm, int argc, SpValue *argv, SpValue *ret) {
@@ -925,7 +988,7 @@ static int g_join(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 
 const NativeDesc lib_gl_fns[] = {
     {"png_rows", 3, 3, g_png_rows}, {"join", 1, 1, g_join}, {"unpack", 2, 2, g_unpack}, {"is_tex", 1, 1, g_is_tex},
-    {"tex", 6, 6, g_tex}, {"copy", 12, 12, g_copy}, {"pixels", 3, 4, g_pixels}, {"fill", 5, 5, g_fill}, {"blocks", 6, 6, g_blocks}, {"shader", 2, 2, g_shader}, {"renderer", 0, 0, g_renderer}, {NULL, 0, 0, NULL}};
+    {"tex", 6, 6, g_tex}, {"copy", 12, 12, g_copy}, {"pixels", 3, 4, g_pixels}, {"fill", 5, 5, g_fill}, {"blocks", 6, 6, g_blocks}, {"shader", 2, 2, g_shader}, {"buffer", 1, 1, g_buffer}, {"indices", 1, 1, g_indices}, {"gpu", 0, 0, g_gpu}, {"opaque", 1, 1, g_opaque}, {"samples", 2, 2, g_samples}, {"renderer", 0, 0, g_renderer}, {NULL, 0, 0, NULL}};
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif

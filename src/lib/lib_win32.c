@@ -58,6 +58,8 @@ typedef struct W32 {
     HCURSOR picture;
     wchar_t **dropped;
     int ndropped;
+    HDC dc;                 /* see wgl.inc; ctx: the OpenGL context that draws, or NULL */
+    HGLRC ctx;
 } W32;
 
 static const NativeClass w32_class;
@@ -135,6 +137,7 @@ static int utf16_to_utf8(const wchar_t *src, int n, char *dst, int cap) {
 
 static SpValue vstr(VM *vm, const char *s, size_t n) { return v_obj(T_STRING, vm_new_string(vm, s, n)); }
 static W32 *self_win(VM *vm, SpValue v, int need_open);
+#include "wgl.inc"
 #include "win32_ctl.inc"
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -300,7 +303,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
-        if (w->buf) {
+        if (w->buf && !w->ctx) {
             BITMAPINFO bi;
             memset(&bi, 0, sizeof bi);
             bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -322,6 +325,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 static void w32_release(void *self) {
     W32 *w = (W32 *)self;
+    gl_close(w);
     if (w->hwnd) {
         SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, 0);
         DestroyWindow(w->hwnd);
@@ -431,6 +435,8 @@ static int wm_present(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     W32 *w = self_win(vm, argv[0], 1);
     if (!w) return 1;
     int cw = 0, ch = 0;
+    const Canvas *frame = canvas_raw(argv[1]);
+    if (w->ctx && frame && frame->w == w->w && frame->h == w->h && gpu_present(argv[1])) return 0;
     const uint32_t *px = gfx_canvas_pixels(argv[1], &cw, &ch);
     if (!px) return vm_set_error(vm, E_TYPE, "present needs a canvas, not %s", type_name(argv[1]));
     if (cw != w->w || ch != w->h) return vm_set_error(vm, E_VALUE, "canvas is %dx%d but the window is %dx%d", cw, ch, w->w, w->h);

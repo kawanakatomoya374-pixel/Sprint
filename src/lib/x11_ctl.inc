@@ -239,7 +239,11 @@ static int xm_ctl(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         return 0;
     }
     for (int i = c ? 3 : 2, k = 0; i < argc && k < 3; i++, k++) if (ctl_int(vm, argv[i], &v[k])) return 1;
-    if (!strcmp(what, "limits")) { w->loose = v[0]; w->least_w = v[1]; w->least_h = v[2]; size_hints(w); }
+    if (!strcmp(what, "gl")) {      /* gl(frames wait for the screen): 0 = there is no OpenGL, 1 = it draws, 2 = and frames wait */
+        const int ok = gl_open(w);
+        *ret = v_int(ok ? 1 + (gl_interval(w, v[0]) && v[0]) : 0);
+    } else if (!strcmp(what, "nogl")) gl_close(w);
+    else if (!strcmp(what, "limits")) { w->loose = v[0]; w->least_w = v[1]; w->least_h = v[2]; size_hints(w); }
     else if (!strcmp(what, "border")) {
         const unsigned long h[5] = {2, 0, v[0] ? 1 : 0, 0, 0};
         const XID a = atom(w, "_MOTIF_WM_HINTS");

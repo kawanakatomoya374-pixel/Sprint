@@ -301,7 +301,37 @@ static int l_power(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (array_push(vm, a, v_obj(T_STRING, vm_new_string(vm, state, strlen(state)))) || array_push(vm, a, percent < 0 ? v_nil() : v_int(percent))) return 1;
     return array_push(vm, a, left < 0 ? v_nil() : v_int(left));
 }
+/* sprite(data, i, args, from, x, y, w, h, colour): the 17 numbers of sprite i of a batch, from the arguments x, y, r, sx, sy, ox, oy, kx, ky
+ * after args[from], the part of the picture and the colour (nil: white); false: these are not numbers */
+static int l_sprite(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_ARRAY || argv[1].type != T_INT || argv[2].type != T_ARRAY || argv[3].type != T_INT) return vm_set_error(vm, E_TYPE, "sprite() needs arrays");
+    SArray *d = AS_ARRAY(argv[0]);
+    const SArray *a = AS_ARRAY(argv[2]);
+    const int64_t at = argv[1].as.i * 17, from = argv[3].as.i;
+    SpValue v[17];
+    *ret = v_bool(0);
+    if (at < 0 || at > d->len || from < 0) return 0;
+    v[0] = v[1] = v[2] = v[5] = v[6] = v[7] = v[8] = v_int(0);
+    v[3] = v_int(1);
+    v[4] = v_nil();
+    for (int64_t i = 0; i < 9 && from + i < a->len; i++) {
+        const SpValue e = array_get(a, from + i);
+        if (e.type == T_INT || e.type == T_FLOAT) v[i] = e;
+        else if (e.type != T_NIL) return 0;
+    }
+    if (v[4].type == T_NIL) v[4] = v[3];
+    for (int i = 0; i < 4; i++) v[9 + i] = argv[4 + i];
+    for (int i = 0; i < 4; i++) v[13 + i] = argv[8].type == T_ARRAY && AS_ARRAY(argv[8])->len > i ? array_get(AS_ARRAY(argv[8]), i) : v_int(1);
+    *ret = v_bool(1);
+    for (int i = 0; i < 17; i++) {
+        if (at + i < d->len) array_set(vm, d, at + i, v[i]);
+        else if (array_push(vm, d, v[i])) return 1;
+    }
+    return 0;
+}
 const NativeDesc lib_love_fns[] = {
+    {"sprite", 9, 9, l_sprite},
     {"power", 0, 0, l_power},
     {"cpus", 0, 0, l_cpus},
     {"where", 1, 1, l_where}, {"brief", 1, 1, l_brief},

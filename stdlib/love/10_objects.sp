@@ -81,7 +81,7 @@ export class ImageData extends Base:
             d = tga_file(_gl.pixels(self.px, 0, 0, "rgba8"), w, h)
         let f = FileData(d, name ?? f"Image.{format}")
         if name != nil:
-            files.write(name, f)
+            files.put(name, d, false)
         return f
     override func kinds(self):
         return ["ImageData", "Data", "Object"]

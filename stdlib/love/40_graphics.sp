@@ -29,7 +29,7 @@ func masked():
     return not (color_mask[0] and color_mask[1] and color_mask[2] and color_mask[3])
 # choose what draws from now on: the canvas itself, or the renderer when the state needs it
 func retarget():
-    let need = shader != nil or stencil_act > 0 or stencil_cmp != "always" or depth_cmp != "always" or depth_write or wire or masked() or len(mat) != 6
+    let need = gpu > 0 or shader != nil or stencil_act > 0 or stencil_cmp != "always" or depth_cmp != "always" or depth_write or wire or masked() or len(mat) != 6
     if need or plain_target == nil and (len(rts) > 0 or rts_ds != nil):
         go_rich()
     else:
@@ -207,6 +207,8 @@ func g_setDepthMode(c = nil, w = nil):
         fail(f"bad argument #2 to 'setDepthMode' (boolean expected, got {got(w)})")
     depth_cmp = c
     depth_write = w
+    if c != "always" or w:
+        want_gpu()
     retarget()
 func g_setColorMask(...a):
     color_mask = [true, true, true, true] if len(a) == 0 or len(a) == 1 and a[0] == nil else [a[i] == true for i in range(4)]
@@ -313,7 +315,7 @@ func g_draw(d, a = nil, b = nil, r = nil, sx = nil, sy = nil, ox = nil, oy = nil
         let px = d.px
         if shader != nil or len(rts) > 0 or not d.readable or d.dim != "2d":
             px = paintable(d)
-        if rich or d.fancy or q != nil and (q.sw != d.pw or q.sh != d.ph):
+        if rich or d.fancy or q != nil and (q.sw != d.pw or q.sh != d.ph or q.x < 0 or q.y < 0 or q.x + q.w > q.sw or q.y + q.h > q.sh):
             let z = q.layer if q != nil else 0
             if d.dim == "array" and (z < 0 or z >= d.layers):
                 fail(f"Invalid layer: {z + 1} (Texture has {d.layers} layers)")
@@ -660,7 +662,7 @@ func g_newCanvas(w = nil, h = nil, layers = nil, settings = nil):
         px = _gl.tex(DIM_NO[dim], fmt, pw, ph, 6 if dim == "cube" else layers ?? 1, full_levels(pw, ph, layers ?? 1 if dim == "volume" else 1) if mipmode != "none" else 1)
     let t = Texture(px, "Canvas", dim, fmt, scale, layers ?? 1, mipmode)
     t.readable = readable
-    t.samples = 0
+    t.samples = _gl.samples(px, msaa) if msaa > 1 else 0
     return t
 func is_active(t, slice):
     for r in rts:
@@ -677,6 +679,14 @@ func target_spec(v):
         let name = "face" if c.dim == "cube" else "layer"
         z = to_int((option(v, name) if type(v) == "table" else v[1]) ?? fail(f"expected number field '{name}' in table")) - 1
     return [c, z, to_int((option(v, "mipmap") if type(v) == "table" else v[2] if len(v) > 2 else nil) ?? 1) - 1]
+# what a list holds, each as it is (a table's fields with names stay with it)
+func items(c):
+    if type(c) == "array":
+        return c
+    let out = []
+    while c[len(out) + 1] != nil:
+        out.append(c[len(out) + 1])
+    return out
 func g_setCanvas(c = nil, ...more):
     if stencil_act > 0:
         stencil_act = 0
@@ -687,7 +697,7 @@ func g_setCanvas(c = nil, ...more):
     let ds = nil
     let flags_ = 0
     if is_list(c):
-        for v in _love.list(c):
+        for v in items(c):
             if is_list(v):
                 list.append(target_spec(v))
             else:
@@ -981,9 +991,9 @@ export const graphics = {
     getDPIScale: () => 1.0, isActive: () => win != nil or screen != nil and not real, isGammaCorrect: () => false, isCreated: () => win != nil or not real,
     reset: g_reset, present: () => nil, flushBatch: () => nil, discard: (...a) => nil,
     setWireframe: g_setWireframe, isWireframe: () => wire, setColorMask: g_setColorMask, getColorMask: () => color_mask,
-    getRendererInfo: () => ["Sprint", "1.0", "Sprint", "software"],
+    getRendererInfo: () => ["OpenGL"] + _gl.gpu()[:3] if gpu > 0 else ["Sprint", "1.0", "Sprint", "software"],
     getSupported: (t = nil) => fill_table(t, {clampzero: true, fullnpot: true, glsl3: true, instancing: true, lighten: true, multicanvasformats: true, pixelshaderhighp: true, shaderderivatives: true}),
-    getSystemLimits: (t = nil) => fill_table(t, {anisotropy: 1, canvasmsaa: 0, cubetexturesize: 16384, multicanvas: 8, pointsize: 1024, texturelayers: 2048, texturesize: 16384, volumetexturesize: 2048}),
+    getSystemLimits: (t = nil) => fill_table(t, {anisotropy: 1, canvasmsaa: 16 if gpu > 0 else 0, cubetexturesize: 16384, multicanvas: 8, pointsize: 1024, texturelayers: 2048, texturesize: 16384, volumetexturesize: 2048}),
     getTextureTypes: (t = nil) => fill_table(t, {"2d": true, array: true, cube: true, volume: true}),
     getCanvasFormats: g_getCanvasFormats, getImageFormats: (t = nil) => formats(t, COMPRESSED_FORMATS + DATA_FORMATS, UNREADABLE_FORMATS), getStats: g_getStats,
     newShader: (a = nil, b = nil) => Shader(a, b), setShader: g_setShader, getShader: () => shader, validateShader: g_validateShader,

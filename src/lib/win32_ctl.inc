@@ -151,7 +151,11 @@ static int wm_ctl(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         return 0;
     }
     for (int i = c ? 3 : 2, k = 0; i < argc && k < 3; i++, k++) if (ctl_int(vm, argv[i], &v[k])) return 1;
-    if (!strcmp(what, "limits")) { w->loose = v[0]; w->least_w = v[1]; w->least_h = v[2]; if (!w->full) new_style(w); }
+    if (!strcmp(what, "gl")) {      /* gl(frames wait for the screen): 0 = there is no OpenGL, 1 = it draws, 2 = and frames wait */
+        const int ok = gl_open(w);
+        *ret = v_int(ok ? 1 + (gl_interval(v[0]) && v[0]) : 0);
+    } else if (!strcmp(what, "nogl")) gl_close(w);
+    else if (!strcmp(what, "limits")) { w->loose = v[0]; w->least_w = v[1]; w->least_h = v[2]; if (!w->full) new_style(w); }
     else if (!strcmp(what, "border")) { w->bare = !v[0]; if (!w->full) new_style(w); }
     else if (!strcmp(what, "full")) {
         if (v[0] && !w->full) {

@@ -533,7 +533,7 @@ int sampler_args(VM *vm, SpValue *argv, Sampler *out) {
 /* set_sampler(min, mag, mip, wrap x, wrap y, wrap z, compare, bias): how this canvas is read as a texture (image() looks at the filter only) */
 static int cm_set_sampler(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
-    SELF();
+    PEEK(0); if (c->gpu) canvas_sync(c, 2);
     if (sampler_args(vm, argv + 1, &c->samp)) return 1;
     c->linear = c->samp.mag == 0;
     return 0;
@@ -773,7 +773,7 @@ static int cm_argb(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 /* rgba(): the pixels as a typed.u8 of R, G, B, A */
 static int cm_rgba(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
-    SELF();
+    PEEK(1);
     const size_t n = (size_t)c->w * (size_t)c->h;
     SpValue v = typed_u8_new_nz(vm, n * 4);
     unsigned char *b = typed_u8_data(v);

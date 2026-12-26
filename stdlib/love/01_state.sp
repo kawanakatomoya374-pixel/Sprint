@@ -35,6 +35,9 @@ let rts_ds = nil                     # [Texture, layer, level] of the depth/sten
 let rts_flags = 0                    # setCanvas {depth = true (1), stencil = true (2)}
 let depth_buffers = {}               # those made on demand, by size
 let calls = {"drawcalls": 0, "canvasswitches": 0, "shaderswitches": 0, "images": 0, "canvases": 0, "fonts": 0, "texturememory": 0}
+let gpu = 0                          # does a graphics card draw (OpenGL)? 0: no, 1: yes, 2: and frames wait for the screen
+let gpu_waits = false                # OpenGL is there, but the processor does its work: used only once a game needs shaders, depth or MSAA
+let gpu_wanted = false
 let default_mip = "linear"
 let default_sharp = 0.0
 

@@ -7,6 +7,7 @@
  * cmp: 0 none, else a comparison (see CMP_ in lib_gl.c) that a depth texture is read through */
 typedef struct Sampler { uint8_t min, mag, mip, wrap[3], cmp; float bias; } Sampler;
 
+typedef struct GTex GTex;       /* a picture's copy in graphics memory (gpu.inc) */
 typedef struct Canvas {
     int w, h;
     int alpha; /* 0..255, applies to every drawing call */
@@ -16,6 +17,7 @@ typedef struct Canvas {
     uint32_t col;       /* 0xAARRGGBB */
     double lw, m[6];    /* line width; x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5 */
     Sampler samp;
+    GTex *gpu;
     uint32_t px[];
 } Canvas;
 
@@ -23,6 +25,14 @@ typedef struct Canvas {
 enum { BL_ALPHA, BL_ALPHA_PM, BL_ADD, BL_ADD_PM, BL_SUB, BL_SUB_PM, BL_MUL, BL_REPLACE, BL_REPLACE_PM, BL_SCREEN, BL_LIGHTEN, BL_DARKEN, BL_SCREEN_AM, BL_COUNT };
 extern const char *const blend_names[BL_COUNT];
 
-Canvas *canvas_peek(SpValue v); /* NULL when it is not a canvas */
+Canvas *canvas_peek(SpValue v); /* NULL when it is not a canvas; its pixels may be read and written */
+Canvas *canvas_raw(SpValue v);  /* the same, but the pixels here may be older than those in graphics memory */
+void canvas_sync(Canvas *c, int write); /* makes the pixels here the current ones; write: 1 = they are going to change, 2 = only how they are read is */
+void gpu_drop(GTex *g);
+/* what the renderer needs of a window with an OpenGL context: its functions, a way to show what was drawn, the size of the window */
+typedef struct GlHost { void *self; void *(*proc)(void *self, const char *name); void (*swap)(void *self); void (*size)(void *self, int *w, int *h); } GlHost;
+int gpu_start(const GlHost *h);
+void gpu_stop(void);
+int gpu_present(SpValue canvas);
 int sampler_args(VM *vm, SpValue *argv, Sampler *out); /* min, mag, mip, wrap x, y, z, cmp, bias */
 #endif

@@ -38,6 +38,12 @@ WASM: `make wasm ZIG="python3 -m ziglang"` のあと `make test-wasm`(直列で1
 - Lua: メタテーブル経由のメソッド、`#t`、`math.floor`、グローバル変数、`ipairs` / `pairs` をトレースに取り込んだ(メソッド 66 → 5.7 ns、グローバル関数の呼び出し 12 → 1.2 ns、`ipairs` 14 → 1.3 ns)
 - `ffi` / `asm` は C を呼べない環境(WASM・Windows)でも import でき、アセンブラは動く。WASI と Windows でも OS の乱数を使う。Node 22 が多数のファイルを開くプログラムで落ちる件は `tools/wasm/run.js` で回避
 - **LÖVE 互換**: `stdlib/love/`(描画と API)、`stdlib/luafront.sp`(Lua → Sprint の翻訳)、`stdlib/lua.sp`(Lua の標準ライブラリ)、`stdlib/lovelua.sp`(ゲームの起動)、`src/lib/lib_lua.c`(メタテーブル、パターン、実行時のコンパイル)。`sprint love DIR` と `sprint lua FILE`。Lua の規則は `vm->lua` が立っているときだけ働く
+- **LÖVE の GPU 描画**: `src/lib/gpu.inc`（OpenGL 3.3 core。`gl_draw.inc` の `draw` / `flush` / 消去が `G.on` のときここへ来る）、`glx.inc` / `wgl.inc`（コンテキスト作成。`win.ctl("gl", vsync)` と `"nogl"`）、`stdlib/love/48_window.sp` の `use_gpu` / `want_gpu`
+  - 絵は CPU 側（`Canvas.px`、`Tex`）と GPU 側（`GTex`）の両方にあり、どちらが新しいかを覚えていて、使う側が要るときだけ写す。CPU から触る前は `canvas_sync` / `tex_sync`、大きさだけ見るときは `canvas_raw`（`canvas_peek` は書き込みとみなして写す）
+  - 小さな描画は集めて一度に送る。状態を変える前に `gpu_settle()`（`SET` マクロが、値が変わったときだけ呼ぶ）
+  - `SPRINT_GPU_CHECK=1` で GL のエラーを表示。`make test-x11` が OpenGL とソフトウェア描画の絵を比べる（`tests/x11/gpu`）
+  - LÖVE の `setDepthSampleMode` はテクスチャの値が先（影の判定は `gequal`）
+  - wine はこの環境では `env -i` で環境変数を空にしないと落ちる。`env -i PATH=… HOME=… DISPLAY=… SPRINT_GPU=1 wine build/sprint.exe love DIR`
 - 翻訳の誤りは実際のコードで見つかる。Ubuntu のパッケージ `mrrescue`(LÖVE のゲーム)、`lua-penlight`、`lua-inspect`、`lua-argparse` を取り出して試すとよい
 - 整数で始まり途中から小数になる値(`x = 100` のあと `x = x + v * dt`)で、コンパイル済みコードが毎回抜けていたのを修正。32回抜けたら今の型でコンパイルし直す(表のフィールド更新で 40ms → 9ms)。古いコードは `JRegion.older` に残す
 - `make windows` と `make wasm` が今の zig(0.17.1)で通らなくなっていたのを修正。Windows の窓に `resize` と `set_raw` を追加(ビルドだけ確認。この環境では Wine が起動しない)

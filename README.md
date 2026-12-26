@@ -313,10 +313,15 @@ total 12
 - **guiplus**（2.4）: 描画中心のウィジェット集（`gui.Widget` を別moduleから継承）。`chart`（line/area/bar/scatter/pie/donut、凡例・格子・ホバー表示・選択）、`canvas_view`（お絵描き面）、`color_picker`（HSV）、`calendar`、アイコン19種・`toolbar`・`StatusBar`。整数演算のみで決定的。`examples/gui/gui_studio.sp` 参照
 - **window / vfs / proc / wm**（2.6）: Sprint製の同梱module。ウィンドウのバックエンド層（headless・LinuxのネイティブX11・Win32を同梱、`--allow-window`。Win32はビルドだけ確認し、Windows上での動作は未確認）、メモリ上のファイルシステム、協調マルチタスクのカーネルとシェル、ウィンドウ/タスクバー/ターミナル/ポインタを持つデスクトップ。`examples/os/minios.sp` 参照。
 - **gui の当たり判定とポインタ**（2.6）: `shape_ellipse/round/polygon/mask`、`set_through`、`Widget.pointer`、`App.show_cursor`（ソフトウェアポインタ）。
-- **love**: LÖVE 11 の API を Sprint から使うmodule。ウィンドウ、毎フレームのコールバック、変形・半透明・画像・フォント・SpriteBatch・Mesh・ParticleSystem・Canvas の描画（ソフトウェア描画）、キーボードとマウス、`love.math` / `love.filesystem` など。`love.run({draw: draw}, {width: 640, height: 480})`
-- **lovelua**: Lua で書かれた LÖVE のゲームを動かす（`sprint love`）。`conf.lua`、`require`、`.love` ファイル、独自の `love.run` に対応。例は `examples/love/breakout`。確認に使った実際のゲームは「Mr. Rescue」1本（ランダム操作で3000フレームを3回、エラーなし、768x600 で1フレーム平均 4〜7 ms）
-  - LÖVE 11.5 のモジュールは全部ある: シェーダー（GLSL を翻訳して CPU で実行）、ステンシルと深度、`love.physics`（Box2D 相当を自作）、音（WAV / Ogg Vorbis / MP3 / FLAC の再生、エフェクト）、動画（Ogg Theora）、スレッド、ジョイスティック、圧縮テクスチャ、ウィンドウの操作（全画面・大きさ変更・アイコン・カーソル・相対マウス・ファイルのドロップ）、LÖVE と同じ既定の `love.run` / `love.handlers` / エラー画面 / `love.event.quit("restart")`
-  - 本物の LÖVE 11.5 の出力と並べて確かめた。違いが残るところ: スレッドは本当の並列ではなく順番に進む、残響エフェクトは近似、録音デバイスは無い、`ffi` と `socket` / `enet` は無い、MSAA とガンマ補正モードは無い、専有全画面はデスクトップ全画面と同じ扱い、画面を回す `displayrotated` などスマートフォン専用の出来事は起きない。実物のゲームコントローラーと Windows の音・ウィンドウ操作は未確認
+- **love**: LÖVE 11 の API を Sprint から使うmodule。ウィンドウ、毎フレームのコールバック、変形・半透明・画像・フォント・SpriteBatch・Mesh・ParticleSystem・Canvas の描画（OpenGL またはソフトウェア描画）、キーボードとマウス、`love.math` / `love.filesystem` など。`love.run({draw: draw}, {width: 640, height: 480})`
+- **lovelua**: Lua で書かれた LÖVE のゲームを動かす（`sprint love`）。`conf.lua`、`require`、`.love` ファイル、独自の `love.run` に対応。例は `examples/love/breakout` と `examples/love/shadows`（3D と影）。確認に使った実際のゲームは「Mr. Rescue」1本（ランダム操作で3000フレームを3回、エラーなし、768x600 で1フレーム平均 4〜7 ms）
+  - LÖVE 11.5 のモジュールは全部ある: シェーダー、ステンシルと深度、`love.physics`（Box2D 相当を自作）、音（WAV / Ogg Vorbis / MP3 / FLAC の再生、エフェクト）、動画（Ogg Theora）、スレッド、ジョイスティック、圧縮テクスチャ、ウィンドウの操作（全画面・大きさ変更・アイコン・カーソル・相対マウス・ファイルのドロップ）、LÖVE と同じ既定の `love.run` / `love.handlers` / エラー画面 / `love.event.quit("restart")`
+  - 本物の LÖVE 11.5 の出力と並べて確かめた。違いが残るところ: スレッドは本当の並列ではなく順番に進む、残響エフェクトは近似、録音デバイスは無い、`ffi` と `socket` / `enet` は無い、MSAA は OpenGL のときだけ、ガンマ補正モードは無い、専有全画面はデスクトップ全画面と同じ扱い、画面を回す `displayrotated` などスマートフォン専用の出来事は起きない。実物のゲームコントローラーと Windows の音・ウィンドウ操作は未確認
+  - **GPU 描画**: ウィンドウを開いたとき OpenGL 3.3 以上があれば、それで描く（X11 は GLX、Windows は WGL。リンクはせず実行時に読み込む）。無ければ、GLSL を翻訳して CPU で動かすソフトウェア描画になる。3D に要るもの（独自の頂点形式の Mesh、深度バッファー、面の裏表、cube / array / volume テクスチャ、`shadow2D` による影の判定、深度だけの Canvas、MSAA）は両方で動く（MSAA は OpenGL だけ）
+    - 本物の LÖVE 11.5 と画素を比べた差は、OpenGL では 255 段階中で最大 2（61 種類の描き方 800x600 と、影つき 3D の場面 2 つ）。ソフトウェア描画は図形の縁の画素が 0.6% ほど違う
+    - 影つき 3D の場面（400x300、CPU で動く OpenGL の llvmpipe）は 1 フレーム 7.9 ms。本物の LÖVE は 6.4 ms、Sprint のソフトウェア描画は 173 ms
+    - OpenGL 自体が CPU で動いている環境（llvmpipe など）では、単純な 2D はソフトウェア描画のほうが速いので、シェーダー・深度・MSAA を使うまで切り替えない。環境変数 `SPRINT_GPU=0` で OpenGL を使わない、`SPRINT_GPU=1` で必ず使う
+    - 試したのは llvmpipe（Linux と、wine 上の Windows 版）だけで、本物のグラフィックカードでは未確認
   - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
 - **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致
   - LuaJIT と違う点: 整数は 64 bit の範囲で正確（double の丸めを使う乱数などは値が変わる）、エラー文に変数名が入らない（`attempt to index a nil value (key 'x')`）、`pairs` は挿入順（x86-64 では、配列と名前付きの値が混ざった大きめの table は配列の部分が先）、`-0` になる整数の計算は `0`

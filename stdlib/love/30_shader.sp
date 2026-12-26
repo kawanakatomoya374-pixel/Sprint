@@ -74,6 +74,7 @@ export class Shader extends Base:
     let main = nil            # [kind of texture, compares depths?] of the texture that is drawn; nil: the code does not use it
     let info = {}
     func init(self, a, b):
+        want_gpu()
         self.sh = compiled(a, b)
         self.info = {}
         let u = self.sh.uniform("MainTex")

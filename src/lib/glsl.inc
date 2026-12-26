@@ -64,7 +64,7 @@ typedef struct Cx {
     Chunk *mem;
     jmp_buf bail;
     char err[512];
-    int line, pixel;
+    int line, pixel, custom;
     /* preprocessor */
     const char *p, *end;
     int at_bol, pline, skip;
@@ -1643,7 +1643,8 @@ static Val texture_call(Cx *x, const char *name, Val *a, int na) {
     const int at = line_up(x, c, nc), d = temp(x, 4);
     Ins *o = emit(x, O_TEX, d, at, a[0].c[0], flags & TX_GRAD ? grad : extra >= 0 ? extra : at);
     o->imm = flags | dim << TX_DIM | (shadow ? TX_SHADOW : 0);
-    if (shadow) return scalar(x, TB_FLOAT, d);
+    if (shadow && strncmp(name, "shadow", 6) != 0) return scalar(x, TB_FLOAT, d);
+    if (shadow) for (int i = 1; i < 4; i++) emit(x, O_MOV, d + i, d, 0, 0);      /* shadow2D(...) and its like have four */
     return val_at(ty_num(x, TB_FLOAT, 4, 1), d);
 }
 static int det_regs(Cx *x, const uint16_t *m, int n) {
@@ -2119,8 +2120,10 @@ static Val ex(Cx *x, GNode *n) {
 }
 
 /* ---- a whole program ---- */
+static const char gl_version[] = "#define __VERSION__ 330\n#define GL_core_profile 1\nconst int gl_MaxDrawBuffers = 8;\n";
+/* (what follows is also put in front of a program that a graphics card runs, see gpu.inc) */
 static const char gl_macros[] =
-    "#define __VERSION__ 330\n#define GL_core_profile 1\n#define LOVE_GLSL1_ON_GLSL3 1\n#define LOVE_HIGHP_OR_MEDIUMP highp\n#define LOVE_EXT_TEXTURE_ARRAY_ENABLED 1\n"
+    "#define LOVE_GLSL1_ON_GLSL3 1\n#define LOVE_HIGHP_OR_MEDIUMP highp\n#define LOVE_EXT_TEXTURE_ARRAY_ENABLED 1\n"
     "#define number float\n#define Image sampler2D\n#define ArrayImage sampler2DArray\n#define CubeImage samplerCube\n#define VolumeImage sampler3D\n"
     "#define DepthImage sampler2DShadow\n#define DepthArrayImage sampler2DArrayShadow\n#define DepthCubeImage samplerCubeShadow\n#define extern uniform\n"
     "#define TransformMatrix ViewSpaceFromLocal\n#define ProjectionMatrix ClipSpaceFromView\n#define TransformProjectionMatrix ClipSpaceFromLocal\n#define NormalMatrix ViewNormalFromLocal\n"
@@ -2131,7 +2134,6 @@ static const char gl_pixel_head[] = "#define PIXEL PIXEL\n#define love_MaxCanvas
     "#define love_PixelCoord (vec2(gl_FragCoord.x, (gl_FragCoord.y * love_ScreenSize.z) + love_ScreenSize.w))\n";
 static const char gl_common[] =
     "uniform mat4 ViewSpaceFromLocal; uniform mat4 ClipSpaceFromView; uniform mat4 ClipSpaceFromLocal; uniform mat3 ViewNormalFromLocal; uniform vec4 love_ScreenSize;\n"
-    "const int gl_MaxDrawBuffers = 8;\n"
     "float gammaToLinearPrecise(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\n"
     "vec3 gammaToLinearPrecise(vec3 c) { return vec3(gammaToLinearPrecise(c.r), gammaToLinearPrecise(c.g), gammaToLinearPrecise(c.b)); }\n"
     "vec4 gammaToLinearPrecise(vec4 c) { return vec4(gammaToLinearPrecise(c.rgb), c.a); }\n"
@@ -2187,6 +2189,7 @@ static int compile(Cx *x, const char *src, size_t n, int pixel) {
     x->gtail = &x->globals;
     x->budget = 400000;
     if (setjmp(x->bail)) return 1;
+    read_text(x, &l, gl_version, sizeof gl_version - 1, 0);
     read_text(x, &l, gl_macros, sizeof gl_macros - 1, 0);
     if (pixel) read_text(x, &l, gl_pixel_head, sizeof gl_pixel_head - 1, 0); else read_text(x, &l, gl_vertex_head, sizeof gl_vertex_head - 1, 0);
     read_text(x, &l, gl_common, sizeof gl_common - 1, 0);
@@ -2202,6 +2205,7 @@ static int compile(Cx *x, const char *src, size_t n, int pixel) {
             p += 6;
         }
     }
+    x->custom = custom;
     if (pixel) {
         read_text(x, &l, gl_pixel_video, sizeof gl_pixel_video - 1, 0);
         if (custom) read_text(x, &l, gl_pixel_custom, sizeof gl_pixel_custom - 1, 0); else read_text(x, &l, gl_pixel_main, sizeof gl_pixel_main - 1, 0);

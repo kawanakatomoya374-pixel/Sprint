@@ -1,12 +1,13 @@
 /* The renderer (included by lib_gl.c): state, geometry as LÖVE makes it, clipping, rasterisation, tests and blending. */
 enum { MAX_TARGETS = 8, MAX_ATTR = 24, VMAX = 4 + 64 + 1 };
-typedef struct Target { Canvas *c; Tex *t; size_t at; } Target;
+typedef struct Target { Canvas *c; Tex *t; size_t at; int z, l; } Target;      /* z, l: layer and level */
 typedef struct Ren {
     SpValue hold[MAX_TARGETS + 3];      /* the targets, the depth/stencil buffer, the shader, the main texture */
     Target tg[MAX_TARGETS];
     int nt, w, h, window;
     Tex *ds;
     size_t ds_at;
+    int ds_z, ds_l;
     int use_depth, use_stencil;
     float color[4], m[16];              /* column by column */
     int affine;                         /* the matrix only moves things in the plane */
@@ -22,16 +23,19 @@ typedef struct Ren {
     float *vout;
     size_t capout;
     long draws;
+    SNativeObj *self;
 } Ren;
 
 static const NativeClass ren_class;
-static void ren_release(void *self) { Ren *R = self; free(R->pos); free(R->uv); free(R->col); free(R->idx); free(R->vout); memset(R, 0, sizeof *R); }
+static void ren_forget(const Ren *R);
+static void ren_release(void *self) { Ren *R = self; ren_forget(R); free(R->pos); free(R->uv); free(R->col); free(R->idx); free(R->vout); memset(R, 0, sizeof *R); }
 static void ren_trace(VM *vm, SNativeObj *o) { const Ren *R = o->data; for (int i = 0; i < MAX_TARGETS + 3; i++) gc_mark(vm, R->hold[i]); }
 static int g_renderer(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)argv;
     if (srgb_table[255] == 0.0f) for (int i = 0; i < 256; i++) srgb_table[i] = from_srgb((float)i / 255.0f);
     SNativeObj *o = vm_new_native_obj(vm, &ren_class, sizeof(Ren));
     Ren *R = o->data;
+    R->self = o;
     for (int i = 0; i < MAX_TARGETS + 3; i++) R->hold[i] = v_nil();
     for (int i = 0; i < 4; i++) { R->color[i] = 1.0f; R->m[5 * i] = 1.0f; }
     R->affine = 1; R->lw = 1.0f; R->smooth = 1; R->join = 2; R->mask = 15; R->st_cmp = R->dcmp = CMP_ALWAYS;
@@ -323,7 +327,8 @@ static void triangle(Draw *D, const float *a, const float *b, const float *c, in
 }
 
 /* ---- a draw call ---- */
-typedef struct Attr { const char *name; const float *p; int stride, comps, step; } Attr;
+/* base: where the numbers begin that p points into, n: how many there are; buf: they are kept in this buffer */
+typedef struct Attr { const char *name; const float *p; int stride, comps, step; const float *base; size_t n; GBuf *buf; } Attr;
 static void mat_mul(const float *a, const float *b, float *o) {
     float r[16];
     for (int c = 0; c < 4; c++) for (int i = 0; i < 4; i++) { float s = 0.0f; for (int k = 0; k < 4; k++) s += a[k * 4 + i] * b[c * 4 + k]; r[c * 4 + i] = s; }
@@ -335,39 +340,46 @@ static void fetch(const Attr *a, int v, int inst, float *o) {
     const float *p = a->p + (size_t)(a->step ? inst : v) * (size_t)a->stride;
     for (int i = 0; i < a->comps; i++) o[i] = p[i];
 }
-static void stage_ready(Stage *g, const Ren *R, const float *model, Samp *samp, Bind *b, const SpValue *tex, SpValue main_tex) {
-    float proj[16] = {0}, mvp[16];
+/* what LÖVE tells every program */
+typedef struct Base { float model[16], proj[16], mvp[16], normal[9], screen[4]; } Base;
+static void make_base(const Ren *R, const float *model, Base *b) {
+    float *proj = b->proj, *n = b->normal;
+    memset(b, 0, sizeof *b);
+    memcpy(b->model, model, sizeof b->model);
     proj[0] = 2.0f / (float)R->w; proj[5] = (R->window ? -2.0f : 2.0f) / (float)R->h; proj[10] = -0.1f; proj[15] = 1.0f;
     proj[12] = -1.0f; proj[13] = R->window ? 1.0f : -1.0f;
-    mat_mul(proj, model, mvp);
-    Cell c[16];
-    memcpy(c, model, sizeof c); uni_set(g, g->u_model, c, 16);
-    memcpy(c, proj, sizeof c); uni_set(g, g->u_proj, c, 16);
-    memcpy(c, mvp, sizeof c); uni_set(g, g->u_mvp, c, 16);
-    if (g->u_normal >= 0) {      /* the inverse of the upper 3 x 3, transposed */
+    mat_mul(proj, model, b->mvp);
+    {   /* the inverse of the upper 3 x 3, transposed */
         const float *m = model;
-        float n[9];
         for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
             const int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
             n[i * 3 + j] = m[i1 * 4 + j1] * m[i2 * 4 + j2] - m[i1 * 4 + j2] * m[i2 * 4 + j1];
         }
         const float det = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
-        for (int i = 0; i < 9; i++) c[i].f = n[i] / det;
-        uni_set(g, g->u_normal, c, 9);
+        for (int i = 0; i < 9; i++) n[i] /= det;
     }
-    c[0].f = (float)R->w; c[1].f = (float)R->h; c[2].f = R->window ? -1.0f : 1.0f; c[3].f = R->window ? (float)R->h : 0.0f;
-    uni_set(g, g->u_screen, c, 4);
+    b->screen[0] = (float)R->w; b->screen[1] = (float)R->h; b->screen[2] = R->window ? -1.0f : 1.0f; b->screen[3] = R->window ? (float)R->h : 0.0f;
+}
+static void stage_ready(Stage *g, const Ren *R, const float *model, Samp *samp, Bind *b, const SpValue *tex, SpValue main_tex) {
+    Base k_;
+    Cell c[16];
+    make_base(R, model, &k_);
+#define TELL(reg, from) do { memcpy(c, from, sizeof(from)); uni_set(g, reg, c, (int)(sizeof(from) / sizeof *(from))); } while (0)
+    TELL(g->u_model, k_.model); TELL(g->u_proj, k_.proj); TELL(g->u_mvp, k_.mvp); TELL(g->u_normal, k_.normal); TELL(g->u_screen, k_.screen);
+#undef TELL
     for (int i = 0; i < g->nslots; i++) samp_of(tex[i], &samp[i]);
     const int k = uni_find(g, "MainTex");
     if (k >= 0) samp_of(main_tex, &samp[g->uni[k].slot]);
     b->s = samp; b->ysign = R->window ? -1.0f : 1.0f; b->fuel = 1L << 20;
     if (g->dirty) { run_code(g->pre, g->r, b); g->dirty = 0; }
 }
-/* prim: 0 triangles, 1 points; idx NULL: the vertices in order */
-static int draw(VM *vm, Ren *R, int prim, int nv, const Attr *at, int nat, const uint32_t *idx, int ni, int instances, const float *model, const float *constant, SpValue main_tex, float size) {
+#include "gpu.inc"
+/* prim: 0 triangles, 1 points; idx NULL: the vertices in order; ib: idx is of this buffer */
+static int draw(VM *vm, Ren *R, int prim, int nv, const Attr *at, int nat, const uint32_t *idx, GBuf *ib, int ni, int instances, const float *model, const float *constant, SpValue main_tex, float size) {
     static _Thread_local Draw *D;
     if (!R->nt && !R->ds) return vm_set_error(vm, E_VALUE, "the renderer has no target");
     if (nv <= 0) return 0;
+    if (G.on) return gpu_draw(vm, R, prim, nv, at, nat, idx, ib, ni, instances, model, constant, main_tex, size);
     if (!D && !(D = calloc(1, sizeof *D))) return no_memory(vm);
     Shader *sh = sh_peek(R->hold[MAX_TARGETS + 1]);
     Stage *vs = sh ? sh->vs : NULL, *ps = sh ? sh->ps : NULL;
@@ -488,7 +500,7 @@ static int flush(VM *vm, Ren *R, int prim, SpValue tex, float size) {
     if (R->oom) { R->oom = 0; return no_memory(vm); }
     if (nv == 0) return 0;
     const float *m = R->m;
-    Attr at[3] = {{"VertexPosition", R->pos, 2, 2, 0}, {"VertexColor", R->col, 4, 4, 0}, {"VertexTexCoord", R->uv, 3, 3, 0}};
+    Attr at[3] = {{"VertexPosition", R->pos, 2, 2, 0, NULL, 0, NULL}, {"VertexColor", R->col, 4, 4, 0, NULL, 0, NULL}, {"VertexTexCoord", R->uv, 3, 3, 0, NULL, 0, NULL}};
     float *deep = NULL;
     if (R->affine) for (int i = 0; i < nv; i++) { const float x = R->pos[2 * i], y = R->pos[2 * i + 1]; R->pos[2 * i] = m[0] * x + m[4] * y + m[12]; R->pos[2 * i + 1] = m[1] * x + m[5] * y + m[13]; }
     else {
@@ -499,7 +511,8 @@ static int flush(VM *vm, Ren *R, int prim, SpValue tex, float size) {
         }
         at[0].p = deep; at[0].stride = at[0].comps = 3;
     }
-    const int bad = draw(vm, R, prim, nv, at, tex.type == T_NIL ? 2 : 3, prim ? NULL : R->idx, ni, 1, one, white, tex, size);
+    const int bad = G.on ? !R->nt && !R->ds ? vm_set_error(vm, E_VALUE, "the renderer has no target") : gpu_add(vm, R, prim, nv, deep, ni, tex, size)
+        : draw(vm, R, prim, nv, at, tex.type == T_NIL ? 2 : 3, prim ? NULL : R->idx, NULL, ni, 1, one, white, tex, size);
     free(deep);
     return bad;
 }
@@ -613,6 +626,8 @@ static void fan(Ren *R, const P2 *p, int n) {
 
 /* ---- methods ---- */
 static int nums(VM *vm, const SpValue *a, int n, float *o) { for (int i = 0; i < n; i++) { double d = 0.0; if (arg_num(vm, a[i], &d)) return 1; o[i] = (float)d; } return 0; }
+/* a part of the state: when it changes, what was collected for the graphics card is drawn first */
+#define SET(field, v) do { const int v_ = (v); if (R->field != v_) { gpu_settle(); R->field = v_; G.dirty = 1; } } while (0)
 static int rm_set_color(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); if (nums(vm, argv + 1, 4, R->color)) return 1; for (int i = 0; i < 4; i++) R->color[i] = clamp01(R->color[i]); return 0; }
 static int rm_set_matrix(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* 6 numbers as for a canvas, or all 16, column by column */
     REN();
@@ -627,7 +642,7 @@ static int rm_set_matrix(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /
 }
 static int rm_set_blend(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     REN();
-    if (argv[1].type == T_STRING) for (int i = 0; i < BL_COUNT; i++) if (strcmp(AS_STR(argv[1])->dp, blend_names[i]) == 0) { R->blend = i; return 0; }
+    if (argv[1].type == T_STRING) for (int i = 0; i < BL_COUNT; i++) if (strcmp(AS_STR(argv[1])->dp, blend_names[i]) == 0) { SET(blend, i); return 0; }
     return vm_set_error(vm, E_VALUE, "unknown blend mode");
 }
 static int rm_set_line(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); if (nums(vm, argv + 1, 1, &R->lw) || arg_int(vm, argv[2], 0, 2, &R->join)) return 1; R->smooth = sp_truthy(argv[3]); return 0; }
@@ -635,11 +650,11 @@ static int rm_set_clip(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     REN();
     int v[4];
     for (int i = 0; i < 4; i++) if (arg_int(vm, argv[1 + i], -(1 << 28), 1 << 28, &v[i])) return 1;
-    R->cx0 = v[0] < 0 ? 0 : v[0]; R->cy0 = v[1] < 0 ? 0 : v[1];
-    R->cx1 = v[0] + v[2] > R->w ? R->w : v[0] + v[2]; R->cy1 = v[1] + v[3] > R->h ? R->h : v[1] + v[3];
+    SET(cx0, v[0] < 0 ? 0 : v[0]); SET(cy0, v[1] < 0 ? 0 : v[1]);
+    SET(cx1, v[0] + v[2] > R->w ? R->w : v[0] + v[2]); SET(cy1, v[1] + v[3] > R->h ? R->h : v[1] + v[3]);
     return 0;
 }
-static int rm_clear_clip(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); R->cx0 = R->cy0 = 0; R->cx1 = R->w; R->cy1 = R->h; return 0; }
+static int rm_clear_clip(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); SET(cx0, 0); SET(cy0, 0); SET(cx1, R->w); SET(cy1, R->h); return 0; }
 /* target(list of [picture, layer, level], depth/stencil picture or nil, layer, level, is it the window?) */
 static int rm_target(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     REN();
@@ -655,18 +670,20 @@ static int rm_target(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         if (r.t && r.t->store == ST_DEPTH) return vm_set_error(vm, E_VALUE, "a depth buffer cannot hold colours");
         if (i && (r.w != w || r.h != h)) return vm_set_error(vm, E_VALUE, "all targets must have the same size");
         w = r.w; h = r.h;
-        tg[i] = (Target){r.c, r.t, r.at};
+        tg[i] = (Target){r.c, r.t, r.at, r.z, r.l};
     }
-    Area d = {NULL, NULL, w, h, 0};
+    Area d = {NULL, NULL, w, h, 0, 0, 0};
     if (argv[2].type != T_NIL) {
         if (area(vm, argv[2], argv[3], argv[4], &d)) return 1;
         if (!d.t || d.t->store != ST_DEPTH || (a->len && (d.w != w || d.h != h))) return vm_set_error(vm, E_VALUE, "the depth/stencil buffer does not fit the targets");
     }
+    gpu_settle();
+    G.dirty = G.moved = 1;
     for (int i = 0; i < MAX_TARGETS; i++) hold(vm, argv[0], i, i < a->len ? array_get(AS_ARRAY(array_get(a, i)), 0) : v_nil());
     hold(vm, argv[0], MAX_TARGETS, argv[2]);
     memcpy(R->tg, tg, (size_t)a->len * sizeof *tg);
     R->nt = (int)a->len;
-    R->ds = d.t; R->ds_at = d.at;
+    R->ds = d.t; R->ds_at = d.at; R->ds_z = d.z; R->ds_l = d.l;
     R->w = d.w; R->h = d.h;
     R->window = sp_truthy(argv[5]);
     R->cx0 = R->cy0 = 0; R->cx1 = R->w; R->cy1 = R->h;
@@ -675,19 +692,24 @@ static int rm_target(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 static int cmp_arg(VM *vm, SpValue v, int *out) { return arg_int(vm, v, CMP_LESS, CMP_NEVER, out); }
 static int rm_set_stencil(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* set_stencil(comparison, value, operation) */
     REN();
-    return cmp_arg(vm, argv[1], &R->st_cmp) || arg_int(vm, argv[2], -(1 << 30), 1 << 30, &R->st_ref) || arg_int(vm, argv[3], 0, 6, &R->st_op);
+    int c, ref, op;
+    if (cmp_arg(vm, argv[1], &c) || arg_int(vm, argv[2], -(1 << 30), 1 << 30, &ref) || arg_int(vm, argv[3], 0, 6, &op)) return 1;
+    SET(st_cmp, c); SET(st_ref, ref); SET(st_op, op);
+    return 0;
 }
-static int rm_set_depth(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); if (cmp_arg(vm, argv[1], &R->dcmp)) return 1; R->dwrite = sp_truthy(argv[2]); return 0; }
+static int rm_set_depth(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); int c; if (cmp_arg(vm, argv[1], &c)) return 1; SET(dcmp, c); SET(dwrite, sp_truthy(argv[2])); return 0; }
 /* set_raster(colour mask as bits, cull: 0 none 1 back 2 front, clockwise is the front, wireframe) */
 static int rm_set_raster(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     REN();
-    if (arg_int(vm, argv[1], 0, 15, &R->mask) || arg_int(vm, argv[2], 0, 2, &R->cull)) return 1;
-    R->cw = sp_truthy(argv[3]); R->wire = sp_truthy(argv[4]);
+    int m, c;
+    if (arg_int(vm, argv[1], 0, 15, &m) || arg_int(vm, argv[2], 0, 2, &c)) return 1;
+    SET(mask, m); SET(cull, c); SET(cw, sp_truthy(argv[3])); SET(wire, sp_truthy(argv[4]));
     return 0;
 }
 static int rm_set_shader(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     REN();
     if (argv[1].type != T_NIL && !sh_peek(argv[1])) return vm_set_error(vm, E_TYPE, "expected a shader, not %s", type_name(argv[1]));
+    if (sh_peek(R->hold[MAX_TARGETS + 1]) != sh_peek(argv[1])) gpu_settle();
     hold(vm, argv[0], MAX_TARGETS + 1, argv[1]);
     return 0;
 }
@@ -700,6 +722,14 @@ static int rm_clear(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argv[2].type != T_NIL) {
         if (argv[2].type != T_ARRAY || AS_ARRAY(argv[2])->len < 4) return vm_set_error(vm, E_TYPE, "a colour is [r, g, b, a]");
         for (int i = 0; i < 4; i++) { const SpValue v = array_get(AS_ARRAY(argv[2]), i); if (nums(vm, &v, 1, &c[i])) return 1; }
+    }
+    if (G.on) {
+        const int s = argv[3].type != T_NIL, d = argv[4].type != T_NIL;
+        if ((s && arg_int(vm, argv[3], -(1 << 30), 1 << 30, &st)) || (d && nums(vm, &argv[4], 1, &z))) return 1;
+        z = clamp01(z);
+        return R->nt || R->ds ? gpu_clear(vm, R, which, argv[2].type != T_NIL ? c : NULL, s ? &st : NULL, d ? &z : NULL) : 0;
+    }
+    if (argv[2].type != T_NIL) {
         for (int t = 0; t < R->nt; t++) {
             if (which >= 0 && t != which) continue;
             const Target *g = &R->tg[t];
@@ -838,7 +868,7 @@ static void put_quad(Ren *R, const float *v, float rw, float rh, float layer, co
     tri3(R, n, n + 1, n + 2); tri3(R, n + 2, n + 1, n + 3);
 }
 static int size_of(VM *vm, SpValue o, float *w, float *h) {
-    const Canvas *c = canvas_peek(o);
+    const Canvas *c = canvas_raw(o);
     const Tex *t = tex_peek(o);
     if (!c && !t) return vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(o));
     *w = (float)(c ? c->w : t->w); *h = (float)(c ? c->h : t->h);
@@ -870,7 +900,7 @@ static int rm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         for (int i = 0; i < 17; i++) { const SpValue e = array_get(a, (int64_t)k * 17 + i); if (nums(vm, &e, 1, &v[i])) { R->nv = R->ni = 0; return 1; } }
         for (int i = 0; x && i < 3; i++) { const SpValue e = array_get(x, (int64_t)k * 3 + i); if (nums(vm, &e, 1, &q[i])) { R->nv = R->ni = 0; return 1; } }
         if (argc > 5 && sp_truthy(argv[5])) {      /* glyphs: a pixel of their empty border around them */
-            v[0] -= 1; v[1] -= 1; v[9] -= 1; v[10] -= 1; v[11] += 2; v[12] += 2;
+            v[5] += 1; v[6] += 1; v[9] -= 1; v[10] -= 1; v[11] += 2; v[12] += 2;
         }
         put_quad(R, v, q[0], q[1], q[2], v + 13);
     }
@@ -881,8 +911,8 @@ static int rm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const int nv = R->nv, ni = R->ni;
     R->nv = R->ni = 0;
     if (R->oom) { R->oom = 0; return no_memory(vm); }
-    const Attr at[3] = {{"VertexPosition", R->pos, 2, 2, 0}, {"VertexColor", R->col, 4, 4, 0}, {"VertexTexCoord", R->uv, 3, 3, 0}};
-    return draw(vm, R, 0, nv, at, 3, R->idx, ni, 1, R->m, R->color, argv[1], 1.0f);
+    const Attr at[3] = {{"VertexPosition", R->pos, 2, 2, 0, R->pos, (size_t)nv * 2, NULL}, {"VertexColor", R->col, 4, 4, 0, R->col, (size_t)nv * 4, NULL}, {"VertexTexCoord", R->uv, 3, 3, 0, R->uv, (size_t)nv * 3, NULL}};
+    return draw(vm, R, 0, nv, at, 3, R->idx, NULL, ni, 1, R->m, R->color, argv[1], 1.0f);
 }
 static int read_floats(VM *vm, SpValue v, size_t n, float *o, int pad) {      /* from an array or a typed array; pad: what is missing is 0 */
     if (pad) {
@@ -906,12 +936,13 @@ static int rm_verts(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int nv = 0, inst = 1, ni = 0, bad = 0, nat = 0;
     float size = 1.0f;
     if (argv[3].type != T_ARRAY || AS_ARRAY(argv[3])->len > MAX_ATTR) return vm_set_error(vm, E_TYPE, "attributes must be an array of at most %d", MAX_ATTR);
-    if (argv[1].type != T_NIL && !canvas_peek(argv[1]) && !tex_peek(argv[1])) return vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(argv[1]));
+    if (argv[1].type != T_NIL && !canvas_raw(argv[1]) && !tex_peek(argv[1])) return vm_set_error(vm, E_TYPE, "expected a picture, not %s", type_name(argv[1]));
     if (arg_int(vm, argv[4], 0, 1 << 26, &nv) || arg_int(vm, argv[6], 0, 1 << 26, &inst) || nums(vm, &argv[7], 1, &size)) return 1;
     Attr at[MAX_ATTR];
     SpValue src[MAX_ATTR];
     float *buf[MAX_ATTR];
     uint32_t *idx = NULL;
+    GBuf *ib = buf_peek(argv[5]);
     const SArray *a = AS_ARRAY(argv[3]);
     for (int i = 0; i < a->len && !bad; i++) {
         const SpValue e = array_get(a, i);
@@ -925,23 +956,38 @@ static int rm_verts(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         for (int j = 0; j < nat; j++) if (src[j].type == src[nat].type && src[j].as.o == src[nat].as.o && at[j].stride == stride && at[j].step == step) same = j;
         if (off + comps > stride) { bad = vm_set_error(vm, E_VALUE, "bad attribute"); break; }
         buf[nat] = NULL;
+        GBuf *gb = buf_peek(src[nat]);
+        if (gb && gb->idx) { bad = vm_set_error(vm, E_TYPE, "bad attribute"); break; }
+        const size_t all = (size_t)count * (size_t)stride;
+        if (gb && gb->n >= all) { at[nat++] = (Attr){AS_STR(array_get(q, 0))->dp, gb->f + off, stride, comps, step, gb->f, gb->n, gb}; continue; }
+        if (gb) {      /* too few: the rest is 0 */
+            if (!(buf[nat] = calloc(all + 1, sizeof(float)))) { bad = no_memory(vm); break; }
+            memcpy(buf[nat], gb->f, gb->n * sizeof(float));
+            at[nat] = (Attr){AS_STR(array_get(q, 0))->dp, buf[nat] + off, stride, comps, step, buf[nat], all, NULL};
+            src[nat++] = v_nil();
+            continue;
+        }
         if (same < 0) {
-            const size_t n = (size_t)count * (size_t)stride;
+            const size_t n = all;
             buf[nat] = malloc((n + 1) * sizeof(float));
             if (!buf[nat]) { bad = no_memory(vm); break; }
             nat++;
             if (read_floats(vm, src[nat - 1], n, buf[nat - 1], 1)) { bad = 1; break; }
-            at[nat - 1] = (Attr){AS_STR(array_get(q, 0))->dp, buf[nat - 1] + off, stride, comps, step};
-        } else { at[nat] = (Attr){AS_STR(array_get(q, 0))->dp, NULL, stride, comps, step}; for (int j = same; j >= 0; j--) if (buf[j] && src[j].as.o == src[nat].as.o && at[j].stride == stride && at[j].step == step) at[nat].p = buf[j] + off; nat++; }
+            at[nat - 1] = (Attr){AS_STR(array_get(q, 0))->dp, buf[nat - 1] + off, stride, comps, step, buf[nat - 1], n, NULL};
+        } else { at[nat] = (Attr){AS_STR(array_get(q, 0))->dp, NULL, stride, comps, step, NULL, all, NULL}; for (int j = same; j >= 0; j--) if (buf[j] && src[j].as.o == src[nat].as.o && at[j].stride == stride && at[j].step == step) { at[nat].p = buf[j] + off; at[nat].base = buf[j]; } nat++; }
     }
-    if (!bad && argv[5].type == T_ARRAY) {
+    if (!bad && ib) {
+        if (!ib->idx) bad = vm_set_error(vm, E_TYPE, "bad indices");
+        else if (ib->n && ib->top >= (uint32_t)nv) bad = vm_set_error(vm, E_INDEX, "bad vertex index");
+        ni = (int)ib->n;
+    } else if (!bad && argv[5].type == T_ARRAY) {
         const SArray *q = AS_ARRAY(argv[5]);
         ni = (int)q->len;
         idx = malloc(((size_t)ni + 1) * sizeof *idx);
         if (!idx) bad = no_memory(vm);
         for (int i = 0; i < ni && !bad; i++) { const SpValue e = array_get(q, i); if (e.type != T_INT || e.as.i < 0 || e.as.i >= nv) bad = vm_set_error(vm, E_INDEX, "bad vertex index"); else idx[i] = (uint32_t)e.as.i; }
     }
-    if (!bad) bad = draw(vm, R, sp_truthy(argv[2]), nv, at, nat, idx, ni, inst, R->m, R->color, argv[1], size);
+    if (!bad) bad = draw(vm, R, sp_truthy(argv[2]), nv, at, nat, ib ? ib->idx : idx, ib, ni, inst, R->m, R->color, argv[1], size);
     for (int i = 0; i < nat; i++) free(buf[i]);
     free(idx);
     return bad;
@@ -956,16 +1002,57 @@ static int rm_mesh(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     uint32_t *idx = malloc(((size_t)ni + 1) * sizeof *idx);
     int bad = !f || !idx ? no_memory(vm) : read_floats(vm, argv[2], (size_t)nv * 8, f, 0);
     for (int i = 0; i < ni && !bad; i++) { const SpValue e = array_get(x, i); if (e.type != T_INT || e.as.i < 0 || e.as.i >= nv) bad = vm_set_error(vm, E_INDEX, "bad vertex index"); else idx[i] = (uint32_t)e.as.i; }
-    if (!bad) { const Attr at[3] = {{"VertexPosition", f, 8, 2, 0}, {"VertexTexCoord", f + 2, 8, 2, 0}, {"VertexColor", f + 4, 8, 4, 0}}; bad = draw(vm, R, 0, nv, at, 3, idx, ni, 1, R->m, R->color, argv[1], 1.0f); }
+    if (!bad) { const Attr at[3] = {{"VertexPosition", f, 8, 2, 0, f, (size_t)nv * 8, NULL}, {"VertexTexCoord", f + 2, 8, 2, 0, f, (size_t)nv * 8, NULL}, {"VertexColor", f + 4, 8, 4, 0, f, (size_t)nv * 8, NULL}}; bad = draw(vm, R, 0, nv, at, 3, idx, NULL, ni, 1, R->m, R->color, argv[1], 1.0f); }
     free(f); free(idx);
     return bad;
 }
 static int rm_width(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); *ret = v_int(R->w); return 0; }
 static int rm_height(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); *ret = v_int(R->h); return 0; }
-static int rm_draws(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); *ret = v_int(R->draws); R->draws = 0; return 0; }
+static int rm_draws(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); gpu_settle(); *ret = v_int(R->draws); R->draws = 0; return 0; }
 static const NativeDesc ren_methods[] = {
     {"target", 6, 6, rm_target}, {"set_color", 5, 5, rm_set_color}, {"set_matrix", 7, 17, rm_set_matrix}, {"set_blend", 2, 2, rm_set_blend}, {"set_line", 4, 4, rm_set_line}, {"set_clip", 5, 5, rm_set_clip},
     {"clear_clip", 1, 1, rm_clear_clip}, {"set_stencil", 4, 4, rm_set_stencil}, {"set_depth", 3, 3, rm_set_depth}, {"set_raster", 5, 5, rm_set_raster}, {"set_shader", 2, 2, rm_set_shader},
     {"clear", 5, 5, rm_clear}, {"clear_rgba", 5, 5, rm_clear_rgba}, {"poly", 4, 4, rm_poly}, {"shape", 9, 10, rm_shape}, {"points", 3, 3, rm_points}, {"image", 15, 18, rm_image}, {"images", 4, 6, rm_images},
     {"verts", 8, 8, rm_verts}, {"mesh", 4, 4, rm_mesh}, {"width", 1, 1, rm_width}, {"height", 1, 1, rm_height}, {"draws", 1, 1, rm_draws}, {NULL, 0, 0, NULL}};
 static const NativeClass ren_class = {"renderer", ren_methods, ren_release, ren_trace};
+static void ren_forget(const Ren *R) { if (G.R == R) { G.R = NULL; G.nv = G.ni = 0; } if (G.was == R) G.was = NULL; }
+
+/* ---- numbers that are drawn again and again ---- */
+static void buf_release(void *self) {
+    GBuf *b = self;
+    if (b->id && G.on && b->gen == G.gen) G.DeleteBuffers(1, &b->id);
+    free(b->f); free(b->idx);
+    memset(b, 0, sizeof *b);
+}
+static const NativeDesc buf_methods[] = {{NULL, 0, 0, NULL}};
+static const NativeClass buf_class = {"buffer", buf_methods, buf_release, NULL};
+static GBuf *buf_peek(SpValue v) { return v.type == T_NATIVE && AS_NATIVE(v)->cls == &buf_class ? (GBuf *)AS_NATIVE(v)->data : NULL; }
+/* buffer([numbers]): the numbers of vertices for verts() */
+static int g_buffer(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    const size_t n = argv[0].type == T_ARRAY ? (size_t)AS_ARRAY(argv[0])->len : typed_is(argv[0]) ? (size_t)typed_len(argv[0]) : 0;
+    SNativeObj *o = vm_new_native_obj(vm, &buf_class, sizeof(GBuf));
+    GBuf *b = o->data;
+    *ret = v_obj(T_NATIVE, o);
+    if (!(b->f = malloc((n + 1) * sizeof(float)))) return no_memory(vm);
+    b->n = n;
+    return read_floats(vm, argv[0], n, b->f, 0);
+}
+/* indices([whole numbers]): the order of the vertices for verts() */
+static int g_indices(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_ARRAY) return vm_set_error(vm, E_TYPE, "indices takes an array");
+    const SArray *a = AS_ARRAY(argv[0]);
+    SNativeObj *o = vm_new_native_obj(vm, &buf_class, sizeof(GBuf));
+    GBuf *b = o->data;
+    *ret = v_obj(T_NATIVE, o);
+    if (!(b->idx = malloc(((size_t)a->len + 1) * sizeof(uint32_t)))) return no_memory(vm);
+    b->n = (size_t)a->len;
+    for (int64_t i = 0; i < a->len; i++) {
+        const SpValue e = array_get(a, i);
+        if (e.type != T_INT || e.as.i < 0 || e.as.i > INT32_MAX) return vm_set_error(vm, E_INDEX, "bad vertex index");
+        b->idx[i] = (uint32_t)e.as.i;
+        if (b->idx[i] > b->top) b->top = b->idx[i];
+    }
+    return 0;
+}

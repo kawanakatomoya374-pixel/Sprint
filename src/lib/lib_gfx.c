@@ -51,9 +51,17 @@ static Canvas *self_canvas(VM *vm, SpValue v) {
         (void)vm_set_error(vm, E_TYPE, "expected a canvas, not %s", type_name(v));
         return NULL;
     }
-    return (Canvas *)AS_NATIVE(v)->data;
+    Canvas *c = (Canvas *)AS_NATIVE(v)->data;
+    if (c->gpu) canvas_sync(c, 1);
+    return c;
 }
-Canvas *canvas_peek(SpValue v) { return v.type == T_NATIVE && AS_NATIVE(v)->cls == &canvas_class ? (Canvas *)AS_NATIVE(v)->data : NULL; }
+Canvas *canvas_raw(SpValue v) { return v.type == T_NATIVE && AS_NATIVE(v)->cls == &canvas_class ? (Canvas *)AS_NATIVE(v)->data : NULL; }
+Canvas *canvas_peek(SpValue v) {
+    Canvas *c = canvas_raw(v);
+    if (c && c->gpu) canvas_sync(c, 1);
+    return c;
+}
+static void canvas_release(void *self) { Canvas *c = self; if (c->gpu) gpu_drop(c->gpu); c->gpu = NULL; }
 
 /* ---------------------------------------------------------------- */
 /* pixel primitives                                                  */
@@ -738,11 +746,12 @@ static int save_as(VM *vm, SpValue *argv, int fmt) {
 /* ---------------------------------------------------------------- */
 /* canvas methods                                                    */
 #define SELF() Canvas *c = self_canvas(vm, argv[0]); if (!c) return 1
+#define PEEK(sync) Canvas *c = canvas_raw(argv[0]); if (!c) return !self_canvas(vm, argv[0]); if ((sync) && c->gpu) canvas_sync(c, 0)     /* nothing is written */
 #define COORD(i, name, var) int var; if (a_coord(vm, argv[i], name, &var)) return 1
 #define COLOR(i, var) uint32_t var; if (a_color(vm, argv[i], &var)) return 1
 
-static int cm_width(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; SELF(); *ret = v_int(c->w); return 0; }
-static int cm_height(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; SELF(); *ret = v_int(c->h); return 0; }
+static int cm_width(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; PEEK(0); *ret = v_int(c->w); return 0; }
+static int cm_height(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; PEEK(0); *ret = v_int(c->h); return 0; }
 
 static int cm_clear(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc; (void)ret;
@@ -774,7 +783,7 @@ static int cm_pixel(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 static int cm_get(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
-    SELF(); COORD(1, "x", x); COORD(2, "y", y);
+    PEEK(1); COORD(1, "x", x); COORD(2, "y", y);
     if (x < 0 || y < 0 || x >= c->w || y >= c->h) return vm_set_error(vm, E_INDEX, "pixel (%d, %d) outside the %dx%d canvas", x, y, c->w, c->h);
     *ret = v_int(c->px[(size_t)y * (size_t)c->w + (size_t)x] & 0xFFFFFFu);
     return 0;
@@ -967,7 +976,7 @@ static int cm_blit_scaled(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 static int cm_hash(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
-    SELF();
+    PEEK(1);
     const uint64_t prime = UINT64_C(1099511628211);
     uint64_t hsh = UINT64_C(1469598103934665603); /* FNV-1a over dimensions and pixels */
     hsh = (hsh ^ (uint64_t)c->w) * prime;
@@ -989,7 +998,7 @@ static int cm_hash(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 static int cm_diff(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)argc;
-    SELF();
+    PEEK(1);
     Canvas *o = self_canvas(vm, argv[1]);
     if (!o) return 1;
     if (o->w != c->w || o->h != c->h) return vm_set_error(vm, E_VALUE, "diff needs canvases of the same size (%dx%d vs %dx%d)", c->w, c->h, o->w, o->h);
@@ -1024,7 +1033,7 @@ static const NativeDesc canvas_methods[] = {
     {"save_png", 2, 2, cm_save_png}, {"save_ppm", 2, 2, cm_save_ppm}, {"save_bmp", 2, 2, cm_save_bmp},
     {NULL, 0, 0, NULL}};
 
-static const NativeClass canvas_class = {"canvas", canvas_methods, NULL, NULL};
+static const NativeClass canvas_class = {"canvas", canvas_methods, canvas_release, NULL};
 
 /* ---------------------------------------------------------------- */
 /* module functions                                                  */
@@ -1102,7 +1111,8 @@ int gfx_pure_native(const NativeDesc *d) { return d->fn == g_text_advance || d->
 /* pixels of a canvas value for host code (the OS kernel blits them to the framebuffer); NULL if v is not a canvas */
 const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h) {
     if (v.type != T_NATIVE || AS_NATIVE(v)->cls != &canvas_class) return NULL;
-    const Canvas *c = (const Canvas *)AS_NATIVE(v)->data;
+    Canvas *c = (Canvas *)AS_NATIVE(v)->data;
+    if (c->gpu) canvas_sync(c, 0);
     *w = c->w;
     *h = c->h;
     return c->px;

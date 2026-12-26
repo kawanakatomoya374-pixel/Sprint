@@ -174,7 +174,9 @@ $(BUILD)/rel/src/runtime/vm.o: CFLAGS_REL += -fstrict-overflow $(VMEXTRA)
 
 # the native C compiler is a self-contained file with its own style: the strict interpreter warnings do not apply to it
 $(BUILD)/rel/src/lib/lib_gfx.o $(BUILD)/dbg/src/lib/lib_gfx.o: src/lib/gfx2d.inc src/lib/canvas.h
-$(BUILD)/rel/src/lib/lib_gl.o $(BUILD)/dbg/src/lib/lib_gl.o: src/lib/blocks.inc src/lib/glsl.inc src/lib/gl_run.inc src/lib/gl_draw.inc src/lib/canvas.h
+$(BUILD)/rel/src/lib/lib_gl.o $(BUILD)/dbg/src/lib/lib_gl.o: src/lib/blocks.inc src/lib/glsl.inc src/lib/gl_run.inc src/lib/gl_draw.inc src/lib/gpu.inc src/lib/canvas.h
+$(BUILD)/rel/src/lib/lib_x11.o $(BUILD)/dbg/src/lib/lib_x11.o: src/lib/x11_ctl.inc src/lib/glx.inc src/lib/canvas.h
+$(BUILD)/rel/src/lib/lib_win32.o $(BUILD)/dbg/src/lib/lib_win32.o: src/lib/win32_ctl.inc src/lib/wgl.inc src/lib/canvas.h
 $(BUILD)/rel/src/lib/lib_snd.o $(BUILD)/dbg/src/lib/lib_snd.o: src/lib/snd_dec.inc src/lib/snd_mp3.inc src/lib/snd_mp3tab.inc src/lib/snd_fx.inc src/lib/snd_theora.inc src/lib/x11_ctl.inc src/lib/win32_ctl.inc
 $(BUILD)/rel/src/lib/lib_ttf.o $(BUILD)/dbg/src/lib/lib_ttf.o: src/lib/ttf.inc src/lib/ttf_mono.inc
 $(BUILD)/rel/src/lib/lib_phys.o $(BUILD)/dbg/src/lib/lib_phys.o: src/lib/box2d.inc
@@ -471,6 +473,7 @@ test-trace-snapshot-budget: $(BUILD)/sprint
 .PHONY: test-x11
 test-x11: $(BUILD)/sprint
 	@tests/x11/run.sh $(BUILD)/sprint
+	@tests/x11/gpu/run.sh $(BUILD)/sprint
 
 # ---- WebAssembly (WASI) build ---------------------------------------------------------------------------------------
 # Needs a C compiler that targets wasm32-wasi, e.g. zig:  pip install ziglang  &&  make wasm ZIG="python3 -m ziglang"
