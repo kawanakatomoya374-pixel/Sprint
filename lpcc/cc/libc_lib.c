@@ -8,14 +8,20 @@ void exit(int c) { __fini(c); for (;;) ; }
 long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)buf, n); }
 //@ read : 
 long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
-//@ strlen : __ctz64
-int __ctz64(unsigned long);
-size_t strlen(const char *s) {
-    const char *p = s;
-    while ((unsigned long)p & 7) { if (!*p) return p - s; p++; }
-    unsigned long z;
-    while (!(z = (*(const unsigned long *)p - 0x0101010101010101UL) & ~*(const unsigned long *)p & 0x8080808080808080UL)) p += 8;
-    return p - s + (__ctz64(z) >> 3);
+//@ strlen : 
+size_t strlen(const char *s) {          /* aligned reads of 16 bytes never cross into another page */
+    size_t r;
+    __asm__ volatile(".intel_syntax\n"
+        "mov ecx, eax\n and ecx, 15\n mov rdx, rax\n and rdx, -16\n pxor xmm0, xmm0\n"
+        "movdqa xmm1, [rdx]\n pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n shr r8d, cl\n test r8d, r8d\n jnz 3f\n"
+        "1: add rdx, 16\n test edx, 63\n jz 2f\n movdqa xmm1, [rdx]\n pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n test r8d, r8d\n jz 1b\n jmp 4f\n"
+        "2: movdqa xmm1, [rdx]\n pminub xmm1, [rdx+16]\n movdqa xmm2, [rdx+32]\n pminub xmm2, [rdx+48]\n pminub xmm1, xmm2\n"
+        "pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n add rdx, 64\n test r8d, r8d\n jz 2b\n sub rdx, 80\n"
+        "5: add rdx, 16\n movdqa xmm1, [rdx]\n pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n test r8d, r8d\n jz 5b\n"
+        "4: bsf r8d, r8d\n sub rdx, rax\n lea rax, [rdx+r8]\n jmp 6f\n"
+        "3: bsf eax, r8d\n"
+        "6:\n" : "=a"(r) : "a"(s) : "rcx", "rdx", "r8", "xmm0", "xmm1", "xmm2", "memory", "cc");
+    return r;
 }
 //@ memcpy : 
 void *memcpy(void *d, const void *s, size_t n) {
@@ -68,6 +74,15 @@ void *memset(void *d, int c, size_t n) {
 int __ctz64(unsigned long);
 int memcmp(const void *x, const void *y, size_t n) {
     const unsigned char *a = x, *b = y;
+    if (n >= 32) {
+        long left;                              /* 16-byte blocks not known to be equal */
+        __asm__ volatile(".intel_syntax\n"
+            "1: movdqu xmm0, [rsi]\n movdqu xmm1, [rdi]\n pcmpeqb xmm0, xmm1\n pmovmskb eax, xmm0\n cmp eax, 65535\n jne 2f\n"
+            "add rsi, 16\n add rdi, 16\n sub rcx, 1\n jnz 1b\n"
+            "2:\n" : "=c"(left) : "S"(a), "D"(b), "c"((long)(n >> 4)) : "rax", "xmm0", "xmm1", "memory", "cc");
+        size_t d = ((n >> 4) - left) << 4;
+        a += d; b += d; n -= d;
+    }
     while (n >= 8) {
         unsigned long p = *(const unsigned long *)a, q = *(const unsigned long *)b;
         if (p != q) { int k = __ctz64(p ^ q) & 56; return (int)(p >> k & 255) - (int)(q >> k & 255); }
@@ -78,17 +93,25 @@ int memcmp(const void *x, const void *y, size_t n) {
 }
 //@ strcmp : __ctz64
 int __ctz64(unsigned long);
-int strcmp(const char *a, const char *b) {      /* eight bytes at a time; an 8-byte read never crosses into the next page */
+int strcmp(const char *a, const char *b) {      /* sixteen bytes at a time, as long as neither read crosses into the next page */
+    if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
     for (;;) {
-        if (((unsigned long)a & 4095) <= 4088 && ((unsigned long)b & 4095) <= 4088) {
-            unsigned long x = *(const unsigned long *)a, y = *(const unsigned long *)b, z = (x - 0x0101010101010101UL) & ~x & 0x8080808080808080UL;
-            if (x == y) { if (z) return 0; a += 8; b += 8; continue; }
-            z |= x ^ y;
-            int k = __ctz64(z) & 56;     /* the first byte that ends or differs */
-            return (int)(x >> k & 255) - (int)(y >> k & 255);
+        unsigned long p = 4096 - ((unsigned long)a & 4095), q = 4096 - ((unsigned long)b & 4095);
+        long i = 0;
+        if (q < p) p = q;
+        if (p >>= 4) {
+            int m;
+            __asm__ volatile(".intel_syntax\n"
+                "pxor xmm0, xmm0\n"
+                "1: movdqu xmm1, [rsi+rdx]\n movdqu xmm2, [rdi+rdx]\n pcmpeqb xmm2, xmm1\n pminub xmm2, xmm1\n pcmpeqb xmm2, xmm0\n pmovmskb eax, xmm2\n"
+                "test eax, eax\n jnz 2f\n add rdx, 16\n sub rcx, 1\n jnz 1b\n"
+                "2:\n" : "=a"(m), "=d"(i) : "S"(a), "D"(b), "d"(0L), "c"(p) : "xmm0", "xmm1", "xmm2", "memory", "cc");
+            a += i; b += i;
+            if (m) { m = __ctz64(m); return (unsigned char)a[m] - (unsigned char)b[m]; }
+        } else {
+            for (; i < 16; i++) if (a[i] != b[i] || !a[i]) return (unsigned char)a[i] - (unsigned char)b[i];
+            a += 16; b += 16;
         }
-        if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
-        a++; b++;
     }
 }
 //@ strncmp : 
@@ -102,31 +125,30 @@ int strncmp(const char *a, const char *b, size_t n) {
     }
     return 0;
 }
-//@ strcpy : 
-char *strcpy(char *d, const char *s) {
-    char *r = d;
-    while ((unsigned long)s & 7) if (!(*d++ = *s++)) return r;
-    for (;;) {
-        unsigned long x = *(const unsigned long *)s;
-        if ((x - 0x0101010101010101UL) & ~x & 0x8080808080808080UL) break;
-        *(unsigned long *)d = x; d += 8; s += 8;
-    }
-    while ((*d++ = *s++)) ;
-    return r;
-}
+//@ strcpy : strlen memcpy
+char *strcpy(char *d, const char *s) { return memcpy(d, s, strlen(s) + 1); }
 //@ strcat : strcpy strlen
 char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }
 //@ strchr : 
 char *strchr(const char *s, int c) {
-    unsigned long m = (unsigned long)(c & 255) * 0x0101010101010101UL;
-    while ((unsigned long)s & 7) { if (*s == (char)c) return (char *)s; if (!*s) return 0; s++; }
-    for (;;) {
-        unsigned long x = *(const unsigned long *)s, y = x ^ m;
-        if ((((x - 0x0101010101010101UL) & ~x) | ((y - 0x0101010101010101UL) & ~y)) & 0x8080808080808080UL) break;
-        s += 8;
-    }
-    while (*s) { if (*s == (char)c) return (char *)s; s++; }
-    return (char)c == 0 ? (char *)s : 0;
+    char *r;
+    __asm__ volatile(".intel_syntax\n"
+        "movq xmm3, rcx\n punpcklbw xmm3, xmm3\n pshuflw xmm3, xmm3, 0\n punpcklqdq xmm3, xmm3\n"
+        "mov ecx, eax\n and ecx, 15\n mov rdx, rax\n and rdx, -16\n pxor xmm0, xmm0\n"
+        "movdqa xmm1, [rdx]\n movdqa xmm2, xmm1\n pxor xmm2, xmm3\n pminub xmm1, xmm2\n pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n"
+        "shr r8d, cl\n shl r8d, cl\n test r8d, r8d\n jnz 4f\n"
+        "1: add rdx, 16\n test edx, 63\n jz 2f\n"
+        "5: movdqa xmm1, [rdx]\n movdqa xmm2, xmm1\n pxor xmm2, xmm3\n pminub xmm1, xmm2\n pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n test r8d, r8d\n jz 1b\n"
+        "4: bsf r8d, r8d\n lea rax, [rdx+r8]\n jmp 6f\n"
+        "2: movdqa xmm1, [rdx]\n movdqa xmm4, [rdx+16]\n movdqa xmm5, [rdx+32]\n movdqa xmm6, [rdx+48]\n"
+        "movdqa xmm2, xmm1\n pxor xmm2, xmm3\n pminub xmm1, xmm2\n"
+        "movdqa xmm2, xmm4\n pxor xmm2, xmm3\n pminub xmm1, xmm4\n pminub xmm1, xmm2\n"
+        "movdqa xmm2, xmm5\n pxor xmm2, xmm3\n pminub xmm1, xmm5\n pminub xmm1, xmm2\n"
+        "movdqa xmm2, xmm6\n pxor xmm2, xmm3\n pminub xmm1, xmm6\n pminub xmm1, xmm2\n"
+        "pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n add rdx, 64\n test r8d, r8d\n jz 2b\n"
+        "sub rdx, 64\n jmp 5b\n"
+        "6:\n" : "=a"(r) : "a"(s), "c"(c & 255) : "rdx", "r8", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "memory", "cc");
+    return *r == (char)c ? r : 0;
 }
 //@ abs : 
 int abs(int x) { return x < 0 ? -x : x; }
@@ -468,20 +490,55 @@ int sprintf(char *buf, const char *fmt, ...) {
     va_start(ap, fmt);
     return vsnprintf(buf, 1000000000, fmt, ap);
 }
-//@ strncpy : 
-char *strncpy(char *d, const char *s, size_t n) { size_t i = 0; while (i < n && s[i]) { d[i] = s[i]; i++; } while (i < n) d[i++] = 0; return d; }
+//@ strncpy : strnlen memcpy memset
+char *strncpy(char *d, const char *s, size_t n) { size_t l = strnlen(s, n); memcpy(d, s, l); if (l < n) memset(d + l, 0, n - l); return d; }
 //@ strncat : strlen
 char *strncat(char *d, const char *s, size_t n) { char *p = d + strlen(d); while (n-- && *s) *p++ = *s++; *p = 0; return d; }
-//@ strrchr : 
-char *strrchr(const char *s, int c) { const char *r = 0; for (;; s++) { if (*s == (char)c) r = s; if (!*s) break; } return (char *)r; }
-//@ strstr : strchr
-char *strstr(const char *h, const char *n) {
+//@ strrchr : strlen
+char *strrchr(const char *s, int c) {
+    unsigned long m = (unsigned long)(c & 255) * 0x0101010101010101UL;
+    size_t n = strlen(s) + 1;
+    while (n >= 8) {
+        unsigned long y = *(const unsigned long *)(s + n - 8) ^ m;
+        if ((y - 0x0101010101010101UL) & ~y & 0x8080808080808080UL) break;
+        n -= 8;
+    }
+    while (n--) if (s[n] == (char)c) return (char *)(s + n);
+    return 0;
+}
+//@ strstr : strchr strlen strnlen __ctz64
+int __ctz64(unsigned long);
+char *strstr(const char *h, const char *n) {    /* sixteen places at a time: the first and the last byte of the needle must match */
     if (!*n) return (char *)h;
-    while ((h = strchr(h, *n))) {
-        size_t i = 1;
-        while (n[i] && h[i] == n[i]) i++;
-        if (!n[i]) return (char *)h;
-        h++;
+    if (!n[1]) return strchr(h, *n);
+    size_t l = strlen(n) - 1, k = 0, step = 64;     /* h[0 .. k) holds no terminator */
+    int end = 0;
+    for (;;) {
+        while (!end && k < l + 16) { size_t g = strnlen(h + k, step); end = g < step; k += g; if (step < 4096) step *= 2; }
+        if (k < l + 16) break;
+        size_t cnt = (k - l) >> 4;
+        unsigned m;
+        __asm__ volatile(".intel_syntax\n"
+            "movq xmm3, r8\n punpcklbw xmm3, xmm3\n pshuflw xmm3, xmm3, 0\n punpcklqdq xmm3, xmm3\n"
+            "movq xmm4, r9\n punpcklbw xmm4, xmm4\n pshuflw xmm4, xmm4, 0\n punpcklqdq xmm4, xmm4\n"
+            "1: movdqu xmm1, [rsi]\n movdqu xmm2, [rsi+rdx]\n pcmpeqb xmm1, xmm3\n pcmpeqb xmm2, xmm4\n pand xmm1, xmm2\n pmovmskb eax, xmm1\n"
+            "test eax, eax\n jnz 2f\n add rsi, 16\n sub rcx, 1\n jnz 1b\n"
+            "2:\n" : "=a"(m), "=c"(cnt) : "S"(h), "d"(l), "c"(cnt), "r8"((long)(unsigned char)n[0]), "r9"((long)(unsigned char)n[l]) : "xmm1", "xmm2", "xmm3", "xmm4", "memory", "cc");
+        size_t d = (((k - l) >> 4) - cnt) << 4;
+        h += d; k -= d;
+        if (!m) continue;
+        for (; m; m &= m - 1) {
+            const char *p = h + __ctz64(m);
+            size_t i = 1;
+            while (i < l && p[i] == n[i]) i++;
+            if (i >= l) return (char *)p;
+        }
+        h += 16; k -= 16;
+    }
+    for (; k > l; h++, k--) {
+        size_t i = 0;
+        while (i <= l && h[i] == n[i]) i++;
+        if (i > l) return (char *)h;
     }
     return 0;
 }
@@ -489,6 +546,16 @@ char *strstr(const char *h, const char *n) {
 void *memchr(const void *s, int c, size_t n) {
     const unsigned char *p = s;
     unsigned long m = (unsigned long)(c & 255) * 0x0101010101010101UL;
+    while (((unsigned long)p & 15) && n) { if (*p == (unsigned char)c) return (void *)p; p++; n--; }
+    if (n >= 16) {
+        size_t left;
+        __asm__ volatile(".intel_syntax\n"
+            "movq xmm3, rax\n punpcklqdq xmm3, xmm3\n"
+            "1: movdqa xmm1, [rsi]\n pcmpeqb xmm1, xmm3\n pmovmskb eax, xmm1\n test eax, eax\n jnz 2f\n add rsi, 16\n sub rcx, 1\n jnz 1b\n"
+            "2:\n" : "=c"(left) : "a"(m), "S"(p), "c"(n >> 4) : "xmm1", "xmm3", "memory", "cc");
+        size_t d = ((n >> 4) - left) << 4;
+        p += d; n -= d;
+    }
     while (n >= 8) {
         unsigned long y = *(const unsigned long *)p ^ m;
         if ((y - 0x0101010101010101UL) & ~y & 0x8080808080808080UL) break;
@@ -791,12 +858,28 @@ int system(const char *cmd) {
     __syscall6(61, pid, (long)&st, 0, 0, 0, 0);               /* wait4 */
     return st;
 }
-//@ strpbrk : 
-char *strpbrk(const char *s, const char *set) { for (; *s; s++) for (const char *p = set; *p; p++) if (*s == *p) return (char *)s; return 0; }
+//@ strpbrk : strcspn
+char *strpbrk(const char *s, const char *set) { s += strcspn(s, set); return *s ? (char *)s : 0; }
 //@ strspn : 
-size_t strspn(const char *s, const char *set) { size_t n = 0; for (; s[n]; n++) { const char *p = set; while (*p && *p != s[n]) p++; if (!*p) break; } return n; }
-//@ strcspn : 
-size_t strcspn(const char *s, const char *set) { size_t n = 0; for (; s[n]; n++) for (const char *p = set; *p; p++) if (s[n] == *p) return n; return n; }
+size_t strspn(const char *s, const char *set) {
+    if (!*set) return 0;
+    if (!set[1]) { size_t n = 0; while (s[n] == *set) n++; return n; }
+    unsigned long t[4] = {0, 0, 0, 0};          /* one bit for each byte value */
+    for (const unsigned char *p = (const unsigned char *)set; *p; p++) t[*p >> 6] |= 1UL << (*p & 63);
+    const unsigned char *q = (const unsigned char *)s;
+    while (t[*q >> 6] >> (*q & 63) & 1) q++;
+    return q - (const unsigned char *)s;
+}
+//@ strcspn : strlen strchr
+size_t strcspn(const char *s, const char *set) {
+    if (!*set) return strlen(s);
+    if (!set[1]) { const char *e = strchr(s, *set); return e ? (size_t)(e - s) : strlen(s); }
+    unsigned long t[4] = {1, 0, 0, 0};          /* one bit for each byte value; the terminator stops it as well */
+    for (const unsigned char *p = (const unsigned char *)set; *p; p++) t[*p >> 6] |= 1UL << (*p & 63);
+    const unsigned char *q = (const unsigned char *)s;
+    while (!(t[*q >> 6] >> (*q & 63) & 1)) q++;
+    return q - (const unsigned char *)s;
+}
 //@ strtok_r : strspn strcspn
 char *strtok_r(char *s, const char *delim, char **save) {
     if (!s) s = *save;
@@ -824,8 +907,8 @@ char *strerror(int e) {
     }
     return "Unknown error";
 }
-//@ strnlen : 
-size_t strnlen(const char *s, size_t n) { size_t i = 0; while (i < n && s[i]) i++; return i; }
+//@ strnlen : memchr
+size_t strnlen(const char *s, size_t n) { const char *e = memchr(s, 0, n); return e ? (size_t)(e - s) : n; }
 //@ strndup : malloc strnlen memcpy
 char *strndup(const char *s, size_t n) { size_t l = strnlen(s, n); char *p = malloc(l + 1); if (!p) return 0; memcpy(p, s, l); p[l] = 0; return p; }
 //@ strcasecmp : tolower

@@ -2987,12 +2987,12 @@ static void fix_operands(Type *a, Type *b, Type *ct);
 static int const_group(void) {
     Tok *t = &toks[tp];
     if (t->k != T_P) return 0;
-    if (t->u.p == P1('-')) return toks[tp + 1].k == T_NUM ? tp + 2 : 0;
+    if (t->u.p == P1('-')) return toks[tp + 1].k == T_NUM && !toks[tp + 1].lg && !toks[tp + 1].un ? tp + 2 : 0;
     if (t->u.p != P1('(')) return 0;
     int pd = 0;
     for (int k = tp; toks[k].k != T_EOF; k++) {
         Tok *x = &toks[k];
-        if (x->k == T_NUM) continue;
+        if (x->k == T_NUM) { if (x->lg || x->un) return 0; continue; }         /* only int: the constant evaluator does not keep the type */
         if (x->k == T_ID) { if (x->u.id->sym && x->u.id->sym->kind == SK_CONST) continue; return 0; }
         if (x->k != T_P) return 0;
         switch (x->u.p) {
@@ -3012,7 +3012,7 @@ static int simple_operand(int prec, V *out) {
         if (!is_end_tok(n2->u.p) || (prec == 0 && n2->u.p == P1('?'))) { int np = prec_of(n2); if (!np || np > prec) return 0; }
         Tok sv = toks[ge];
         toks[ge].k = T_EOF;                 /* the constant expression stops at the group's end */
-        i64 v = cx_num(const_expr());
+        i64 v = (int)cx_num(const_expr());
         toks[ge] = sv;
         if (tp != ge) return 0;
         sop_lit = 0;
@@ -3020,7 +3020,7 @@ static int simple_operand(int prec, V *out) {
         i_mov_ri(RCX, v);
         sop_end = clen; sop_kind = (v >= 0 && v <= 0x7fffffff) ? 1 : 0; sop_imm = v;
         sop_lit = 1; sop_val = v;
-        *out = mkv(v >= -2147483648LL && v <= 2147483647LL ? &tINT : &tLONG, 0);
+        *out = mkv(&tINT, 0);
         return 1;
     }
     Tok *t = &toks[tp], *nx = &toks[tp + 1];
@@ -5074,6 +5074,19 @@ static int asm_sse(const char *m, AOp *o, int n) {
     int x = 0;
     for (int i = 0; i < n; i++) if (o[i].kind == 1 && o[i].size == 16) x = 1;
     if (!x) return 0;
+    if (n == 2 && (!strcmp(m, "movd") || !strcmp(m, "movq"))) {        /* between an xmm register and a general register or memory */
+        int to = o[0].kind == 1 && o[0].size == 16, q = m[3] == 'q';
+        const AOp *v = &o[!to], *g = &o[to];
+        if (v->kind != 1 || v->size != 16 || g->kind == 2) aerr("bad operands", m);
+        if (g->kind == 1 && g->size == 16) { if (!q) aerr("bad operands", m); sse_bytes(0xF3, 1, 0x7E, v->reg, g); return 1; }
+        if (q && g->kind == 3) { sse_bytes(to ? 0xF3 : 0x66, 1, to ? 0x7E : 0xD6, v->reg, g); return 1; }
+        if (g->kind == 1 && g->size != (q ? 8 : 4)) aerr("bad operand size", m);
+        int rmr = g->kind == 1 ? g->reg : g->base, idx = g->kind == 3 ? g->index : 0, rex = q << 3 | (v->reg >= 8) << 2 | (idx >= 8) << 1 | (rmr >= 8);
+        B(0x66); if (rex) B(0x40 | rex);
+        B(0x0F); B(to ? 0x6E : 0x7E);
+        a_modrm_tail(v->reg, g);
+        return 1;
+    }
     if (n == 2 && o[1].kind == 2) for (size_t i = 0; i < sizeof SSESH / sizeof *SSESH; i++) if (!strcmp(m, SSESH[i].nm)) {
         sse_bytes(0x66, 1, SSESH[i].op, SSESH[i].ext, &o[0]); B((int)(o[1].disp & 255)); return 1;
     }
