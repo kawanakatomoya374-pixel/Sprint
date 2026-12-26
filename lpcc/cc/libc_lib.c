@@ -114,9 +114,14 @@ int __strcmp_long(const char *a, const char *b) {
             int m;
             __asm__ volatile(".intel_syntax\n"
                 "pxor xmm0, xmm0\n"
+                "cmp rcx, 2\n jb 1f\n"        /* 32 bytes a turn; the loop below finds the place */
+                "3: movdqu xmm1, [rsi+rdx]\n movdqu xmm2, [rdi+rdx]\n movdqu xmm3, [rsi+rdx+16]\n movdqu xmm4, [rdi+rdx+16]\n"
+                "pcmpeqb xmm2, xmm1\n pcmpeqb xmm4, xmm3\n pminub xmm2, xmm1\n pminub xmm4, xmm3\n pminub xmm2, xmm4\n pcmpeqb xmm2, xmm0\n pmovmskb eax, xmm2\n"
+                "test eax, eax\n jnz 1f\n add rdx, 32\n sub rcx, 2\n cmp rcx, 2\n jae 3b\n"
+                "test rcx, rcx\n jnz 1f\n jmp 2f\n"
                 "1: movdqu xmm1, [rsi+rdx]\n movdqu xmm2, [rdi+rdx]\n pcmpeqb xmm2, xmm1\n pminub xmm2, xmm1\n pcmpeqb xmm2, xmm0\n pmovmskb eax, xmm2\n"
                 "test eax, eax\n jnz 2f\n add rdx, 16\n sub rcx, 1\n jnz 1b\n"
-                "2:\n" : "=a"(m), "=d"(i) : "S"(a), "D"(b), "d"(0L), "c"(p) : "xmm0", "xmm1", "xmm2", "memory", "cc");
+                "2:\n" : "=a"(m), "=d"(i) : "S"(a), "D"(b), "d"(0L), "c"(p) : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "memory", "cc");
             a += i; b += i;
             if (m) { m = __ctz64(m); return (unsigned char)a[m] - (unsigned char)b[m]; }
         } else {
@@ -554,26 +559,25 @@ char *strstr(const char *h, const char *n) {    /* sixteen places at a time: the
     return 0;
 }
 //@ memchr : 
-void *memchr(const void *s, int c, size_t n) {
-    const unsigned char *p = s;
-    unsigned long m = (unsigned long)(c & 255) * 0x0101010101010101UL;
-    while (((unsigned long)p & 15) && n) { if (*p == (unsigned char)c) return (void *)p; p++; n--; }
-    if (n >= 16) {
-        size_t left;
-        __asm__ volatile(".intel_syntax\n"
-            "movq xmm3, rax\n punpcklqdq xmm3, xmm3\n"
-            "1: movdqa xmm1, [rsi]\n pcmpeqb xmm1, xmm3\n pmovmskb eax, xmm1\n test eax, eax\n jnz 2f\n add rsi, 16\n sub rcx, 1\n jnz 1b\n"
-            "2:\n" : "=c"(left) : "a"(m), "S"(p), "c"(n >> 4) : "xmm1", "xmm3", "memory", "cc");
-        size_t d = ((n >> 4) - left) << 4;
-        p += d; n -= d;
-    }
-    while (n >= 8) {
-        unsigned long y = *(const unsigned long *)p ^ m;
-        if ((y - 0x0101010101010101UL) & ~y & 0x8080808080808080UL) break;
-        p += 8; n -= 8;
-    }
-    while (n--) { if (*p == (unsigned char)c) return (void *)p; p++; }
-    return 0;
+void *memchr(const void *s, int c, size_t n) {    /* aligned reads of 16 bytes never cross into another page */
+    if (!n) return 0;
+    void *r;
+    __asm__ volatile(".intel_syntax\n"
+        "movq xmm3, rax\n punpcklqdq xmm3, xmm3\n"
+        "mov ecx, esi\n and ecx, 15\n and rsi, -16\n movdqa xmm1, [rsi]\n pcmpeqb xmm1, xmm3\n pmovmskb eax, xmm1\n shr eax, cl\n"
+        "test eax, eax\n jz 1f\n bsf eax, eax\n cmp rax, rdx\n jae 9f\n add rax, rsi\n add rax, rcx\n jmp 8f\n"
+        "1: mov r8d, 16\n sub r8, rcx\n cmp rdx, r8\n jbe 9f\n sub rdx, r8\n add rsi, 16\n"
+        "2: test esi, 63\n jz 4f\n"
+        "3: movdqa xmm1, [rsi]\n pcmpeqb xmm1, xmm3\n pmovmskb eax, xmm1\n test eax, eax\n jnz 6f\n add rsi, 16\n sub rdx, 16\n ja 2b\n jmp 9f\n"
+        "4: cmp rdx, 64\n jb 3b\n"
+        "5: movdqa xmm1, [rsi]\n movdqa xmm2, [rsi+16]\n movdqa xmm4, [rsi+32]\n movdqa xmm5, [rsi+48]\n"
+        "pcmpeqb xmm1, xmm3\n pcmpeqb xmm2, xmm3\n pcmpeqb xmm4, xmm3\n pcmpeqb xmm5, xmm3\n"
+        "por xmm1, xmm2\n por xmm4, xmm5\n por xmm1, xmm4\n pmovmskb eax, xmm1\n test eax, eax\n jnz 3b\n"
+        "add rsi, 64\n sub rdx, 64\n jz 9f\n cmp rdx, 64\n jae 5b\n jmp 3b\n"
+        "6: bsf eax, eax\n cmp rax, rdx\n jae 9f\n add rax, rsi\n jmp 8f\n"
+        "9: xor eax, eax\n"
+        "8:\n" : "=a"(r) : "a"((unsigned long)(c & 255) * 0x0101010101010101UL), "S"(s), "d"(n) : "rcx", "rsi", "rdx", "r8", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "memory", "cc");
+    return r;
 }
 //@ strdup : malloc strlen memcpy
 char *strdup(const char *s) { size_t n = strlen(s) + 1; char *p = malloc(n); memcpy(p, s, n); return p; }

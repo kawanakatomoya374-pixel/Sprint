@@ -1,0 +1,33 @@
+/* memchr, strcmp and strnlen against plain loops, with the strings next to pages that cannot be read */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+static int sg(int x){return x<0?-1:x>0;}
+int main(){
+ /* two pages between two that cannot be read */
+ unsigned char*m=mmap(0,4*4096,3,0x22,-1,0),*n=mmap(0,4*4096,3,0x22,-1,0);
+ mprotect(m,4096,0);mprotect(m+3*4096,4096,0);mprotect(n,4096,0);mprotect(n+3*4096,4096,0);
+ unsigned char*lo=m+4096,*hi=m+3*4096,*lo2=n+4096,*hi2=n+3*4096;
+ unsigned r=1;long bad=0;
+#define R (r=r*1103515245+12345,r>>8)
+ for(int it=0;it<40000;it++){
+  int len=R%(it%10?300:6000);int end=R&1;
+  unsigned char*p=end?hi-len:lo+R%64;
+  for(int i=0;i<len;i++)p[i]=1+R%(it&2?3:250);
+  /* memchr */
+  int c=R%4?R%5:(len?p[R%len]:7);size_t k=len?R%(len+1):0; if(R%2)k=len;
+  unsigned char*w=0;for(size_t i=0;i<k;i++)if(p[i]==c){w=p+i;break;}
+  if(memchr(p,c,k)!=w)bad++;
+  /* a count past the object, the byte is found before the end */
+  if(len){int j=R%len;unsigned char*f=0;for(int i=0;i<=j;i++)if(p[i]==p[j]){f=p+i;break;}if(memchr(p,p[j],(size_t)-1)!=f)bad++;}
+  /* strcmp */
+  if(len){p[len-1]=0;int end2=R&1;unsigned char*q=end2?hi2-len:lo2+R%64;memcpy(q,p,len);
+   if(R%3){int j=R%len;q[j]=R%3?q[j]+1:0; if(j==len-1)q[j]=0;}
+   int i=0;while(p[i]&&p[i]==q[i])i++;
+   if(sg(strcmp((char*)p,(char*)q))!=sg(p[i]-q[i]))bad++;
+   if(sg(strcmp((char*)q,(char*)p))!=sg(q[i]-p[i]))bad++;
+   if(strnlen((char*)p,(size_t)-1)!=strlen((char*)p))bad++;
+  }
+ }
+ printf("bad=%ld\n",bad);return bad!=0;}
