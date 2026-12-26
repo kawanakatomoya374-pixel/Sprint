@@ -507,12 +507,15 @@ static void gc_collect(VM *vm, int major) {
     /* The allocation window until the next collection: at least gc_nursery, and half the heap for a big one (a heap that only grows is
      * collected about as often as before, instead of once per 4MB; gc_window_pct percent of the live data), at most 64MB. vm_gc decides then whether it is a major collection. */
     size_t window = vm->gc_nursery;
+    /* A small heap gets a small window, twice its live data but at least 1/16 of gc_nursery (256 KB): the new objects then stay in the
+     * processor cache. With the whole 4 MB, a loop that drops what it makes (the nodes of a queue) spent most of its time in cache misses. */
+    if (live < window / 2U) window = live * 2U > window / 16U ? live * 2U : window / 16U;
     if (live / 100U * (size_t)vm->gc_window_pct > window) window = live / 100U * (size_t)vm->gc_window_pct;
     if (window > ((size_t)64U << 20U) && window > vm->gc_nursery) window = (size_t)64U << 20U;
     size_t next = live > SIZE_MAX - window ? SIZE_MAX : live + window;
     if (growing && vm->gc_major_next > next) next = vm->gc_major_next;
     {   /* never far past the heap size at which the next major collection is due (that bound is what keeps the peak near twice the live data) */
-        size_t cap = vm->gc_major_next > live + vm->gc_nursery ? vm->gc_major_next : live + vm->gc_nursery;
+        size_t cap = vm->gc_major_next > live + window ? vm->gc_major_next : live + window;
         if (next > cap) next = cap;
     }
     if (vm->lim.max_heap_bytes != 0U && next > vm->lim.max_heap_bytes)
