@@ -467,7 +467,7 @@ static void place2(const double *m, const double *a, double *out) {
 static int a_num(VM *vm, SpValue v, const char *what, double *out) {
     if (v.type == T_INT) *out = (double)v.as.i;
     else if (v.type == T_FLOAT) *out = v.as.f;
-    else return vm_set_error(vm, E_TYPE, "%s must be a number, not %s", what, type_name(v));
+    else if (!vm->lua || !lua_number(v, out)) return vm_set_error(vm, E_TYPE, "%s must be a number, not %s", what, type_name(v));
     if (!isfinite(*out)) return vm_set_error(vm, E_VALUE, "%s must be a finite number", what);
     return 0;
 }
@@ -483,6 +483,7 @@ static int a_rgba(VM *vm, SpValue *argv, uint32_t *out) {
     *out = lane3(unit255(v[0]), unit255(v[1]), unit255(v[2]), unit255(v[3]));
     return 0;
 }
+void canvas_tint(Canvas *c, const double *v) { c->col = lane3(unit255(v[0]), unit255(v[1]), unit255(v[2]), unit255(v[3])); }
 /* set_color(r, g, b, a): 0..1 each, for the calls of this part */
 static int cm_set_color(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; (void)ret; SELF(); return a_rgba(vm, argv + 1, &c->col); }
 static int cm_clear_rgba(VM *vm, int argc, SpValue *argv, SpValue *ret) {

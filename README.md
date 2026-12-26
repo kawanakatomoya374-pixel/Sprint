@@ -326,12 +326,12 @@ total 12
 
     | ゲーム | LÖVE | Sprint | 比 | 絵の違い |
     |---|---|---|---|---|
-    | Mr. Rescue | 6.2 | 6.8 | 1.10 | 無し |
-    | Mari0 | 1.6 | 2.3 | 1.40 | 無し |
-    | SNKRX | 9.6 | 11.7 | 1.22 | メニューと店は 255 段階中で最大 2。戦闘中はゲームが毎回違う動きをするので比べられない |
-    | Techmino | 14.4 | 17.4 | 1.21 | 起動直後の通知の文だけ違う（通信のライブラリが無いため）。あとは 2 画素が最大 12 |
+    | Mr. Rescue | 6.0 | 6.7 | 1.11 | 無し |
+    | Mari0 | 1.7 | 2.3 | 1.32 | 無し |
+    | SNKRX | 8.3 | 9.9 | 1.19 | メニューと店は 255 段階中で最大 2。戦闘中はゲームが毎回違う動きをするので比べられない |
+    | Techmino | 13.2 | 14.0 | 1.06 | 起動直後の通知の文だけ違う（通信のライブラリが無いため）。あとは 2 画素が最大 12 |
 
-    関数 1 回の手間は、描画ではおおむね本物の 1〜5 倍（最大 8 倍）、`love.math.random` は 7〜28 倍（2〜6 ns が 35〜56 ns）。`tools/bench/loveapi.py` で測れる
+    関数 1 回の手間は、おおむね本物の 1〜3 倍（`love.math.random` は 3〜5 ns が 5〜6 ns、`draw` は 105 ns が 130〜157 ns）。`isDown`・`getWidth`・`setShader`・`getDimensions` などは本物より速い。大きく負けているのは乱数生成器オブジェクトの `rng:random`（3 ns が 45 ns）。`tools/bench/loveapi.py` で測れる
   - `require("ffi")` は中身の無いモジュールを返し、`pcall(require, "ffi")` は失敗する（ffi が無いときの代わりを持つライブラリはそちらを使う）
   - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
 - **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致

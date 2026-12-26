@@ -407,7 +407,8 @@ class Run:
         if e == nil:
             e = [g.page, [], 0]
             self.pages.append(e)
-        e[1].extend([x + g.dx, y + g.dy, 0, g.sx, g.sy, 0, 0, 0, 0, g.x, g.y, g.w, g.h, r, gg, b, a])
+        # (all of them floats: such an array is half as large, and read faster)
+        e[1].extend([0.0 + x + g.dx, 0.0 + y + g.dy, 0.0, 0.0 + g.sx, 0.0 + g.sy, 0.0, 0.0, 0.0, 0.0, 0.0 + g.x, 0.0 + g.y, 0.0 + g.w, 0.0 + g.h, 0.0 + r, 0.0 + gg, 0.0 + b, 0.0 + a])
         e[2] += 1
     func draw(self, c):
         for p in self.pages:

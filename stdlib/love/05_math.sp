@@ -17,12 +17,18 @@ export class RandomGenerator extends Base:
         else:
             self.low = to_int(low) & 0xffffffff
             self.high = to_int(high) & 0xffffffff
-        self.state = [_love.seed(self.low, self.high)]
+        self.jump(_love.seed(self.low, self.high))
         self.spare = nil
+    func now(self):
+        return self.state[0]
+    func jump(self, v):
+        self.state = [v]
+    func draw(self):
+        return _love.rand(self.state)
     func getSeed(self):
         return [self.low, self.high]
     func getState(self):
-        let v = self.state[0]
+        let v = self.now()
         let t = "0x"
         for i in range(16):
             let d = v >> 60 - i * 4 & 15
@@ -41,27 +47,32 @@ export class RandomGenerator extends Base:
             v = v << 4 | d
         if not s.starts_with("0x") or len(s) < 3:
             fail(f"Invalid random state: {s}")
-        self.state = [v]
+        self.jump(v)
     func random(self, a = nil, b = nil):
-        let r = _love.rand(self.state)
-        if a == nil:
-            return r
-        if b == nil:
-            return mth.floor(r * a) + 1
-        return mth.floor(r * (b - a + 1)) + a
+        return _love.rand(self.state, a, b)
     func randomNormal(self, dev = 1.0, mean = 0.0):
         let v = self.spare
         if v != nil:
             self.spare = nil
         else:
-            let r = mth.sqrt(-2.0 * mth.log(1.0 - _love.rand(self.state)))
-            let phi = 2.0 * mth.pi * (1.0 - _love.rand(self.state))
+            let r = mth.sqrt(-2.0 * mth.log(1.0 - self.draw()))
+            let phi = 2.0 * mth.pi * (1.0 - self.draw())
             self.spare = r * mth.cos(phi)
             v = r * mth.sin(phi)
         return v * (dev ?? 1.0) + (mean ?? 0.0)
     override func kinds(self):
         return ["RandomGenerator", "Object"]
-let rng = RandomGenerator()
+# the one of love.math: its state is with the machine, where compiled code gets at it
+class SharedGenerator extends RandomGenerator:
+    override func now(self):
+        return _love.random_state()
+    override func jump(self, v):
+        _love.random_state(v)
+    override func draw(self):
+        return _love.random()
+    override func random(self, a = nil, b = nil):
+        return _love.random(a, b)
+let rng = SharedGenerator()
 
 # x' = a x + c y + e, y' = b x + d y + f
 export class Transform extends Base:
@@ -350,14 +361,14 @@ func to_gamma(c):
     return c * 12.92 if c <= 0.0031308 else 1.055 * mth.exp(mth.log(c) / 2.4) - 0.055
 
 export const math = {
-    random: (a = nil, b = nil) => rng.random(a, b),
+    random: _love.random,
     randomNormal: (d = 1.0, m = 0.0) => rng.randomNormal(d, m),
     setRandomSeed: (a, b = nil) => rng.setSeed(a, b),
     getRandomSeed: () => rng.getSeed(),
     getRandomState: () => rng.getState(),
     setRandomState: s => rng.setState(s),
     newRandomGenerator: (a = nil, b = nil) => RandomGenerator(a, b),
-    noise: (...a) => _love.noise(...a),
+    noise: _love.noise,
     newTransform: (...a) => Transform(...a),
     newBezierCurve: (...p) => BezierCurve(flat(p).copy()),
     isConvex: m_isConvex,

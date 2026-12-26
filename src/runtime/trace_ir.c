@@ -910,7 +910,8 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
         ok = in->op == SP_TIR_UCELL || (in->op == SP_TIR_CGUARD && in->b == SP_TIR_NO_VALUE && (in->aux == 0U || in->aux == 1U || in->aux == 6U || in->aux == 7U || (in->aux == 8U && !calls))) ||
              (in->op == SP_TIR_FLOAD && !(in->imm & TIR_RAW));
         const int again = in->op == SP_TIR_CGUARD && (in->aux == 5U || in->aux == 12U);   /* two references that differ: looked at for repeats only */
-        if ((!ok && !again) || in->a == SP_TIR_NO_VALUE || in->a >= nv) continue;
+        const int own = in->op == SP_TIR_UCELL && in->a == SP_TIR_NO_VALUE;   /* an upvalue cell of the loop's own function */
+        if ((!ok && !again) || (in->a == SP_TIR_NO_VALUE && !own) || in->a >= nv) continue;
         for (size_t j = last_phi + 1U; j < i; j++) {   /* the same thing done before */
             const SpTIRInst *o = &ir->inst[j];
             if (move[j] == 2U || o->op != in->op || o->a != in->a || o->b != in->b || o->aux != in->aux || o->type != in->type || o->imm != in->imm) continue;
@@ -919,7 +920,7 @@ int sp_tir_hoist_walks(SpTraceIR *ir, int hoist) {
             did++;
             break;
         }
-        if (move[i] || !hoist || again || in->b != SP_TIR_NO_VALUE || !inv[in->a]) continue;
+        if (move[i] || !hoist || again || in->b != SP_TIR_NO_VALUE || (!inv[in->a] && !own)) continue;
         const int apart = table_store && in->op == SP_TIR_UCELL && in->imm != 0U && tir_named(ir, last_phi, in->a) && tir_stores_go_to_runs(ir, last_phi);
         if (in->op == SP_TIR_UCELL && in->imm != 0U && table_store && !apart && in->imm != TIR_TAB_META && in->imm != TIR_TAB_LIST && ((in->imm & 7U) != TIR_TAB_LACKS || name_store)) stable = 0;   /* a table that grows moves its entries */
         if (in->op == SP_TIR_CGUARD && in->aux == 7U && (table_store || calls)) stable = 0;
@@ -1918,7 +1919,7 @@ int sp_tir_emit_leafcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, SpTIRValue 
 }
 int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *out) {
     SpTIRType t;
-    if (!tir_value_type(ir, fn, &t) || t != SP_TIR_T_REF) return 0;
+    if (fn != SP_TIR_NO_VALUE && (!tir_value_type(ir, fn, &t) || t != SP_TIR_T_REF)) return 0;   /* no fn: the loop's own function */
     return tir_append(ir, SP_TIR_UCELL, SP_TIR_T_REF, fn, SP_TIR_NO_VALUE, idx, 0U, 1, out);
 }
 int sp_tir_emit_tlen(SpTraceIR *ir, SpTIRValue table, SpTIRValue *out) {
@@ -2307,6 +2308,7 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             }
             break;
         case SP_TIR_UCELL:
+            if (in->a == SP_TIR_NO_VALUE && in->b == SP_TIR_NO_VALUE && in->imm == 0U) break;   /* of the loop's own function */
             if (!tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != SP_TIR_T_REF ||
                 (in->b != SP_TIR_NO_VALUE && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != (in->imm > 7U && (in->imm & 7U) == 0U ? SP_TIR_T_REF : SP_TIR_T_I64)))) {
                 tir_error(message, message_size, "invalid upvalue operand");

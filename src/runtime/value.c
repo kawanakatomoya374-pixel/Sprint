@@ -268,6 +268,19 @@ static inline int intern_eq(const char *a, const char *b, size_t n) {
     for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return 0;
     return 1;
 }
+static void intern_add(VM *vm, SString *s) {   /* a string that is not there yet; its hash is set */
+    if ((vm->icount + vm->itomb + 1) * 2 > vm->icap) intern_grow(vm);
+    if (vm->itab && (vm->icount + vm->itomb + 1) * 2 <= vm->icap) {
+        const size_t mask = vm->icap - 1;
+        size_t i = intern_slot(s->hash, mask);
+        while (vm->itab[i] && vm->itab[i] != IT_DEL) i = (i + 1) & mask;
+        if (vm->itab[i] == IT_DEL) vm->itomb--;
+        vm->itab[i] = s;
+        s->h.xt = 1U;   /* unique among the interned strings for as long as it lives (only dead entries leave the table) */
+        vm->icount++;
+        if (s->len == 1U) vm->ch1[(unsigned char)s->dp[0]] = s;
+    }
+}
 SString *vm_new_string(VM *vm, const char *src, size_t len) {
     if (len == 1U) { SString *c1 = vm->ch1[(unsigned char)src[0]]; if (c1) { vm->iq_hit++; return c1; } }
     if (len <= INTERN_MAX && vm->iq_off == 0) {
@@ -288,17 +301,7 @@ SString *vm_new_string(VM *vm, const char *src, size_t len) {
         SString *s = vm_alloc_string(vm, len);
         if (len) memcpy(s->dp, src, len);
         s->hash = h;
-        if ((vm->icount + vm->itomb + 1) * 2 > vm->icap) intern_grow(vm);
-        if (vm->itab && (vm->icount + vm->itomb + 1) * 2 <= vm->icap) {
-            const size_t mask = vm->icap - 1;
-            size_t i = intern_slot(h, mask);
-            while (vm->itab[i] && vm->itab[i] != IT_DEL) i = (i + 1) & mask;
-            if (vm->itab[i] == IT_DEL) vm->itomb--;
-            vm->itab[i] = s;
-            s->h.xt = 1U;   /* unique among the interned strings for as long as it lives (only dead entries leave the table) */
-            vm->icount++;
-            if (len == 1U) vm->ch1[(unsigned char)src[0]] = s;
-        }
+        intern_add(vm, s);
         return s;
     }
     if (vm->iq_off) vm->iq_off--;
@@ -308,8 +311,24 @@ SString *vm_new_string(VM *vm, const char *src, size_t len) {
     return s;
 }
 
-SpValue vm_perm_string(VM *vm, const char *s, size_t len) {
-    return v_obj(T_STRING, vm_new_string(vm, s, len));
+/* A constant of a program: names of fields, methods and globals. These are always interned, longer ones too: a table filled by one module is
+ * read by another under the same object, which is what compiled code compares. */
+SpValue vm_perm_string(VM *vm, const char *src, size_t len) {
+    if (len > INTERN_MAX * 4) return v_obj(T_STRING, vm_new_string(vm, src, len));
+    const uint32_t h = str_hash_calc(src, len);
+    if (vm->itab) {
+        const size_t mask = vm->icap - 1;
+        for (size_t i = intern_slot(h, mask);; i = (i + 1) & mask) {
+            SString *e = vm->itab[i];
+            if (!e) break;
+            if (e != IT_DEL && e->hash == h && e->len == len && memcmp(e->dp, src, len) == 0) return v_obj(T_STRING, e);
+        }
+    }
+    SString *s = vm_alloc_string(vm, len);
+    if (len) memcpy(s->dp, src, len);
+    s->hash = h;
+    intern_add(vm, s);
+    return v_obj(T_STRING, s);
 }
 
 /* ---------------------------------------------------------------- */
@@ -330,6 +349,21 @@ SArray *vm_new_array(VM *vm, int64_t cap) {
         a->data = vm_mem(vm, NULL, 0, (size_t)cap * sizeof(SpValue));
         a->cap = cap;
     }
+    return a;
+}
+
+SArray *vm_new_floats(VM *vm, const double *v, int n) {
+    if (n < 1 || n > 8 || !SP_PACKED_ARRAYS) {
+        SArray *b = vm_new_array(vm, n);
+        for (int i = 0; i < n; i++) (void)array_push(vm, b, v_float(v[i]));
+        return b;
+    }
+    SArray *a = new_obj(vm, sizeof *a + (size_t)n * sizeof(SpValue), T_ARRAY, 1);   /* (room for boxed ones, should it get other elements) */
+    a->h.icap = (uint8_t)n;
+    a->h.xt = (uint8_t)T_FLOAT;
+    a->data = (void *)(a + 1);
+    a->cap = a->len = n;
+    memcpy(a->data, v, (size_t)n * sizeof *v);
     return a;
 }
 

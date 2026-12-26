@@ -484,12 +484,13 @@ static int room(Ren *R, int v, int i) {
     }
     return 1;
 }
+static inline float down(float x) { const int i = (int)x; return (float)(i - (x < (float)i)); }      /* floorf of what is no large number */
 static void vert(Ren *R, float x, float y, float u, float v, float l, const float *c) {
     if (!room(R, 1, 0)) return;
     const size_t n = (size_t)R->nv++;
     R->pos[2 * n] = x; R->pos[2 * n + 1] = y;
     R->uv[3 * n] = u; R->uv[3 * n + 1] = v; R->uv[3 * n + 2] = l;
-    for (int i = 0; i < 4; i++) R->col[4 * n + (size_t)i] = floorf(clamp01(c[i]) * 255.0f + 0.5f) / 255.0f;
+    for (int i = 0; i < 4; i++) R->col[4 * n + (size_t)i] = down(clamp01(c[i]) * 255.0f + 0.5f) / 255.0f;
 }
 static void tri3(Ren *R, int a, int b, int c) { if (!room(R, 0, 3)) return; R->idx[R->ni++] = (uint32_t)a; R->idx[R->ni++] = (uint32_t)b; R->idx[R->ni++] = (uint32_t)c; }
 /* what was collected, through the matrix: LÖVE does this before the shader sees the vertices, whose own matrix is then the identity */
@@ -639,6 +640,17 @@ static int rm_set_matrix(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /
     R->m[0] = m[0]; R->m[1] = m[1]; R->m[4] = m[2]; R->m[5] = m[3]; R->m[12] = m[4]; R->m[13] = m[5]; R->m[10] = R->m[15] = 1.0f;
     R->affine = 1;
     return 0;
+}
+int ren_set(SpValue v, const double *m, const double *col) {
+    if (v.type != T_NATIVE || AS_NATIVE(v)->cls != &ren_class) return 0;
+    Ren *R = AS_NATIVE(v)->data;
+    if (m) {
+        memset(R->m, 0, sizeof R->m);
+        R->m[0] = (float)m[0]; R->m[1] = (float)m[1]; R->m[4] = (float)m[2]; R->m[5] = (float)m[3]; R->m[12] = (float)m[4]; R->m[13] = (float)m[5]; R->m[10] = R->m[15] = 1.0f;
+        R->affine = 1;
+    }
+    if (col) for (int i = 0; i < 4; i++) R->color[i] = clamp01((float)col[i]);
+    return 1;
 }
 static int rm_set_blend(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     REN();
@@ -866,6 +878,29 @@ static void put_quad(Ren *R, const float *v, float rw, float rh, float layer, co
     vert(R, x, y, u0, v0, layer, c); vert(R, d * h + x, e * h + y, u0, v1, layer, c); vert(R, a * w + x, b * w + y, u1, v0, layer, c); vert(R, a * w + d * h + x, b * w + e * h + y, u1, v1, layer, c);
     tri3(R, n, n + 1, n + 2); tri3(R, n + 2, n + 1, n + 3);
 }
+/* the same for the graphics card when it only joins what is being collected (as most pictures do): the vertices go straight there. 0: it does not */
+static int put_quad_on(const Ren *R, const float *v, float rw, float rh, float layer, const float *col, SpValue tex) {
+    if (!G.on || G.nv == 0 || G.R != R || G.prim != 0 || !R->affine || G.tex == NULL || G.nv > 60000 || G.nv + 4 > G.capv || G.ni + 6 > G.capi || R->nv != 0 || R->oom) return 0;
+    if (tex.type != T_NATIVE || (AS_NATIVE(tex)->data != (void *)G.tex->c && AS_NATIVE(tex)->data != (void *)G.tex->t)) return 0;
+    const int turned = v[2] < 0.0f || v[2] > 0.0f || v[2] != v[2];
+    const float cs = turned ? cosf(v[2]) : 1.0f, sn = turned ? sinf(v[2]) : 0.0f, sx = v[3], sy = v[4], kx = v[7], ky = v[8], *const m = R->m;
+    const float a = cs * sx - ky * sn * sy, b = sn * sx + ky * cs * sy, d = kx * cs * sx - sn * sy, e = kx * sn * sx + cs * sy;
+    const float x = v[0] - v[5] * a - v[6] * d, y = v[1] - v[5] * b - v[6] * e;
+    const float w = v[11], h = v[12], u0 = v[9] / rw, v0 = v[10] / rh, u1 = (v[9] + w) / rw, v1 = (v[10] + h) / rh;
+    const float px[4] = {x, d * h + x, a * w + x, a * w + d * h + x}, py[4] = {y, e * h + y, b * w + y, b * w + e * h + y};
+    uint8_t c[4];
+    for (int i = 0; i < 4; i++) c[i] = (uint8_t)(clamp01(col[i]) * 255.0f + 0.5f);
+    BVert *o = G.v + G.nv;
+    for (int i = 0; i < 4; i++, o++) {
+        o->x = m[0] * px[i] + m[4] * py[i] + m[12]; o->y = m[1] * px[i] + m[5] * py[i] + m[13]; o->z = 0.0f;
+        o->u = i > 1 ? u1 : u0; o->v = i & 1 ? v1 : v0; o->l = layer;
+        memcpy(o->c, c, 4);
+    }
+    uint32_t *const k = G.i + G.ni, n = (uint32_t)G.nv;
+    k[0] = n; k[1] = n + 1; k[2] = n + 2; k[3] = n + 2; k[4] = n + 1; k[5] = n + 3;
+    G.nv += 4; G.ni += 6;
+    return 1;
+}
 static int size_of(VM *vm, SpValue o, float *w, float *h) {
     const Canvas *c = canvas_raw(o);
     const Tex *t = tex_peek(o);
@@ -880,6 +915,7 @@ static int rm_image(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (size_of(vm, argv[1], &q[0], &q[1]) || nums(vm, argv + 2, 13, v)) return 1;
     if (argc > 15 && argc < 18) return vm_set_error(vm, E_TYPE, "image takes 14 or 17 arguments");
     if (argc > 15 && nums(vm, argv + 15, 3, q)) return 1;
+    if (put_quad_on(R, v, q[0], q[1], q[2], R->color, argv[1])) return 0;
     put_quad(R, v, q[0], q[1], q[2], R->color);
     return flush(vm, R, 0, argv[1], 1.0f);
 }
@@ -896,7 +932,8 @@ static int rm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const SArray *a = AS_ARRAY(argv[2]);
     for (int k = 0; k < n; k++) {
         float v[17], q[3] = {ref[0], ref[1], 0};
-        for (int i = 0; i < 17; i++) { const SpValue e = array_get(a, (int64_t)k * 17 + i); if (nums(vm, &e, 1, &v[i])) { R->nv = R->ni = 0; return 1; } }
+        if (a->h.xt == T_FLOAT && array_packed(a)) for (int i = 0; i < 17; i++) v[i] = (float)((const double *)a->data)[(int64_t)k * 17 + i];
+        else for (int i = 0; i < 17; i++) { const SpValue e = array_get(a, (int64_t)k * 17 + i); if (nums(vm, &e, 1, &v[i])) { R->nv = R->ni = 0; return 1; } }
         for (int i = 0; x && i < 3; i++) { const SpValue e = array_get(x, (int64_t)k * 3 + i); if (nums(vm, &e, 1, &q[i])) { R->nv = R->ni = 0; return 1; } }
         if (argc > 5 && sp_truthy(argv[5])) {      /* glyphs: a pixel of their empty border around them */
             v[5] += 1; v[6] += 1; v[9] -= 1; v[10] -= 1; v[11] += 2; v[12] += 2;
@@ -904,8 +941,8 @@ static int rm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         put_quad(R, v, q[0], q[1], q[2], v + 13);
     }
     if (argc > 5 && sp_truthy(argv[5])) {
-        for (int i = 0; i < R->nv; i++) for (int k = 0; k < 4; k++) R->col[4 * i + k] = floorf(R->col[4 * i + k] * R->color[k] * 255.0f + 0.5f) / 255.0f;
-        for (int i = 0; i < R->nv; i++) for (int k = 0; k < 2; k++) R->uv[3 * i + k] = floorf(R->uv[3 * i + k] * 65535.0f) / 65535.0f;      /* LÖVE keeps them in 16 bits */
+        for (int i = 0; i < R->nv; i++) for (int k = 0; k < 4; k++) R->col[4 * i + k] = down(R->col[4 * i + k] * R->color[k] * 255.0f + 0.5f) / 255.0f;
+        for (int i = 0; i < R->nv; i++) for (int k = 0; k < 2; k++) R->uv[3 * i + k] = down(R->uv[3 * i + k] * 65535.0f) / 65535.0f;      /* LÖVE keeps them in 16 bits */
         return flush(vm, R, 0, argv[1], 1.0f);
     }
     const int nv = R->nv, ni = R->ni;
@@ -1008,12 +1045,13 @@ static int rm_mesh(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 static int rm_width(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); *ret = v_int(R->w); return 0; }
 static int rm_height(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); *ret = v_int(R->h); return 0; }
+static int rm_settle(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); gpu_settle(); return 0; }
 static int rm_draws(VM *vm, int argc, SpValue *argv, SpValue *ret) { REN(); gpu_settle(); *ret = v_int(R->draws); R->draws = 0; return 0; }
 static const NativeDesc ren_methods[] = {
     {"target", 6, 6, rm_target}, {"set_color", 5, 5, rm_set_color}, {"set_matrix", 7, 17, rm_set_matrix}, {"set_blend", 2, 2, rm_set_blend}, {"set_line", 4, 4, rm_set_line}, {"set_clip", 5, 5, rm_set_clip},
     {"clear_clip", 1, 1, rm_clear_clip}, {"set_stencil", 4, 4, rm_set_stencil}, {"set_depth", 3, 3, rm_set_depth}, {"set_raster", 5, 5, rm_set_raster}, {"set_shader", 2, 2, rm_set_shader},
     {"clear", 5, 5, rm_clear}, {"clear_rgba", 5, 5, rm_clear_rgba}, {"poly", 4, 4, rm_poly}, {"shape", 9, 10, rm_shape}, {"points", 3, 3, rm_points}, {"image", 15, 18, rm_image}, {"images", 4, 6, rm_images},
-    {"verts", 8, 8, rm_verts}, {"mesh", 4, 4, rm_mesh}, {"width", 1, 1, rm_width}, {"height", 1, 1, rm_height}, {"draws", 1, 1, rm_draws}, {NULL, 0, 0, NULL}};
+    {"verts", 8, 8, rm_verts}, {"mesh", 4, 4, rm_mesh}, {"width", 1, 1, rm_width}, {"height", 1, 1, rm_height}, {"draws", 1, 1, rm_draws}, {"settle", 1, 1, rm_settle}, {NULL, 0, 0, NULL}};
 static const NativeClass ren_class = {"renderer", ren_methods, ren_release, ren_trace};
 static void ren_forget(const Ren *R) { if (G.R == R) { G.R = NULL; G.nv = G.ni = 0; } if (G.was == R) G.was = NULL; }
 

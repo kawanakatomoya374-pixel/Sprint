@@ -56,9 +56,16 @@ func code_of(sc):
                     return k | 256
             return i
     return nil
-func k_isDown(...k):
-    if len(k) == 1 and key_set != nil and k[0] in key_set:
-        return k[0] in keys
+# (no `...`: an array for every call would cost more than all the rest)
+func k_isDown(a = nil, b = nil, c = nil, d = nil, e = nil, f = nil, g = nil, h = nil, i = nil, j = nil, k = nil, l = nil, m = nil, n = nil, o = nil, p = nil):
+    if c == nil and key_set != nil and a in key_set and (b == nil or b in key_set):
+        return a in keys or b != nil and b in keys
+    return keys_down([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o], p)
+func keys_down(k, more):
+    if more != nil:
+        fail("too many arguments to 'isDown': give it a table of keys")
+    while len(k) > 0 and k[len(k) - 1] == nil:
+        k.pop()
     let down = false
     for i, name in flat(k):
         if not key_known(need_name(name, i + 1, "isDown")):

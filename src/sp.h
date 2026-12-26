@@ -733,7 +733,10 @@ enum { MC_SIZE = 256 };
 #define SP_POOL_BIG (SP_POOL_MAX != 0 ? 640 : 0)   /* ... and somewhat bigger ones (tables of up to 16 entries, short texts) have classes of their own */
 /* Lua's math.random: the generator of LuaJIT (the same seed gives the same numbers). The numbers are made ahead into a ring, so that all a
  * trace has to undo when it leaves an iteration is the position. */
-typedef struct LuaRng { uint64_t u[4]; int64_t pos, made; double ring[256]; } LuaRng;
+typedef struct LuaRng { uint64_t u[4]; int64_t pos, made; double ring[256];
+    int love;               /* the generator of love.math (xorshift64*): u[0] is its state, at[] the states before each 64 numbers of the ring */
+    uint64_t at[4];
+} LuaRng;
 struct VM {
     ICEnt ic[IC_SIZE];
     int hook_rc;                  /* result of the last __get/__set attribute hook */
@@ -931,8 +934,13 @@ struct VM {
     SpValue mv[4];                   /* the results on their way to the caller (OP_Q_RET_MV), nil behind the last; nothing can collect before they are taken */
     int mv_ask;                      /* the library function called next may give its values in mv (lua_many); it takes this back at once */
     const SModule *mv_mod;           /* the module _lua, once seen by lua_mv_module */
+    LuaRng love_rng;                 /* what love.math.random draws from */
 };
 double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position (rng: the address of the LuaRng) */
+LuaRng *lua_rng_of(VM *vm, const struct NativeDesc *d);   /* the generator behind math.random or love.math.random, NULL: another function (or nothing made yet) */
+int lua_random_in(VM *vm, double d, int argc, const SpValue *argv, SpValue *ret);   /* d of [0, 1) as random(), random(n) or random(a, b) gives it */
+int love_random(VM *vm, int argc, SpValue *argv, SpValue *ret);
+uint64_t love_rng_state(VM *vm, const uint64_t *set);     /* the state of love.math's generator now; set: its new one */
 
 
 /* memory */
@@ -950,6 +958,7 @@ SString *vm_new_string(VM *vm, const char *s, size_t len);
 SString *vm_alloc_string(VM *vm, size_t len); /* uninitialised data, hash unset */
 void string_finish(SString *s);
 SArray *vm_new_array(VM *vm, int64_t cap);
+SArray *vm_new_floats(VM *vm, const double *v, int n);   /* a short array of floats, in one block */
 /* The element-type note of an array (Obj.xt): trace code that reads elements of an array whose note it has checked once need not check
  * each element's tag. Every write of an element into an array that may carry a note goes through one of these (or an equivalent
  * stencil); building an array by raw stores leaves the note at 0 (unknown). */
@@ -1042,6 +1051,7 @@ int lua_need_num(VM *vm, SpValue v, const char *what, double *out);
 int lua_order(VM *vm, int op, SpValue a, SpValue b);   /* 0, 1; 2 = error pending */
 int lua_neg(VM *vm, SpValue a, SpValue *out);
 int lua_index(VM *vm, SpValue o, SpValue k, SpValue *out);
+int lua_number(SpValue v, double *out);   /* a number, or a string that Lua would read as one */
 const SpValue *lua_method_peek(VM *vm, SpValue o, const SString *k);
 int lua_setindex_error(VM *vm, SpValue o, SpValue k);
 SFunc *lua_call_hook(const VM *vm, SpValue o);  /* that handler when it is a Lua function, or NULL */

@@ -146,6 +146,12 @@ static int to_num(SpValue v, SpValue *out) {
     if (is_num(v)) { *out = v; return 1; }
     return is_str(v) && text_num(AS_STR(v)->dp, AS_STR(v)->len, out);
 }
+int lua_number(SpValue v, double *out) {
+    SpValue n;
+    if (!to_num(v, &n)) return 0;
+    *out = n.type == T_INT ? (double)n.as.i : n.as.f;
+    return 1;
+}
 /* a double as an integer when it is one that fits */
 static int dbl_int(double d, int64_t *out) {
     if (!(d >= -9223372036854775808.0 && d < 9223372036854775808.0)) return 0;
@@ -1280,7 +1286,20 @@ static int round_to(VM *vm, const char *fn, int argc, const SpValue *argv, SpVal
 }
 static int l_floor(VM *vm, int argc, SpValue *argv, SpValue *ret) { return round_to(vm, "floor", argc, argv, ret, floor); }
 static int l_ceil(VM *vm, int argc, SpValue *argv, SpValue *ret) { return round_to(vm, "ceil", argc, argv, ret, ceil); }
+static uint64_t xorshift(uint64_t x) { x ^= x >> 12; x ^= x << 25; return x ^ (x >> 27); }
 static void rng_make(LuaRng *g) {   /* the next 64 numbers */
+    if (g->love) {
+        uint64_t x = g->u[0];
+        g->at[(g->made >> 6) & 3] = x;
+        for (int n = 0; n < 64; n++) {
+            union { uint64_t i; double d; } v;
+            x = xorshift(x);
+            v.i = (UINT64_C(0x3FF) << 52) | ((x * UINT64_C(2685821657736338717)) >> 12);
+            g->ring[g->made++ & 255] = v.d - 1.0;
+        }
+        g->u[0] = x;
+        return;
+    }
     static const uint8_t K[4] = {63, 58, 55, 47}, Q[4] = {31, 19, 24, 21}, C[4] = {18, 28, 7, 8};
     for (int n = 0; n < 64; n++) {
         union { uint64_t i; double d; } v;
@@ -1316,16 +1335,41 @@ static void rng_seed(LuaRng *g, double d) {
 }
 static int l_random(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     LuaRng *const g = &vm->lua_rng;
-    SpValue a, b;
     if (g->made == 0) rng_seed(g, 0.0);
+    if (lua_random_in(vm, lua_rng_at((int64_t)(uintptr_t)g, g->pos), argc, argv, ret)) return 1;
+    g->pos++;
+    return 0;
+}
+int lua_random_in(VM *vm, double d, int argc, const SpValue *argv, SpValue *ret) {
+    SpValue a, b;
     if (argc > 0 && !to_num(argv[0], &a)) return badarg(vm, "random", 1, "number", argv[0]);
     if (argc > 1 && !to_num(argv[1], &b)) return badarg(vm, "random", 2, "number", argv[1]);
-    double d = lua_rng_at((int64_t)(uintptr_t)g, g->pos);
-    g->pos++;
     if (argc == 0) { *ret = v_float(d); return 0; }
     d = argc == 1 ? floor(d * dbl(a)) + 1.0 : floor(d * (dbl(b) - dbl(a) + 1.0)) + dbl(a);
     *ret = d >= -9007199254740992.0 && d <= 9007199254740992.0 && !(floor(d) < d) ? v_int((int64_t)d) : v_float(d);
     return 0;
+}
+uint64_t love_rng_state(VM *vm, const uint64_t *set) {
+    LuaRng *const g = &vm->love_rng;
+    if (set != NULL) { g->love = 1; g->u[0] = *set; g->pos = g->made = 0; rng_make(g); return *set; }
+    if (g->pos == g->made) return g->u[0];
+    uint64_t x = g->at[(g->pos >> 6) & 3];
+    for (int64_t i = g->pos & 63; i > 0; i--) x = xorshift(x);
+    return x;
+}
+/* love.math.random: a nil is an argument that is not there */
+int love_random(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    LuaRng *const g = &vm->love_rng;
+    const uint64_t first = 1U;
+    while (argc > 0 && argv[argc - 1].type == T_NIL) argc--;
+    if (g->made == 0) (void)love_rng_state(vm, &first);
+    if (lua_random_in(vm, lua_rng_at((int64_t)(uintptr_t)g, g->pos), argc, argv, ret)) return 1;
+    g->pos++;
+    return 0;
+}
+LuaRng *lua_rng_of(VM *vm, const NativeDesc *d) {
+    LuaRng *const g = d->fn == l_random ? &vm->lua_rng : d->fn == love_random ? &vm->love_rng : NULL;
+    return g != NULL && g->made != 0 ? g : NULL;
 }
 static int l_randomseed(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     SpValue a;
@@ -2733,7 +2777,7 @@ int lua_co_native(const NativeDesc *d) { return d->fn == l_coresume || d->fn == 
 int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
         {l_ext, 28}, {l_getmeta, 29}, {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_char, -1}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
-        {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}, {l_insert, 24}, {l_type, 25}, {l_cat, -2}, {l_next, 26}, {l_random, -3}, {l_rawget, 27}};
+        {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}, {l_insert, 24}, {l_type, 25}, {l_cat, -2}, {l_next, 26}, {l_random, -3}, {love_random, -3}, {l_rawget, 27}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;
 }

@@ -28,9 +28,11 @@ extern const char *const blend_names[BL_COUNT];
 Canvas *canvas_peek(SpValue v); /* NULL when it is not a canvas; its pixels may be read and written */
 Canvas *canvas_raw(SpValue v);  /* the same, but the pixels here may be older than those in graphics memory */
 void canvas_sync(Canvas *c, int write); /* makes the pixels here the current ones; write: 1 = they are going to change, 2 = only how they are read is */
+void canvas_tint(Canvas *c, const double *rgba);
 void gpu_drop(GTex *g);
 /* what the renderer needs of a window with an OpenGL context: its functions, a way to show what was drawn, the size of the window */
 typedef struct GlHost { void *self; void *(*proc)(void *self, const char *name); void (*swap)(void *self); void (*size)(void *self, int *w, int *h); } GlHost;
+int ren_set(SpValue v, const double *m, const double *col); /* gives a renderer another matrix (6 numbers) or colour (4); 0: v is no renderer */
 int gpu_start(const GlHost *h);
 void gpu_stop(void);
 int gpu_present(SpValue canvas);

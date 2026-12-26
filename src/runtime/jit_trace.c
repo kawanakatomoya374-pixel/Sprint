@@ -1322,6 +1322,23 @@ static int ta_mem_load(TraceAsm *a, uint8_t dst, uint8_t ra, uint32_t off) {
     return ta_stencil(a, ST_tr_mem_load, &p);
 }
 #endif
+#if SP_JIT_X86
+/* dst = the function the trace's loop is in: vm->frames[vm->nframes - 1].fn (r13 is &vm->ileft) */
+static int ta_own_fn(TraceAsm *a, uint8_t dst) {
+    const int32_t n = (int32_t)offsetof(VM, nframes) - (int32_t)offsetof(VM, ileft), f = (int32_t)offsetof(VM, frames) - (int32_t)offsetof(VM, ileft);
+    const uint8_t r = dst >= 8U ? 0x04U : 0U, m = (uint8_t)(0x85U | (dst & 7U) << 3);
+    _Static_assert(offsetof(Frame, fn) == 0U && sizeof(Frame) < 128U, "Frame");
+    if (a->len + 24U > sizeof a->bytes) return 0;
+    a->bytes[a->len++] = (uint8_t)(0x49U | r); a->bytes[a->len++] = 0x63U; a->bytes[a->len++] = m; memcpy(a->bytes + a->len, &n, 4U); a->len += 4U;   /* movsxd dst, [r13 + n] */
+    if (!ta_imul_imm(a, dst, dst, (int32_t)sizeof(Frame))) return 0;
+    if (a->len + 16U > sizeof a->bytes) return 0;
+    a->bytes[a->len++] = (uint8_t)(0x49U | r); a->bytes[a->len++] = 0x03U; a->bytes[a->len++] = m; memcpy(a->bytes + a->len, &f, 4U); a->len += 4U;   /* add dst, [r13 + f] */
+    a->bytes[a->len++] = (uint8_t)(0x48U | (dst >= 8U ? 5U : 0U)); a->bytes[a->len++] = 0x8bU; a->bytes[a->len++] = (uint8_t)(0x40U | (dst & 7U) << 3 | (dst & 7U));
+    if ((dst & 7U) == 4U) a->bytes[a->len++] = 0x24U;
+    a->bytes[a->len++] = (uint8_t)(256U - sizeof(Frame));   /* mov dst, [dst - sizeof(Frame)] */
+    return 1;
+}
+#endif
 static int ta_ref_guard(TraceAsm *a, uint8_t ra, uint64_t ptr) {
     return ta_reg_imm(a, 10U, ptr) && ta_reg_binop(a, ra, 10U, 0x39U) && ta_jcc(a, 0x85U, a->gl);
 }
@@ -3413,6 +3430,9 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 goto done;
 #endif
             }
+#if SP_JIT_X86
+            if (in->a == 0U) { if (dst >= 16U || !ta_own_fn(a, dst)) goto done; ra = dst; }
+#endif
             if (dst >= 16U || ra >= 16U || !ta_mem_load(a, dst, ra, (uint32_t)offsetof(SFunc, up)) ||
                 !ta_mem_load(a, dst, dst, in->aux * 8U)) goto done;
             break;
@@ -6108,6 +6128,7 @@ static int trace_build_ir_path_impl(Proto *p, const SpValue *locals, const SpVal
     uint32_t slot_count, backedge = 0U, exit_pc = 0U;
     size_t stack_capacity;
     unsigned depth;
+    const LuaRng *rng_g = NULL;   /* ... of this generator */
     SpTIRValue rng_pos = 0U;      /* math.random: the position after the calls so far */
     int have_exit = 0, stored = 0, array_stored = 0, ast_other = 0, fwd_done = 0, ok = 0;
     SpTIRValue ast_a[16], ast_b[16], ast_v[16], ag_x[48], ag_y[48];
@@ -6361,7 +6382,9 @@ walk:
                 break;
             case OP_LOAD_UPVAL: case OP_STORE_UPVAL:
                 po->arg = (uint16_t)rd16(wc + pc + 1U);
+#if !SP_JIT_X86
                 if (lvl == 0U) goto done;
+#endif
                 break;
             case OP_CALL: case OP_CALL_SPREAD: case OP_INVOKE: case OP_INVOKE_SPREAD: case OP_INVOKE_NAMED: {
                 const int inv = op != OP_CALL && op != OP_CALL_SPREAD;
@@ -7462,6 +7485,15 @@ walked:
                 stack[depth++] = r;
                 break;
             }
+            if (g_tvm->lua && ir->value_types[a] == SP_TIR_T_REF && a < TRACE_LIM && b < TRACE_LIM && skey[b] != NULL && ihint[a] != NULL && trace_ir_runtime_type(ir, a) == (uint8_t)T_INSTANCE) {
+                /* obj:method() in Lua code on an object of the host program: the method of its class, which never changes */
+                const SpValue *const m = lua_method_peek(g_tvm, (SpValue){.w = (uint8_t)T_INSTANCE, .as.i = (int64_t)(uintptr_t)ihint[a]}, skey[b]);
+                if (m == NULL || m->type != T_FUNCTION) { why = "object of the host: not a method"; goto done; }
+                if (!trace_guard_once(ir, &gs, 0, a, (uint64_t)(uintptr_t)ihint[a]->cls) || !trace_pin(*m) || !sp_tir_emit_const_ref(ir, (uint8_t)T_FUNCTION, (uint64_t)(uintptr_t)m->as.o, &r) || r >= TRACE_LIM) goto done;
+                fhint[r] = AS_FUNC(*m);
+                stack[depth++] = r;
+                break;
+            }
 #if SP_JIT_X86
             if (ir->value_types[a] == SP_TIR_T_REF && ir->value_types[b] == SP_TIR_T_REF && a < TRACE_LIM && b < TRACE_LIM && skey[b] == NULL && thint[a] != NULL && ntsw == 0U && ntst == 0U &&
                 SEEN(po) != NULL && SEEN(po)->type == T_FUNCTION && trace_ir_runtime_type(ir, a) == (uint8_t)T_TABLE && trace_ir_runtime_type(ir, b) == (uint8_t)T_STRING) {
@@ -7948,13 +7980,15 @@ walked:
             SpTIRType fty = SP_TIR_T_I64;
             unsigned k;
             const int is_set = po->op == OP_STORE_UPVAL;
-            if (blvl == 0U || ffn[blvl] == 0U || ffh[blvl] == NULL || po->arg >= (unsigned)ffh[blvl]->nup) goto done;
-            cell = ffh[blvl]->up[po->arg];
+            const SFunc *const uf = blvl == 0U ? g_tvm->frames[g_tvm->nframes - 1].fn : ffh[blvl];   /* the loop's own function: the frame on top while the trace runs */
+            const SpTIRValue ufn = blvl == 0U ? 0U : ffn[blvl];
+            if ((blvl != 0U && ufn == 0U) || uf == NULL || po->arg >= (unsigned)uf->nup) goto done;
+            cell = uf->up[po->arg];
             if (cell == NULL) goto done;
-            for (k = 0U; k < nucm; k++) if (ucm[k].fn == ffn[blvl] && ucm[k].idx == po->arg) { cv = ucm[k].cell; break; }
+            for (k = 0U; k < nucm; k++) if (ucm[k].fn == ufn && ucm[k].idx == po->arg) { cv = ucm[k].cell; break; }
             if (cv == 0U) {
-                if (nucm >= 16U || !sp_tir_emit_ucell(ir, ffn[blvl], po->arg, &cv)) goto done;
-                ucm[nucm].fn = ffn[blvl]; ucm[nucm].idx = po->arg; ucm[nucm].cell = cv; nucm++;
+                if (nucm >= 16U || !sp_tir_emit_ucell(ir, ufn, po->arg, &cv)) goto done;
+                ucm[nucm].fn = ufn; ucm[nucm].idx = po->arg; ucm[nucm].cell = cv; nucm++;
             }
             if (is_set) {
                 if (depth == 0U) goto done;
@@ -8021,16 +8055,18 @@ walked:
                 }
 #endif
 #if SP_JIT_RAW
-                if (nf != NULL && nf->nat != NULL && g_tvm->lua && lua_trace_native(nf->nat) == -3) {   /* math.random: the position in the ring is read once, and written back with the iteration's other stores */
+                if (nf != NULL && nf->nat != NULL && g_tvm->lua && lua_trace_native(nf->nat) == -3) {   /* math.random and love.math.random: the position in the ring is read once, and written back with the iteration's other stores */
                     SpTIRValue ga, pa, one;
                     const SpTIRValue lo = n != 0U ? args[0] : 0U;
-                    if (n > 2U || po->pred != 0U || g_tvm->lua_rng.made == 0) { why = "math.random: where"; goto done; }
+                    LuaRng *const rg = lua_rng_of(g_tvm, nf->nat);
+                    if (n > 2U || po->pred != 0U || rg == NULL || (rng_pos != 0U && rng_g != rg)) { why = "math.random: where"; goto done; }
                     if (ir->value_types[fv] == SP_TIR_T_REF && !trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf)) goto done;
                     for (unsigned k = 0U; k < n; k++) {
                         if (ir->value_types[args[k]] == SP_TIR_T_I64 && !sp_tir_emit_unary(ir, SP_TIR_I2F, args[k], &args[k])) goto done;
                         if (ir->value_types[args[k]] != SP_TIR_T_F64 || (n == 2U && ir->value_types[lo] != SP_TIR_T_I64)) { why = "math.random: argument"; goto done; }
                     }
-                    if (!sp_tir_emit_const_i64(ir, (int64_t)(uintptr_t)&g_tvm->lua_rng, &ga) || !sp_tir_emit_const_i64(ir, (int64_t)(uintptr_t)&g_tvm->lua_rng.pos, &pa) || !sp_tir_emit_const_i64(ir, 1, &one)) goto done;
+                    if (!sp_tir_emit_const_i64(ir, (int64_t)(uintptr_t)rg, &ga) || !sp_tir_emit_const_i64(ir, (int64_t)(uintptr_t)&rg->pos, &pa) || !sp_tir_emit_const_i64(ir, 1, &one)) goto done;
+                    rng_g = rg;
                     if (rng_pos == 0U && !sp_tir_emit_rload(ir, SP_TIR_T_I64, 8U, pa, &rng_pos)) goto done;
                     if (!sp_tir_emit_ffcall(ir, SP_TIR_T_F64, (uint64_t)(uintptr_t)lua_rng_at, 2U, ga, rng_pos, &r) || !sp_tir_emit_binary(ir, SP_TIR_IADD, rng_pos, one, &rng_pos)) goto done;
                     if (!sp_tir_emit_rstore(ir, pa, 8U, rng_pos)) goto done;

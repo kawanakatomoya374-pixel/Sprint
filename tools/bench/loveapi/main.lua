@@ -18,6 +18,6 @@ local T={
 local fr=0 local res={}
 function love.draw()
  fr=fr+1 local n=4000
- for i,t in ipairs(T) do local a=love.timer.getTime() t[2](n) local b=(love.timer.getTime()-a)/n*1e9 if fr>12 then res[i]=math.min(res[i] or 1e9,b) end g.setColor(1,1,1) end
+ for i,t in ipairs(T) do g.flushBatch() local a=love.timer.getTime() t[2](n) local b=(love.timer.getTime()-a)/n*1e9 if fr>12 then res[i]=math.min(res[i] or 1e9,b) end g.setColor(1,1,1) end
  if fr>=40 then for i,t in ipairs(T) do print(("%-20s %8.0f"):format(t[1],res[i])) end love.event.quit() love.draw=nil end
 end

@@ -15,7 +15,7 @@ func use_matrix(m):
 func send_matrix():
     let m = mat
     if len(m) == 6:
-        target.set_matrix(m[0], m[1], m[2], m[3], m[4], m[5])
+        _love.place(target, m)
     else:
         target.set_matrix(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15])
 # bring a render target to the current state
@@ -80,6 +80,7 @@ func apply_scissor():
 func apply_blend():
     target.set_blend(blend_name)
 const BLENDS = ["alpha", "add", "subtract", "multiply", "lighten", "darken", "screen", "replace", "none"]
+let BLEND_OF = {"alphamultiply": {}, "premultiplied": {}}      # what name_blend gave, and the pair of names
 func name_blend(m, a):
     one_of("blend mode", m, BLENDS)
     one_of("blend alpha mode", a, ["alphamultiply", "premultiplied"])
@@ -97,16 +98,14 @@ func name_blend(m, a):
             return m
 # run f with the coordinate system moved as the arguments of draw() say
 func g_setColor(r, g = nil, b = nil, a = nil):
-    if g == nil:
-        r = _love.list(r)
-        a = r[3] if len(r) > 3 else nil
-        b = r[2]
-        g = r[1]
-        r = r[0]
-    color = [r, g, b, a ?? 1.0]
-    target.set_color(r, g, b, a ?? 1.0)
+    if b == nil:
+        color = _love.tint(target, r, g, b, a)
+        return
+    a ??= 1.0
+    color = [r, g, b, a]
+    target.set_color(r, g, b, a)
 func g_getColor():
-    return f32(color)
+    return _love.shade(color)
 func g_setBackgroundColor(r, g = nil, b = nil, a = nil):
     back = color4(r, g, b, a)
 func g_getBackgroundColor():
@@ -224,7 +223,10 @@ func g_setShader(s = nil):
     if s != shader:
         calls["shaderswitches"] += 1
     shader = s
-    retarget()
+    if rich and gpu > 0:
+        rend.set_shader(s.sh if s != nil else nil)      # the rest is as it was
+    else:
+        retarget()
 func g_validateShader(gles, a, b = nil):
     try:
         compiled(a, b)
@@ -278,9 +280,10 @@ func g_polygon(mode, ...p):
 func g_points(...p):
     let q = flat(p)
     if len(q) > 0 and type(q[0]) == "array":      # {{x, y, r, g, b, a}, ...}
+        let c = _love.shade(color)
         for v in q:
             if len(v) > 2:
-                target.set_color(v[2] * color[0], v[3] * color[1], v[4] * color[2], (v[5] if len(v) > 5 else 1.0) * color[3])
+                target.set_color(v[2] * c[0], v[3] * c[1], v[4] * c[2], (v[5] if len(v) > 5 else 1.0) * c[3])
             target.points([v[0], v[1]], point_size)
         target.set_color(color[0], color[1], color[2], color[3])
     else:
@@ -382,10 +385,9 @@ func text_at(run, x, y, r, sx, sy, ox, oy, kx, ky):
     y ??= 0
     if r == nil and sx == nil and ox == nil and oy == nil and kx == nil and ky == nil and len(mat) == 6:
         # moved only: the matrix with another origin
-        let m = mat
-        target.set_matrix(m[0], m[1], m[2], m[3], m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+        _love.turn(target, mat, 0, x, y)
         run.draw(target)
-        target.set_matrix(m[0], m[1], m[2], m[3], m[4], m[5])
+        _love.place(target, mat)
         return
     let old = mat
     use_matrix(placed(old, x, y, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0))
@@ -699,6 +701,9 @@ func g_setCanvas(c = nil, ...more):
     if c == nil:
         set_targets([], nil, 0)
         return
+    if len(more) == 0 and is_instance(c, Texture) and c.kind == "Canvas" and c.dim == "2d" and c.fmt not in DEPTH_FORMATS:
+        set_targets([[c, 0, 0]], nil, 0)
+        return
     let list = []
     let ds = nil
     let flags_ = 0
@@ -829,17 +834,20 @@ func g_push(what = "transform"):
     if what == "all":
         push_all()
     else:
-        stack.append([mat, nil])
+        stack.append(mat)                # (six or sixteen numbers; push_all has two elements)
 func push_all():
     stack.append([mat, [color, back, scissor, pen_font, line_width, line_style, line_join, point_size, blend, [rts, rts_ds, rts_flags], shader, stencil_cmp, stencil_ref, depth_cmp, depth_write, cull, winding, wire, color_mask, blend_name]])
 func g_pop():
     if len(stack) == 0:
         fail("Minimum stack depth reached (more pops than pushes?)")
-    let [m, all] = stack.pop()
-    if all == nil:
-        use_matrix(m)
+    let m = stack.pop()
+    if len(m) == 2:
+        pop_all(m[0], m[1])
+    elif len(m) == 6 and len(mat) == 6:
+        mat = m
+        _love.place(target, m)
     else:
-        pop_all(m, all)
+        use_matrix(m)
 func pop_all(m, all):
     mat = m
     color = all[0]
@@ -867,28 +875,28 @@ func pop_all(m, all):
     else:
         set_targets(a, b, c)
 func g_origin():
-    use_matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    if len(mat) == 6:
+        mat = UPRIGHT
+        _love.place(target, UPRIGHT)
+    else:
+        use_matrix(UPRIGHT)
 func g_translate(x, y):
-    let m = mat
-    if len(m) != 6:
-        use_matrix(product(m, [1.0, 0.0, 0.0, 1.0, x, y]))
-        return
-    use_matrix([m[0], m[1], m[2], m[3], m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
+    if len(mat) != 6:
+        use_matrix(product(mat, [1.0, 0.0, 0.0, 1.0, x, y]))
+    else:
+        mat = _love.turn(target, mat, 0, x, y)
 func g_scale(sx, sy = nil):
-    let m = mat
-    let t = sy ?? sx
-    if len(m) != 6:
-        use_matrix(product(m, [sx, 0.0, 0.0, t, 0.0, 0.0]))
-        return
-    use_matrix([m[0] * sx, m[1] * sx, m[2] * t, m[3] * t, m[4], m[5]])
+    if len(mat) != 6:
+        use_matrix(product(mat, [sx, 0.0, 0.0, sy ?? sx, 0.0, 0.0]))
+    else:
+        mat = _love.turn(target, mat, 1, sx, sy)
 func g_rotate(r):
-    let m = mat
-    let c = mth.cos(r)
-    let s = mth.sin(r)
-    if len(m) != 6:
-        use_matrix(product(m, [c, s, -s, c, 0.0, 0.0]))
-        return
-    use_matrix([m[0] * c + m[2] * s, m[1] * c + m[3] * s, m[2] * c - m[0] * s, m[3] * c - m[1] * s, m[4], m[5]])
+    if len(mat) != 6:
+        let c = mth.cos(r)
+        let s = mth.sin(r)
+        use_matrix(product(mat, [c, s, -s, c, 0.0, 0.0]))
+    else:
+        mat = _love.turn(target, mat, 2, r, nil)
 func g_shear(kx, ky):
     use_matrix(product(mat, [1.0, ky, kx, 1.0, 0.0, 0.0]))
 
@@ -908,9 +916,15 @@ func g_intersectScissor(x, y, w, h):
     let y0 = max2(scissor[1], y)
     g_setScissor(x0, y0, max2(0, min2(scissor[0] + scissor[2], x + w) - x0), max2(0, min2(scissor[1] + scissor[3], y + h) - y0))
 func g_setBlendMode(m, a = nil):
-    blend_name = name_blend(m, a ?? "alphamultiply")
-    blend = [m, a ?? "alphamultiply"]
-    apply_blend()
+    let known = BLEND_OF[a ?? "alphamultiply"]
+    let b = known[m] if known != nil else nil
+    if b == nil:
+        let name = name_blend(m, a ?? "alphamultiply")
+        b = [name, [m, a ?? "alphamultiply"]]
+        BLEND_OF[a ?? "alphamultiply"][m] = b
+    blend_name = b[0]
+    blend = b[1]
+    target.set_blend(blend_name)
 func g_setLineWidth(w):
     line_width = w
     apply_line()
@@ -1002,7 +1016,7 @@ export const graphics = {
     getWidth: () => screen.width(), getHeight: () => screen.height(), getDimensions: () => [screen.width(), screen.height()],
     getPixelWidth: () => screen.width(), getPixelHeight: () => screen.height(), getPixelDimensions: () => [screen.width(), screen.height()],
     getDPIScale: () => 1.0, isActive: () => win != nil or screen != nil and not real, isGammaCorrect: () => false, isCreated: () => win != nil or not real,
-    reset: g_reset, present: () => on_present() if on_present != nil else nil, flushBatch: () => nil, discard: (...a) => nil,
+    reset: g_reset, present: () => on_present() if on_present != nil else nil, flushBatch: () => rend.settle() if rend != nil else nil, discard: (...a) => nil,
     setWireframe: g_setWireframe, isWireframe: () => wire, setColorMask: g_setColorMask, getColorMask: () => color_mask,
     getRendererInfo: () => ["OpenGL"] + _gl.gpu()[:3] if gpu > 0 else ["Sprint", "1.0", "Sprint", "software"],
     getSupported: (t = nil) => fill_table(t, {clampzero: true, fullnpot: true, glsl3: true, instancing: true, lighten: true, multicanvasformats: true, pixelshaderhighp: true, shaderderivatives: true}),

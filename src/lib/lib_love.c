@@ -1,6 +1,6 @@
 /* _love: the few pieces of the `love` module that are awkward in Sprint itself: the random generator of LÖVE (64-bit wrapping arithmetic),
  * gradient noise, and calls that ignore surplus arguments (a callback may take fewer parameters than LÖVE passes). */
-#include "sp.h"
+#include "canvas.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,9 +41,9 @@ static int l_seed(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = v_int((int64_t)s);
     return 0;
 }
-/* rand(box) -> a float in [0, 1); box is an array whose first element is the state */
+/* rand(box[, n or a, b]) -> a float in [0, 1), or as random(n), random(a, b); box is an array whose first element is the state */
 static int l_rand(VM *vm, int argc, SpValue *argv, SpValue *ret) {
-    (void)argc;
+    while (argc > 1 && argv[argc - 1].type == T_NIL) argc--;
     SpValue st;
     uint64_t x, r;
     union { uint64_t i; double d; } u;
@@ -53,10 +53,19 @@ static int l_rand(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     x ^= x >> 12;
     x ^= x << 25;
     x ^= x >> 27;
-    array_set(vm, AS_ARRAY(argv[0]), 0, v_int((int64_t)x));
     r = x * UINT64_C(2685821657736338717);
     u.i = (UINT64_C(0x3FF) << 52) | (r >> 12);
-    *ret = v_float(u.d - 1.0);
+    if (argc == 1) *ret = v_float(u.d - 1.0);
+    else if (lua_random_in(vm, u.d - 1.0, argc - 1, argv + 1, ret)) return 1;
+    array_set(vm, AS_ARRAY(argv[0]), 0, v_int((int64_t)x));
+    return 0;
+}
+
+/* the state of the generator behind love.math.random; random_state(v) sets it */
+static int l_random_state(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (argc > 0 && argv[0].type != T_INT) return vm_set_error(vm, E_TYPE, "a state is an int");
+    const uint64_t v = argc > 0 ? (uint64_t)argv[0].as.i : 0U;
+    *ret = v_int((int64_t)love_rng_state(vm, argc > 0 ? &v : NULL));
     return 0;
 }
 
@@ -136,6 +145,9 @@ static float perlin4(float x, float y, float z, float t) {
 static int l_noise(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     double v[4] = {0};
     float n;
+    if (argc > 4) argc = 4;
+    while (argc > 0 && argv[argc - 1].type == T_NIL) argc--;
+    if (argc == 0) return vm_set_error(vm, E_TYPE, "bad argument #1 to 'noise' (number expected, got no value)");
     for (int i = 0; i < argc; i++) {
         if (num(vm, argv[i], &v[i])) return 1;
         if (!(fabs(v[i]) < 1e15)) return vm_set_error(vm, E_VALUE, "noise: coordinate out of range");
@@ -329,9 +341,37 @@ static int l_sprite(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     for (int i = 0; i < 4; i++) v[13 + i] = argv[8].type == T_ARRAY && AS_ARRAY(argv[8])->len > i ? array_get(AS_ARRAY(argv[8]), i) : v_int(1);
     *ret = v_bool(1);
     for (int i = 0; i < 17; i++) {
+        if (v[i].type == T_INT) v[i] = v_float((double)v[i].as.i);
         if (at + i < d->len) array_set(vm, d, at + i, v[i]);
         else if (array_push(vm, d, v[i])) return 1;
     }
+    return 0;
+}
+/* add_sprite(data, i, x, y, r, sx, sy, ox, oy, kx, ky, qx, qy, qw, qh) -> the same for a white sprite that is new, its arguments not in a list */
+static int l_add_sprite(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    static const double usual[9] = {0, 0, 0, 1, 1, 0, 0, 0, 0};
+    double v[17];
+    *ret = v_bool(0);
+    if (argv[0].type != T_ARRAY || argv[1].type != T_INT) return 0;
+    SArray *d = AS_ARRAY(argv[0]);
+    if (argv[1].as.i * 17 != d->len) return 0;
+    for (int i = 0; i < 13; i++) {
+        const SpValue e = argv[2 + i];
+        if (e.type == T_FLOAT) v[i] = e.as.f;
+        else if (e.type == T_INT) v[i] = (double)e.as.i;
+        else if (e.type == T_NIL && i < 9) v[i] = i == 4 ? v[3] : usual[i];
+        else return 0;
+    }
+    v[13] = v[14] = v[15] = v[16] = 1.0;
+    *ret = v_bool(1);
+    if (d->len > 0 && d->h.xt == T_FLOAT && array_packed(d)) {
+        if (array_reserve(vm, d, d->len + 17)) return 1;
+        memcpy((double *)d->data + d->len, v, sizeof v);
+        d->len += 17;
+        return 0;
+    }
+    for (int i = 0; i < 17; i++) if (array_push(vm, d, v_float(v[i]))) return 1;
     return 0;
 }
 /* triangulate([x1, y1, x2, y2, ...]) -> [[x1, y1, x2, y2, x3, y3], ...] or nil: ears are cut off, in the order and with the single precision of
@@ -430,7 +470,99 @@ static int l_f32(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
+static const char *lua_name(SpValue v) {
+    return v.type == T_NIL ? "no value" : v.type == T_BOOL ? "boolean" : v.type == T_STRING ? "string" : v.type == T_FUNCTION ? "function" : v.type == T_TABLE || v.type == T_ARRAY ? "table" : "userdata";
+}
+static int number_arg(VM *vm, SpValue v, int i, const char *fn, double *out) {
+    if (v.type == T_FLOAT) *out = v.as.f;
+    else if (v.type == T_INT) *out = (double)v.as.i;
+    else if (!lua_number(v, out)) return vm_set_error(vm, E_TYPE, "bad argument #%d to '%s' (number expected, got %s)", i, fn, lua_name(v));
+    return 0;
+}
+static int give_matrix(VM *vm, SpValue target, const double *m) {
+    Canvas *c = canvas_raw(target);
+    if (c) memcpy(c->m, m, sizeof c->m);
+    else if (!ren_set(target, m, NULL)) return vm_set_error(vm, E_TYPE, "expected a canvas or a renderer, not %s", type_name(target));
+    return 0;
+}
+static int read_matrix(VM *vm, SpValue v, double *m) {
+    const SArray *a = v.type == T_ARRAY ? AS_ARRAY(v) : NULL;
+    if (a == NULL || a->len != 6) return vm_set_error(vm, E_TYPE, "a matrix has 6 numbers");
+    if (a->h.xt == T_FLOAT && array_packed(a)) memcpy(m, a->data, 6U * sizeof *m);
+    else for (int i = 0; i < 6; i++) if (num(vm, array_get(a, i), &m[i])) return 1;
+    return 0;
+}
+/* place(target, m): what is drawn from now on goes through m */
+static int l_place(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc; (void)ret;
+    double m[6];
+    return read_matrix(vm, argv[1], m) || give_matrix(vm, argv[0], m);
+}
+/* turn(target, m, what, x, y) -> m moved (0), scaled (1, y nil: as x) or rotated (2, by x); the target gets it as well */
+static int l_turn(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    static const char *const names[3] = {"translate", "scale", "rotate"};
+    double m[6], x, y = 0.0;
+    if (read_matrix(vm, argv[1], m)) return 1;
+    const SpValue sx = argv[2].type == T_INT && argv[2].as.i == 1 && argv[3].type == T_NIL ? v_int(1) : argv[3];
+    const int64_t k = argv[2].type == T_INT && argv[2].as.i >= 0 && argv[2].as.i < 3 ? argv[2].as.i : 0;
+    if (number_arg(vm, sx, 1, names[k], &x)) return 1;
+    if (k == 1 && argv[4].type == T_NIL) y = x;
+    else if (k != 2 && number_arg(vm, argv[4], 2, names[k], &y)) return 1;
+    if (k == 0) {
+        m[4] = m[0] * x + m[2] * y + m[4];
+        m[5] = m[1] * x + m[3] * y + m[5];
+    } else if (k == 1) {
+        m[0] *= x; m[1] *= x; m[2] *= y; m[3] *= y;
+    } else {
+        const double c = cos(x), s = sin(x), a = m[0], b = m[1];
+        m[0] = a * c + m[2] * s; m[1] = b * c + m[3] * s;
+        m[2] = m[2] * c - a * s; m[3] = m[3] * c - b * s;
+    }
+    if (give_matrix(vm, argv[0], m)) return 1;
+    *ret = v_obj(T_ARRAY, vm_new_floats(vm, m, 6));
+    return 0;
+}
+/* tint(target, r, g, b, a) or tint(target, list) -> [r, g, b, a], which is the target's colour from now on */
+static int l_tint(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    SpValue v[4];
+    double c[4];
+    for (int i = 0; i < 4; i++) v[i] = i + 1 < argc ? argv[i + 1] : v_nil();
+    if (v[0].type == T_TABLE) {   /* its own elements, whatever its metatable says */
+        const STable *t = SP_INTS(AS_TABLE(v[0]));
+        for (int i = 0; i < 4; i++) { const int64_t e = table_find_int(t, i + 1); v[i] = e >= 0 ? t->ents[e].val : v_nil(); }
+    } else if (v[0].type == T_ARRAY) {
+        const SArray *a = AS_ARRAY(v[0]);
+        for (int i = 0; i < 4; i++) v[i] = i < a->len ? array_get(a, i) : v_nil();
+    }
+    if (v[3].type == T_NIL) v[3] = v_float(1.0);
+    for (int i = 0; i < 4; i++) if (number_arg(vm, v[i], i + 1, "setColor", &c[i])) return 1;
+    for (int i = 0; i < 4; i++) c[i] = c[i] > 0.0 ? c[i] < 1.0 ? c[i] : 1.0 : 0.0;
+    if (!ren_set(argv[0], NULL, c)) {
+        Canvas *k = canvas_raw(argv[0]);
+        if (!k) return vm_set_error(vm, E_TYPE, "expected a canvas or a renderer, not %s", type_name(argv[0]));
+        canvas_tint(k, c);
+    }
+    *ret = v_obj(T_ARRAY, vm_new_floats(vm, c, 4));
+    return 0;
+}
+
+/* shade([r, g, b, a]): what it is as a colour: 0 to 1, in single precision */
+static int l_shade(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    double c[4];
+    if (argv[0].type != T_ARRAY || AS_ARRAY(argv[0])->len != 4) return vm_set_error(vm, E_TYPE, "a colour has 4 numbers");
+    for (int i = 0; i < 4; i++) {
+        if (number_arg(vm, array_get(AS_ARRAY(argv[0]), i), i + 1, "setColor", &c[i])) return 1;
+        c[i] = c[i] > 0.0 ? c[i] < 1.0 ? (double)(float)c[i] : 1.0 : 0.0;
+    }
+    *ret = v_obj(T_ARRAY, vm_new_floats(vm, c, 4));
+    return 0;
+}
+
 const NativeDesc lib_love_fns[] = {
+    {"shade", 1, 1, l_shade},
+    {"place", 2, 2, l_place}, {"add_sprite", 15, 15, l_add_sprite}, {"turn", 5, 5, l_turn}, {"tint", 2, 5, l_tint},
     {"f32", 1, 1, l_f32},
     {"triangulate", 1, 1, l_triangulate}, {"convex", 1, 1, l_convex},
     {"sprite", 9, 9, l_sprite},
@@ -438,7 +570,7 @@ const NativeDesc lib_love_fns[] = {
     {"cpus", 0, 0, l_cpus},
     {"where", 1, 1, l_where}, {"brief", 1, 1, l_brief},
     {"list", 1, 1, l_list}, {"flat", 1, 1, l_flat}, {"table", 1, 1, l_table},
-    {"seed", 2, 2, l_seed}, {"rand", 1, 1, l_rand}, {"noise", 1, 4, l_noise}, {"call", 2, 2, l_call}, {NULL, 0, 0, NULL}};
+    {"seed", 2, 2, l_seed}, {"rand", 1, 3, l_rand}, {"random", 0, -1, love_random}, {"random_state", 0, 1, l_random_state}, {"noise", 0, -1, l_noise}, {"call", 2, 2, l_call}, {NULL, 0, 0, NULL}};
 /* those compiled code may call directly: they run no program code, and one that fails has changed nothing (they may allocate) */
 int love_pure_native(const NativeDesc *d) {
     return d >= lib_love_fns && d < lib_love_fns + sizeof lib_love_fns / sizeof lib_love_fns[0] - 1 && d->fn != l_call;

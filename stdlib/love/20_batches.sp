@@ -88,11 +88,20 @@ export class SpriteBatch extends Base:
         if i < 1 or i > self.tex.layers:
             fail(f"Invalid layer: {i} (Texture has {self.tex.layers} layers)")
         return i - 1
-    func add(self, ...a):
+    func add(self, q = nil, x = nil, y = nil, r = nil, sx = nil, sy = nil, ox = nil, oy = nil, kx = nil, ky = nil):
+        let t = self.tex
+        let n = self.n
+        if not (is_instance(q, Quad) and self.extra == nil and self.color == nil and q.layer == 0 and q.sw == t.pw and q.sh == t.ph and _love.add_sprite(self.data, n, x, y, r, sx, sy, ox, oy, kx, ky, q.x, q.y, q.w, q.h)):
+            self.add_any(q, x, y, r, sx, sy, ox, oy, kx, ky)
+        n += 1
+        self.n = n
+        if n > self.size:
+            self.size = n
+        return n
+    func add_any(self, ...a):
+        while len(a) > 0 and a[len(a) - 1] == nil:
+            a.pop()
         self.fill(self.n, a)
-        self.n += 1
-        self.size = max2(self.size, self.n)
-        return self.n
     func addLayer(self, layer, ...a):
         self.fill(self.n, a, self.check_layer(layer))
         self.n += 1
@@ -504,7 +513,7 @@ export class ParticleSystem extends Base:
         self.list = []
         self.quads = []
     func rnd(self, a, b):
-        return a if a == b else a + _love.rand(rng.state) * (b - a)
+        return a if a == b else a + _love.random() * (b - a)
     func emit(self, n):
         for i in range(n):
             if len(self.list) >= self.max:

@@ -70,7 +70,7 @@ static int arg_num(VM *vm, SpValue v, double *out) {
     if (v.type == T_INT) *out = (double)v.as.i;
     else if (v.type == T_FLOAT) *out = v.as.f;
     else if (v.type == T_BOOL) *out = sp_truthy(v);
-    else return vm_set_error(vm, E_TYPE, "expected a number, not %s", type_name(v));
+    else if (!vm->lua || !lua_number(v, out)) return vm_set_error(vm, E_TYPE, "expected a number, not %s", type_name(v));
     return 0;
 }
 static int arg_int(VM *vm, SpValue v, int lo, int hi, int *out) {

@@ -3540,9 +3540,26 @@ static int after_call(JC *c, uint32_t next_pc) {
 
 /* construction `Class(args)` through the interpreter's fast path (class_analyze): see stencil uctor */
 void vm_class_analyze(SClass *cls);   /* vm/class.c */
+static int do_exit_here(JC *c);
 static int do_construct(JC *c, uint32_t pc, int len, int argc, SClass *k) {
     int pf = c->dep - 1 - argc;
     if (k->fast == 0) vm_class_analyze(k);
+    const SFunc *const made_by = k->fast == 1 ? k->init : k->ctor;
+    if (c->cur_ic == 0 && made_by != NULL && made_by->proto != NULL) {
+        /* This code runs often and the constructor does not: an object that is made once (`font ??= Font()`) or when a cache misses. The place is left
+         * to the interpreter; it is no reason to leave the whole function to it. */
+        const Proto *const kp = made_by->proto;
+        const int slow = k->fast != 1 || (kp->ndefaults > 0 && kp != c->p && kp->defk_state != 1);
+        if (slow && !kp->junit && kp->jcall != 1 && kp->jcall < 0x3fffffff) {
+            if (!do_exit_here(c)) return 0;
+            c->dep = pf;
+            Ent *const r = push(c, EK_MEM, TY_UNK, 0);
+            if (!r) return 0;
+            r->ppc = pc;
+            c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+            return 1;
+        }
+    }
     if (k->fast != 1) FAIL("class not analysed");
     const SFunc *init = k->init;
     Proto *const ip = init ? init->proto : NULL;
@@ -4341,7 +4358,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         const NativeDesc *nd = AS_FUNC(*f->hint)->nat;
         if (SP_JIT_X86 && lua_co_yields(nd) && c->cur_ic == 0) return emit_coyield(c, pc, len, pf, argc, nd);
         if (lua_co_native(nd) && argc >= nd->min_args && c->cur_ic == 0) return emit_coresume(c, pc, len, pf, argc, nd);
-        if ((math_pure_native(nd) || lua_pure_native(nd)) && argc >= nd->min_args && (nd->max_args == -1 || argc <= nd->max_args)) {
+        if ((math_pure_native(nd) || lua_pure_native(nd) || love_pure_native(nd)) && argc >= nd->min_args && (nd->max_args == -1 || argc <= nd->max_args)) {
             if (!emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_luavalue)) return 0;
             c->st[c->dep - 1].hint = call_result_hint(c, pc + (uint32_t)len);
             return 1;
@@ -5228,7 +5245,7 @@ static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nativ
     const SFunc *const f = AS_FUNC(argv[-1]);
     if (f->nat != NULL) {   /* a function of the libraries that has no effect when it fails: the value is made here */
         const NativeDesc *const nd = f->nat;
-        if (!SP_JIT_X86 || (!lua_pure_native(nd) && !math_pure_native(nd))) return 0;   /* (only the x86 code knows the answer 2) */
+        if (!SP_JIT_X86 || (!lua_pure_native(nd) && !math_pure_native(nd) && !love_pure_native(nd))) return 0;   /* (only the x86 code knows the answer 2) */
         if (want) return jh_lua_spread(vm, argv, argc, &argv[-1], (NativeFn)(uintptr_t)nd, 0U) ? 2 : 0;
         const unsigned m = nd->max_args >= 0 && argc > (unsigned)nd->max_args ? (unsigned)nd->max_args : argc;
         if ((at & 6U) != 0U && (int)m >= nd->min_args && lua_many(nd)) vm->mv_ask = (at & 2U) != 0U || lua_mv_wanted(vm, &vm->frames[vm->nframes - 1]);
