@@ -165,6 +165,7 @@ static int is_type_kw(int k) {
     return 0;
 }
 static Id *ID_main, *ID_va_start, *ID_va_arg, *ID_va_end, *ID_va_args, *ID_line, *ID_file, *ID_volatile2, *ID_inline2, *ID_asm2, *ID_asm3, *ID_default, *ID_bcp, *ID_btc, *ID_alloca;
+static Id *lab_f(Id *n);
 static void init_ids(void) {
     for (int i = 1; i < (int)(sizeof KWNAMES / sizeof *KWNAMES); i++) intern_s(KWNAMES[i])->kw = i;
     ID_main = intern_s("main"); ID_alloca = intern_s("__builtin_alloca"); ID_bcp = intern_s("__builtin_constant_p"); ID_btc = intern_s("__builtin_types_compatible_p"); ID_va_start = intern_s("va_start"); ID_va_arg = intern_s("va_arg"); ID_va_end = intern_s("va_end");
@@ -177,6 +178,7 @@ static void init_ids(void) {
     static const struct { const char *n; int b; } bi[] = {{"__builtin_ctz", 1}, {"__builtin_ctzl", 2}, {"__builtin_ctzll", 2}, {"__ctz64", 2}, {"__builtin_clz", 3}, {"__builtin_clzl", 4}, {"__builtin_clzll", 4},
         {"__builtin_bswap32", 5}, {"__builtin_bswap64", 6}, {"__sqrt", 20}, {"fabs", 22}, {"fabsf", 23}, {"__builtin_fabs", 22}, {"__builtin_fabsf", 23}, {"__floor", 24}, {"__ceil", 25}, {"__trunc", 26}, {"__rint", 27}};
     for (size_t i = 0; i < sizeof bi / sizeof *bi; i++) intern_s(bi[i].n)->bi = bi[i].b;
+    lab_f(intern_s("memcpy"))->bi = 40; lab_f(intern_s("memmove"))->bi = 41; lab_f(intern_s("memset"))->bi = 42; lab_f(intern_s("memcmp"))->bi = 43;       /* ir_memx */
 }
 
 /* ---------------------------------------------------------------- tokens */
@@ -1812,13 +1814,20 @@ static int spec_inline;     /* `inline` seen in it */
 static Type *cx_type(int dbl);
 static Type *ld_type(void);
 /* types do not record `volatile`: every name in the rest of such a declaration is marked, and a function that mentions a marked name keeps all its loads and stores */
+static int in_params;                   /* parsing a parameter list: an array dimension that is not a constant is a run-time one */
+static int vol_par;                     /* in the declarations of parameters */
+static int in_body;                     /* inside a function definition */
+static VEC(Id *) vol_tmp;               /* marks that end with the next function: parameters and local variables */
 static void mark_volatile(int t) {
-    int depth = 0;
+    int depth = 0, pd = 0, local = vol_par || in_body, args = 0;     /* args: the depth of a parameter list inside the declaration */
     for (; toks[t].k != T_EOF; t++) {
         Tok *k = &toks[t];
-        if (k->k == T_ID) { Id *id = k->u.id; if (!id->kw && !(id->sym && id->sym->kind == SK_TYPEDEF)) id->vol = 1; }
+        if (k->k == T_ID) { Id *id = k->u.id; if (!id->kw && !(id->sym && id->sym->kind == SK_TYPEDEF)) { if (!local && !args) id->vol = 1; else if (!id->vol) { id->vol = 2; VPUSH(vol_tmp, id); } } }
         else if (k->k == T_P) {
             if (k->u.p == P1(';') && !depth) return;
+            if (k->u.p == P1('(')) { pd++; if (!args && ((toks[t - 1].k == T_ID && !toks[t - 1].u.id->kw) || (toks[t - 1].k == T_P && toks[t - 1].u.p == P1(')')))) args = pd; }
+            if (k->u.p == P1(')')) { if (args == pd) args = 0; if (--pd < 0 && vol_par) return; }
+            if (k->u.p == P1(',') && !pd && !depth && vol_par) return;
             if (k->u.p == P1('{')) { if (!depth && toks[t - 1].k == T_P && toks[t - 1].u.p == P1(')')) return; depth++; }
             if (k->u.p == P1('}') && --depth < 0) return;
         }
@@ -2134,7 +2143,6 @@ static int is_vla_dim(void) {
     return 0;
 }
 
-static int in_params;                   /* parsing a parameter list: an array dimension that is not a constant is a run-time one */
 static int dim_not_const(void) {
     for (int k = tp; toks[k].k != T_EOF && !(toks[k].k == T_P && toks[k].u.p == P1(']')); k++)
         if (toks[k].k == T_ID && toks[k].u.id->kw != KW_SIZEOF && !(toks[k].u.id->sym && (toks[k].u.id->sym->kind == SK_CONST || toks[k].u.id->sym->kind == SK_TYPEDEF))) return 1;
@@ -2204,10 +2212,12 @@ static Type *decl_suffix(Type *ty) {
             for (;;) {
                 if (accept(P3('.', '.', '.'))) { ft->va = 1; break; }
                 int storage;
+                vol_par++;
                 Type *b = declspec(&storage);
                 in_params++;
                 Decl d = declarator(b);
                 in_params--;
+                vol_par--;
                 Type *pt = d.ty;
                 if (pt->k == K_ARR) pt = ptr_to(pt->b);
                 else if (pt->k == K_FUNC) pt = ptr_to(pt);
@@ -6552,7 +6562,11 @@ typedef struct { Id *id; int s, e; } FRng;
 static VEC(FRng) frng;
 static void function_body(Id *name, Type *ft, Id **pnames, int storage) {
     int s0 = clen;
+    in_body = 1;
     function_body_x(name, ft, pnames, storage);
+    in_body = 0;
+    for (int i = 0; i < vol_tmp.n; i++) if (vol_tmp.a[i]->vol == 2) vol_tmp.a[i]->vol = 0;
+    vol_tmp.n = 0;
     Id *l = lab_f(name);
     if ((l->lstatic || l->linl) && l->ltype == 1 && l->loff >= s0 && l->loff < clen) { FRng r = {l, s0, clen}; VPUSH(frng, r); }
 }
@@ -7403,7 +7417,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     cur_file = name;
     reset_macros();
     scope_mark.n = 0; scope_vla.n = 0; symstack.n = 0;
-    cfi_fns.n = 0;
+    cfi_fns.n = 0; vol_tmp.n = 0; in_body = in_params = vol_par = 0;
     push_scope();
     if (!obj) entry_code();
     if (obj) { lpcc_san = 0; compile_text("#define __LPCC_OBJ 1\n", 21); }
