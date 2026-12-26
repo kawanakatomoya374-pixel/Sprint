@@ -1050,6 +1050,7 @@ int lua_co_yields(const NativeDesc *d);          /* coroutine.yield */
 int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what coroutine.wrap calls: they ask for a switch */
 int lua_text_native(const NativeDesc *d);        /* library functions of strings and numbers a trace may call as they are: 1 = its result is a string, 2 = .. , 3 = string.format, 4 = string.find, 5 = tostring, 6 = string.match, 7 = what gmatch gives, 8 = tonumber; 0 = another one */
 SArray *lua_chars(VM *vm);
+int lua_calls_back(const NativeDesc *d, int argc, const SpValue *argv);   /* string.gsub with a function (argv NULL: it could be one): compiled code calls it by jh_luacall */
 int64_t lua_match_into(VM *vm, const SpValue *argv, int next, SpValue *res, int max);   /* the captures of a match of argv[1] in argv[0] from argv[2] on in res[]: their number, 0 = none, -1 = not all are strings, or an error;
                                   * next: as gmatch goes on, argv[2] = how far it is, res[max] = how far it is then */
 int64_t lua_find_pair(VM *vm, int argc, SpValue *argv);   /* string.find of strings: first << 32 | last, 0 = not found, -1 = with captures or an error */
@@ -1152,6 +1153,7 @@ int value_eq(SpValue a, SpValue b);
 int num_cmp(SpValue a, SpValue b, int *unordered); /* -1/0/1 */
 const char *type_name(SpValue v);
 void fmt_float(double d, char *buf);
+size_t fmt_general(char *out, double a, int prec);   /* a >= 0 as %.*g writes it; 0 = out of its range */
 size_t fmt_fixed(char *out, double a, int p, int away);   /* a >= 0 with p decimals as %.*f writes it (a tie: away from zero, or to even); 0 = out of its range */
 typedef struct Out {
     char *dst;

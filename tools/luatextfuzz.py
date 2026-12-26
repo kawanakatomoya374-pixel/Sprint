@@ -66,7 +66,7 @@ class Gen:
         if k == 14:
             what = self.pick("m[(%s)%%#m+1]" % self.int(1), "tostring(%s)" % self.num(), self.str(1), 'string.format("%%02x",(%s)%%256),16' % self.int(1), "(%s):match(\"%%d+\") or \"1\"" % self.str(1))
             return "local v=tonumber(%s) if v then if v==v and v<1e9 and v>-1e9 then f=f*0.5+v n=(n+math.floor(v))%%100003 end else n=n+1 end" % what
-        if k == 15: return "local v,q=(%s):gsub(\"%s\",%s) n=(n+q)%%100003 h=mix(h,v)" % (self.str(1), r.choice(PATS), self.pick('""', '"<%0>"', '"x"', 'string.upper', '{a="b",l="",["1"]="one"}'))
+        if k == 15: return "local v,q=(%s):gsub(\"%s\",%s) n=(n+q)%%100003 h=mix(h,v)" % (self.str(1), r.choice(PATS), self.pick('""', '"<%0>"', '"x"', 'string.upper', '{a="b",l="",["1"]="one"}', 'function(c) return "<"..c..">" end', 'function(c,d) if #c>1 then return nil end return #c+n%7 end', 'function(c) n=(n+(c:byte() or 0))%99991 return c:rep(2) end', 'function(c) return (c:gsub("%w",function(x) return x:upper().."." end)) end', 'function(c) return c~="a" and c:sub(-1) end'))
         return "n=(n+#(%s))%%100003" % self.str(1)
 
     def text(self):

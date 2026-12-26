@@ -2722,9 +2722,19 @@ ST kstr_v                       # slot H0 <- is slot H1 the interned string HQ (
 7:  movq $T_BOOL,H0(%r12)
     mov %rax,H0+8(%r12)
 
-ST hlen0                        # slot H0 <- length of the list H1 (a table without holes, or an empty one), then JIT_T
+ST hone                         # slot H0 <- slot H1 unless that is an array (several results of a call), then JIT_T
+    mov H1(%r12),%rax
+    cmp $T_ARRAY,%rax
+    je 9f
+    mov H1+8(%r12),%rcx
+    mov %rax,H0(%r12)
+    mov %rcx,H0+8(%r12)
+    jmp JIT_T
+9:
+
+ST hlen0                        # slot H0 <- length of the list H1 (a table without holes, or an empty one) or of a string, then JIT_T
     cmpq $T_TABLE,H1(%r12)
-    jne 9f
+    jne 8f
     mov H1+8(%r12),%rdi
     mov L_TAB_NENT(%rdi),%rax
     test %rax,%rax
@@ -2745,6 +2755,11 @@ ST hlen0                        # slot H0 <- length of the list H1 (a table with
 1:  movq $T_INT,H0(%r12)
     mov %rax,H0+8(%r12)
     jmp JIT_T
+8:  cmpq $T_STRING,H1(%r12)
+    jne 9f
+    mov H1+8(%r12),%rdi
+    movl L_SSTR_LEN(%rdi),%eax
+    jmp 1b
 9:
 
 ST hmeta_sc                     # slot H0 <- the field HQ2 where the __index (HQ) of the metatable of table(H1) leads, then JIT_T; H2, H3: the name cells

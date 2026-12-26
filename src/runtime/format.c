@@ -46,27 +46,28 @@ size_t fmt_fixed(char *out, double a, int p, int away) {
     if (p < 0 || p > 17 || !(a >= 0.0) || !scaled(a, p, away, &q)) return 0;
     return put_scaled(out, q, p);
 }
-/* %.14g of a number that is no integer, 1e-4 <= |d| < 1e14, as LuaJIT rounds it */
-static size_t fmt_g14(char *out, double d) {
-    const double a = fabs(d);
+/* a >= 0 as %.*g with prec digits writes it (a tie: away from zero, as LuaJIT rounds); 0 = out of its range, or it needs an exponent */
+size_t fmt_general(char *out, double a, int prec) {
     uint64_t q;
     int p;
-    if (!(a >= 1e-4 && a < 9.9999e13)) return 0;
-    if (a >= 1.0) { p = 13; while (p > 0 && a >= (double)p10u[14 - p]) p--; }
-    else p = a >= 0.1 ? 14 : a >= 0.01 ? 15 : a >= 0.001 ? 16 : 17;
+    if (sp_feq(a, 0.0)) { out[0] = '0'; out[1] = 0; return 1; }
+    if (prec < 1 || prec > 14 || !(a >= 1e-4 && a < (double)p10u[prec])) return 0;
+    if (a >= 1.0) { p = prec - 1; while (p > 0 && a >= (double)p10u[prec - p]) p--; }
+    else p = prec + (a >= 0.1 ? 0 : a >= 0.01 ? 1 : a >= 0.001 ? 2 : 3);
     if (!scaled(a, p, 1, &q)) return 0;
-    if (q < p10u[13]) { if (p == 17 || !scaled(a, ++p, 1, &q)) return 0; }   /* 0.1 and the like as doubles are a little off */
-    if (q < p10u[13] || q > p10u[14]) return 0;
+    if (q < p10u[prec - 1]) { if (p == 17 || !scaled(a, ++p, 1, &q)) return 0; }   /* 0.1 and the like as doubles are a little off */
+    if (q < p10u[prec - 1] || q > p10u[prec] || (q == p10u[prec] && p == 0)) return 0;
     while (p > 0 && q % 10U == 0U) { q /= 10U; p--; }
-    if (signbit(d)) *out++ = '-';
-    return put_scaled(out, q, p) + (signbit(d) != 0);
+    return put_scaled(out, q, p);
 }
 
 int sp_lua_numbers;
 void fmt_float(double d, char *buf) {
     if (sp_lua_numbers && !isnan(d)) {
         if (d > -1e14 && d < 1e14 && sp_feq(d, floor(d)) && !(sp_feq(d, 0.0) && signbit(d))) { buf[sp_fmt_int(buf, (int64_t)d)] = 0; return; }
-        if (fmt_g14(buf, d) == 0U) (void)snprintf(buf, 40, "%.14g", d);
+        const int neg = signbit(d) != 0;
+        buf[0] = '-';
+        if (sp_feq(d, 0.0) || fmt_general(buf + neg, fabs(d), 14) == 0U) (void)snprintf(buf, 40, "%.14g", d);
         return;
     }
     if (isnan(d)) { strcpy(buf, "nan"); return; }

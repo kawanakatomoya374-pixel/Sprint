@@ -73,6 +73,18 @@ static SpValue num_str(VM *vm, SpValue v) {
 }
 /* the number a text spells, as Lua reads it (surrounding blanks allowed, 0x for hexadecimal); 0 = none */
 static int text_num_long(const char *s, size_t n, SpValue *out);
+/* an exponent of 2^20 or more, which LuaJIT takes for no number */
+static int exp_huge(const char *s, size_t n) {
+    size_t q = n;
+    int64_t v = 0;
+    while (q > 0 && (unsigned)(s[q - 1U] - '0') < 10U) q--;
+    if (n - q < 7U) return 0;
+    for (size_t i = q; i < n; i++) if (v < 1048576) v = v * 10 + (s[i] - '0');
+    if (q > 0 && (s[q - 1U] == '+' || s[q - 1U] == '-')) q--;
+    if (v < 1048576 || q == 0) return 0;
+    if (s[q - 1U] == 'p' || s[q - 1U] == 'P') return 1;
+    return (s[q - 1U] == 'e' || s[q - 1U] == 'E') && memchr(s, 'x', n) == NULL && memchr(s, 'X', n) == NULL;
+}
 static int text_num(const char *s, size_t n, SpValue *out) {
     SP_NOINIT char b[80];
     while (n && isspace((unsigned char)*s)) { s++; n--; }
@@ -92,6 +104,7 @@ static int text_num(const char *s, size_t n, SpValue *out) {
             while (q < n && (unsigned)(s[q] - '0') < 10U) v = v * 10 + (s[q++] - '0');
             if (q == n) { d = (double)v / p10[n - dot - 1U]; *out = v_float(k ? -d : d); return 1; }
         }
+        if (exp_huge(s, n)) return 0;
         if (sp_dec_num(s, n, &d)) { *out = v_float(d); return 1; }
     }
     memcpy(b, s, n);
@@ -117,6 +130,7 @@ static int text_num(const char *s, size_t n, SpValue *out) {
 }
 /* more digits than anyone writes: only a plain decimal number is taken */
 static int text_num_long(const char *s, size_t n, SpValue *out) {
+    if (exp_huge(s, n)) return 0;
     for (size_t k = 0; k < n; k++) if (s[k] == 0 || !strchr("0123456789.eE+-", s[k])) return 0;
     char *const b = malloc(n + 1), *end;
     if (!b) return 0;
@@ -2170,6 +2184,7 @@ static int l_gnext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 static int l_gsub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    if (__builtin_expect(vm->late_err, 0)) { vm->late_err = 0; return 1; }   /* this very call ran in compiled code (jh_luacall) */
     SString *s, *p, *r = NULL;
     int64_t max, n = 0;
     if (arg_str(vm, "gsub", argc, argv, 0, &s) || arg_str(vm, "gsub", argc, argv, 1, &p) || opt_int(vm, "gsub", argc, argv, 3, INT64_MAX, &max)) return 1;
@@ -2312,6 +2327,12 @@ static uint32_t fmt_plain(Buf *b, const char *s, uint32_t n, SpValue v) {
         const double d = dbl(v);
         if (signbit(d)) sign = '-';
         k = fmt_fixed(t, fabs(d), p < 0 ? 6 : p, 1);
+        if (k == 0) return 0;
+    } else if (s[i] == 'g') {
+        if (v.type != T_INT && v.type != T_FLOAT) return 0;
+        const double d = dbl(v);
+        if (signbit(d)) sign = '-';
+        k = fmt_general(t, fabs(d), p < 0 ? 6 : p == 0 ? 1 : p);
         if (k == 0) return 0;
     } else return 0;
     const size_t have = k + (sign != 0), pad = (size_t)w > have ? (size_t)w - have : 0;
@@ -2663,6 +2684,7 @@ int lua_trace_native(const NativeDesc *d) {
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;
 }
+int lua_calls_back(const NativeDesc *d, int argc, const SpValue *argv) { return d->fn == l_gsub && argc > 2 && (argv == NULL || argv[2].type == T_FUNCTION); }
 int lua_text_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {{l_cat, 2}, {l_tostring, 5}, {l_format, 3}, {l_find, 4}, {l_match, 6}, {l_gnext, 7}, {l_tonumber, 8}, {l_sub, 1}, {l_upper, 1}, {l_lower, 1}, {l_reverse, 1}, {l_rep, 1}, {l_char, 1}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;

@@ -348,6 +348,7 @@ enum {
     ST_kstr_t,
     ST_kstr_f,
     ST_kstr_v,
+    ST_hone,
     ST_hlen0,
     ST_hmeta_sc,
     ST_hmeta_sl,
@@ -3605,6 +3606,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {12752, 0, 1502, 0}, /* kstr_t */
     {12752, 0, 1502, 0}, /* kstr_f */
     {12752, 0, 1502, 0}, /* kstr_v */
+    {12752, 0, 1502, 0}, /* hone */
     {12752, 0, 1502, 0}, /* hlen0 */
     {12752, 0, 1502, 0}, /* hmeta_sc */
     {12752, 0, 1502, 0}, /* hmeta_sl */

@@ -9321,6 +9321,7 @@ walked:
         if (used[i] && !sp_tir_set_phi_backedge(ir, phi[i], current[i])) goto done;
     for (size_t k = pop_at; pop_at != 0U && k < ir->count; k++)
         if (ir->inst[k].op == SP_TIR_ALOAD || ir->inst[k].op == SP_TIR_ALEN || ir->inst[k].op == SP_TIR_ASTORE) { why = "array access after pop"; goto done; }
+    trace_hints_done(ir->nvalues);   /* here: the passes below number the values anew, and there are fewer then */
     if (sp_tir_hoist_loads(ir) < 0 || sp_tir_elide_bounds(ir) < 0 || sp_tir_elide_tags(ir) < 0 || sp_tir_elide_store_checks(ir) < 0) goto done;
     if (sp_tir_narrow(ir) < 0) goto done;
     sp_tir_low32(ir);
@@ -9386,7 +9387,6 @@ walked:
 #endif
     if (sp_tir_forward_fields(ir) < 0 || sp_tir_forward_arrays(ir) < 0) goto done;
     if (!sp_tir_emit_loop(ir)) goto done;
-    trace_hints_done(ir->nvalues);
     if (!trace_finish_ir(ir, slot_total, &phi_local)) goto done;
     *phi_local_out = phi_local; phi_local = NULL;
     *nmod_out = nmod;

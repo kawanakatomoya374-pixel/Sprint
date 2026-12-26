@@ -2710,7 +2710,7 @@ static int jh_luamiss(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Native
 /* L.miss where __index is a function: it runs in a loop of its own, the code here goes on (want >> 8: the pc behind the call). An error is
  * kept for the interpreter, which makes the call again (late_err): the function must not run twice. */
 static int jh_luacall(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
-    if (vm->cur_co != NULL || vm->native_depth >= vm->max_reentry / 2) return jh_luamiss(vm, argv, argc, dst, fn, 0xffU);   /* (a coroutine's stack can move) */
+    if (vm->cur_co != NULL || vm->native_depth >= vm->max_reentry / 2) return (argc == 2U ? jh_luamiss : jh_lua)(vm, argv, argc, dst, fn, 0xffU);   /* (a coroutine's stack can move) */
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
     void *const rsp = vm->jit_rsp;
     const int fmax = vm->jit_fmax, code = vm->pend_code;
@@ -2822,6 +2822,18 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
         return do_invoke_any(c, pc, len, name, argc);
     }
     if (m->ty != TY_MOD) {
+        if (c->cur_ic == 0 && m->kind == EK_MEM && m->ty == TY_UNK && m->hint && m->hint->type == T_MODULE) {
+            /* a module's function with a branch among its arguments, m.f(a ?? b): the join left the module in its stack slot, where it is checked */
+            SpValue fv;
+            const SpValue mod = *m->hint;
+            if (table_get_sstr(AS_MODULE(mod)->exports, name, &fv) && fv.type == T_FUNCTION && AS_FUNC(fv)->nat && kadd(c, mod) >= 0) {
+                if (!flush_regs(c)) return 0;
+                c->xe = gexit(c);
+                if (c->xe < 0) FAIL("out of memory");
+                EM(ST_gobj, soff(c, pm), (int32_t)T_MODULE, 0, 0, 0, (uint64_t)(uintptr_t)mod.as.o);
+                return do_native(c, pc, len, pm, argc, AS_FUNC(fv)->nat, skip);
+            }
+        }
         /* A hot string local/result can call its immutable built-in methods directly through the
          * GC-aware native stencil. The helper checks the receiver tag on every execution, so a
          * later type change exits to the interpreter without changing language semantics. */
@@ -2885,18 +2897,6 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
             r->ppc = pc;
             c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
             return 1;
-        }
-        if (c->cur_ic == 0 && m->kind == EK_MEM && m->ty == TY_UNK && m->hint && m->hint->type == T_MODULE) {
-            /* a module's function with a branch among its arguments, m.f(a ?? b): the join left the module in its stack slot, where it is checked */
-            SpValue fv;
-            const SpValue mod = *m->hint;
-            if (table_get_sstr(AS_MODULE(mod)->exports, name, &fv) && fv.type == T_FUNCTION && AS_FUNC(fv)->nat && kadd(c, mod) >= 0) {
-                if (!flush_regs(c)) return 0;
-                c->xe = gexit(c);
-                if (c->xe < 0) FAIL("out of memory");
-                EM(ST_gobj, soff(c, pm), (int32_t)T_MODULE, 0, 0, 0, (uint64_t)(uintptr_t)mod.as.o);
-                return do_native(c, pc, len, pm, argc, AS_FUNC(fv)->nat, skip);
-            }
         }
         /* not a built-in method name and nothing says the receiver is some other kind of object: a method of a class seen at run time */
         if (c->cur_ic == 0 && m->ty == TY_UNK && m->kind != EK_K && m->kind != EK_MOD &&
@@ -3381,7 +3381,17 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
             c->nat_want = 0;
             return ok && after_call(c, next);
         }
-        return emit_nat_h(c, pc, pf, argc, nd, rty, lk == -1 && argc == 1 ? jh_luachar : lk == -2 ? jh_luacat : rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
+        /* what is known of the value: a piece of a string is one, and the first of the values of a call that gave no list is that value */
+        const SpValue *const known = lk == 7 || lk == -1 || lk == -2 ? &g_hint_string : lk == 1 && argc == 1 && c->st[pf + 1].hint != NULL && c->st[pf + 1].hint->type == T_STRING ? &g_hint_string : NULL;
+#if SP_JIT_X86
+        if (lk == 1 && argc == 1 && c->cur_ic == 0 && c->code[pc] == OP_INVOKE && pc + 7U < c->end && (c->st[pf + 1].kind == EK_LOC || c->st[pf + 1].kind == EK_MEM)) {
+            if (!flush_regs(c) || !flush_from(c, c->d0, pf)) return 0;
+            if (join_at(c, pc + 4U)) { c->xe = -1; EM(ST_hone, soff(c, pf), roff(c, &c->st[pf + 1], pf + 1), 0, 0, 0, 0); }
+        }
+#endif
+        const int done = emit_nat_h(c, pc, pf, argc, nd, rty, lk == -1 && argc == 1 ? jh_luachar : lk == -2 ? jh_luacat : rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
+        if (done && known != NULL && rty == TY_UNK && c->st[c->dep - 1].hint == NULL) c->st[c->dep - 1].hint = known;
+        return done;
     }
     return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
 }
@@ -3940,7 +3950,7 @@ static int do_call_lua(JC *c, uint32_t pc, int len, int argc, int spread) {
         if (!xput(c, two, 3) || !x_jl(c, 0x4, &called)) return 0;
     }
 #endif
-    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), spread, (uint64_t)(uintptr_t)jh_lua_args);
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), (int32_t)((pc + (uint32_t)len) << 8 | (uint32_t)spread), (uint64_t)(uintptr_t)jh_lua_args);
 #if SP_JIT_X86
     size_t made = 0;   /* 2: a library function or that of coroutine.wrap; the helper has done it and the value is there */
     { const uint8_t two[3] = {0x83, 0xf8, 0x02}; if (!xput(c, two, 3) || !x_jl(c, 0x4, &made)) return 0; }
@@ -4259,6 +4269,8 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
             return emit_ffcall(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, &fi);
         return emit_nat_h(c, pc, pf, argc, AS_FUNC(*f->hint)->nat, TY_UNK, jh_ffi);
     }
+    if (SP_JIT_X86 && c->cur_ic == 0 && argc > 2 && f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->nat && lua_calls_back(AS_FUNC(*f->hint)->nat, argc, NULL) &&
+        (c->st[pf + 3].hint == NULL ? c->st[pf + 3].kind != EK_K : c->st[pf + 3].hint->type == T_FUNCTION)) return do_call_lua(c, pc, len, argc, 0);   /* s:gsub(p, f) */
     if (f->kind != EK_K && f->hint && f->hint->type == T_FUNCTION && AS_FUNC(*f->hint)->nat && nat_is_math(AS_FUNC(*f->hint)->nat, argc)) {   /* let floor = math.floor */
         const NativeDesc *nd = AS_FUNC(*f->hint)->nat;
         if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
@@ -5130,6 +5142,8 @@ static int lua_args_go(VM *vm, const SFunc *f, SpValue *argv, unsigned argc, uns
 }
 static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     (void)dst; (void)fn;
+    const unsigned at = want;   /* (>> 8: the pc behind the call) */
+    want &= 0xffU;
     if (!want && argv[-1].type == T_FUNCTION) {   /* the usual case: a compiled function, only the number of arguments is another one */
         const Proto *const p = AS_FUNC(argv[-1])->proto;
         if (p != NULL && p->junit != NULL && !p->has_rest && p->ndefaults == 0) {
@@ -5169,6 +5183,7 @@ static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nativ
         if (!SP_JIT_X86 || (!lua_pure_native(nd) && !math_pure_native(nd))) return 0;   /* (only the x86 code knows the answer 2) */
         if (want) return jh_lua_spread(vm, argv, argc, &argv[-1], (NativeFn)(uintptr_t)nd, 0U) ? 2 : 0;
         const unsigned m = nd->max_args >= 0 && argc > (unsigned)nd->max_args ? (unsigned)nd->max_args : argc;
+        if (lua_calls_back(nd, (int)m, argv)) return jh_luacall(vm, argv, m, &argv[-1], nd->fn, at) ? 2 : 0;
         return (int)m >= nd->min_args && jh_lua(vm, argv, m, &argv[-1], nd->fn, 0xffU) ? 2 : 0;
     }
     const Proto *kp = f->proto;
@@ -5197,6 +5212,12 @@ static int jh_luasub(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeF
         const SString *const s = AS_STR(argv[0]);
         const uint64_t a = (uint64_t)argv[1].as.i - 1U, n = (uint64_t)argv[2].as.i - a;
         if (n == 1U && a < s->len && vm->lua_ch != NULL) { SString *const c = vm->ch1[(unsigned char)s->dp[a]]; if (c != NULL) { *dst = v_obj(T_STRING, c); return 1; } }
+        else if (n > 1U && n <= s->len && a <= s->len - n) {   /* (an end counted from the back is no such n) */
+            if (n == s->len) { *dst = argv[0]; return 1; }
+            if (vm->bytes >= vm->gc_next) vm_gc(vm);
+            *dst = v_obj(T_STRING, vm_new_string(vm, s->dp + a, (size_t)n));
+            return 1;
+        }
     }
     return jh_lua(vm, argv, argc, dst, fn, want);
 }
