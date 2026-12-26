@@ -2540,6 +2540,28 @@ ST hset_sj                      # table(H1).name <- slot H3, then JIT_T
     jmp JIT_T
 9:
 
+# s:name() of a string: HQ2 = the string library, HQ = the name, H4 = its entry there when the code was made, H2 = that entry's offset
+ST hget_ss                      # slot H0 <- library.name if slot H1 is a string, then JIT_T
+    cmpq $T_STRING,H1(%r12)
+    jne 9f
+    movabs $HQ2,%rdi
+    cmpq $H4,L_TAB_NENT(%rdi)
+    jbe 9f
+    mov L_TAB_ENTS(%rdi),%rcx
+    movabs $HQ,%rdx
+    cmp %rdx,H2+8(%rcx)
+    jne 9f
+    cmpq $T_STRING,H2(%rcx)
+    jne 9f
+    mov H2+16(%rcx),%rax
+    mov H2+24(%rcx),%rdx
+    test %rax,%rax
+    jz 9f
+    mov %rax,H0(%r12)
+    mov %rdx,H0+8(%r12)
+    jmp JIT_T
+9:
+
 # the same with a guess that is learned as it goes: H4 = the offset in the VM of the entry's number (name_at)
 ST hget_sc                      # slot H0 <- table(H1).name, then JIT_T
     cmpq $T_TABLE,H1(%r12)

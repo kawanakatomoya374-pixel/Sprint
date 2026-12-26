@@ -586,6 +586,8 @@ void vm_free(VM *vm) {
     free(vm->outbuf);
     free(vm->roots);
     while (vm->trace_shapes) { void *n = vm->trace_shapes; vm->trace_shapes = *(struct TraceShape **)n; free(n); }   /* its first member links them */
+    while (vm->trace_calls) { void *n = vm->trace_calls; vm->trace_calls = *(struct TraceCall **)n; free(n); }   /* its first member links them */
+    free(vm->trace_hints);
     free(vm->nroot_stack);
     while (vm->hrefs) { HostRef *r = vm->hrefs; vm->hrefs = r->next; free(r); }
     for (int i = 0; i < vm->nhmods; i++) {

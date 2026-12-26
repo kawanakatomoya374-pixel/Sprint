@@ -919,6 +919,9 @@ struct VM {
     LuaRng lua_rng;
     uint32_t name_at[1024]; /* where the reads and writes of t.name in compiled code found the name last (by the place in the code): a guess, checked each time */
     SpValue lua_nk;         /* the key the last next() gave: it may have been removed from the table since. Only compared, never looked into */
+    void **trace_hints;     /* the trace builder's notes about its values (jit_trace.c trace_hint_arrays): nine arrays of trace_hint_cap, null but for the first trace_hint_used */
+    size_t trace_hint_cap, trace_hint_used;
+    struct TraceCall *trace_calls;   /* the calls of library functions in compiled traces (jit_trace.c trace_text_call), freed with the VM */
 };
 double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position (rng: the address of the LuaRng) */
 
@@ -1043,6 +1046,9 @@ int lua_pure_native(const NativeDesc *d);
 SpValue lua_wrap_error(VM *vm, SpValue e);
 int lua_co_yields(const NativeDesc *d);          /* coroutine.yield */
 int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what coroutine.wrap calls: they ask for a switch */
+int lua_text_native(const NativeDesc *d);        /* library functions of strings and numbers a trace may call as they are: 1 = its result is a string, 2 = .. , 3 = string.format, 4 = string.find, 5 = tostring; 0 = another one */
+SArray *lua_chars(VM *vm);
+int64_t lua_find_pair(VM *vm, int argc, SpValue *argv);   /* string.find of strings: first << 32 | last, 0 = not found, -1 = with captures or an error */
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);
 const SString *lua_op_name(const VM *vm, int op);
@@ -1126,10 +1132,10 @@ int64_t table_find_int(const STable *t, int64_t k);   /* entry index of an integ
 int64_t table_find_other(const STable *t, SpValue k, int64_t hint);   /* ... of a key that is neither an integer nor a string */
 int64_t table_find_sstr(const STable *t, const SString *key); /* entry index or -1 */
 /* the same few names are asked for again and again: where each was last found, tried first */
-extern _Thread_local uint32_t table_name_at[256];
+extern _Thread_local uint32_t table_name_at[1024];
 int64_t table_seek_sstr(const STable *t, const SString *key);
 static inline int64_t table_find_name(const STable *t, const SString *key) {
-    const uint32_t e = table_name_at[((uintptr_t)key >> 4 ^ (uintptr_t)key >> 12) & 255U];
+    const uint32_t e = table_name_at[((uintptr_t)key >> 4 ^ (uintptr_t)key >> 14) & 1023U];
     return (int64_t)e < t->nent && t->ents[e].key.as.o == &key->h && t->ents[e].key.type == T_STRING ? (int64_t)e : table_seek_sstr(t, key);
 }
 void table_set_str(VM *vm, STable *t, const char *s, size_t len, SpValue v);

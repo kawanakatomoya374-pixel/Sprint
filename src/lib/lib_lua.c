@@ -1430,19 +1430,23 @@ static size_t range(int64_t i, int64_t j, size_t len, size_t *first) {
     *first = (size_t)(i - 1);
     return (size_t)(j - i + 1);
 }
+/* the 256 texts of one byte */
+SArray *lua_chars(VM *vm) {
+    if (vm->lua_ch == NULL) {
+        SP_NOINIT SpValue v[256];
+        for (int i = 0; i < 256; i++) v[i] = v_nil();
+        SArray *const t = array_from(vm, v, 256);
+        vm->lua_ch = t;   /* (keeps it alive) */
+        for (int i = 0; i < 256; i++) { const char ch = (char)i; array_set(vm, t, i, vstr(vm, &ch, 1)); }
+    }
+    return vm->lua_ch;
+}
 static int l_sub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argc == 3 && argv[0].type == T_STRING && argv[1].type == T_INT && argv[2].type == T_INT && argv[1].as.i > 0 && argv[2].as.i >= argv[1].as.i) {   /* the usual case */
         const SString *const o = AS_STR(argv[0]);
         const uint64_t a = (uint64_t)argv[1].as.i - 1U, e = (uint64_t)argv[2].as.i;
         if (e <= o->len) {
-            if (e - a == 1U && !vm->lua_ch) {
-                SP_NOINIT SpValue v[256];
-                for (int i = 0; i < 256; i++) v[i] = v_nil();
-                SArray *t = array_from(vm, v, 256);
-                *ret = v_obj(T_ARRAY, t);   /* (keeps it alive) */
-                vm->lua_ch = t;
-                for (int i = 0; i < 256; i++) { const char ch = (char)i; array_set(vm, t, i, vstr(vm, &ch, 1)); }
-            }
+            if (e - a == 1U && !vm->lua_ch) (void)lua_chars(vm);
             *ret = e - a == o->len ? argv[0] : vstr(vm, o->dp + a, (size_t)(e - a));
             return 0;
         }
@@ -1488,7 +1492,16 @@ static int mapped(VM *vm, const char *fn, int argc, SpValue *argv, SpValue *ret)
     if (fn[0] == 'r') for (uint32_t i = 0; i < n; i++) b[n - 1U - i] = a[i];
     else {
         const unsigned from = fn[0] == 'u' ? 'a' : 'A';   /* only the letters of ASCII */
-        for (uint32_t i = 0; i < n; i++) b[i] = (unsigned char)(a[i] ^ (((unsigned)a[i] - from < 26U) << 5));
+        uint32_t i = 0;
+        for (; i + 8U <= n; i += 8U) {   /* eight at a time: the top bit of each byte tells whether it is one of the 26 (bytes from 128 on are not) */
+            uint64_t w;
+            memcpy(&w, a + i, 8U);
+            const uint64_t ones = UINT64_C(0x0101010101010101), low = w & (0x7fU * ones);
+            const uint64_t in = (low + (128U - from) * ones) & ~(low + (128U - from - 26U) * ones) & ~w & (0x80U * ones);
+            w ^= in >> 2;
+            memcpy(b + i, &w, 8U);
+        }
+        for (; i < n; i++) b[i] = (unsigned char)(a[i] ^ (((unsigned)a[i] - from < 26U) << 5));
     }
     string_finish(r);
     *ret = v_obj(T_STRING, r);
@@ -1935,6 +1948,33 @@ static void m_init(M *m, VM *vm, const SString *s, const SString *p) {
     m->s = s->dp;
     m->se = s->dp + s->len;
     m->pe = p->dp + p->len;
+}
+/* the plain text of a pattern without magic characters can be looked for as it is */
+static int find_plain(const SString *p) {
+    for (uint32_t i = 0; i < p->len; i++) if (p->dp[i] == 0 || strchr("^$*+?.([-%", p->dp[i])) return p->dp[i] == 0;
+    return 1;
+}
+int64_t lua_find_pair(VM *vm, int argc, SpValue *argv) {
+    int64_t init;
+    if (argc < 2 || !is_str(argv[0]) || !is_str(argv[1]) || opt_int(vm, "find", argc, argv, 2, 1, &init)) return -1;
+    const SString *const s = AS_STR(argv[0]), *const p = AS_STR(argv[1]);
+    if (s->len >= INT32_MAX) return -1;
+    if (init < 0) init += (int64_t)s->len + 1;
+    if (init < 1) init = 1;
+    if (init > (int64_t)s->len + 1) init = (int64_t)s->len + 1;
+    if ((argc > 3 && truthy(argv[3])) || find_plain(p)) {
+        const int at = find_bytes(s->dp, s->len, p->dp, p->len, (size_t)(init - 1));
+        return at < 0 ? 0 : (int64_t)(at + 1) << 32 | (at + (int64_t)p->len);
+    }
+    SP_NOINIT M m;
+    m_init(&m, vm, s, p);
+    const char *pp = p->dp, *q = s->dp + init - 1;
+    const int anchor = p->len && *pp == '^';
+    pp += anchor;
+    const char *const e = search(&m, pc_get(vm, AS_STR(argv[1])), q, pp, anchor, &q);
+    if (m.err) return -1;
+    if (!e) return 0;
+    return m.ncap != 0 ? -1 : (int64_t)(q - s->dp + 1) << 32 | (int64_t)(e - s->dp);
 }
 static int find_or_match(VM *vm, const char *fn, int argc, SpValue *argv, SpValue *ret, int find) {
     SString *s, *p;
@@ -2570,6 +2610,11 @@ int lua_trace_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {
         {l_ext, 28}, {l_getmeta, 29}, {l_one, 1}, {l_len, 2}, {l_floor, 3}, {l_miss, 4}, {l_nth, 5}, {l_byte, 6}, {l_sub, 7}, {l_ipairs, 8}, {l_char, -1}, {l_band, 10}, {l_bor, 11}, {l_bxor, 12}, {l_lshift, 13}, {l_rshift, 14}, {l_arshift, 15},
         {l_rol, 16}, {l_ror, 17}, {l_bnot, 18}, {l_tobit, 19}, {l_setmeta, 20}, {l_mv, 21}, {l_eq, 22}, {l_pick, 23}, {l_insert, 24}, {l_type, 25}, {l_cat, -2}, {l_next, 26}, {l_random, -3}, {l_rawget, 27}};
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
+    return 0;
+}
+int lua_text_native(const NativeDesc *d) {
+    static const struct { NativeFn fn; int as; } known[] = {{l_cat, 2}, {l_tostring, 5}, {l_format, 3}, {l_find, 4}, {l_sub, 1}, {l_upper, 1}, {l_lower, 1}, {l_reverse, 1}, {l_rep, 1}, {l_char, 1}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;
 }

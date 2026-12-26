@@ -486,10 +486,10 @@ static inline int64_t find_sstr_(const STable *t, const SString *key) {
     }
     return t_find_sstr(t, key, str_hash_peek(key), NULL, NULL);
 }
-_Thread_local uint32_t table_name_at[256];
+_Thread_local uint32_t table_name_at[1024];
 int64_t table_seek_sstr(const STable *t, const SString *key) {
     const int64_t ix = find_sstr_(t, key);
-    if (ix >= 0) table_name_at[((uintptr_t)key >> 4 ^ (uintptr_t)key >> 12) & 255U] = (uint32_t)ix;
+    if (ix >= 0) table_name_at[((uintptr_t)key >> 4 ^ (uintptr_t)key >> 14) & 1023U] = (uint32_t)ix;
     return ix;
 }
 int64_t table_find_sstr(const STable *t, const SString *key) { return table_find_name(t, key); }

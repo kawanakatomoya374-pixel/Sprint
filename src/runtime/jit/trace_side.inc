@@ -78,6 +78,7 @@ static struct TraceSide *trace_side_new(const SpTraceIR *ir, const int32_t *phi_
             if (in->op == SP_TIR_GUARD_TRUE) { aux = 0U; imm &= (uint64_t)(SP_TIR_GUARD_INVERT | SP_TIR_GUARD_PRED); }
             else if (in->op == SP_TIR_ALOAD && !(aux & 8U)) aux &= ~3U;
             else if (in->op == SP_TIR_UCELL && (imm & 7U) == 0U) b = 0U;
+            else if (in->op == SP_TIR_FFCALL && (in->aux & SP_TIR_FF_CALL) != 0U) imm = trace_call_hash(imm);
             h = trace_side_mix(trace_side_mix(h, aux), imm);
             if (in->op == SP_TIR_ALOAD && (in->aux & TIR_AL_BASE)) h = trace_side_mix(h, (uint64_t)(uint32_t)in->d);
             h = trace_side_mix(h, in->a <= ir->nvalues ? vh[in->a] : in->a);
@@ -188,7 +189,7 @@ again:
         const SideLoc *l;
         if (in->dst != w || d >= q || in->op == SP_TIR_PARAM) continue;
         if (!v->pinned[w] && v->last[w] < q) continue;
-        if (in->op == SP_TIR_NEWINST) { q = d; goto again; }
+        if (in->op == SP_TIR_NEWINST || (in->op == SP_TIR_FFCALL && (in->aux & SP_TIR_FF_CALL) != 0U && trace_call_part(in->imm))) { q = d; goto again; }   /* (arguments are handed over in memory that belongs to the trace) */
         if (in->op >= SP_TIR_CONST_I64 && in->op <= SP_TIR_CONST_REF) {
             if (v->regs[w] >= 32U) continue;   /* folded into its uses */
             if (nk >= 32U) return 0;

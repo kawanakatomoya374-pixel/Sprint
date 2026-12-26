@@ -1885,6 +1885,11 @@ int sp_tir_emit_sload(SpTraceIR *ir, SpTIRValue string, SpTIRValue index, SpTIRV
 int sp_tir_emit_ffcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, unsigned aux, SpTIRValue a, SpTIRValue b, SpTIRValue *out) {
     SpTIRType t;
     const unsigned argc = aux & 3U;
+    if (aux & SP_TIR_FF_CALL) {
+        if ((type != SP_TIR_T_I64 && type != SP_TIR_T_REF) || argc < 1U || argc > 2U || fn == 0U || !tir_value_type(ir, a, &t) || (t == SP_TIR_T_F64) != ((aux & 4U) != 0U) || t == SP_TIR_T_BOOL ||
+            (argc == 2U && (!tir_value_type(ir, b, &t) || (t == SP_TIR_T_F64) != ((aux & 8U) != 0U) || t == SP_TIR_T_BOOL))) return 0;
+        return tir_append(ir, SP_TIR_FFCALL, type, a, argc == 2U ? b : SP_TIR_NO_VALUE, aux, fn, 1, out);
+    }
     if ((type != SP_TIR_T_I64 && type != SP_TIR_T_F64) || (argc != 1U && argc != 2U) || (fn == 0U && (aux & SP_TIR_FF_RANGE) == 0U) ||
         !tir_value_type(ir, a, &t) || t != ((aux & SP_TIR_FF_REF) ? SP_TIR_T_REF : (aux & 4U) ? SP_TIR_T_F64 : SP_TIR_T_I64)) return 0;
     if (argc == 2U && (!tir_value_type(ir, b, &t) || t != ((aux & SP_TIR_FF_REF) ? SP_TIR_T_REF : (aux & 8U) ? SP_TIR_T_F64 : SP_TIR_T_I64))) return 0;
@@ -2270,6 +2275,15 @@ int sp_tir_verify(const SpTraceIR *ir, char *message, size_t message_size) {
             }
             break;
         case SP_TIR_FFCALL:
+            if (in->aux & SP_TIR_FF_CALL) {
+                if ((in->aux & 3U) < 1U || (in->aux & 3U) > 2U || in->imm == 0U || (expected != SP_TIR_T_I64 && expected != SP_TIR_T_REF) ||
+                    !tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || (types[in->a] == SP_TIR_T_F64) != ((in->aux & 4U) != 0U) || types[in->a] == SP_TIR_T_BOOL ||
+                    ((in->aux & 3U) == 2U && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || (types[in->b] == SP_TIR_T_F64) != ((in->aux & 8U) != 0U) || types[in->b] == SP_TIR_T_BOOL))) {
+                    tir_error(message, message_size, "invalid library call operands");
+                    goto done;
+                }
+                break;
+            }
             if ((in->aux & 3U) < 1U || (in->aux & 3U) > 2U ||
                 !tir_value_defined_before(defs, in->a, i, (size_t)ir->nvalues) || types[in->a] != ((in->aux & SP_TIR_FF_REF) ? SP_TIR_T_REF : (in->aux & 4U) ? SP_TIR_T_F64 : SP_TIR_T_I64) ||
                 ((in->aux & 3U) == 2U && (!tir_value_defined_before(defs, in->b, i, (size_t)ir->nvalues) || types[in->b] != ((in->aux & SP_TIR_FF_REF) ? SP_TIR_T_REF : (in->aux & 8U) ? SP_TIR_T_F64 : SP_TIR_T_I64))) ||

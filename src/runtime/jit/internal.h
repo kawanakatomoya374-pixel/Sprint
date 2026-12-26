@@ -34,6 +34,8 @@ struct JitProto {
     uint32_t *live_idx;      /* which locals may be read from where on (trace_dead_slots), kept for the next trace of the function */
     uint64_t *live_bits;
     uint8_t live_bad;
+    struct { uint32_t hdr, gen; uint8_t has, known; } tk[4];   /* the last answers of jit_trace_has and jit_trace_known (valid while gen == trace_gen + 1) */
+    int last_r;              /* the region jit_site found last: r[last_r], if there are that many */
     struct { uint32_t h, n; } filling[4];   /* loops that were adding names to a table when they were recorded: how often they were looked at again */
 };
 

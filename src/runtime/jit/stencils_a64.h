@@ -338,6 +338,7 @@ enum {
     ST_hset_tr,
     ST_hget_sj,
     ST_hset_sj,
+    ST_hget_ss,
     ST_hget_sc,
     ST_hset_sc,
     ST_hlearn,
@@ -3594,6 +3595,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {12752, 0, 1502, 0}, /* hset_tr */
     {12752, 0, 1502, 0}, /* hget_sj */
     {12752, 0, 1502, 0}, /* hset_sj */
+    {12752, 0, 1502, 0}, /* hget_ss */
     {12752, 0, 1502, 0}, /* hget_sc */
     {12752, 0, 1502, 0}, /* hset_sc */
     {12752, 0, 1502, 0}, /* hlearn */

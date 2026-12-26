@@ -4933,6 +4933,7 @@ static int jh_getidx(VM *vm, const SpValue *o, const SpValue *k, SpValue *dst) {
         else if (k->type == T_STRING) {
             const SString *ks = AS_STR(*k);
             e = -1;
+            if (ks->hash != 0U && !(t->names & SP_NAME_BIT(ks->hash))) goto tiny_miss;   /* no name like it was ever put in */
             if (!t->idx && !table_run(t)) {   /* small table: the key is nearly always the very string object it was stored under */
                 const TEntry *ents = t->ents;
                 for (int64_t j = 0, n = t->nent; j < n; j++) if (ents[j].key.type == T_STRING && AS_STR(ents[j].key) == ks) { e = j; break; }
@@ -5631,7 +5632,8 @@ static int run_get(JC *c, uint32_t pc, int pa, const SpValue *rhint, const SStri
     }
     if (!join_at(c, tpc)) return 1;
     c->xe = -1;
-    if (name != NULL && he < 0) EM(ST_hget_sc, dst, roff(c, &c->st[pa], pa), 0, 0, name_cell(c, pc), (uint64_t)(uintptr_t)name);
+    if (name != NULL && he <= -2) { c->hq2 = (uint64_t)(uintptr_t)c->vm->lua_str; EM(ST_hget_ss, dst, roff(c, &c->st[pa], pa), (int32_t)((-2 - he) * (int64_t)sizeof(TEntry)), 0, (int32_t)(-2 - he), (uint64_t)(uintptr_t)name); }   /* s:name(), entry -2 - he of the string library */
+    else if (name != NULL && he < 0) EM(ST_hget_sc, dst, roff(c, &c->st[pa], pa), 0, 0, name_cell(c, pc), (uint64_t)(uintptr_t)name);
     else if (name != NULL) EM(ST_hget_sj, dst, roff(c, &c->st[pa], pa), (int32_t)(he * (int64_t)sizeof(TEntry)), 0, (int32_t)he, (uint64_t)(uintptr_t)name);
     else if (he < 0) EM(ST_hget_kr, dst, roff(c, &c->st[pa], pa), (int32_t)-he, 0, 0, 0);   /* the key is the constant -he - 1 */
     else EM(ST_hget_tr, dst, roff(c, &c->st[pa], pa), roff(c, &c->st[pa + 1], pa + 1), 0, 0, 0);
@@ -5721,6 +5723,11 @@ static int do_get_index_h(JC *c, uint32_t pc) {
     if (!flush_regs(c)) return 0;
 #if SP_JIT_X86
     int32_t cell = 0;
+    if (he < 0 && c->vm->lua_str != NULL && c->cur_ic == 0 && in_slot(&c->st[pa]) && key_const(c, &c->st[pb]) != NULL && key_const(c, &c->st[pb])->h.xt == 1U &&
+        (c->st[pa].hint == NULL || c->st[pa].hint->type == T_STRING)) {
+        const int64_t at = table_find_sstr(c->vm->lua_str, key_const(c, &c->st[pb]));
+        if (at >= 0 && at < 1000 && !run_get(c, pc, pa, rhint, key_const(c, &c->st[pb]), -2 - at)) return 0;
+    }
     if (far != NULL && c->cur_ic == 0 && in_slot(&c->st[pa]) && key_const(c, &c->st[pb]) != NULL && key_const(c, &c->st[pb])->h.xt == 1U && !run_meta(c, pc, pa, key_const(c, &c->st[pb]))) return 0;
     if (he < 0 && skey && c->vm->lua && c->cur_ic == 0 && in_slot(&c->st[pa]) && may_have(&c->st[pa]) && key_const(c, &c->st[pb]) != NULL && key_const(c, &c->st[pb])->h.xt == 1U &&
         (hint_table(&c->st[pa]) || lua_tabish(c, &c->st[pa]))) {
@@ -8111,7 +8118,8 @@ int jit_site(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, SpValue *sp) {
     if (!jp) return 0;
     uint32_t h = (uint32_t)(hdr - p->code);
     JRegion *r = NULL;
-    for (int i = 0; i < jp->n; i++) if (jp->r[i]->hdr == h) { r = jp->r[i]; break; }
+    if (jp->last_r < jp->n && jp->r[jp->last_r]->hdr == h) r = jp->r[jp->last_r];
+    for (int i = 0; i < jp->n && r == NULL; i++) if (jp->r[i]->hdr == h) { r = jp->r[i]; jp->last_r = i; }
     if (!r) {
         if (jp->n == jp->cap) {
             int nc = jp->cap ? jp->cap * 2 : 4;
