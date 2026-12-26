@@ -669,6 +669,63 @@ static int less(VM *vm, SpValue a, SpValue b) {
     const int c = lua_order(vm, OP_LT, a, b);
     return c == 2 ? -1 : c;
 }
+/* The comparison functions games write for sort: `return a < b`, `return a.k < b.k`, `return a[2] > b[2]`. Such a function is read from its
+ * code, and then two values are compared here without a call. Only where the call would do exactly that: both values are there without a
+ * metamethod and are two integers, two floats or two strings. Any other pair is given to the function. */
+typedef struct { int kind; const SString *name; int64_t idx; int greater; } SortBy;   /* kind 0: not of this form; 1: the value; 2: a field; 3: an index */
+
+static uint32_t sort_operand(const Proto *p, const uint8_t *c, uint32_t pc, int param, SortBy *s) {   /* the place behind it, 0: another form */
+    if (pc + 3U > p->code_len || c[pc] != OP_LOAD_LOCAL || c[pc + 1] != param || c[pc + 2] != 0) return 0;
+    pc += 3U;
+    if (pc + 3U > p->code_len) return 0;
+    SortBy got = { 1, NULL, 0, 0 };
+    if (c[pc] == OP_CONST || c[pc] == OP_SMALLINT) {
+        const int v = c[pc + 1] | (c[pc + 2] << 8);
+        if (c[pc] == OP_SMALLINT) { got.kind = 3; got.idx = (int16_t)v; }
+        else {
+            if (v >= p->nconsts || !is_str(p->consts[v])) return 0;
+            got.kind = 2; got.name = AS_STR(p->consts[v]);
+        }
+        pc += 3U;
+        if (pc + 1U > p->code_len || c[pc] != OP_GET_INDEX) return 0;
+        pc += 1U;
+        /* `t[k]`, and when that is nil a call of __index: a value that is there never takes that way */
+        if (pc + 8U <= p->code_len && c[pc] == OP_DUP && c[pc + 1] == OP_NIL && c[pc + 2] == OP_NE && c[pc + 3] == OP_JUMP_IF_TRUE) {
+            uint32_t off;
+            memcpy(&off, c + pc + 4, 4);
+            if (off > p->code_len) return 0;
+            pc += 8U + off;
+        }
+    }
+    if (param == 0) *s = got;
+    else if (got.kind != s->kind || got.idx != s->idx || (got.kind == 2 && got.name != s->name && !(got.name->len == s->name->len && memcmp(got.name->dp, s->name->dp, got.name->len) == 0))) return 0;
+    return pc;
+}
+
+static SortBy sort_by(SpValue cmp) {
+    SortBy s = { 0, NULL, 0, 0 };
+    const Proto *p = cmp.type == T_FUNCTION ? AS_FUNC(cmp)->proto : NULL;
+    if (!p || p->nparams != 2 || p->has_rest || p->ndefaults != 0) return s;
+    const uint8_t *c = p->ocode ? p->ocode : p->code;
+    uint32_t pc = sort_operand(p, c, 0, 0, &s);
+    if (pc) pc = sort_operand(p, c, pc, 1, &s);
+    if (!pc || pc + 2U > p->code_len || (c[pc] != OP_LT && c[pc] != OP_GT) || c[pc + 1] != OP_RETURN) { s.kind = 0; return s; }
+    s.greater = c[pc] == OP_GT;
+    return s;
+}
+
+static int sort_value(const SortBy *s, SpValue v, SpValue *out) {   /* 0: not there without a metamethod */
+    if (s->kind == 1) { *out = v; return 1; }
+    if (v.type != T_TABLE) return 0;
+    const STable *t = AS_TABLE(v);
+    int64_t at;
+    if (s->kind == 2) at = table_find_name(t, s->name);
+    else { t = SP_INTS(t); at = table_find_int(t, s->idx); }
+    if (at < 0) return 0;
+    *out = t->ents[at].val;
+    return out->type != T_NIL;
+}
+
 static int l_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     (void)ret;
     STable *t;
@@ -694,6 +751,7 @@ static int l_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const uint64_t ver = t->version;
     VmCallPrep cp;
     vm_call_prep(vm, cmp, 2, &cp);
+    const SortBy by = sort_by(cmp);
     int failed = 0;
     for (int64_t w = 1; w < n && !failed; w *= 2) {
         for (int64_t l = 0; l < n && !failed; l += 2 * w) {
@@ -701,7 +759,10 @@ static int l_sort(VM *vm, int argc, SpValue *argv, SpValue *ret) {
             int64_t i = l, j = m, k = l;
             while (i < m && j < r) {
                 int lt;   /* the right one goes first only if it is smaller: equal elements keep their order */
+                SpValue x, y;
                 if (cmp.type == T_NIL) lt = less(vm, a[j], a[i]);
+                else if (by.kind != 0 && sort_value(&by, a[j], &x) && sort_value(&by, a[i], &y) && x.type == y.type && (x.type == T_INT || x.type == T_FLOAT || is_str(x)))
+                    lt = by.greater ? less(vm, y, x) : less(vm, x, y);
                 else {
                     const SpValue av[2] = {a[j], a[i]};
                     SpValue res = v_nil();
