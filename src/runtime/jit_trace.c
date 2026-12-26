@@ -3224,7 +3224,7 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     const uint8_t nopred = next_pred;
                     next_pred = UINT8_MAX;
                     int wrote = 0;
-                    for (size_t j = 0U; j < i; j++) wrote |= ir->inst[j].op == SP_TIR_ASTORE && (ir->inst[j].imm & 0x1003U) == 3U;
+                    for (size_t j = 0U; j < i; j++) wrote |= ir->inst[j].op == SP_TIR_ASTORE && (ir->inst[j].imm & 0x1003U) == 3U && (ir->inst[j].imm & TIR_ST_BASE) == 0U;   /* (one to a known place moves nothing) */
                     if (!ta_emit_pending_stores(ir, phi_local, regs, &i, &nopred, 1U, snapshot_set->loop_map.slot_count + TRACE_MODS, wrote, a)) goto done;
                     break;
                 }
@@ -3546,6 +3546,7 @@ static void trace_index_remove(struct JitProto *jp, uint32_t header) {
 /* Demotion: a trace that keeps leaving through its deopt exit gains nothing, because every deopt re-runs an iteration in the
  * interpreter (an unpredictable branch made 23x worse than the region JIT in the first measurement). After TRACE_DEOPT_MIN
  * deopts, if fewer than TRACE_DEOPT_ITERS iterations ran per deopt on average, the loop goes back to the region JIT. */
+enum { TRACE_FEW_TURNS = 3 };   /* so many turns of inner loops can each have a path of their own */
 enum { TRACE_TURN_VARIANTS = 3, TRACE_DEOPT_MIN = 16, TRACE_DEOPT_ITERS = 64 };   /* (of a body of up to 32 instructions; a longer one has to run fewer turns to be worth a deopt) */
 #define TRACE_HOP_ITERS 6U   /* fewer iterations than this per variant hop: the region JIT is tried instead (a loop it cannot take keeps its traces) */
 #ifndef TRACE_HOPS_MAX
@@ -9717,7 +9718,7 @@ static int jit_trace_after(VM *vm, Proto *p, const uint8_t *hdr, SpValue *base, 
         if ((budget_before - vm->ileft < 32U || (TRACE_ROUND ? vm->trace_hops != 0U : vm->trace_hops < TRACE_HOPS_MAX && budget_before - vm->ileft < (vroot != NULL && vroot->rich ? (TRACE_HOPS_MAX - vm->trace_hops) / 2U : (TRACE_HOPS_MAX - vm->trace_hops) * 6U))) && !head->dead && vroot != NULL && !vroot->dead && tail->depth < TRACE_SIDE_DEPTH_MAX && head->vtries < 7U &&
             trace_side_total(vroot) < TRACE_SIDE_MAX && ++head->vdeopts >= (budget_before - vm->ileft < 32U || !TRACE_ROUND ? 2U : 8U)) {
             /* the turns of inner loops are part of these paths: when two of them did not take the loop through even one turn, there is a path for every number of turns */
-            if (vroot->turns != 0U && tail->depth >= 1U && vroot->entry_iters < vroot->entries) {
+            if (vroot->turns != 0U && tail->depth >= (vroot->turns > TRACE_FEW_TURNS ? 1U : 2U) && vroot->entry_iters < vroot->entries) {
                 vroot->dead = 1; jp->trace_gen++;
                 if (debug && debug[0] && debug[0] != '0') (void)fprintf(stderr, "trace-jit: demoted %s@%u to the region JIT (inner loops, %llu entries ran %llu iterations)\n", p->name ? p->name : "?", vroot->header, (unsigned long long)vroot->entries, (unsigned long long)vroot->entry_iters);
                 return 1;
