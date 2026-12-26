@@ -397,6 +397,11 @@ test-trace-jit: $(BUILD)/sprint $(FFI_LIBS) test-trace-snapshot test-trace-snaps
 	@SPRINT_JIT_THRESHOLD=2 SPRINT_TRACE_JIT=1 SPRINT_TRACE_JIT_F64=1 SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
 .PHONY: test-trace-jit
 
+# The same with few registers for a trace: values go to scratch slots nearly everywhere
+test-trace-regs: $(BUILD)/sprint $(FFI_LIBS)
+	@SPRINT_TRACE_REGS=5 SPRINT_JIT_THRESHOLD=2 SPRINT_TRACE_MIN_ITERS=1 SPRINT=$(BUILD)/sprint sh tests/run_tests.sh
+.PHONY: test-trace-regs
+
 # Differential fuzz of the TraceJIT path builder (random branchy int/float loops under four JIT configurations)
 fuzz-trace: $(BUILD)/sprint
 	python3 tools/jitfuzz_trace.py $(BUILD)/sprint 300 1

@@ -103,7 +103,7 @@ static uint32_t trace_side_find(const struct TraceSide *s, uint64_t h) {
 }
 /* the highest entry the address a table read (UCELL) gives is used for: its check of the table's length covers those */
 static uint32_t trace_side_most(const struct TraceSide *s, uint32_t i) {
-    uint32_t most = s->inst[i].aux;
+    uint32_t most = s->inst[i].d > (int32_t)s->inst[i].aux ? (uint32_t)s->inst[i].d : s->inst[i].aux;
     for (uint32_t k = i + 1U; k < s->count; k++) if (s->inst[k].op == SP_TIR_UCELL && s->inst[k].b == s->inst[i].dst && s->inst[k].imm > 7U && s->inst[k].aux > most) most = s->inst[k].aux;
     return most;
 }
@@ -136,7 +136,8 @@ static unsigned trace_side_have(const struct TraceSide *x, uint32_t g, SideLoc *
         if (i >= x->body && trace_side_clobbers(in)) for (unsigned r = 0U; r < 32U; r++) if (owner[r] != 0U && !x->pinned[owner[r]] && x->last[owner[r]] <= i) owner[r] = 0U;
         if (in->dst != 0U && in->dst <= x->nvalues && x->regs[in->dst] < 32U)   /* (a comparison may be nothing but the flags its guard looks at) */
             owner[x->regs[in->dst]] = in->op >= SP_TIR_ICMP_EQ && in->op <= SP_TIR_FCMP_GE ? 0U : in->dst;
-        if (in->op == SP_TIR_STLOC && in->a == in->b && in->a <= x->nvalues && x->slot[in->a] >= 0 && n < cap && trace_side_kept(x, i, i, g)) out[n++] = (SideLoc){x->hash[x->def[in->a]], UINT8_MAX, x->slot[in->a], x->def[in->a]};
+        if (in->op == SP_TIR_STLOC && in->a == in->b && in->a <= x->nvalues && x->slot[in->a] >= 0 && n < cap && (i < x->body || trace_side_kept(x, i, i, g)))   /* (what is put there in front of the loop stays) */
+            out[n++] = (SideLoc){x->hash[x->def[in->a]], UINT8_MAX, x->slot[in->a], x->def[in->a]};
         if (in->op == SP_TIR_PHI && x->regs[in->dst] >= 32U && x->slot[in->dst] >= 0 && n < cap) out[n++] = (SideLoc){x->hash[i], UINT8_MAX, x->slot[in->dst], i};
     }
     for (unsigned r = 0U; r < 32U && n < cap; r++) if (owner[r] != 0U && (x->pinned[owner[r]] || trace_side_kept(x, x->def[owner[r]], x->last[owner[r]], g))) out[n++] = (SideLoc){x->hash[x->def[owner[r]]], (uint8_t)r, -1, x->def[owner[r]]};
@@ -162,7 +163,8 @@ static int trace_side_enter(TraceAsm *a, const TraceRegion *xr, uint32_t g, cons
     struct { uint8_t dst; int32_t slot; } mem[32];
     SpTIRValue konst[32];
     size_t bad[16];
-    unsigned nbad = 0U;
+    unsigned nbad = 0U, ncopy = 0U;
+    struct { const SideLoc *from; int32_t to; } copy[32];
     const size_t start = a->len;
     /* everything V does before q has been done by X */
     for (uint32_t i = 0U; i <= vg; i++) {
@@ -179,7 +181,7 @@ again:
     while (q > v->body && (v->inst[q].op == SP_TIR_GUARD_TRUE || v->off[q] == UINT32_MAX)) q--;
     if (q <= v->body + 1U || q >= v->count) return 0;
     memset(src, UINT8_MAX, sizeof src);
-    nmem = nk = 0U;
+    nmem = nk = ncopy = 0U;
     for (SpTIRValue w = 1U; w <= v->nvalues; w++) {   /* the values V needs from q on */
         const uint32_t d = v->def[w];
         const SpTIRInst *in = &v->inst[d];
@@ -217,7 +219,21 @@ again:
     for (uint32_t i = 0U; i < q; i++) {
         const SpTIRInst *in = &v->inst[i];
         if (in->op != SP_TIR_STLOC) continue;
+        if (i < v->body) {   /* put there once, for every turn: X must have it, too */
+            const SideLoc *l;
+            uint32_t k = v->body;
+            while (k < v->count && !(v->inst[k].op == SP_TIR_LDLOC && v->inst[k].a == in->a)) k++;
+            if (k == v->count) continue;
+            l = trace_side_loc(have, nhave, v->hash[v->def[in->a]]);
+            if (l == NULL || ncopy >= 32U || v->slot[in->a] < 0) return 0;
+            if (l->slot != v->slot[in->a]) { copy[ncopy].from = l; copy[ncopy++].to = v->slot[in->a]; }
+            continue;
+        }
         for (uint32_t k = q; k < v->count; k++) if (v->inst[k].op == SP_TIR_LDLOC && v->inst[k].a == in->a) { q = i; goto again; }
+    }
+    for (unsigned c = 0U; c < ncopy; c++) {   /* no slot may be written that is still to be read */
+        for (unsigned k = 0U; k < nmem; k++) if (mem[k].slot == copy[c].to) return 0;
+        for (unsigned k = 0U; k < ncopy; k++) if (copy[k].from->slot == copy[c].to) return 0;
     }
     /* checks first: nothing has been changed yet */
     for (uint32_t i = 0U; i < v->body; i++) {
@@ -244,6 +260,11 @@ again:
         k = trace_side_find(v, x->hash[i]);
         if (k != UINT32_MAX && v->regs[v->inst[k].dst] < 32U) continue;
         if (!ta_local_store_reg(a, (uint32_t)x->slot[in->dst], x->regs[in->dst])) return 0;
+    }
+    for (unsigned c = 0U; c < ncopy; c++) {
+        const SideLoc *const l = copy[c].from;
+        if (l->slot >= 0 && !ta_local_load_reg(a, (uint32_t)l->slot, 10U)) return 0;
+        if (!ta_local_store_reg(a, (uint32_t)copy[c].to, l->slot >= 0 ? 10U : l->reg)) return 0;
     }
     /* the registers all at once */
     memset(dst_of, 0, sizeof dst_of);

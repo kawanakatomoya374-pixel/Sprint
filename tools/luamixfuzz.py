@@ -65,7 +65,6 @@ class Gen:
             self.holes.add(t)
             return f"{t}[{r.choice(['i*3', '-i', '1000+i', 'i%9'])}]={r.choice(['nil', '1', 'i'])}"
         if r.random() < 0.05:
-            self.holes.discard(t)
             e = "setmetatable({n=0},O)" if t == "o" else r.choice(["{n=0}", "{n=0,x=1,y=2,w=3,tag=4,hp=5,left=6,sum=7,k1=8}", "{1,2,3,n=3}", "{n=2,5,6}"])
             return f"if i%{r.randint(5, 40)}==0 then {t}={e} end"
         return r.choice(ops)()
@@ -94,7 +93,7 @@ class Gen:
         for _ in range(r.randint(1, 4)):
             loops.append((r.choice([30, 80, 150, 400]), r.randint(1, 5)))
         state = r.getstate()
-        for _ in range(3):   # until no more tables turn out to have holes
+        for _ in range(9):   # until no more tables turn out to have holes
             before = set(self.holes)
             r.setstate(state)
             body = "".join(f"for i=1,{n} do {self.block(k)} end\nprint(s)\n" for n, k in loops)

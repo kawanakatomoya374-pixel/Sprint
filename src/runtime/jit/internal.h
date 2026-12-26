@@ -31,6 +31,9 @@ struct JitProto {
     const SClass **ecls;
     uint32_t again[8];       /* loops whose traces were given up after their first turns and may be recorded once more */
     uint32_t nagain;
+    uint32_t *live_idx;      /* which locals may be read from where on (trace_dead_slots), kept for the next trace of the function */
+    uint64_t *live_bits;
+    uint8_t live_bad;
     struct { uint32_t h, n; } filling[4];   /* loops that were adding names to a table when they were recorded: how often they were looked at again */
 };
 

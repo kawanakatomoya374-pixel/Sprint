@@ -640,6 +640,7 @@ int table_put_int(VM *vm, STable *t, int64_t key, SpValue val) {
 void table_delete_int(VM *vm, STable *t, int64_t key) {
     int64_t slot = -1;
     t = SP_INTS(t);
+    if (t->run != 0U && t->nent > 1 && t->ents[0].key.as.i == key && t_drop_first(t)) return;   /* a queue */
     int64_t e = t_find_int(t, key, hash_int(key), &slot);
     if (e < 0) return;
     if (t_run(t) || t->run != 0U) {

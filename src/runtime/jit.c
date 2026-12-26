@@ -340,7 +340,7 @@ void jit_roots(Proto *p, void (*mark)(VM *, SpValue), VM *vm) {
 }
 
 void jit_free_proto(Proto *p) {
-    if (p->jit) { free(p->jit->rfb); free(p->jit->sfb); free(p->jit->cfb); free(p->jit->efb); free(p->jit->ety); free((void *)p->jit->ecls); }
+    if (p->jit) { free(p->jit->rfb); free(p->jit->sfb); free(p->jit->cfb); free(p->jit->efb); free(p->jit->ety); free((void *)p->jit->ecls); free(p->jit->live_idx); free(p->jit->live_bits); }
     jit_pure_free(p);
     jit_leaf_free(p->leaf);
     p->leaf = NULL;
