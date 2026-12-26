@@ -8,9 +8,41 @@ void exit(int c) { __fini(c); for (;;) ; }
 long write(int fd, const void *buf, size_t n) { return __syscall(1, fd, (long)buf, n); }
 //@ read : 
 long read(int fd, void *buf, size_t n) { return __syscall(0, fd, (long)buf, n); }
-//@ strlen : 
-size_t strlen(const char *s) {          /* aligned reads of 16 bytes never cross into another page */
+//@ __simd_init : 
+int __simd;                             /* 0: not asked yet, 1: SSE2 only, 2: AVX2 and the system saves the registers */
+int __simd_init(void) {
+    unsigned a, b, c, d, lo = 0, hi;
+    int v = 1;
+    __asm__ volatile(".intel_syntax\n cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+    if (a >= 7) {
+        __asm__ volatile(".intel_syntax\n cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+        if ((c >> 27 & 3) == 3) {       /* OSXSAVE, AVX */
+            __asm__ volatile(".intel_syntax\n xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+            __asm__ volatile(".intel_syntax\n cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+            if ((lo & 6) == 6 && (b & 32)) v = 2;
+        }
+    }
+    return __simd = v;
+}
+//@ strlen : __simd_init
+extern int __simd;
+int __simd_init(void);
+size_t strlen(const char *s) {          /* aligned reads never cross into another page */
     size_t r;
+    if ((__simd ? __simd : __simd_init()) == 2) {
+        __asm__ volatile(".intel_syntax\n"
+            "mov ecx, eax\n and ecx, 31\n mov rdx, rax\n and rdx, -32\n vpxor xmm0, xmm0, xmm0\n"
+            "vpcmpeqb ymm1, ymm0, [rdx]\n vpmovmskb r8d, ymm1\n shr r8d, cl\n test r8d, r8d\n jnz 3f\n"
+            "1: add rdx, 32\n test edx, 127\n jz 2f\n vpcmpeqb ymm1, ymm0, [rdx]\n vpmovmskb r8d, ymm1\n test r8d, r8d\n jz 1b\n jmp 4f\n"
+            "2: vmovdqa ymm1, [rdx]\n vpminub ymm1, ymm1, [rdx+32]\n vmovdqa ymm2, [rdx+64]\n vpminub ymm2, ymm2, [rdx+96]\n vpminub ymm1, ymm1, ymm2\n"
+            "vpcmpeqb ymm1, ymm1, ymm0\n vpmovmskb r8d, ymm1\n add rdx, 128\n test r8d, r8d\n jz 2b\n sub rdx, 160\n"
+            "5: add rdx, 32\n vpcmpeqb ymm1, ymm0, [rdx]\n vpmovmskb r8d, ymm1\n test r8d, r8d\n jz 5b\n"
+            "4: bsf r8d, r8d\n sub rdx, rax\n lea rax, [rdx+r8]\n jmp 6f\n"
+            "3: bsf eax, r8d\n"
+            "6: vzeroupper\n"
+            : "=a"(r) : "a"(s) : "rcx", "rdx", "r8", "xmm0", "xmm1", "xmm2", "memory", "cc");
+        return r;
+    }
     __asm__ volatile(".intel_syntax\n"
         "mov ecx, eax\n and ecx, 15\n mov rdx, rax\n and rdx, -16\n pxor xmm0, xmm0\n"
         "movdqa xmm1, [rdx]\n pcmpeqb xmm1, xmm0\n pmovmskb r8d, xmm1\n shr r8d, cl\n test r8d, r8d\n jnz 3f\n"
@@ -103,14 +135,28 @@ int strcmp(const char *a, const char *b) {      /* sixteen bytes at a time, as l
     }
     return __strcmp_long(a, b);
 }
-//@ __strcmp_long : __ctz64
+//@ __strcmp_long : __ctz64 __simd_init
 int __ctz64(unsigned long);
+extern int __simd;
+int __simd_init(void);
 int __strcmp_long(const char *a, const char *b) {
     for (;;) {
         unsigned long p = 4096 - ((unsigned long)a & 4095), q = 4096 - ((unsigned long)b & 4095);
         long i = 0;
         if (q < p) p = q;
-        if (p >>= 4) {
+        if (p >= 32 && (__simd ? __simd : __simd_init()) == 2) {
+            int m;
+            __asm__ volatile(".intel_syntax\n"
+                "vpxor xmm0, xmm0, xmm0\n cmp rcx, 2\n jb 1f\n"       /* 64 bytes a turn; the loop below finds the place */
+                "3: vmovdqu ymm1, [rsi+rdx]\n vmovdqu ymm3, [rsi+rdx+32]\n vpcmpeqb ymm2, ymm1, [rdi+rdx]\n vpcmpeqb ymm4, ymm3, [rdi+rdx+32]\n"
+                "vpminub ymm2, ymm2, ymm1\n vpminub ymm4, ymm4, ymm3\n vpminub ymm2, ymm2, ymm4\n vpcmpeqb ymm2, ymm2, ymm0\n vpmovmskb eax, ymm2\n"
+                "test eax, eax\n jnz 1f\n add rdx, 64\n sub rcx, 2\n cmp rcx, 2\n jae 3b\n test rcx, rcx\n jz 2f\n"
+                "1: vmovdqu ymm1, [rsi+rdx]\n vpcmpeqb ymm2, ymm1, [rdi+rdx]\n vpminub ymm2, ymm2, ymm1\n vpcmpeqb ymm2, ymm2, ymm0\n vpmovmskb eax, ymm2\n"
+                "test eax, eax\n jnz 2f\n add rdx, 32\n sub rcx, 1\n jnz 1b\n"
+                "2: vzeroupper\n" : "=a"(m), "=d"(i) : "S"(a), "D"(b), "d"(0L), "c"(p >> 5) : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "memory", "cc");
+            a += i; b += i;
+            if (m) { m = __ctz64((unsigned)m); return (unsigned char)a[m] - (unsigned char)b[m]; }
+        } else if (p >>= 4) {
             int m;
             __asm__ volatile(".intel_syntax\n"
                 "pxor xmm0, xmm0\n"
@@ -145,9 +191,29 @@ int strncmp(const char *a, const char *b, size_t n) {
 char *strcpy(char *d, const char *s) { return memcpy(d, s, strlen(s) + 1); }
 //@ strcat : strcpy strlen
 char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }
-//@ strchr : 
+//@ strchr : __simd_init
+extern int __simd;
+int __simd_init(void);
 char *strchr(const char *s, int c) {
     char *r;
+    if ((__simd ? __simd : __simd_init()) == 2) {
+        __asm__ volatile(".intel_syntax\n"
+            "movd xmm3, ecx\n vpbroadcastb ymm3, xmm3\n vpxor xmm0, xmm0, xmm0\n mov ecx, eax\n and ecx, 31\n mov rdx, rax\n and rdx, -32\n"
+            "vmovdqa ymm1, [rdx]\n vpxor ymm2, ymm1, ymm3\n vpminub ymm1, ymm1, ymm2\n vpcmpeqb ymm1, ymm1, ymm0\n vpmovmskb r8d, ymm1\n"
+            "shr r8d, cl\n shl r8d, cl\n test r8d, r8d\n jnz 4f\n"
+            "1: add rdx, 32\n test edx, 127\n jz 2f\n"
+            "5: vmovdqa ymm1, [rdx]\n vpxor ymm2, ymm1, ymm3\n vpminub ymm1, ymm1, ymm2\n vpcmpeqb ymm1, ymm1, ymm0\n vpmovmskb r8d, ymm1\n test r8d, r8d\n jz 1b\n"
+            "4: bsf r8d, r8d\n lea rax, [rdx+r8]\n jmp 6f\n"
+            "2: vmovdqa ymm1, [rdx]\n vpxor ymm2, ymm1, ymm3\n vpminub ymm1, ymm1, ymm2\n"
+            "vmovdqa ymm4, [rdx+32]\n vpxor ymm2, ymm4, ymm3\n vpminub ymm4, ymm4, ymm2\n vpminub ymm1, ymm1, ymm4\n"
+            "vmovdqa ymm4, [rdx+64]\n vpxor ymm2, ymm4, ymm3\n vpminub ymm4, ymm4, ymm2\n vpminub ymm1, ymm1, ymm4\n"
+            "vmovdqa ymm4, [rdx+96]\n vpxor ymm2, ymm4, ymm3\n vpminub ymm4, ymm4, ymm2\n vpminub ymm1, ymm1, ymm4\n"
+            "vpcmpeqb ymm1, ymm1, ymm0\n vpmovmskb r8d, ymm1\n add rdx, 128\n test r8d, r8d\n jz 2b\n"
+            "sub rdx, 128\n jmp 5b\n"
+            "6: vzeroupper\n"
+            : "=a"(r) : "a"(s), "c"(c & 255) : "rdx", "r8", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "memory", "cc");
+        return *r == (char)c ? r : 0;
+    }
     __asm__ volatile(".intel_syntax\n"
         "movq xmm3, rcx\n punpcklbw xmm3, xmm3\n pshuflw xmm3, xmm3, 0\n punpcklqdq xmm3, xmm3\n"
         "mov ecx, eax\n and ecx, 15\n mov rdx, rax\n and rdx, -16\n pxor xmm0, xmm0\n"
@@ -558,10 +624,30 @@ char *strstr(const char *h, const char *n) {    /* sixteen places at a time: the
     }
     return 0;
 }
-//@ memchr : 
-void *memchr(const void *s, int c, size_t n) {    /* aligned reads of 16 bytes never cross into another page */
+//@ memchr : __simd_init
+extern int __simd;
+int __simd_init(void);
+void *memchr(const void *s, int c, size_t n) {    /* aligned reads never cross into another page */
     if (!n) return 0;
     void *r;
+    if ((__simd ? __simd : __simd_init()) == 2) {
+        __asm__ volatile(".intel_syntax\n"
+            "movd xmm3, eax\n vpbroadcastb ymm3, xmm3\n"
+            "mov ecx, esi\n and ecx, 31\n and rsi, -32\n vpcmpeqb ymm1, ymm3, [rsi]\n vpmovmskb eax, ymm1\n shr eax, cl\n"
+            "test eax, eax\n jz 1f\n bsf eax, eax\n cmp rax, rdx\n jae 9f\n add rax, rsi\n add rax, rcx\n jmp 8f\n"
+            "1: mov r8d, 32\n sub r8, rcx\n cmp rdx, r8\n jbe 9f\n sub rdx, r8\n add rsi, 32\n"
+            "2: test esi, 127\n jz 4f\n"
+            "3: vpcmpeqb ymm1, ymm3, [rsi]\n vpmovmskb eax, ymm1\n test eax, eax\n jnz 6f\n add rsi, 32\n sub rdx, 32\n ja 2b\n jmp 9f\n"
+            "4: cmp rdx, 128\n jb 3b\n"
+            "5: vpcmpeqb ymm1, ymm3, [rsi]\n vpcmpeqb ymm2, ymm3, [rsi+32]\n vpcmpeqb ymm4, ymm3, [rsi+64]\n vpcmpeqb ymm5, ymm3, [rsi+96]\n"
+            "vpor ymm1, ymm1, ymm2\n vpor ymm4, ymm4, ymm5\n vpor ymm1, ymm1, ymm4\n vpmovmskb eax, ymm1\n test eax, eax\n jnz 3b\n"
+            "add rsi, 128\n sub rdx, 128\n jz 9f\n cmp rdx, 128\n jae 5b\n jmp 3b\n"
+            "6: bsf eax, eax\n cmp rax, rdx\n jae 9f\n add rax, rsi\n jmp 8f\n"
+            "9: xor eax, eax\n"
+            "8: vzeroupper\n"
+            : "=a"(r) : "a"(c & 255), "S"(s), "d"(n) : "rcx", "rsi", "rdx", "r8", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "memory", "cc");
+        return r;
+    }
     __asm__ volatile(".intel_syntax\n"
         "movq xmm3, rax\n punpcklqdq xmm3, xmm3\n"
         "mov ecx, esi\n and ecx, 15\n and rsi, -16\n movdqa xmm1, [rsi]\n pcmpeqb xmm1, xmm3\n pmovmskb eax, xmm1\n shr eax, cl\n"

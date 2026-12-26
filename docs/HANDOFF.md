@@ -8,9 +8,10 @@
 - LPCC(`lpcc/cc/`)の目標は、GCC -O2 に近い出力と TCC に張り合うコンパイル速度。C11 準拠を保つ(セルフホスト)。
 
 ## リポジトリと運用
-- Sprint: `/home/user/Sprint`。最新の作業は `claude/cool-turing-hgj91s` にある(`ccr-4a4237ff-sjpcgc` の続き)。プッシュ先はセッションの指定に従う。PR は頼まれない限り作らない。
+- Sprint: `/home/user/Sprint`。最新の作業は `main` にある。PR は頼まれない限り作らない。
 - SprintOS: 別リポジトリ。`os/` にチェックアウトする。プッシュは許可を得てから。
 - テストが通ってからコミットする。`git commit -a` は使わない。
+- push 先は `main`(2026-12-26 のユーザーの指示)。これ以上ブランチを増やさない。
 - 自分で起動したプロセス以外は止めない。`lpcc/tests/run.sh` は同時に2本走らせない。
 
 ## 検証手順

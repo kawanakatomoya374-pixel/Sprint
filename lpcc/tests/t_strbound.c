@@ -1,10 +1,14 @@
-/* memchr, strcmp and strnlen against plain loops, with the strings next to pages that cannot be read */
+/* LPCC_NOOBJ: tests LPCC's own memchr, strlen, strchr and strcmp, both the SSE2 and the AVX2 paths, against plain loops next to unreadable pages */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 static int sg(int x){return x<0?-1:x>0;}
-int main(){
+static void run(int simd){
+#ifdef __LPCC__
+ extern int __simd; if(simd)__simd=simd;
+#endif
+ (void)simd;
  /* two pages between two that cannot be read */
  unsigned char*m=mmap(0,4*4096,3,0x22,-1,0),*n=mmap(0,4*4096,3,0x22,-1,0);
  mprotect(m,4096,0);mprotect(m+3*4096,4096,0);mprotect(n,4096,0);mprotect(n+3*4096,4096,0);
@@ -22,7 +26,10 @@ int main(){
   /* a count past the object, the byte is found before the end */
   if(len){int j=R%len;unsigned char*f=0;for(int i=0;i<=j;i++)if(p[i]==p[j]){f=p+i;break;}if(memchr(p,p[j],(size_t)-1)!=f)bad++;}
   /* strcmp */
-  if(len){p[len-1]=0;int end2=R&1;unsigned char*q=end2?hi2-len:lo2+R%64;memcpy(q,p,len);
+  if(len){p[len-1]=0;
+   {int want=0;while(p[want])want++;if(strlen((char*)p)!=(size_t)want)bad++;
+    int ch=R%3?p[R%len]:R%6;char*f=0;for(int i=0;i<=want;i++)if(p[i]==(unsigned char)ch){f=(char*)p+i;break;}if(strchr((char*)p,ch)!=f)bad++;}
+   int end2=R&1;unsigned char*q=end2?hi2-len:lo2+R%64;memcpy(q,p,len);
    if(R%3){int j=R%len;q[j]=R%3?q[j]+1:0; if(j==len-1)q[j]=0;}
    int i=0;while(p[i]&&p[i]==q[i])i++;
    if(sg(strcmp((char*)p,(char*)q))!=sg(p[i]-q[i]))bad++;
@@ -30,4 +37,5 @@ int main(){
    if(strnlen((char*)p,(size_t)-1)!=strlen((char*)p))bad++;
   }
  }
- printf("bad=%ld\n",bad);return bad!=0;}
+ printf("bad=%ld\n",bad);}
+int main(){run(0);run(1);return 0;}

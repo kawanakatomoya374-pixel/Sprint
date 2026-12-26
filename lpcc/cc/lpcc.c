@@ -5013,7 +5013,7 @@ static const struct { const char *nm; unsigned char pp, map, op, w, fl, st; } VX
     {"vpsubb", 1, 1, 0xF8, 0, VX3, 0}, {"vpsubw", 1, 1, 0xF9, 0, VX3, 0}, {"vpsubd", 1, 1, 0xFA, 0, VX3, 0}, {"vpsubq", 1, 1, 0xFB, 0, VX3, 0},
     {"vpmulld", 1, 2, 0x40, 0, VX3, 0}, {"vpmullw", 1, 1, 0xD5, 0, VX3, 0}, {"vpmuludq", 1, 1, 0xF4, 0, VX3, 0},
     {"vpand", 1, 1, 0xDB, 0, VX3, 0}, {"vpandn", 1, 1, 0xDF, 0, VX3, 0}, {"vpor", 1, 1, 0xEB, 0, VX3, 0}, {"vpxor", 1, 1, 0xEF, 0, VX3, 0},
-    {"vpmaxsd", 1, 2, 0x3D, 0, VX3, 0}, {"vpminsd", 1, 2, 0x39, 0, VX3, 0}, {"vpmaxud", 1, 2, 0x3F, 0, VX3, 0}, {"vpminud", 1, 2, 0x3B, 0, VX3, 0},
+    {"vpmaxsd", 1, 2, 0x3D, 0, VX3, 0}, {"vpminsd", 1, 2, 0x39, 0, VX3, 0}, {"vpmaxud", 1, 2, 0x3F, 0, VX3, 0}, {"vpminud", 1, 2, 0x3B, 0, VX3, 0}, {"vpminub", 1, 1, 0xDA, 0, VX3, 0},
     {"vpcmpeqb", 1, 1, 0x74, 0, VX3, 0}, {"vpcmpeqw", 1, 1, 0x75, 0, VX3, 0}, {"vpcmpeqd", 1, 1, 0x76, 0, VX3, 0}, {"vpcmpgtd", 1, 1, 0x66, 0, VX3, 0},
     {"vpunpckldq", 1, 1, 0x62, 0, VX3, 0}, {"vpunpckhdq", 1, 1, 0x6A, 0, VX3, 0}, {"vpshufb", 1, 2, 0x00, 0, VX3, 0}, {"vpermd", 1, 2, 0x36, 0, VX3, 0}, {"vpermps", 1, 2, 0x16, 0, VX3, 0},
     {"vbroadcastss", 1, 2, 0x18, 0, 0, 0}, {"vbroadcastsd", 1, 2, 0x19, 0, 0, 0}, {"vpbroadcastd", 1, 2, 0x58, 0, 0, 0}, {"vpbroadcastq", 1, 2, 0x59, 0, 0, 0}, {"vpbroadcastb", 1, 2, 0x78, 0, 0, 0}, {"vpbroadcastw", 1, 2, 0x79, 0, 0, 0},
