@@ -5,7 +5,8 @@ import os, random, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 WORDS = ["hello world", "a,b,,c", "x", "", "Key=Value; other = 12", "aaaabbbccd", "The Quick Brown Fox 1234", "3.50", "-7", "tab\\tnew\\nline"]
-PATS = ["o", ",", "l+", "%a+", "%d+", "^%s*", "%s+", "(%a)(%d?)", "[^,]*", "=", "%w+$", "", "zz", "%.", "(a+)b"]
+PATS = ["o", ",", "l+", "%a+", "%d+", "^%s*", "%s+", "(%a)(%d?)", "[^,]*", "=", "%w+$", "", "zz", "%.", "(a+)b", "(%w+)=(%w+)", "()%a", "(%d+)%.?(%d*)", "(%a+)[^%a]+(%a+)", "."]
+NUMS = ["12", "-4", "0.5", "3.0", "0x1F", " 8 ", "1e2", "z", "", "123456789012", "9007199254740993", "-0", ".5", "5.", "1.7976931348623157"]
 FMTS = [("%d", "i"), ("%s", "a"), ("%5d|", "i"), ("%.2f", "n"), ("%x", "p"), ("%%", ""), ("[%s]", "s"), ("%5s", "s"), ("%-4s.", "a"), ("%g", "n")]
 
 
@@ -45,7 +46,7 @@ class Gen:
         return self.pick("%s==%s" % (self.str(1), self.str(0)), "#(%s)>%s" % (self.str(1), self.int(0)), "(%s)%%%d==0" % (self.int(1), self.r.randint(2, 9)), "%s<%s" % (self.str(0), self.str(1)))
 
     def stmt(self, d=2):
-        r, k = self.r, self.r.randrange(11)
+        r, k = self.r, self.r.randrange(16)
         if k == 0: return "s=%s if #s>40 then s=s:sub(1,%d) end" % (self.str(), r.randint(0, 20))
         if k == 1: return "u=%s if #u>30 then u='' end" % self.str(1)
         if k == 2: return "t[(%s)%%#t+1]=(%s):sub(1,24)" % (self.int(1), self.str())
@@ -58,6 +59,14 @@ class Gen:
         if k == 7 and d: return "for j=1,%s do %s end" % (self.pick("3", "i%4", "#s%5"), self.stmt(d - 1))
         if k == 8 and d: return "local p,g=1,0 while g<20 do local a,b=s:find(\"%s\",p%s) if not a then break end n=(n+a)%%100003 p=b+%d g=g+1 end" % (r.choice(PATS), self.pick("", ",true"), r.randint(1, 2))
         if k == 9: return "k[%s]=(k[%s] or 0)+1" % ((("\"k\"..(%s)%%37" % self.int(1)),) * 2)
+        if k in (11, 12):
+            p, at = r.choice(PATS), self.pick("", "," + self.int(1))
+            return "local a,b=(%s):match(\"%s\"%s) if a then h=mix(h,tostring(a)..tostring(b)) else %s end" % (self.str(1), p, at, self.stmt(0) if d else "n=n+1")
+        if k == 13: return "local a=0 for x,y in (%s):gmatch(\"%s\") do a=a+1 if a>%d then break end h=mix(h,tostring(x)..a..tostring(y)) end" % (self.str(1), r.choice(PATS), r.randint(3, 30))
+        if k == 14:
+            what = self.pick("m[(%s)%%#m+1]" % self.int(1), "tostring(%s)" % self.num(), self.str(1), 'string.format("%%02x",(%s)%%256),16' % self.int(1), "(%s):match(\"%%d+\") or \"1\"" % self.str(1))
+            return "local v=tonumber(%s) if v then if v==v and v<1e9 and v>-1e9 then f=f*0.5+v n=(n+math.floor(v))%%100003 end else n=n+1 end" % what
+        if k == 15: return "local v,q=(%s):gsub(\"%s\",%s) n=(n+q)%%100003 h=mix(h,v)" % (self.str(1), r.choice(PATS), self.pick('""', '"<%0>"', '"x"', 'string.upper', '{a="b",l="",["1"]="one"}'))
         return "n=(n+#(%s))%%100003" % self.str(1)
 
     def text(self):
@@ -66,15 +75,16 @@ class Gen:
         words = ",".join('"%s"' % w for w in r.sample(WORDS, r.randint(2, len(WORDS))))
         return """local function mix(h,v) for q=1,#v do h=(h*31+v:byte(q))%%1000000007 end return h end
 local function run(cnt,s,u)
-  local t,k,h,n={%s},{},7,0
+  local t,k,h,n,f={%s},{},7,0,0
+  local m={%s}
   for i=1,cnt do
     %s
   end
   local c=0 for key,v in pairs(k) do c=c+v*#key end
-  return h,n,c,s,u,table.concat(t,"/")
+  return h,n,f,c,s,u,table.concat(t,"/")
 end
 for _,c in ipairs{3,%d,%d} do print(pcall(run,c,"%s","%s")) end
-""" % (words, body, r.randint(70, 200), r.randint(300, 900), r.choice(WORDS), r.choice(WORDS))
+""" % (words, ",".join('"%s"' % w for w in r.sample(NUMS, r.randint(1, len(NUMS)))), body, r.randint(70, 200), r.randint(300, 900), r.choice(WORDS), r.choice(WORDS))
 
 
 def run(cmd, env=None):

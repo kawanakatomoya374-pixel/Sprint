@@ -5,6 +5,7 @@
 #include "jit/internal.h"
 #include "jit/snapshot.h"
 #if SP_JIT_X86
+#include <emmintrin.h>
 #include "jit/stencils.h"
 #endif
 #include <limits.h>
@@ -2446,12 +2447,14 @@ static int64_t trace_streq(SString *a, SString *b) {
  * A description per call: the arguments, those the trace does not know left open. One instruction hands over two values; a call that needs
  * more has instructions before it that only put theirs in place and give the number 0, which the next one takes as an argument, so that the
  * order stays. Nothing but the result is changed: an iteration that begins anew does the call again. */
-enum { TC_ARGS = 10, TC_PARTS = 12, TC_OPS = 8 };
+enum { TC_ARGS = 10, TC_PARTS = 12, TC_OPS = 8, TC_RES = 8 };
 typedef struct TraceCallOp { struct TraceCall *c; uint64_t hash; int64_t *g[2]; double *x[2]; } TraceCallOp;
 struct TraceCall {
     struct TraceCall *next;
     NativeFn fn;
-    int argc, find, sub;
+    int argc, what, sub;
+    int mixed;                     /* tonumber: integers are given as floats, both came lately */
+    SpValue res[TC_RES + 1];       /* string.match, gmatch, tonumber: the values, and how far gmatch got */
     unsigned nparts, nops;         /* nparts: the result is these texts and numbers in a row, unless one of them is out of the ordinary */
     int straight;                  /* the parts are the arguments */
     int64_t none; double nonex;    /* where an operand that carries nothing goes */
@@ -2462,14 +2465,21 @@ struct TraceCall {
 };
 /* what a call is, the same number for the same call in another trace of the loop (its operands aside) */
 static uint64_t trace_call_hash(uint64_t imm) { return ((const TraceCallOp *)(uintptr_t)imm)->hash; }
-/* does it only hand over arguments? */
-static int trace_call_part(uint64_t imm) { const TraceCallOp *const o = (const TraceCallOp *)(uintptr_t)imm; return o != &o->c->op[o->c->nops - 1U]; }
+/* does it hand over arguments, or leave its results where only its own trace looks? */
+static int trace_call_part(uint64_t imm) { const TraceCallOp *const o = (const TraceCallOp *)(uintptr_t)imm; return o->c->what >= 6 || o != &o->c->op[o->c->nops - 1U]; }
 #if SP_JIT_X86
 static int64_t trace_call_arg(int64_t g0, int64_t g1, VM *vm, const TraceCallOp *o, double x0, double x1) {
     (void)vm;
     *o->g[0] = g0; *o->g[1] = g1; *o->x[0] = x0; *o->x[1] = x1;
     return 0;
 }
+/* a copy of a value, read in two halves (one of them was stored just now, and a load of both at once would have to wait until that store is done)
+ * and written in one piece (the library function may read it so) */
+static inline void trace_call_copy(SpValue *to, const SpValue *from) {
+    const __m128i lo = _mm_loadl_epi64((const __m128i *)(const void *)from);
+    _mm_storeu_si128((__m128i *)(void *)to, _mm_castps_si128(_mm_loadh_pi(_mm_castsi128_ps(lo), (const __m64 *)(const void *)((const char *)from + 8))));
+}
+_Static_assert(sizeof(SpValue) == 16U, "trace_call_copy");
 static int64_t trace_call_go(int64_t g0, int64_t g1, VM *vm, const TraceCallOp *o, double x0, double x1) {
     struct TraceCall *const c = o->c;
     SP_NOINIT SpValue v[TC_PARTS];
@@ -2477,7 +2487,7 @@ static int64_t trace_call_go(int64_t g0, int64_t g1, VM *vm, const TraceCallOp *
     if (c->nparts != 0U) {
         const SpValue *ops = c->argv;
         if (!c->straight) {
-            for (unsigned k = 0U; k < c->nparts; k++) v[k] = c->from[k] < 0 ? c->part[k] : c->argv[c->from[k]];
+            for (unsigned k = 0U; k < c->nparts; k++) trace_call_copy(&v[k], c->from[k] < 0 ? &c->part[k] : &c->argv[c->from[k]]);
             ops = v;
         }
         SString *const s = vm_concat_short(vm, ops, c->nparts);
@@ -2494,13 +2504,19 @@ static int64_t trace_call_go(int64_t g0, int64_t g1, VM *vm, const TraceCallOp *
     }
     const int code = vm->pend_code;
     const SpValue po = vm->pend_obj;
-    memcpy(v, c->argv, (size_t)c->argc * sizeof *v);
-    if (c->find) {
-        const int64_t r = lua_find_pair(vm, c->argc, v);
+    if (c->what == 8) {   /* 1 = an integer, 2 = a float, 0 = no number */
+        c->res[0] = v_nil();
+        if (c->fn(vm, c->argc, c->argv, &c->res[0])) { vm->pend_code = code; vm->pend_obj = po; return -1; }
+        if (c->mixed && c->res[0].type == T_INT && c->res[0].as.i <= 1LL << 53 && c->res[0].as.i >= -(1LL << 53)) c->res[0] = v_float((double)c->res[0].as.i);
+        return c->res[0].type == T_INT ? 1 : c->res[0].type == T_FLOAT ? 2 : 0;
+    }
+    if (c->what == 4 || c->what >= 6) {
+        const int64_t r = c->what == 4 ? lua_find_pair(vm, c->argc, c->argv) : lua_match_into(vm, c->argv, c->what == 7, c->res, TC_RES);
         if (r < 0) { vm->pend_code = code; vm->pend_obj = po; }
         return r;
     }
     SpValue r = v_nil();
+    for (int k = 0; k < c->argc; k++) trace_call_copy(&v[k], &c->argv[k]);
     vm->in_pure = 1;
     const int failed = c->fn(vm, c->argc, v, &r);
     vm->in_pure = 0;
@@ -2513,7 +2529,7 @@ static uint64_t trace_call_code(uint64_t imm) {
     return (uint64_t)(uintptr_t)(o == &o->c->op[o->c->nops - 1U] ? trace_call_go : trace_call_arg);
 }
 /* the call of d with the n values a: *out = its result (a string, or what lua_find_pair gives) */
-static const char *trace_text_call(SpTraceIR *ir, VM *vm, const NativeDesc *d, const SpTIRValue *a, unsigned n, SpTIRValue *out) {
+static const char *trace_text_call(SpTraceIR *ir, VM *vm, const NativeDesc *d, const SpTIRValue *a, unsigned n, SpTIRValue *out, struct TraceCall **made) {
     static const char *const bad = "string function: operands";
     const int what = lua_text_native(d);
     SpTIRValue open[TC_ARGS], token = 0U;
@@ -2522,11 +2538,12 @@ static const char *trace_text_call(SpTraceIR *ir, VM *vm, const NativeDesc *d, c
     if (n < (unsigned)d->min_args || n > TC_ARGS || n == 0U) return bad;
     struct TraceCall *const c = (struct TraceCall *)calloc(1U, sizeof *c);
     if (c == NULL) return bad;
+    *made = c;
     c->next = vm->trace_calls;
     vm->trace_calls = c;
     c->fn = d->fn;
     c->argc = (int)n;
-    c->find = what == 4;
+    c->what = what;
     c->sub = lua_trace_native(d) == 7 && n == 3U;
     for (unsigned i = 0U; i < n; i++) {
         const SpTIRInst *const in = trace_def(ir, a[i]);
@@ -2591,7 +2608,7 @@ static const char *trace_text_call(SpTraceIR *ir, VM *vm, const NativeDesc *d, c
             else o->g[ng++] = &c->argv[at[k]].as.i;
         }
         c->nops++;
-        if (!sp_tir_emit_ffcall(ir, k < nopen || c->find ? SP_TIR_T_I64 : SP_TIR_T_REF, (uint64_t)(uintptr_t)o, aux | m, v[0], v[1], &token)) return bad;
+        if (!sp_tir_emit_ffcall(ir, k < nopen || what == 4 || what >= 6 ? SP_TIR_T_I64 : SP_TIR_T_REF, (uint64_t)(uintptr_t)o, aux | m, v[0], v[1], &token)) return bad;
     }
     *out = token;
     return NULL;
@@ -3067,6 +3084,12 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                 }
                 break;
             }
+#if SP_JIT_X86
+            if (in->aux & SP_TIR_FF_RES) {   /* mov r10, imm ; mov dst, [r10] */
+                if (!ta_reg_imm(a, 10U, in->imm) || !ta_op_mem8(a, 0x8bU, fret ? 10U : dst, 10U, 0, -1) || (fret && !ta_movq_xg(a, (uint8_t)(dst - TA_XBASE), 10U))) goto done;
+                break;
+            }
+#endif
             for (unsigned k = 0U; k < argc; k++) {
                 if (in->aux & (4U << k)) {
                     if (!ta_isx(srcs[k]) || !ta_movapd(a, (uint8_t)nf, (uint8_t)(srcs[k] - TA_XBASE))) goto done;
@@ -4996,9 +5019,10 @@ static const char *trace_lua_ch(SpTraceIR *ir, SpTIRValue str, SpTIRValue at, Sp
 }
 #if SP_JIT_X86
 /* the value (or the values, a list) of a call of one of the functions of strings, res: what it was when it was recorded; id: of a guard there. 0: *why */
-static int trace_text_value(SpTraceIR *ir, const NativeDesc *d, const SpTIRValue *a, unsigned n, const SpValue *res, unsigned id, VObj *vobj, unsigned *nvobj, SpTIRValue *out, const char **why) {
+static int trace_text_value(SpTraceIR *ir, const NativeDesc *d, const SpTIRValue *a, unsigned n, const SpValue *res, unsigned id, VObj *vobj, unsigned *nvobj, int *stored, SpTIRValue *out, const char **why) {
     const int what = lua_text_native(d);
-    SpTIRValue r, zero, c, k32, m32, inst;
+    SpTIRValue r, zero, c, k32, m32, inst, three[3], two = 0U;
+    struct TraceCall *call = NULL;
     for (unsigned k = 0U; k < n; k++) if (*nvobj != 0U && trace_vobj_find(vobj, *nvobj, a[k]) != NULL) { *why = "string function: of a sunk object"; return 0; }
     if (what == 5 && n == 1U && ir->value_types[a[0]] == SP_TIR_T_REF && trace_ir_runtime_type(ir, a[0]) == (uint8_t)T_STRING) { *out = a[0]; return 1; }
     if (lua_trace_native(d) == 7 && n == 3U && (res == NULL || res->type != T_STRING || AS_STR(*res)->len == 1U) && trace_lua_ch(ir, a[0], a[1], a[2], out) == NULL) return 1;
@@ -5009,7 +5033,52 @@ static int trace_text_value(SpTraceIR *ir, const NativeDesc *d, const SpTIRValue
         *why = NULL;
         return 1;
     }
-    if ((*why = trace_text_call(ir, g_tvm, d, a, n, &r)) != NULL) return 0;
+    if (what == 8 && n == 1U && ir->value_types[a[0]] != SP_TIR_T_REF && ir->value_types[a[0]] != SP_TIR_T_BOOL) { *out = a[0]; return 1; }
+    if (what >= 6) {
+        const unsigned many = res == NULL ? 0U : res->type == T_NIL ? 0U : res->type == T_ARRAY ? (unsigned)(AS_ARRAY(*res)->len < TC_RES ? AS_ARRAY(*res)->len : 0) : 1U;
+        *why = "string.match: its result";
+        if (res == NULL || (what == 8 ? res->type != T_INT && res->type != T_FLOAT && res->type != T_NIL : res->type != T_NIL && res->type != T_STRING && (res->type != T_ARRAY || many < 2U || *nvobj >= VOBJ_MAX))) return 0;
+        if (res->type == T_ARRAY) for (unsigned k = 0U; k < many; k++) if (array_get(AS_ARRAY(*res), k).type != T_STRING) return 0;
+        if (what == 7) {   /* the state { text, pattern, how far } is read, and written with the iteration's other stores */
+            SpTIRValue k0, k1;
+            *why = "gmatch: its state";
+            if (n < 1U || stored == NULL || *stored || ir->value_types[a[0]] != SP_TIR_T_REF || trace_ir_runtime_type(ir, a[0]) != (uint8_t)T_ARRAY || !sp_tir_emit_const_i64(ir, 0, &k0) || !sp_tir_emit_const_i64(ir, 1, &k1) ||
+                !sp_tir_emit_const_i64(ir, 2, &two) || !sp_tir_emit_aload(ir, SP_TIR_T_REF, (uint8_t)T_STRING, a[0], k0, &three[0]) || !sp_tir_emit_aload(ir, SP_TIR_T_REF, (uint8_t)T_STRING, a[0], k1, &three[1]) ||
+                !sp_tir_emit_aload(ir, SP_TIR_T_I64, (uint8_t)T_INT, a[0], two, &three[2])) return 0;
+        } else if (what == 6) {
+            if (n < 2U || n > 3U) return 0;
+            three[0] = a[0]; three[1] = a[1];
+            if (n == 3U) three[2] = a[2]; else if (!sp_tir_emit_const_i64(ir, 1, &three[2])) return 0;
+        }
+        if ((*why = trace_text_call(ir, g_tvm, d, what == 8 ? a : three, what == 8 ? n : 3U, &r, &call)) != NULL) return 0;
+        *why = "string.match: its result";
+        const int whole = what == 8 && res->type == T_INT && (n > 1U || (g_tvm->num_hist & 0xffffU) == 0U || res->as.i > 1LL << 53 || res->as.i < -(1LL << 53));
+        call->mixed = what == 8 && res->type != T_NIL && !whole;
+        if (!sp_tir_emit_const_i64(ir, 0, &zero) || !sp_tir_emit_binary(ir, SP_TIR_ICMP_NE, r, zero, &c) || !sp_tir_emit_guard(ir, c, id, SP_TIR_GUARD_DEOPT | (res->type == T_NIL ? SP_TIR_GUARD_INVERT : 0U))) return 0;
+#define RESULT(K, TY, OUT) sp_tir_emit_ffcall(ir, TY, (uint64_t)(uintptr_t)&call->res[K].as, 1U | SP_TIR_FF_CALL | SP_TIR_FF_RES, r, 0U, OUT)
+        if (what == 7) {
+            if (!RESULT(TC_RES, SP_TIR_T_I64, &c) || !sp_tir_emit_astore(ir, a[0], two, c)) return 0;
+            *stored = 1;
+        }
+        if (res->type == T_NIL) { *why = NULL; return sp_tir_emit_const_ref(ir, (uint8_t)T_NIL, 0U, out); }
+        if (what == 8 ? !sp_tir_emit_const_i64(ir, whole ? 1 : 2, &zero) : !sp_tir_emit_const_i64(ir, (int64_t)many, &zero)) return 0;
+        if ((what == 8 || many > 1U) && (!sp_tir_emit_binary(ir, SP_TIR_ICMP_EQ, r, zero, &c) || !sp_tir_emit_guard(ir, c, id, SP_TIR_GUARD_DEOPT))) return 0;
+        if (many <= 1U) {
+            if (!RESULT(0, what == 8 ? (whole ? SP_TIR_T_I64 : SP_TIR_T_F64) : SP_TIR_T_REF, out)) return 0;
+            *why = NULL;
+            return 1;
+        }
+        if (!sp_tir_emit_newinst(ir, (1ULL << 63) | many, &inst) || !sp_tir_mark_virtual(ir, inst, 0U)) return 0;
+        memset(&vobj[*nvobj], 0, sizeof vobj[*nvobj]);
+        vobj[*nvobj].id = inst; vobj[*nvobj].arr = 1; vobj[*nvobj].nf = (uint8_t)many;
+        for (unsigned k = 0U; k < many; k++) if (!RESULT(k, SP_TIR_T_REF, &vobj[*nvobj].fv[k])) return 0;
+#undef RESULT
+        ++*nvobj;
+        *out = inst;
+        *why = NULL;
+        return 1;
+    }
+    if ((*why = trace_text_call(ir, g_tvm, d, a, n, &r, &call)) != NULL) return 0;
     if (what != 4) { *out = r; return 1; }
     *why = "string.find: its result";
     if (res == NULL || (res->type != T_NIL && (res->type != T_ARRAY || AS_ARRAY(*res)->len != 2 || *nvobj >= VOBJ_MAX)) || !sp_tir_emit_const_i64(ir, 0, &zero)) return 0;
@@ -6338,7 +6407,8 @@ walk:
                     wp = cp; wc = cp->ocode ? cp->ocode : cp->code; pc = 0U; cur = k;
                     continue;
                 }
-                if (cp == NULL || cp->nlocals > 64 || (!infield && cp->nparams != (int)(po->arg + (inv ? 1U : 0U)) && (inv || cp->nparams != (int)po->arg + 1) && !trace_defaults_ok(cp, (int)po->arg + (inv ? 1 : 0), entry_pc)) || cp->has_rest || (cp->ndefaults != 0 && entry_pc == 0U) ||
+                const int more = op == OP_CALL && cp != NULL && g_tvm->lua && !cp->has_rest && cp->nparams < (int)po->arg;   /* Lua: arguments nobody asked for are dropped */
+                if (cp == NULL || cp->nlocals > 64 || (!infield && !more && cp->nparams != (int)(po->arg + (inv ? 1U : 0U)) && (inv || cp->nparams != (int)po->arg + 1) && !trace_defaults_ok(cp, (int)po->arg + (inv ? 1 : 0), entry_pc)) || cp->has_rest || (cp->ndefaults != 0 && entry_pc == 0U) ||
                     (cp->nrequired != cp->nparams && entry_pc == 0U) || cp->nlocals < cp->nparams) { why = "callee shape"; goto done; }
                 if (op == OP_INVOKE_NAMED && !named_match(cp, AS_STR(wp->consts[rd16(wc + pc + 4U)]), (int)po->arg)) { why = "named call: other parameters"; goto done; }
                 if (infield) {
@@ -6534,6 +6604,13 @@ walked:
             }
             if (locals[path[i].arg + 2U].as.i == 0) goto done;
         }
+    }
+
+    if (g_head_mode) {   /* an integer is needed to mark the loop's head with (below): any other one of the function will do */
+        int any = 0;
+        for (uint32_t i = 0U; i < slot_total && !any; i++) any = used[i] && SLOTV(i).type == T_INT;
+        for (uint32_t i = 0U; i < (uint32_t)p->nlocals && !any; i++)
+            if (locals[i].type == T_INT && (dead == NULL || !dead[i])) any = used[i] = 1U;
     }
 
     /* sunk allocation: an instance held in a slot the loop stores to, whose class has the constructor fast shape and a few numeric
@@ -7922,7 +7999,9 @@ walked:
 #if SP_JIT_X86
                 if (nf != NULL && nf->nat != NULL && g_tvm->lua && lua_text_native(nf->nat) != 0) {   /* s:upper(), string.format kept in a variable */
                     if (ir->value_types[fv] == SP_TIR_T_REF && !trace_guard_once(ir, &gs, 1, fv, (uint64_t)(uintptr_t)nf)) goto done;
-                    if (!trace_text_value(ir, nf->nat, args, n, SEEN(po), i + 1U, vobj, &nvobj, &r, &why)) goto done;
+                    const int before = array_stored;
+                    if (!trace_text_value(ir, nf->nat, args, n, SEEN(po), i + 1U, vobj, &nvobj, po->pred != 0U ? NULL : &array_stored, &r, &why)) goto done;
+                    if (array_stored != before) ast_other = 1;
                     stack[depth++] = r;
                     break;
                 }
@@ -8212,6 +8291,7 @@ walked:
             blvl++;
             ffn[blvl] = fv; ffh[blvl] = fh; fbase[blvl] = depth; fctor[blvl] = 0U;
             memset(fl[blvl], 0, sizeof fl[blvl]);
+            if (g_tvm->lua && n > (unsigned)po->callee->nparams && !po->callee->has_rest) n = (unsigned)po->callee->nparams;
             for (unsigned k = 0U; k < n; k++) fl[blvl][k] = args[k];
             if (!trace_fill_defaults(ir, po->callee, n, fl[blvl], tg_v, tg_k, &ntg)) goto done;
             if (po->callee->has_rest && !trace_rest_list(ir, po->callee, args, n, fl[blvl], vobj, &nvobj)) { why = "rest parameter"; goto done; }
@@ -8256,7 +8336,9 @@ walked:
                 if (mh != NULL && ir->value_types[mv] == SP_TIR_T_REF && trace_ir_runtime_type(ir, mv) == (uint8_t)T_MODULE &&
                     table_get_sstr(mh->exports, AS_STR(po->proto->consts[po->target]), &fnv) && fnv.type == T_FUNCTION && AS_FUNC(fnv)->nat != NULL && lua_text_native(AS_FUNC(fnv)->nat) != 0) {
                     if (!trace_guard_once(ir, &gs, 1, mv, (uint64_t)(uintptr_t)mh)) goto done;
-                    if (!trace_text_value(ir, AS_FUNC(fnv)->nat, &stack[depth - po->arg], po->arg, SEEN(po), i + 1U, vobj, &nvobj, &r, &why)) goto done;
+                    const int before = array_stored;
+                    if (!trace_text_value(ir, AS_FUNC(fnv)->nat, &stack[depth - po->arg], po->arg, SEEN(po), i + 1U, vobj, &nvobj, po->pred != 0U ? NULL : &array_stored, &r, &why)) goto done;
+                    if (array_stored != before) ast_other = 1;
                     depth -= po->arg + 1U;
                     stack[depth++] = r;
                     break;
@@ -9330,7 +9412,7 @@ static int trace_build_ir_path_modes(Proto *p, const SpValue *locals, const SpVa
                                  exit_pc_out, backedge_pc_out, nmod_out, mod_idx_out, 0, nmod_seed, mod_seed)) return 1;
     if (g_early) return 0;
     if (g_pred_at != 0U) { g_pred_fail = g_pred_at; return 0; }
-    if (!(g_asked & TRACE_ASKED_LEAF)) return 0;
+    if (!(g_asked & TRACE_ASKED_LEAF) || (g_head_wanted && !g_head_mode)) return 0;
     sp_tir_init(ir);
     g_leaf_mode = 1;   /* last resort: a branchy integer predicate that cannot be walked is called natively */
     {
@@ -9345,29 +9427,32 @@ static int trace_build_ir_once(Proto *p, const SpValue *locals, const SpValue *m
                                const TraceStep *steps, unsigned count, SpTraceIR *ir,
                                int32_t **phi_local_out, uint32_t *exit_pc_out, uint32_t *backedge_pc_out,
                                unsigned *nmod_out, uint16_t *mod_idx_out, unsigned nmod_seed, const uint16_t *mod_seed) {
-    int ok;
+    struct JitProto *const jp = p->jit;
+    int ok = 0, known = 0;
+    for (unsigned k = 0U; k < 4U && jp != NULL; k++) known |= jp->heads[k] == header + 1U;
     g_asked = 0U;
     g_nopred = 0;
     g_head_mode = 0;
     g_head_wanted = 0;
     if (g_callee_loops != 1) g_callee_loops = 0;
     g_npred_no = 0U;
-    for (;;) {
+    while (!known) {
         g_pred_fail = 0U;
         ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
                                        nmod_out, mod_idx_out, nmod_seed, mod_seed);
-        if (ok || g_pred_fail == 0U || g_npred_no >= 8U) break;
+        if (ok || g_head_wanted || g_pred_fail == 0U || g_npred_no >= 8U) break;
         g_pred_no[g_npred_no++] = g_pred_fail;
         sp_tir_init(ir);
     }
-    if (!ok && !g_early && (g_asked & TRACE_ASKED_PRED)) {   /* the predicated form of `if cond: <stores>` could not be built: walk it as a branch, as before */
+    if (!ok && !g_early && !g_head_wanted && (g_asked & TRACE_ASKED_PRED)) {   /* the predicated form of `if cond: <stores>` could not be built: walk it as a branch, as before */
         sp_tir_init(ir);
         g_nopred = 1;
         ok = trace_build_ir_path_modes(p, locals, mslots, stack_depth, header, steps, count, ir, phi_local_out, exit_pc_out, backedge_pc_out,
                                        nmod_out, mod_idx_out, nmod_seed, mod_seed);
         g_nopred = 0;
     }
-    if (!ok && !g_early && g_head_wanted) {
+    if (!ok && !g_early && (g_head_wanted || known)) {
+        if (!known && jp != NULL) { memmove(jp->heads + 1, jp->heads, sizeof jp->heads - sizeof jp->heads[0]); jp->heads[0] = header + 1U; }
         g_head_mode = 1;
         g_asked = 0U;
         for (int np = 0; np < 2 && !ok && !g_early && (np == 0 || (g_asked & TRACE_ASKED_PRED)); np++) {

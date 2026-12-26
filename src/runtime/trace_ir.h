@@ -149,7 +149,8 @@ int sp_tir_emit_sload(SpTraceIR *ir, SpTIRValue string, SpTIRValue index, SpTIRV
 #define SP_TIR_FF_REF 0x8000U     /* the arguments are objects */
 #define SP_TIR_FF_STREQ 0x10000U  /* string equality: pointers, lengths and cached hashes are compared in place, the call decides the rest */
 #define SP_TIR_FF_CALL 0x20000U   /* a call of a library function (jit_trace.c, TraceCallOp): imm = its description, each argument an object, an integer or (aux bits 2 / 3) a double; a string (REF; none: it deoptimises) or an integer comes back */
-#define SP_TIR_FF_INLINE(in) (((in)->aux & (SP_TIR_FF_MIN | SP_TIR_FF_MAX | SP_TIR_FF_RANGE)) != 0U)
+#define SP_TIR_FF_RES 0x40000U    /* (with SP_TIR_FF_CALL) no call: one of the values the call that gave a left behind, imm = where */
+#define SP_TIR_FF_INLINE(in) (((in)->aux & (SP_TIR_FF_MIN | SP_TIR_FF_MAX | SP_TIR_FF_RANGE | SP_TIR_FF_RES)) != 0U)
 int sp_tir_emit_ffcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, unsigned aux, SpTIRValue a, SpTIRValue b, SpTIRValue *out);
 int sp_tir_emit_leafcall(SpTraceIR *ir, SpTIRType type, uint64_t fn, SpTIRValue a, SpTIRValue b, unsigned argc, SpTIRValue *out);
 int sp_tir_emit_ucell(SpTraceIR *ir, SpTIRValue fn, uint32_t idx, SpTIRValue *out);

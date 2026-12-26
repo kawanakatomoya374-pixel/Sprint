@@ -922,6 +922,7 @@ struct VM {
     void **trace_hints;     /* the trace builder's notes about its values (jit_trace.c trace_hint_arrays): nine arrays of trace_hint_cap, null but for the first trace_hint_used */
     size_t trace_hint_cap, trace_hint_used;
     struct TraceCall *trace_calls;   /* the calls of library functions in compiled traces (jit_trace.c trace_text_call), freed with the VM */
+    uint32_t num_hist;               /* what tonumber gave lately, a bit each: 1 = a float */
 };
 double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position (rng: the address of the LuaRng) */
 
@@ -1046,8 +1047,10 @@ int lua_pure_native(const NativeDesc *d);
 SpValue lua_wrap_error(VM *vm, SpValue e);
 int lua_co_yields(const NativeDesc *d);          /* coroutine.yield */
 int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what coroutine.wrap calls: they ask for a switch */
-int lua_text_native(const NativeDesc *d);        /* library functions of strings and numbers a trace may call as they are: 1 = its result is a string, 2 = .. , 3 = string.format, 4 = string.find, 5 = tostring; 0 = another one */
+int lua_text_native(const NativeDesc *d);        /* library functions of strings and numbers a trace may call as they are: 1 = its result is a string, 2 = .. , 3 = string.format, 4 = string.find, 5 = tostring, 6 = string.match, 7 = what gmatch gives, 8 = tonumber; 0 = another one */
 SArray *lua_chars(VM *vm);
+int64_t lua_match_into(VM *vm, const SpValue *argv, int next, SpValue *res, int max);   /* the captures of a match of argv[1] in argv[0] from argv[2] on in res[]: their number, 0 = none, -1 = not all are strings, or an error;
+                                  * next: as gmatch goes on, argv[2] = how far it is, res[max] = how far it is then */
 int64_t lua_find_pair(VM *vm, int argc, SpValue *argv);   /* string.find of strings: first << 32 | last, 0 = not found, -1 = with captures or an error */
 int lua_trace_native(const NativeDesc *d);       /* the ones a trace computes itself: 1 = the first of several results, 2 = #t, 3 = floor, 4 = a key looked up through __index; 0 = another one */
 int64_t lua_table_len(STable *t);

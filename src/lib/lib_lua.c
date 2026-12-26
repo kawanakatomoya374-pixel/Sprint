@@ -72,11 +72,13 @@ static SpValue num_str(VM *vm, SpValue v) {
     return vstr(vm, b, n);
 }
 /* the number a text spells, as Lua reads it (surrounding blanks allowed, 0x for hexadecimal); 0 = none */
+static int text_num_long(const char *s, size_t n, SpValue *out);
 static int text_num(const char *s, size_t n, SpValue *out) {
     SP_NOINIT char b[80];
     while (n && isspace((unsigned char)*s)) { s++; n--; }
     while (n && isspace((unsigned char)s[n - 1])) n--;
-    if (n == 0 || n >= sizeof b) return 0;
+    if (n == 0) return 0;
+    if (n >= sizeof b) return text_num_long(s, n, out);
     {   /* the usual texts: a few digits, a plain decimal */
         const size_t k = s[0] == '-';
         size_t q = k;
@@ -84,6 +86,12 @@ static int text_num(const char *s, size_t n, SpValue *out) {
         double d;
         if (n - k <= 18U) while (q < n && (unsigned)(s[q] - '0') < 10U) v = v * 10 + (s[q++] - '0');
         if (q == n && n > k) { *out = k && v == 0 ? v_float(-0.0) : v_int(k ? -v : v); return 1; }
+        if (q < n && s[q] == '.' && n - k <= 16U && q > k) {   /* both numbers are exact, so their quotient is the right one */
+            static const double p10[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16};
+            const size_t dot = q++;
+            while (q < n && (unsigned)(s[q] - '0') < 10U) v = v * 10 + (s[q++] - '0');
+            if (q == n) { d = (double)v / p10[n - dot - 1U]; *out = v_float(k ? -d : d); return 1; }
+        }
         if (sp_dec_num(s, n, &d)) { *out = v_float(d); return 1; }
     }
     memcpy(b, s, n);
@@ -104,6 +112,19 @@ static int text_num(const char *s, size_t n, SpValue *out) {
     char *end;
     const double v = strtod(b, &end);
     if (end == b || *end) return 0;
+    *out = v_float(v);
+    return 1;
+}
+/* more digits than anyone writes: only a plain decimal number is taken */
+static int text_num_long(const char *s, size_t n, SpValue *out) {
+    for (size_t k = 0; k < n; k++) if (s[k] == 0 || !strchr("0123456789.eE+-", s[k])) return 0;
+    char *const b = malloc(n + 1), *end;
+    if (!b) return 0;
+    memcpy(b, s, n);
+    b[n] = 0;
+    const double v = strtod(b, &end);
+    if (end != b + n) { free(b); return 0; }
+    free(b);
     *out = v_float(v);
     return 1;
 }
@@ -899,7 +920,10 @@ static int l_tonumber(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int64_t base;
     if (opt_int(vm, "tonumber", argc, argv, 1, 10, &base)) return 1;
     SpValue r = v_nil();
-    if (base == 10) { if (to_num(argv[0], &r)) *ret = r; return 0; }
+    if (base == 10) {
+        if (to_num(argv[0], &r)) { *ret = r; vm->num_hist = vm->num_hist << 1 | (r.type == T_FLOAT); }
+        return 0;
+    }
     SString *s;
     if (arg_str(vm, "tonumber", argc, argv, 0, &s)) return 1;
     if (base == 16 && s->len > 0 && s->len <= 13) {   /* plain hexadecimal digits */
@@ -1976,6 +2000,32 @@ int64_t lua_find_pair(VM *vm, int argc, SpValue *argv) {
     if (!e) return 0;
     return m.ncap != 0 ? -1 : (int64_t)(q - s->dp + 1) << 32 | (int64_t)(e - s->dp);
 }
+int64_t lua_match_into(VM *vm, const SpValue *argv, int next, SpValue *res, int max) {
+    if (!is_str(argv[0]) || !is_str(argv[1]) || argv[2].type != T_INT) return -1;
+    SString *const s = AS_STR(argv[0]), *const p = AS_STR(argv[1]);
+    int64_t init = argv[2].as.i;
+    if (!next) {
+        if (init < 0) init += (int64_t)s->len + 1;
+        if (init < 1) init = 1;
+        if (init > (int64_t)s->len + 1) init = (int64_t)s->len + 1;
+        init--;
+    }
+    if (next) res[max] = v_int((int64_t)s->len + 1);
+    if (init < 0 || init > (int64_t)s->len) return next && init >= 0 ? 0 : -1;
+    SP_NOINIT M m;
+    m_init(&m, vm, s, p);
+    const char *pp = p->dp, *q = s->dp + init;
+    const int caret = p->len && *pp == '^', anchor = caret && !next;
+    pp += anchor;
+    const char *const e = search(&m, caret && next ? NULL : pc_get(vm, p), q, pp, anchor, &q);
+    if (m.err) return -1;
+    if (!e) return 0;
+    const int n = m.ncap ? m.ncap : 1;
+    if (n > max) return -1;
+    for (int i = 0; i < n; i++) { res[i] = v_nil(); if (cap_val(&m, i, q, e, &res[i]) || res[i].type != T_STRING) return -1; }
+    if (next) res[max] = v_int(e - s->dp + (e == q));
+    return n;
+}
 static int find_or_match(VM *vm, const char *fn, int argc, SpValue *argv, SpValue *ret, int find) {
     SString *s, *p;
     int64_t init;
@@ -2614,7 +2664,7 @@ int lua_trace_native(const NativeDesc *d) {
     return 0;
 }
 int lua_text_native(const NativeDesc *d) {
-    static const struct { NativeFn fn; int as; } known[] = {{l_cat, 2}, {l_tostring, 5}, {l_format, 3}, {l_find, 4}, {l_sub, 1}, {l_upper, 1}, {l_lower, 1}, {l_reverse, 1}, {l_rep, 1}, {l_char, 1}};
+    static const struct { NativeFn fn; int as; } known[] = {{l_cat, 2}, {l_tostring, 5}, {l_format, 3}, {l_find, 4}, {l_match, 6}, {l_gnext, 7}, {l_tonumber, 8}, {l_sub, 1}, {l_upper, 1}, {l_lower, 1}, {l_reverse, 1}, {l_rep, 1}, {l_char, 1}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;
     return 0;
 }
