@@ -642,6 +642,7 @@ int co_grow(VM *vm) {
 /* what coroutine.resume gives a Lua program: true and the values */
 SpValue lua_resumed(VM *vm, SpValue v) {
     const SpValue yes = v_bool(1);
+    if (v.type == T_UNINIT) return v;   /* all of them are in VM.mv (l_coyield) */
     if (v.type != T_ARRAY) {
         const SpValue two[2] = {yes, v};
         return v_obj(T_ARRAY, array_from(vm, two, 2));

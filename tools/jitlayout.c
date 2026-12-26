@@ -18,6 +18,11 @@ int main(void) {
     P("L_VM_SLOTS", offsetof(VM, slots));
     P("L_VM_ILEFT", offsetof(VM, ileft));
     P("L_VM_NFRAMES", offsetof(VM, nframes));
+    P("L_VM_FRAMES", offsetof(VM, frames));
+    P("L_OP_RETURN", OP_RETURN);
+    P("L_OP_POP", OP_POP);
+    P("L_OP_Q_ONE", OP_Q_ONE);
+    P("L_OP_Q_MV4", OP_Q_MV4);
     P("L_VM_STACK_END", offsetof(VM, stack_end));
     P("L_VM_NDR", offsetof(VM, ndr));
     P("L_VM_JCUR", offsetof(VM, jit_cur));

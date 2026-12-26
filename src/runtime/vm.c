@@ -777,6 +777,14 @@ static RunStatus run_loop(VM *vm) {
 
 /* Compiled code resumes a coroutine: a native function has just named it (vm->sw_*). It runs in an interpreter loop of its own until it stops or
  * ends; *out is what the resumer gets. 0: it ended with an error, which is in its err now. */
+int lua_mv_wanted(const VM *vm, const Frame *f) {
+    int next = 0;
+    while (f->kind == FK_NORMAL && f > vm->frames) {   /* `return f()` hands on what f gave */
+        next = *(--f)->pc;
+        if (next != OP_RETURN) break;
+    }
+    return next == OP_POP || (next >= OP_Q_ONE && next <= OP_Q_MV4);
+}
 int vm_co_run(VM *vm, SpValue *out) {
     void *const rsp = vm->jit_rsp;
     const int fmax = vm->jit_fmax;

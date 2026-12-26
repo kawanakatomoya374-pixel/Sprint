@@ -693,6 +693,28 @@ ST ucall_t
 9:  xor %eax,%eax
 8:
 
+# does the caller take the values of `return a, b` one by one (OP_Q_RET_MV)?  eax = 2: yes, 0: it wants a list
+ST mvchk
+    mov %r15,%rdx
+1:  cmpl $0,L_FR_KIND(%rdx)
+    jne 9f
+    cmp L_VM_FRAMES(%rbx),%rdx
+    jbe 9f
+    sub $L_FRAME,%rdx
+    mov L_FR_PC(%rdx),%rcx
+    movzbl (%rcx),%ecx
+    cmp $L_OP_RETURN,%ecx                   # it hands on what this function gives
+    je 1b
+    cmp $L_OP_POP,%ecx
+    je 8f
+    sub $L_OP_Q_ONE,%ecx
+    cmp $(L_OP_Q_MV4 - L_OP_Q_ONE),%ecx
+    ja 9f
+8:  mov $2,%eax
+    jmp 7f
+9:  xor %eax,%eax
+7:
+
 # method call on an instance: slot H0 = receiver, H1 more arguments, the method value is constant H2 (kt). Moves the
 # receiver and arguments up one slot and puts the method below them, exactly like the interpreter does.
 .macro UINVOKE kind

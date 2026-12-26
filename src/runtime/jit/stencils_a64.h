@@ -41,6 +41,7 @@ enum {
     ST_ucall,
     ST_ucall_v,
     ST_ucall_t,
+    ST_mvchk,
     ST_uinvoke,
     ST_uinvoke_d,
     ST_pinvoke,
@@ -3299,6 +3300,7 @@ const JStencil jst_tab[ST_COUNT] = {
     {1688, 260, 150, 19}, /* ucall */
     {1948, 180, 169, 7}, /* ucall_v */
     {2128, 0, 176, 0}, /* ucall_t */
+    {2128, 0, 176, 0}, /* mvchk */
     {2128, 304, 176, 24}, /* uinvoke */
     {2432, 304, 200, 24}, /* uinvoke_d */
     {2736, 440, 224, 31}, /* pinvoke */

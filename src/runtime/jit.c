@@ -393,6 +393,7 @@ typedef struct {
     int64_t inl_extent;                  /* loop regions: the highest byte above r12 an inlined call reaches */
     BridgeCell **bcs;                    /* cells allocated while compiling (every round); handed to the region on success */
     int nbcs, cbcs;
+    uint32_t mv_pc;                      /* behind a call whose results may be in VM.mv (do_mv) */
     int has_try, ret_in_try;             /* the region contains a try block (2: checked); a unit cannot return from inside it (the interpreter's RETURN pops the handlers) */
     int nest;                            /* inlined calls the translated code is inside of (0: the region itself) */
     struct { int lo, hi; } outer[8];     /* ... and the entries of st[] that each of the frames around it still has pending */
@@ -2937,6 +2938,7 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
 static int do_cmp_value(JC *c, int cop, uint32_t pc, int inv);
 static int next_use(const JC *c, uint32_t pc, int pf, uint32_t *a, uint32_t *b);
 static int do_store_local(JC *c, uint32_t pc);
+static int do_store_module(JC *c, uint32_t pc);
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, int (*helper)(VM *, SpValue *, unsigned, SpValue *, NativeFn, unsigned));
 static int jh_luanext(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want);
 /* the two integers on top are equal? pc: the instruction, len its length; a branch right behind it is taken along */
@@ -2952,6 +2954,7 @@ static int do_cmp_int(JC *c, uint32_t pc, int len, uint32_t *skip) {
     return do_cmp_branch(c, OP_EQ, jop, tpc, npc, npc + 5U - (pc + (uint32_t)len), skip);
 }
 static int emit_coresume(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd);
+static int mv_taker(const JC *c, uint32_t pc);
 static int emit_coyield(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd);
 static int do_native(JC *c, uint32_t pc, int len, int pm, int argc, const NativeDesc *nd, uint32_t *skip) {
     const int pb = c->dep - 1;
@@ -3247,11 +3250,11 @@ static int jh_lfor(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn 
 }
 /* coroutine.resume and the functions of coroutine.wrap, from the main program: the coroutine runs in a loop of its own, the code here goes on */
 static int jh_coresume(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
-    (void)want;
     SpValue r = v_nil();
     if (vm->cur_co != NULL || argv[0].type != T_COROUTINE || AS_CO(argv[0])->status != CO_SUSPENDED || vm->native_depth >= vm->max_reentry / 2) return 0;
     if (argv[-1].type == T_FUNCTION ? AS_FUNC(argv[-1])->nat == NULL || AS_FUNC(argv[-1])->nat->fn != fn : argv[-1].type != T_MODULE) return 0;
     if (vm->bytes >= vm->gc_next) vm_gc(vm);
+    vm->mv_ask = want == 0x1ffU;
     if (fn(vm, (int)argc, argv, &r) != 2) return 0;
     return vm_co_run(vm, dst);
 }
@@ -3301,7 +3304,10 @@ static int next_use(const JC *c, uint32_t pc, int pf, uint32_t *a, uint32_t *b) 
     return 2;
 }
 static int emit_coresume(JC *c, uint32_t pc, int len, int pf, int argc, const NativeDesc *nd) {
-    if (!emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_coresume)) return 0;
+    if (mv_taker(c, pc + (uint32_t)len)) { c->nat_want = 0x1ff; c->mv_pc = pc + (uint32_t)len; }
+    const int ok = emit_nat_h(c, pc, pf, argc, nd, TY_UNK, jh_coresume);
+    c->nat_want = 0;
+    if (!ok) return 0;
     c->st[c->dep - 1].hint = call_result_hint(c, pc + (uint32_t)len);
     return after_call(c, pc + (uint32_t)len);
 }
@@ -3323,7 +3329,25 @@ static const SpValue *miss_hint(const JC *c, const Ent *e, const SString *key) {
     }
     return NULL;
 }
+/* a function of lua_many whose values are taken from VM.mv, by the code behind it or (_ret) maybe by the caller of the function it is in */
+static int jh_lua_many(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    vm->mv_ask = 1;
+    return jh_lua(vm, argv, argc, dst, fn, want);
+}
+static int jh_lua_many_ret(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    vm->mv_ask = lua_mv_wanted(vm, &vm->frames[vm->nframes - 1]);
+    return jh_lua(vm, argv, argc, dst, fn, want);
+}
 #endif
+/* does the code at pc, right behind a call, hand its values on to the caller of this function? */
+static int mv_returned(const JC *c, uint32_t pc) {
+    return SP_JIT_X86 && c->cur_ic == 0 && c->unit && pc + 1U < c->end && c->lmap[pc - c->hdr] < 0 &&
+           (c->code[pc] == OP_RETURN || (c->code[pc] == OP_TRY_END && c->code[pc + 1U] == OP_RETURN && c->lmap[pc + 1U - c->hdr] < 0));
+}
+/* does the instruction at pc, right behind a call, take its values from VM.mv? */
+static int mv_taker(const JC *c, uint32_t pc) {
+    return SP_JIT_X86 && c->cur_ic == 0 && pc < c->end && c->p->code[pc] >= OP_Q_ONE && c->p->code[pc] <= OP_Q_MV4 && c->lmap[pc - c->hdr] < 0;
+}
 static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty) {
     if (lua_pure_native(nd)) {
         const int m = argc == 1 ? lua_for_native(nd) : 0;
@@ -3388,6 +3412,13 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
             if (!flush_regs(c) || !flush_from(c, c->d0, pf)) return 0;
             if (join_at(c, pc + 4U)) { c->xe = -1; EM(ST_hone, soff(c, pf), roff(c, &c->st[pf + 1], pf + 1), 0, 0, 0, 0); }
         }
+#endif
+#if SP_JIT_X86
+        if (rty == TY_UNK && lua_many(nd) && !(lk == 6 && argc == 2) && mv_taker(c, pc + (uint32_t)op_len(c->code[pc]))) {
+            c->mv_pc = pc + (uint32_t)op_len(c->code[pc]);
+            return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lua_many);
+        }
+        if (rty == TY_UNK && lua_many(nd) && mv_returned(c, pc + (uint32_t)op_len(c->code[pc]))) return emit_nat_h(c, pc, pf, argc, nd, rty, jh_lua_many_ret);
 #endif
         const int done = emit_nat_h(c, pc, pf, argc, nd, rty, lk == -1 && argc == 1 ? jh_luachar : lk == -2 ? jh_luacat : rty != TY_UNK ? jh_lua : lk == 7 && argc == 3 ? jh_luasub : lk == 6 && argc == 2 ? jh_luabyte : lk == 1 && argc == 1 ? jh_luaone : lk == 3 && argc == 1 ? jh_luafloor : lk == 4 && argc == 2 ? jh_luamiss : lk == 5 && argc == 2 ? jh_luanth : jh_lua);
         if (done && known != NULL && rty == TY_UNK && c->st[c->dep - 1].hint == NULL) c->st[c->dep - 1].hint = known;
@@ -3950,7 +3981,7 @@ static int do_call_lua(JC *c, uint32_t pc, int len, int argc, int spread) {
         if (!xput(c, two, 3) || !x_jl(c, 0x4, &called)) return 0;
     }
 #endif
-    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), (int32_t)((pc + (uint32_t)len) << 8 | (uint32_t)spread), (uint64_t)(uintptr_t)jh_lua_args);
+    EM(ST_hnat, soff(c, c->dep), soff(c, pf + 1), argc, soff(c, c->dep), (int32_t)((pc + (uint32_t)len) << 8 | (uint32_t)spread | (mv_taker(c, pc + (uint32_t)len) ? 2U : mv_returned(c, pc + (uint32_t)len) ? 4U : 0U)), (uint64_t)(uintptr_t)jh_lua_args);
 #if SP_JIT_X86
     size_t made = 0;   /* 2: a library function or that of coroutine.wrap; the helper has done it and the value is there */
     { const uint8_t two[3] = {0x83, 0xf8, 0x02}; if (!xput(c, two, 3) || !x_jl(c, 0x4, &made)) return 0; }
@@ -5143,7 +5174,7 @@ static int lua_args_go(VM *vm, const SFunc *f, SpValue *argv, unsigned argc, uns
 static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
     (void)dst; (void)fn;
     const unsigned at = want;   /* (>> 8: the pc behind the call) */
-    want &= 0xffU;
+    want &= 1U;               /* (2: the values are taken one by one, VM.mv_ask; 4: when the caller of this function does so) */
     if (!want && argv[-1].type == T_FUNCTION) {   /* the usual case: a compiled function, only the number of arguments is another one */
         const Proto *const p = AS_FUNC(argv[-1])->proto;
         if (p != NULL && p->junit != NULL && !p->has_rest && p->ndefaults == 0) {
@@ -5183,13 +5214,14 @@ static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nativ
         if (!SP_JIT_X86 || (!lua_pure_native(nd) && !math_pure_native(nd))) return 0;   /* (only the x86 code knows the answer 2) */
         if (want) return jh_lua_spread(vm, argv, argc, &argv[-1], (NativeFn)(uintptr_t)nd, 0U) ? 2 : 0;
         const unsigned m = nd->max_args >= 0 && argc > (unsigned)nd->max_args ? (unsigned)nd->max_args : argc;
+        if ((at & 6U) != 0U && (int)m >= nd->min_args && lua_many(nd)) vm->mv_ask = (at & 2U) != 0U || lua_mv_wanted(vm, &vm->frames[vm->nframes - 1]);
         if (lua_calls_back(nd, (int)m, argv)) return jh_luacall(vm, argv, m, &argv[-1], nd->fn, at) ? 2 : 0;
         return (int)m >= nd->min_args && jh_lua(vm, argv, m, &argv[-1], nd->fn, 0xffU) ? 2 : 0;
     }
     const Proto *kp = f->proto;
     if (SP_JIT_X86 && kp == vm->lua_wrap && kp != NULL && !want && vm->cur_co == NULL && f->nup == 1 && f->up[0] != NULL && vm->native_depth < vm->max_reentry / 2) {
         if (vm->bytes >= vm->gc_next) vm_gc(vm);
-        if (lua_wrap_go(vm, f->up[0]->v, (int)argc, argv)) return vm_co_run(vm, &argv[-1]) ? 2 : 0;
+        if (lua_wrap_go(vm, f->up[0]->v, (int)argc, argv, (at & 2U) != 0U)) return vm_co_run(vm, &argv[-1]) ? 2 : 0;
     }
     return lua_args_go(vm, f, argv, argc, 0U, want);
 }
@@ -6114,6 +6146,91 @@ static int do_newarray(JC *c, uint32_t pc) {
     c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
     return 1;
 }
+
+#if SP_JIT_X86
+/* the values in VM.mv as a list, for code that does not take them from there */
+static int jh_mvlist(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, NativeFn fn, unsigned want) {
+    (void)argc; (void)fn; (void)want;
+    *dst = v_obj(T_ARRAY, array_from(vm, vm->mv, argv[0].as.i));
+    return 1;
+}
+#define MV_OFF(i) ((int32_t)(offsetof(VM, mv) + (size_t)(i) * sizeof(SpValue)))
+#define R_VM 3   /* rbx */
+/* `return [a, b]` (OP_Q_RET_MV): the values go to VM.mv when the caller takes them from there, else into a list */
+static int do_ret_mv(JC *c, uint32_t pc) {
+    static const uint8_t two[3] = {0x83, 0xf8, 0x02};
+    const int n = (int)rd16(c->code + pc + 1), p0 = c->dep - n;
+    size_t list = 0;
+    if (p0 < c->d0) FAIL("array literal");
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    c->xe = -1;
+    EM(ST_mvchk, 0, 0, 0, 0, 0, 0);
+    if (!xput(c, two, 3) || !x_jl(c, 0x5, &list)) return 0;
+    for (int i = 0; i < 4; i++) {
+        if (i >= n) { if (!x_sti(c, R_VM, MV_OFF(i), 0)) return 0; continue; }
+        if (!x_ld(c, R_RAX, R_R12, soff(c, p0 + i)) || !x_ld(c, R_RCX, R_R12, soff(c, p0 + i) + 8) ||
+            !x_st(c, R_VM, MV_OFF(i), R_RAX) || !x_st(c, R_VM, MV_OFF(i) + 8, R_RCX)) return 0;
+    }
+    if (!x_sti(c, R_R12, soff(c, p0), (int32_t)T_UNINIT) || !x_sti(c, R_R12, soff(c, p0) + 8, n)) return 0;
+    {
+        const Ent first = c->st[p0];
+        c->dep = p0;
+        c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+        if (!push(c, EK_MEM, TY_UNK, 0) || !do_return(c, OP_RETURN)) return 0;
+        c->st[p0] = first;
+        c->dep = p0 + n;
+    }
+    x_land(c, list);
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return do_newarray(c, pc) && do_return(c, OP_RETURN);
+}
+/* The call before pc gave one value. When it is T_UNINIT, the k values in VM.mv go to the variables of `x = L.nth(t, 0)` .. (OP_Q_MV1 ..) and the code goes on
+ * behind those; the general code follows for anything else. */
+static int do_mv(JC *c, uint32_t pc, int k) {
+    const int p = c->dep - 1;
+    const uint32_t end = pc + 3U + 16U * (uint32_t)k;
+    size_t other = 0;
+    if (p < c->d0) FAIL("stack underflow");
+    if (c->st[p].kind != EK_MEM) return 1;   /* made by an inlined function */
+    if (!flush_regs(c) || !flush_from(c, c->d0, c->dep)) return 0;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    if (!x_cmpi(c, R_R12, soff(c, p), (int32_t)T_UNINIT) || !x_jl(c, 0x5, &other)) return 0;
+    if (end < c->end && lua_mv_module(c->vm, c->vm->slots[rd16(c->code + pc + 4U)]) && join_at(c, end)) {
+        for (int i = 0; i < k; i++) {
+            const uint32_t at = pc + 16U + 16U * (uint32_t)i;
+            const int v = (int)rd16(c->code + at + 1U), local = c->code[at] == OP_STORE_LOCAL;
+            const int base = local ? R_R12 : R_R14;
+            const int32_t to = local ? LOFF(c, v) : v * 16;
+            if (local && v >= c->nloc) FAIL("results of a call: variable");
+            if (!x_ld(c, R_RAX, R_VM, MV_OFF(i)) || !x_ld(c, R_RCX, R_VM, MV_OFF(i) + 8) || !x_st(c, base, to, R_RAX) || !x_st(c, base, to + 8, R_RCX)) return 0;
+            if (local && v == c->pin && !x_mov(c, R_RBP, R_RCX)) return 0;
+        }
+        c->xe = -1;
+        EM(ST_jmp, 0, 0, 0, 0, 0, 0);
+    } else {
+        c->xe = exit_for(c, pc, c->dep);
+        if (c->xe < 0) FAIL("out of memory");
+        c->hq2 = 0U;
+        EM(ST_hnat, soff(c, p), soff(c, p), 1, soff(c, c->dep), 0xff, (uint64_t)(uintptr_t)jh_mvlist);
+    }
+    x_land(c, other);
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    return 1;
+}
+/* L.one of what a call gave (OP_Q_ONE): the first value of VM.mv takes the place of T_UNINIT, and L.one sees nothing of it */
+static int do_mv_one(JC *c) {
+    const int p = c->dep - 1;
+    size_t no = 0;
+    if (p < c->d0) FAIL("stack underflow");
+    if (c->st[p].kind != EK_MEM) return 1;   /* made by an inlined function */
+    if (!flush_regs(c)) return 0;
+    c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0;
+    if (!x_cmpi(c, R_R12, soff(c, p), (int32_t)T_UNINIT) || !x_jl(c, 0x5, &no) || !x_ld(c, R_RAX, R_VM, MV_OFF(0)) || !x_ld(c, R_RCX, R_VM, MV_OFF(0) + 8) ||
+        !x_st(c, R_R12, soff(c, p), R_RAX) || !x_st(c, R_R12, soff(c, p) + 8, R_RCX)) return 0;
+    x_land(c, no);
+    return 1;
+}
+#endif
 
 /* {k: v, ...}: the n key / value pairs sit in 2n consecutive stack slots; the helper builds the table like OP_NEW_TABLE (an error in the
  * general path leaves the instruction to the interpreter, which raises it) */
@@ -7351,6 +7468,23 @@ static int walk(JC *c) {
         feedback_hints(c, c->p, pc);
         if ((jit_ra_mask(&c->gpr_bank) != 0U || jit_ra_mask(&c->xmm_bank) != 0U) &&
             !reg_aware(op) && !(op == OP_JUMP && c->pl_cur >= 0) && !flush_regs(c)) return 0;
+#if SP_JIT_X86
+        {
+            const int qop = c->p->code[pc];
+            if (qop >= OP_Q_MV1 && qop <= OP_Q_MV4 && c->mv_pc == pc) {
+                const int k = qop - OP_Q_MV1 + 1;
+                if (!do_mv(c, pc, k)) { if (!c->why) c->why = "translation failed"; return 0; }
+            }
+            if (qop == OP_Q_RET_MV && c->unit && !c->ret_in_try && pc + 3U < c->end && c->lmap[pc + 3U - c->hdr] < 0) {
+                if (!do_ret_mv(c, pc)) { if (!c->why) c->why = "translation failed"; return 0; }
+                reach = 0;
+                pc += 4U;
+                continue;
+            }
+            if (qop == OP_Q_ONE && c->mv_pc == pc && !do_mv_one(c)) return 0;
+            if (c->code[pc] == OP_CALL || c->code[pc] == OP_CALL_SPREAD) c->mv_pc = pc + (uint32_t)op_len(c->code[pc]);
+        }
+#endif
         switch (op) {
         case OP_NOP: break;
         case OP_CONST: {

@@ -18,6 +18,34 @@ static int q_cmp_index(int op) {
     }
 }
 
+/* a name of 3 bytes called with argc arguments at c */
+static int calls3(const Proto *p, const uint8_t *c, const char *name, int argc) {
+    const unsigned k = rd16(c + 1);
+    return c[0] == OP_INVOKE && c[3] == argc && k < (unsigned)p->nconsts && p->consts[k].type == T_STRING && AS_STR(p->consts[k])->len == 3U && memcmp(AS_STR(p->consts[k])->dp, name, 3) == 0;
+}
+/* The instruction at pc (behind a call) stores to a temporary t.  How many `x = L.nth(t, 0)`, `y = L.nth(t, 1)` .. follow that are all there is of t?  0: other code, or more than 4 */
+static int mv_takers(const Proto *p, uint32_t pc) {
+    const uint8_t *const c = p->code;
+    const uint32_t n = p->code_len;
+    const int st = c[pc], ld = st == OP_STORE_LOCAL ? OP_LOAD_LOCAL : OP_LOAD_MODULE;
+    const unsigned t = rd16(c + pc + 1);
+    uint32_t q = pc + 3U;
+    int k = 0;
+    while (q + 16U <= n && c[q] == OP_LOAD_MODULE && c[q + 3U] == ld && rd16(c + q + 4U) == t && c[q + 6U] == OP_SMALLINT && rd16(c + q + 7U) == (unsigned)k &&
+           calls3(p, c + q + 9U, "nth", 2) && (c[q + 13U] == OP_STORE_LOCAL || c[q + 13U] == OP_STORE_MODULE) && (k == 0 || rd16(c + q + 1U) == rd16(c + pc + 4U))) {
+        if (++k > 4) return 0;
+        q += 16U;
+    }
+    if (k == 0) return 0;
+    while (q + 3U <= n) {   /* used once more, before it gets another value? */
+        const int len = op_len(c[q]);
+        if (len <= 0 || (c[q] == ld && rd16(c + q + 1U) == t)) return 0;
+        if (c[q] == st && rd16(c + q + 1U) == t) break;
+        q += (uint32_t)len;
+    }
+    return k;
+}
+
 void vm_proto_quicken(Proto *p) {
     if (!p->ocode && (SP_JIT || SP_JIT_A64) && p->code_len > 0) {
         p->ocode = malloc(p->code_len);   /* the JIT compiles from the pristine bytecode */
@@ -28,10 +56,13 @@ void vm_proto_quicken(Proto *p) {
     uint32_t n = p->code_len, pc = 0;
     uint32_t *jumps = NULL;
     size_t nj = 0, capj = 0;
+    int after = 0;   /* right behind a call */
     while (pc < n) {
         int op = c[pc];
         int len = op_len(op);
         if (len <= 0) break;
+        const int called = after;
+        after = op == OP_CALL || op == OP_CALL_SPREAD || op == OP_INVOKE;
         if (op == OP_JUMP) {
             if (nj == capj) {
                 size_t nc = capj ? capj * 2 : 16;
@@ -115,6 +146,13 @@ void vm_proto_quicken(Proto *p) {
             w[pc] = (uint8_t)(op == OP_ADD ? OP_Q_ADD_STM : OP_Q_SUB_STM);
         } else if (op == OP_RANGE_NEXT && pc + 10 <= n && c[pc + 7] == OP_STORE_LOCAL) {
             w[pc] = OP_Q_RANGE_NEXT_ST;
+        } else if (op == OP_NEW_ARRAY && pc + 4 <= n && c[pc + 3] == OP_RETURN && rd16(c + pc + 1) - 1U < 4U) {
+            w[pc] = OP_Q_RET_MV;
+        } else if (called && (op == OP_STORE_LOCAL || op == OP_STORE_MODULE)) {
+            const int k = mv_takers(p, pc);
+            if (k > 0) w[pc] = (uint8_t)(OP_Q_MV1 + k - 1);
+        } else if (called && op == OP_INVOKE && pc + 4 <= n && calls3(p, c + pc, "one", 1)) {
+            w[pc] = OP_Q_ONE;
         } else if (op == OP_INVOKE && pc + 4 <= n) {
             unsigned k = rd16(c + pc + 1);
             if (k < (unsigned)p->nconsts && p->consts[k].type == T_STRING) {

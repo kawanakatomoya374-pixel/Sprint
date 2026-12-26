@@ -9,6 +9,11 @@
 #define L_VM_SLOTS 12896
 #define L_VM_ILEFT 21784
 #define L_VM_NFRAMES 12688
+#define L_VM_FRAMES 12680
+#define L_OP_RETURN 86
+#define L_OP_POP 6
+#define L_OP_Q_ONE 232
+#define L_OP_Q_MV4 236
 #define L_VM_STACK_END 12664
 #define L_VM_NDR 12720
 #define L_VM_JCUR 12312

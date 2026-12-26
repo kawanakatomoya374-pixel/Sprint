@@ -490,7 +490,15 @@ static int l_remove(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     else for (int64_t i = p; i < n; i++) if (seti(vm, t, i, geti(t, i + 1))) return 1;
     return seti(vm, t, n, v_nil());
 }
+/* The n results of a function: a list, or in VM.mv when the caller asked for that (ask: what mv_asked gave, which each function of lua_many calls first) */
+static int mv_asked(VM *vm) { const int a = vm->mv_ask; vm->mv_ask = 0; return a; }
+static SpValue give(VM *vm, const SpValue *v, int64_t n, int ask) {
+    if (!ask || n > 4) return v_obj(T_ARRAY, array_from(vm, v, n));
+    for (int64_t i = 0; i < 4; i++) vm->mv[i] = i < n ? v[i] : v_nil();
+    return (SpValue){.type = T_UNINIT, .as.i = n};
+}
 static int l_unpack(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     STable *t;
     int64_t i, j;
     if (arg_tab(vm, "unpack", argc, argv, 0, &t) || opt_int(vm, "unpack", argc, argv, 1, 1, &i)) return 1;
@@ -502,7 +510,7 @@ static int l_unpack(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         const int64_t n = j - i + 1, at = t->run != 0U && t->run != SP_RUN_FAR ? i + 1 - (int64_t)t->run : -1;
         if (at >= 0 && at + n <= t->nent) for (int64_t k = 0; k < n; k++) b[k] = t->ents[at + k].val;
         else for (int64_t k = 0; k < n; k++) b[k] = geti(t, i + k);
-        *ret = v_obj(T_ARRAY, array_from(vm, b, n));
+        *ret = give(vm, b, n, ask);
         return 0;
     }
     SArray *a = vm_new_array(vm, j >= i ? j - i + 1 : 0);
@@ -557,13 +565,15 @@ static int l_one(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)vm; (voi
 /* nth(v, i): the i-th (from 0) of the values a call gave */
 /* L.ok(r): what pcall gives for a function that returned r: true and its value or values */
 static int l_ok(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     SpValue b[16];
     (void)argc;
     b[0] = v_bool(1);
-    if (argv[0].type != T_ARRAY) { b[1] = argv[0]; *ret = v_obj(T_ARRAY, array_from(vm, b, 2)); return 0; }
+    if (argv[0].type != T_ARRAY) { b[1] = argv[0]; *ret = give(vm, b, 2, ask); return 0; }
     SArray *const a = AS_ARRAY(argv[0]);
     const int64_t n = a->len < 15 ? a->len : 15;
     for (int64_t i = 0; i < n; i++) b[i + 1] = array_get(a, i);
+    if (n < 4) { *ret = give(vm, b, n + 1, ask); return 0; }
     SArray *const to = array_from(vm, b, n + 1);
     *ret = v_obj(T_ARRAY, to);
     for (int64_t i = n; i < a->len; i++) array_push(vm, to, array_get(a, i));
@@ -575,6 +585,14 @@ static int l_nth(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (argv[0].type != T_ARRAY) *ret = i == 0 ? argv[0] : v_nil();
     else *ret = i >= 0 && i < AS_ARRAY(argv[0])->len ? array_get(AS_ARRAY(argv[0]), i) : v_nil();
     return 0;
+}
+int lua_mv_module(VM *vm, SpValue m) {
+    SpValue f;
+    if (m.type != T_MODULE) return 0;
+    if (AS_MODULE(m) == vm->mv_mod) return 1;
+    if (!table_get_str(AS_MODULE(m)->exports, "nth", 3, &f) || f.type != T_FUNCTION || AS_FUNC(f)->nat == NULL || AS_FUNC(f)->nat->fn != l_nth) return 0;
+    vm->mv_mod = AS_MODULE(m);
+    return 1;
 }
 static int l_select(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const SArray *a = AS_ARRAY(argv[1]);
@@ -755,9 +773,10 @@ from:
     return 0;
 }
 static int l_next(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     SpValue kv[2];
     if (lua_next_kv(vm, argc, argv, kv)) return 1;
-    *ret = kv[0].type == T_NIL ? v_nil() : v_obj(T_ARRAY, array_from(vm, kv, 2));
+    *ret = kv[0].type == T_NIL ? v_nil() : give(vm, kv, 2, ask);
     return 0;
 }
 static int it_pairs(VM *vm, SIterator *it, SpValue out[2]) {
@@ -810,6 +829,7 @@ static int l_ipairs(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 /* the function ipairs() gives: inext(t, i) -> [i + 1, t[i + 1]] or nil */
 static int l_inext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     STable *t;
     if (arg_tab(vm, "ipairs", argc, argv, 0, &t)) return 1;
     int64_t i;
@@ -821,7 +841,7 @@ static int l_inext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     const int64_t e = table_find_int(t, i);
     if (e < 0) return 0;
     const SpValue kv[2] = {v_int(i), t->ents[e].val};
-    *ret = v_obj(T_ARRAY, array_from(vm, kv, 2));
+    *ret = give(vm, kv, 2, ask);
     return 0;
 }
 /* f, s, c of a `for` as an iterator when they are what pairs(s) or ipairs(s) gives, else nil */
@@ -1122,6 +1142,7 @@ static const char *co_stopped(const SCoroutine *co) {
 }
 static void co_switch(VM *vm, SCoroutine *co, int mode) {
     co->resume_for = 0;
+    co->ask = 0;
     co->lua_mode = (uint8_t)mode;
     vm->sw_co = co;
     vm->sw_kind = SW_RESUME;
@@ -1142,6 +1163,7 @@ static int l_costatus(VM *vm, int argc, SpValue *argv, SpValue *ret) {
 }
 /* coroutine.resume(co, ...) */
 static int l_coresume(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     if (argv[0].type != T_COROUTINE) return vm_set_error(vm, E_TYPE, "bad argument #1 to 'resume' (coroutine expected)");
     const char *m = co_stopped(AS_CO(argv[0]));
     if (m) {
@@ -1150,6 +1172,7 @@ static int l_coresume(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         return 0;
     }
     co_switch(vm, AS_CO(argv[0]), 1);
+    AS_CO(argv[0])->ask = (uint8_t)ask;
     return co_args(vm, argc - 1, argv + 1);
 }
 /* the error e that ended a coroutine, as the function of coroutine.wrap raises it: a text gets the place of that function's caller in front */
@@ -1176,14 +1199,16 @@ static int l_wrapped(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     *ret = argv[0];
     return 0;
 }
-int lua_wrap_go(VM *vm, SpValue co, int argc, const SpValue *argv) {
+int lua_wrap_go(VM *vm, SpValue co, int argc, const SpValue *argv, int ask) {
     if (co.type != T_COROUTINE || AS_CO(co)->status != CO_SUSPENDED || AS_CO(co)->err.type != T_NIL) return 0;
     co_switch(vm, AS_CO(co), 2);
+    AS_CO(co)->ask = (uint8_t)ask;
     (void)co_args(vm, argc, argv);
     return 1;
 }
 /* cogo(co, values): what the function of coroutine.wrap does */
 static int l_cogo(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)mv_asked(vm);
     (void)argc;
     if (AS_CO(argv[0])->err.type != T_NIL) {   /* compiled code ran it and it failed: the error belongs here */
         vm->pend_obj = lua_wrap_error(vm, AS_CO(argv[0])->err);
@@ -1207,6 +1232,16 @@ static int l_coyield(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (!vm->cur_co) {
         SpValue a[2] = {vstr(vm, "attempt to yield across C-call boundary", 39), v_int(0)};
         return l_fail(vm, 2, a, ret);
+    }
+    SCoroutine *const co = vm->cur_co;
+    const int lead = co->lua_mode == 1U;   /* the true of coroutine.resume */
+    if (co->ask && co->lua_mode != 0U && argc > 0 && argc + lead >= 2 && argc + lead <= 4) {   /* (one value needs no list) */
+        SpValue v[4] = {v_bool(1), v_nil(), v_nil(), v_nil()};
+        for (int i = 0; i < argc; i++) v[i + lead] = argv[i];
+        co->ask = 0;
+        vm->sw_val = give(vm, v, argc + lead, 1);
+        vm->sw_kind = SW_YIELD;
+        return 2;
     }
     (void)co_args(vm, argc, argv);
     if (vm->sw_n == 0) { if (!vm->lua_none) vm->lua_none = vm_new_array(vm, 0); vm->sw_val = v_obj(T_ARRAY, vm->lua_none); }
@@ -1343,20 +1378,22 @@ static int l_mldexp(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 static int l_mfrexp(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     double x[1];
     int e = 0;
     if (nums(vm, "frexp", argc, argv, 1, x)) return 1;
     const SpValue r[2] = {v_float(isfinite(x[0]) ? frexp(x[0], &e) : x[0]), v_int(e)};
-    *ret = v_obj(T_ARRAY, array_from(vm, r, 2));
+    *ret = give(vm, r, 2, ask);
     return 0;
 }
 static int l_mmodf(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     double x[1];
     int64_t i;
     if (nums(vm, "modf", argc, argv, 1, x)) return 1;
     const double t = trunc(x[0]);
     const SpValue r[2] = {dbl_int(t, &i) ? v_int(i) : v_float(t), v_float(isinf(x[0]) ? copysign(0.0, x[0]) : copysign(x[0] - t, x[0]))};
-    *ret = v_obj(T_ARRAY, array_from(vm, r, 2));
+    *ret = give(vm, r, 2, ask);
     return 0;
 }
 /* max (which = 1) or min of the arguments; a NaN gives way to what follows it, as in LuaJIT */
@@ -1498,12 +1535,19 @@ static int l_sub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 static int l_byte(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     SString *s;
     int64_t i, j;
     size_t a;
     if (arg_str(vm, "byte", argc, argv, 0, &s) || opt_int(vm, "byte", argc, argv, 1, 1, &i) || opt_int(vm, "byte", argc, argv, 2, i, &j)) return 1;
     const size_t n = range(i, j, s->len, &a);
     if (n == 1) { *ret = v_int((unsigned char)s->dp[a]); return 0; }
+    if (n >= 1U && n <= 4U) {
+        SpValue v[4];
+        for (size_t k = 0; k < n; k++) v[k] = v_int((unsigned char)s->dp[a + k]);
+        *ret = give(vm, v, (int64_t)n, ask);
+        return 0;
+    }
     SArray *r = vm_new_array(vm, (int64_t)n);
     for (size_t k = 0; k < n; k++) if (array_push(vm, r, v_int((unsigned char)s->dp[a + k]))) return 1;
     *ret = v_obj(T_ARRAY, r);
@@ -1969,9 +2013,15 @@ static int cap_val(M *m, int i, const char *s, const char *e, SpValue *out) {
     return 0;
 }
 /* every capture (the whole match when there is none); one value stands alone */
-static int caps(M *m, const char *s, const char *e, SArray *a, SpValue *ret) {
+static int caps(M *m, const char *s, const char *e, SArray *a, SpValue *ret, int ask) {
     const int n = m->ncap ? m->ncap : 1;
     if (!a && n == 1) return cap_val(m, 0, s, e, ret);
+    if (!a && n <= 4) {
+        SpValue v[4] = {v_nil(), v_nil(), v_nil(), v_nil()};
+        for (int i = 0; i < n; i++) if (cap_val(m, i, s, e, &v[i])) return 1;
+        *ret = give(m->vm, v, n, ask);
+        return 0;
+    }
     if (!a) a = vm_new_array(m->vm, n);
     for (int i = 0; i < n; i++) {
         SpValue v = v_nil();
@@ -2041,6 +2091,7 @@ int64_t lua_match_into(VM *vm, const SpValue *argv, int next, SpValue *res, int 
     return n;
 }
 static int find_or_match(VM *vm, const char *fn, int argc, SpValue *argv, SpValue *ret, int find) {
+    const int ask = mv_asked(vm);
     SString *s, *p;
     int64_t init;
     if (arg_str(vm, fn, argc, argv, 0, &s) || arg_str(vm, fn, argc, argv, 1, &p) || opt_int(vm, fn, argc, argv, 2, 1, &init)) return 1;
@@ -2054,7 +2105,7 @@ static int find_or_match(VM *vm, const char *fn, int argc, SpValue *argv, SpValu
             const int at = find_bytes(s->dp, s->len, p->dp, p->len, (size_t)(init - 1));
             if (at < 0) return 0;
             const SpValue r[2] = {v_int(at + 1), v_int(at + (int64_t)p->len)};
-            *ret = v_obj(T_ARRAY, array_from(vm, r, 2));
+            *ret = give(vm, r, 2, ask);
             return 0;
         }
     }
@@ -2066,11 +2117,12 @@ static int find_or_match(VM *vm, const char *fn, int argc, SpValue *argv, SpValu
     const char *const e = search(&m, pc_get(vm, p), q, pp, anchor, &q);
     if (m.err) return 1;
     if (!e) return 0;
-    if (!find) return caps(&m, q, e, NULL, ret);
-    const SpValue r[2] = {v_int(q - s->dp + 1), v_int(e - s->dp)};
-    SArray *a = array_from(vm, r, 2);
-    if (m.ncap == 0) { *ret = v_obj(T_ARRAY, a); return 0; }
-    return caps(&m, q, e, a, ret);
+    if (!find) return caps(&m, q, e, NULL, ret, ask);
+    SpValue r[4] = {v_int(q - s->dp + 1), v_int(e - s->dp), v_nil(), v_nil()};
+    if (m.ncap > 2) return caps(&m, q, e, array_from(vm, r, 2), ret, 0);
+    for (int i = 0; i < m.ncap; i++) if (cap_val(&m, i, q, e, &r[2 + i])) return 1;
+    *ret = give(vm, r, 2 + m.ncap, ask);
+    return 0;
 }
 /* scan(text, pos, line, [kinds, values, lines], names) -> [pos, line]: the plain tokens from pos on - names, keywords, operators, decimal integers, strings
  * without an escape, comments to the end of the line - go to the three lists. It stops at anything else, which the lexer in luafront.sp takes.
@@ -2175,7 +2227,7 @@ static int l_gnext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         const char *const e = search(&m, p->len && p->dp[0] == '^' ? NULL : pc_get(vm, p), q, p->dp, 0, &q);   /* a ^ is a character here */
         if (m.err) return 1;
         if (e) {
-            if (caps(&m, q, e, NULL, ret)) return 1;
+            if (caps(&m, q, e, NULL, ret, 0)) return 1;
             array_set(vm, st, 2, v_int(e - s->dp + (e == q)));
             return 0;
         }
@@ -2184,6 +2236,7 @@ static int l_gnext(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 static int l_gsub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    const int ask = mv_asked(vm);
     if (__builtin_expect(vm->late_err, 0)) { vm->late_err = 0; return 1; }   /* this very call ran in compiled code (jh_luacall) */
     SString *s, *p, *r = NULL;
     int64_t max, n = 0;
@@ -2251,7 +2304,7 @@ static int l_gsub(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     if (q < m.se) put(&b, q, (size_t)(m.se - q));
     res[1] = v_int(n);
     if (finish(vm, &b, &res[0])) return 1;
-    *ret = v_obj(T_ARRAY, array_from(vm, res, 2));
+    *ret = give(vm, res, 2, ask);
     return 0;
 fail:
     if (b.p != b.own) free(b.p);
@@ -2685,6 +2738,11 @@ int lua_trace_native(const NativeDesc *d) {
     return 0;
 }
 int lua_calls_back(const NativeDesc *d, int argc, const SpValue *argv) { return d->fn == l_gsub && argc > 2 && (argv == NULL || argv[2].type == T_FUNCTION); }
+int lua_many(const NativeDesc *d) {
+    static const NativeFn fns[] = {l_find, l_match, l_gsub, l_byte, l_next, l_unpack, l_mmodf, l_mfrexp, l_inext, l_ok, l_coresume};
+    for (size_t i = 0; i < sizeof fns / sizeof fns[0]; i++) if (d->fn == fns[i]) return 1;
+    return 0;
+}
 int lua_text_native(const NativeDesc *d) {
     static const struct { NativeFn fn; int as; } known[] = {{l_cat, 2}, {l_tostring, 5}, {l_format, 3}, {l_find, 4}, {l_match, 6}, {l_gnext, 7}, {l_tonumber, 8}, {l_sub, 1}, {l_upper, 1}, {l_lower, 1}, {l_reverse, 1}, {l_rep, 1}, {l_char, 1}};
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (d->fn == known[i].fn) return known[i].as;

@@ -587,7 +587,10 @@ enum Op {
      * instruction layout is retained; the operation is encoded in the opcode. */
     OP_Q_ACC_I_MOD = 0xE0, OP_Q_ACC_I_MUL, OP_Q_ACC_I_SUB,
     OP_Q_ACC_IM_MOD, OP_Q_ACC_IM_MUL, OP_Q_ACC_IM_SUB,
-    OP_Q_LOAD2   /* LOAD_LOCAL a; LOAD_LOCAL b: pushes both (the second instruction stays in place for jumps into it) */
+    OP_Q_LOAD2,  /* LOAD_LOCAL a; LOAD_LOCAL b: pushes both (the second instruction stays in place for jumps into it) */
+    /* Several results without a list (Lua): `return [a, b]` looks at what the caller does next. When that is one of MV1 .. MV4 (the call's value goes to a
+     * temporary whose first 1 .. 4 elements are taken by L.nth), ONE (L.one) or POP, the values go to VM.mv and a T_UNINIT with their number is returned. */
+    OP_Q_RET_MV, OP_Q_ONE, OP_Q_MV1, OP_Q_MV2, OP_Q_MV3, OP_Q_MV4
 };
 #define OP_Q_INVOKE_STR_FIRST OP_Q_INVOKE_STR_SLICE
 #define OP_Q_INVOKE_STR_LAST OP_Q_INVOKE_STR_CODEPOINTS
@@ -661,6 +664,7 @@ typedef struct SCoroutine {
     int closing;     /* resumed only to unwind its frames (coroutine.close) */
     int resume_for;  /* resumed by a `for` loop: finishing jumps to for_exit */
     uint8_t lua_mode;   /* how a Lua program resumed it: 1 coroutine.resume (the values follow a true, an error becomes false and its value), 2 coroutine.wrap */
+    uint8_t ask;        /* its resumer takes the values from VM.mv */
     uint8_t wants;      /* stopped in Lua's coroutine.yield, which gives the values the next resume passes */
     struct SCoroutine *waiting;   /* suspended because this one, which it resumed, handed on vm->lua_pass */
     const uint8_t *for_exit;
@@ -924,6 +928,9 @@ struct VM {
     size_t trace_hint_cap, trace_hint_used;
     struct TraceCall *trace_calls;   /* the calls of library functions in compiled traces (jit_trace.c trace_text_call), freed with the VM */
     uint32_t num_hist;               /* what tonumber gave lately, a bit each: 1 = a float */
+    SpValue mv[4];                   /* the results on their way to the caller (OP_Q_RET_MV), nil behind the last; nothing can collect before they are taken */
+    int mv_ask;                      /* the library function called next may give its values in mv (lua_many); it takes this back at once */
+    const SModule *mv_mod;           /* the module _lua, once seen by lua_mv_module */
 };
 double lua_rng_at(int64_t rng, int64_t pos);     /* the number at that position (rng: the address of the LuaRng) */
 
@@ -1050,6 +1057,9 @@ int lua_co_yields(const NativeDesc *d);          /* coroutine.yield */
 int lua_co_native(const NativeDesc *d);          /* coroutine.resume and what coroutine.wrap calls: they ask for a switch */
 int lua_text_native(const NativeDesc *d);        /* library functions of strings and numbers a trace may call as they are: 1 = its result is a string, 2 = .. , 3 = string.format, 4 = string.find, 5 = tostring, 6 = string.match, 7 = what gmatch gives, 8 = tonumber; 0 = another one */
 SArray *lua_chars(VM *vm);
+int lua_many(const NativeDesc *d);   /* a library function that heeds VM.mv_ask */
+int lua_mv_wanted(const VM *vm, const Frame *f);   /* does the caller of the function in f take its values from VM.mv? */
+int lua_mv_module(VM *vm, SpValue m);   /* is m the module _lua, whose nth and one the quickened instructions stand for? */
 int lua_calls_back(const NativeDesc *d, int argc, const SpValue *argv);   /* string.gsub with a function (argv NULL: it could be one): compiled code calls it by jh_luacall */
 int64_t lua_match_into(VM *vm, const SpValue *argv, int next, SpValue *res, int max);   /* the captures of a match of argv[1] in argv[0] from argv[2] on in res[]: their number, 0 = none, -1 = not all are strings, or an error;
                                   * next: as gmatch goes on, argv[2] = how far it is, res[max] = how far it is then */
@@ -1059,7 +1069,7 @@ int64_t lua_table_len(STable *t);
 const SString *lua_op_name(const VM *vm, int op);
 /* coroutine.wrap called from compiled code: the coroutine that goes on next, with these arguments (0: it cannot; vm_co_run runs it) */
 int lua_next_kv(VM *vm, int argc, SpValue *argv, SpValue *kv);   /* lib_lua.c: next(t, k), key and value in kv */
-int lua_wrap_go(VM *vm, SpValue co, int argc, const SpValue *argv);
+int lua_wrap_go(VM *vm, SpValue co, int argc, const SpValue *argv, int ask);
 SFunc *lua_op_hook(const VM *vm, int op, SpValue a, SpValue b);
 /* pairs(t) and ipairs(t) in a for-in: the loop state is that of a table loop (table, position, version) with one of these as the version, so
  * compiled code sees the table. pairs(t) allows changes on the way, ipairs(t) follows the keys 1, 2, ... */

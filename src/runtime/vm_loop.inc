@@ -258,6 +258,9 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
         [OP_Q_SETIDX_LLB] = &&L_OP_Q_SETIDX_LLL,
         [OP_Q_LL_IDX] = &&L_OP_Q_LL_IDX,
         [OP_Q_LOAD2] = &&L_OP_Q_LOAD2,
+        [OP_Q_RET_MV] = &&L_OP_Q_RET_MV,
+        [OP_Q_ONE] = &&L_OP_Q_ONE,
+        [OP_Q_MV1] = &&L_OP_Q_MV, [OP_Q_MV2] = &&L_OP_Q_MV, [OP_Q_MV3] = &&L_OP_Q_MV, [OP_Q_MV4] = &&L_OP_Q_MV,
         [OP_Q_INVOKE_STR_FIRST ... OP_Q_INVOKE_STR_LAST] = &&call_general,
         [OP_Q_INVOKE_CO_RESUME] = &&L_OP_Q_INVOKE_CO_RESUME,
         [OP_Q_INVOKE_CO_STATUS] = &&L_OP_Q_INVOKE_CO_STATUS
@@ -885,7 +888,7 @@ extern void opstat_note(unsigned op);
             int op = pc[-1];
             SString *mname = NULL;
             int qstr_id = op >= OP_Q_INVOKE_STR_FIRST && op <= OP_Q_INVOKE_STR_LAST ? op - OP_Q_INVOKE_STR_FIRST : -1;
-            if (op == OP_INVOKE || op == OP_INVOKE_SPREAD || qstr_id >= 0 || op == OP_Q_INVOKE_CO_RESUME || op == OP_Q_INVOKE_CO_STATUS) mname = AS_STR(proto->consts[U16()]);
+            if (op == OP_INVOKE || op == OP_INVOKE_SPREAD || qstr_id >= 0 || op == OP_Q_INVOKE_CO_RESUME || op == OP_Q_INVOKE_CO_STATUS || op == OP_Q_ONE) mname = AS_STR(proto->consts[U16()]);
             nargs = (int)U8();
             if (op == OP_CALL_SPREAD || op == OP_INVOKE_SPREAD) {
                 SpValue arr = sp[-1];
@@ -2003,6 +2006,55 @@ extern void opstat_note(unsigned op);
             }
             goto q_deopt;
         }
+        case OP_Q_RET_MV: L_OP_Q_RET_MV: {
+            const unsigned n = rd16(ipc + 1);
+#if !RUN_LOOP_RECORDING
+            if (lua_mv_wanted(vm, fr)) {
+                for (unsigned i = 0; i < 4U; i++) vm->mv[i] = i < n ? sp[(int)i - (int)n] : v_nil();
+                sp -= n;
+                *sp++ = (SpValue){.type = T_UNINIT, .as.i = (int64_t)n};
+                pc = ipc + 3;
+                NEXT();
+            }
+#endif
+            pc = ipc + 3;
+            GCP();
+            SArray *a = array_from(vm, sp - (int)n, (int64_t)n);
+            sp -= n;
+            PUSH(v_obj(T_ARRAY, a));
+            NEXT();
+        }
+        case OP_Q_ONE: L_OP_Q_ONE:
+            if (!RUN_LOOP_RECORDING && lua_mv_module(vm, sp[-2])) {
+                const SpValue r = sp[-1];
+                sp--;
+                sp[-1] = r.type == T_UNINIT ? vm->mv[0] : r.type != T_ARRAY ? r : AS_ARRAY(r)->len > 0 ? array_get(AS_ARRAY(r), 0) : v_nil();
+                pc = ipc + 4;
+                NEXT();
+            }
+            if (sp[-1].type == T_UNINIT) sp[-1] = v_obj(T_ARRAY, array_from(vm, vm->mv, sp[-1].as.i));
+            pc = ipc + 1;
+            goto call_general;
+        case OP_Q_MV1: case OP_Q_MV2: case OP_Q_MV3: case OP_Q_MV4: L_OP_Q_MV: {
+            const SpValue r = *--sp;
+            const int local = ipc[6] == OP_LOAD_LOCAL || ipc[6] >= OP_Q_FIRST;   /* (the load of the temporary may be quickened, that of a module variable is not) */
+            if (!RUN_LOOP_RECORDING && lua_mv_module(vm, vm->slots[rd16(ipc + 4)])) {
+                const int k = *ipc - OP_Q_MV1 + 1;
+                const uint8_t *q = ipc + 16;
+                for (int i = 0; i < k; i++, q += 16) {
+                    const SpValue v = r.type == T_UNINIT ? vm->mv[i] : r.type == T_ARRAY ? (i < AS_ARRAY(r)->len ? array_get(AS_ARRAY(r), i) : v_nil()) : i == 0 ? r : v_nil();
+                    if (*q == OP_STORE_LOCAL) base[rd16(q + 1)] = v; else vm->slots[rd16(q + 1)] = v;
+                }
+                pc = q - 13;
+                NEXT();
+            }
+            {
+                const SpValue v = r.type == T_UNINIT ? v_obj(T_ARRAY, array_from(vm, vm->mv, r.as.i)) : r;
+                if (local) base[rd16(ipc + 1)] = v; else vm->slots[rd16(ipc + 1)] = v;
+            }
+            pc = ipc + 3;
+            NEXT();
+        }
         case OP_Q_LOAD2: L_OP_Q_LOAD2: sp[0] = base[rd16(ipc + 1)]; sp[1] = base[rd16(ipc + 4)]; sp += 2; pc = ipc + 6; NEXT();
         case OP_Q_LL_IDX: L_OP_Q_LL_IDX: {
             SpValue qa = base[rd16(ipc + 1)], qb = base[rd16(ipc + 4)];
@@ -2034,8 +2086,7 @@ extern void opstat_note(unsigned op);
             }
 
         /* every byte value has a case, so the compiler needs no range check before the jump table */
-        case 0xE7: case 0xE8: case 0xE9: case 0xEA:
-        case 0xEB: case 0xEC: case 0xED: case 0xEE: case 0xEF: case 0xF0: case 0xF1: case 0xF2:
+        case 0xED: case 0xEE: case 0xEF: case 0xF0: case 0xF1: case 0xF2:
         case 0xF3: case 0xF4: case 0xF5: case 0xF6: case 0xF7: case 0xF8: case 0xF9: case 0xFA:
         case 0xFB: case 0xFC: case 0xFD: case 0xFE: case 0xFF:
             SYNC();
@@ -2116,6 +2167,7 @@ extern void opstat_note(unsigned op);
                 SpValue ret = v_nil();
                 GCP();
                 SYNC();
+                if (!RUN_LOOP_RECORDING && ((*pc >= OP_Q_ONE && *pc <= OP_Q_MV4) || ((*pc == OP_RETURN || (*pc == OP_TRY_END && pc[1] == OP_RETURN)) && lua_mv_wanted(vm, fr))) && lua_many(d)) vm->mv_ask = 1;
                 int nr = d->fn(vm, nargs, fv + 1, &ret);
                 left = vm->ileft;
                 if (nr == 1) RAISE();

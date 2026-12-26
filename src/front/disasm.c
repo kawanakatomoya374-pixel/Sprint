@@ -10,7 +10,7 @@ int op_len(int op) {
     case OP_LOAD_MODULE: case OP_STORE_MODULE: case OP_LOAD_LINK: case OP_GET_MEMBER:
     case OP_SET_MEMBER: case OP_NEW_ARRAY: case OP_NEW_TABLE: case OP_FOR_PREP:
     case OP_RANGE_PREP: case OP_RETHROW_WITH: case OP_TEST_ARRAY: case OP_TEST_HAS: case OP_DEFER_SCOPE: case OP_RUN_DEFERS:
-    case OP_CLASS: case OP_SET_SLOT: case OP_CTOR_CHECK:
+    case OP_CLASS: case OP_SET_SLOT: case OP_CTOR_CHECK: case OP_Q_RET_MV: case OP_Q_MV1: case OP_Q_MV2: case OP_Q_MV3: case OP_Q_MV4:
         return 3;
     case OP_CONCAT: case OP_CALL: case OP_CALL_SPREAD: case OP_DEFER: case OP_DEFER_CHECK: return 2;
     case OP_JUMP: case OP_JUMP_IF_FALSE: case OP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP:
@@ -23,7 +23,7 @@ int op_len(int op) {
     case OP_Q_INVOKE_STR_TRIM_START: case OP_Q_INVOKE_STR_TRIM_END: case OP_Q_INVOKE_STR_UPPER:
     case OP_Q_INVOKE_STR_LOWER: case OP_Q_INVOKE_STR_REPLACE: case OP_Q_INVOKE_STR_REPEAT:
     case OP_Q_INVOKE_STR_CHAR_COUNT: case OP_Q_INVOKE_STR_CHAR_AT: case OP_Q_INVOKE_STR_IS_BOUNDARY:
-    case OP_Q_INVOKE_STR_CODEPOINTS: case OP_Q_INVOKE_CO_RESUME: case OP_Q_INVOKE_CO_STATUS: return 4;
+    case OP_Q_INVOKE_STR_CODEPOINTS: case OP_Q_INVOKE_CO_RESUME: case OP_Q_INVOKE_CO_STATUS: case OP_Q_ONE: return 4;
     case OP_INVOKE_NAMED: return 6;
     case OP_FOR_NEXT: return 8;
     case OP_RANGE_NEXT: return 7;
