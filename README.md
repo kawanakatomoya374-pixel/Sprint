@@ -331,7 +331,7 @@ total 12
     | SNKRX | 9.6 | 11.7 | 1.22 | メニューと店は 255 段階中で最大 2。戦闘中はゲームが毎回違う動きをするので比べられない |
     | Techmino | 14.4 | 17.4 | 1.21 | 起動直後の通知の文だけ違う（通信のライブラリが無いため）。あとは 2 画素が最大 12 |
 
-    描画関数 1 回の手間は本物の 1〜5 倍（`tools/bench/loveapi.py`）。差の大半はここから来る
+    関数 1 回の手間は、描画ではおおむね本物の 1〜5 倍（最大 8 倍）、`love.math.random` は 7〜28 倍（2〜6 ns が 35〜56 ns）。`tools/bench/loveapi.py` で測れる
   - `require("ffi")` は中身の無いモジュールを返し、`pcall(require, "ffi")` は失敗する（ffi が無いときの代わりを持つライブラリはそちらを使う）
   - セーブデータは `~/.local/share/sprint-love/<identity>` に書く
 - **lua**: Lua 5.1 / LuaJIT のソースを Sprint に翻訳して実行するmodule。メタテーブル、コルーチン、Lua のパターン、`bit`、`load`、`require` などに対応。Penlight・inspect・argparse を使った試験の出力は LuaJIT と一致
