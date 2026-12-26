@@ -8,8 +8,6 @@
 #endif
 #include "tools.h"
 
-#define SPRINT_VERSION "2.72.0 Alpha"
-
 static int usage(FILE *f) {
     (void)fputs("usage: sprint run [--json] [--deterministic] [--max-heap N] [--max-instr N]\n"
                 "                  [--max-runtime-ms N] [--no-quicken] [--no-jit] [--allow-read=DIR] [--allow-write=DIR] [--allow-random] [--allow-ffi] [--allow-asm] [--allow-window] [--allow-all] [--deny-clock]\n"

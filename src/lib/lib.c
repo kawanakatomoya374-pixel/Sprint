@@ -727,7 +727,7 @@ SpValue lib_module_value(VM *vm, const char *name) {
             v = vstr(vm, "other", 5);
 #endif
         } else {
-            v = vstr(vm, "2.72.0 Alpha", 12);
+            v = vstr(vm, SPRINT_VERSION, sizeof SPRINT_VERSION - 1U);
         }
         table_set_str(vm, m->exports, c->name, strlen(c->name), v);
     }

@@ -2,6 +2,7 @@
 #ifndef SP_H
 #define SP_H
 
+#define SPRINT_VERSION "2.73.0 Alpha"   /* `sprint version` and sys.version */
 #include <limits.h>
 #include <math.h>
 #include <setjmp.h>
