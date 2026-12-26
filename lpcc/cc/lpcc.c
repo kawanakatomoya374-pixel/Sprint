@@ -875,6 +875,7 @@ enum { RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7, R
 
 typedef struct { int pos; Id *lab; int kind; i64 off; } Fix;       /* kind 0 call (rel32), 2 lea rip-relative; for data: absolute 64-bit + off */
 static VEC(Fix) fixs, dfix;
+static int m_tail;                      /* bytes of an immediate that follow the memory operand (rip is taken after them) */
 static Id *m_sym;                       /* when set, the memory operand is [rip + m_sym + disp] */
 static int m_idx = -1, m_sc = 1;        /* when set, the memory operand is [base + m_idx*m_sc + disp] */
 static void rexop(int w, int reg, int rm, int force) {
@@ -890,7 +891,7 @@ static void rr(int w, int op, int reg, int rm) {
 }
 static void modrm_tail(int reg, int base, i64 disp) {
     int mod;
-    if (m_sym) { B(((reg & 7) << 3) | 5); Fix f = {cpos(), m_sym, 3, disp}; VPUSH(fixs, f); B4(0); return; }
+    if (m_sym) { B(((reg & 7) << 3) | 5); Fix f = {cpos(), m_sym, 3, disp - m_tail}; VPUSH(fixs, f); B4(0); return; }
     if (disp == 0 && (base & 7) != 5) mod = 0;
     else if (disp >= -128 && disp <= 127) mod = 1;
     else mod = 2;
