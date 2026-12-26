@@ -4,7 +4,7 @@
  * allocation yet). Anything outside the subset makes the builder give up before any code is emitted, and the one-pass
  * compiler takes over. Switch: LPCC_IR=1 (on by default; LPCC_IR=0 turns it off). */
 
-enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F, IR_FSPLAT, IR_VIOP, IR_VSPLATI, IR_VHSUM, IR_FUN };
+enum { IR_CONST, IR_MOV, IR_BIN, IR_UN, IR_EXT, IR_SETCC, IR_CJMP, IR_JMP, IR_LABEL, IR_LOAD, IR_STORE, IR_ADDRSYM, IR_CALL, IR_RET, IR_ADDRSLOT, IR_COPY, IR_JTAB, IR_FCONST, IR_FMOV, IR_FBIN, IR_FLOAD, IR_FSTORE, IR_I2F, IR_F2I, IR_F2F, IR_FSPLAT, IR_VIOP, IR_VSPLATI, IR_VHSUM, IR_FUN, IR_SEL, IR_FPACK, IR_FHI, IR_XBIT };
 enum { UN_BSF, UN_BSR, UN_BSWAP };       /* IR_UN; IR_FUN: k = 0 sqrt, else the rounding mode of roundsd */
 enum { B_ADD, B_SUB, B_MUL, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_DIV, B_UDIV, B_MOD, B_UMOD, B_MULH, B_ROL, B_SMULH };      /* B_MULH: the high 64 bits of an unsigned 64 x 64 product */
 typedef struct { u8 op, k, w, sg, cc; int d, a, b, c, lab, nargs, ntab, *args; i64 imm; Id *sym; } IrIns;   /* args: call operands then their ABI info (nargs + nargs ints), or a jump table (ntab ints) */
@@ -18,6 +18,7 @@ typedef struct { int kind, v; Type *ty; int h; } IrE;      /* h: the high half o
 
 static int ir_stat_ok, ir_stat_all;
 static IrIns *ir_a;
+static int ir_zxrel, ir_volf;          /* see lpcc_opt.inc */
 static int ir_envb(int id) {          /* debug switches are looked up once: getenv is a linear scan of the environment */
     static const char *const nm[] = {"LPCC_NOCP","LPCC_NOROT","LPCC_NORDX","LPCC_NOSV","LPCC_NORES","LPCC_NOCF","LPCC_NOADC","LPCC_IR_STAT2"};
     static signed char v[8];
@@ -2533,8 +2534,12 @@ static void ir_copyprop(void) {
     for (int i = 0; i < ir_n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; ir_a[j++] = ir_a[i]; }
     ir_n = j;
 }
+#include "lpcc_opt.inc"
 static void ir_opt(void) {
+    static int lv = -1;
+    if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; }
     if (!ir_envb(1)) ir_rotate();
+    if (lv & 1) { ir_lvn(1); ir_dce(); }
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -2685,6 +2690,7 @@ static void ir_opt(void) {
     if (hl) ir_licm();
     free(uses); free(defs);
     ir_copyprop();
+    if (lv & 2) { ir_lvn(0); ir_dce(); }
     ir_taildup();
     int j = 0;                                      /* a jump to the label that follows is no jump */
     for (int i = 0; i < ir_n; i++) {
@@ -3518,7 +3524,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
     case IR_BIN: {
         int k = i->k, a = i->a, b = i->b, w = i->w;
         int immb = IR_IMM_OK(b) || (ir_imm[b] && k <= B_SAR && k != B_DIV);
-        if (a == i->d && ir_loc[a] < 0 && !ir_ra[a] && (k == B_ADD || k == B_SUB || k == B_AND || k == B_OR || k == B_XOR) && !getenv_nomem() && (IR_IMM_OK(b) || ir_loc[b] >= 0)) {
+        if (a == i->d && ir_loc[a] < 0 && !ir_ra[a] && !(w == 32 && ir_zxrel) && (k == B_ADD || k == B_SUB || k == B_AND || k == B_OR || k == B_XOR) && !getenv_nomem() && (IR_IMM_OK(b) || ir_loc[b] >= 0)) {
             int op = k == B_ADD ? A_ADD : k == B_SUB ? A_SUB : k == B_AND ? A_AND : k == B_OR ? A_OR : A_XOR;      /* x op= y on a spilled x: one read-modify-write instruction */
             if (IR_IMM_OK(b)) {
                 i64 iv = ir_cv[b];
@@ -3987,7 +3993,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     { static int cnt = -1, init; if (!init) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; init = 1; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     ir_tick(-1);
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
-    ir_lab0 = save_lab;
+    ir_lab0 = save_lab; ir_zxrel = 0; ir_volf = 0;
     ir_name = name->s;
     { int hw = ir_nv + 1; if (ir_b01) memset(ir_b01, 0, (size_t)(hw < ir_b01cap ? hw : ir_b01cap)); if (ir_kk) memset(ir_kk, 0, (size_t)(hw < ir_kcap ? hw : ir_kcap)); } ir_n = 0; ir_nv = 0; ir_nlv = 0; ir_ngl = 0; ir_ld = 0; ir_nsw = 0; ir_nodecay = 0; ir_ret = ft->ret; ir_csused = 0;
     if (setjmp(ir_jb)) {
@@ -4083,7 +4089,8 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     ir_block();
     for (int i = 0; i < ir_ngl; i++) if (!ir_gl[i].defd) ir_bail();
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
-    ir_inl_save(lab_f(name), ft);
+    for (int t = save_tp; t < tp && !ir_volf; t++) if (toks[t].k == T_ID && (toks[t].u.id->vol || toks[t].u.id->kw == KW_VOLATILE)) ir_volf = 1;
+    if (!ir_volf) ir_inl_save(lab_f(name), ft);
     ir_tick(0);
     {   /* a short straight-line body (no labels, jumps or calls) has nothing for the loop and CFG passes to find: the light path skips ir_opt */
         int light = lpcc_opt < 2 && ir_n <= 24;

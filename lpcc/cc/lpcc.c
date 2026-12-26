@@ -94,7 +94,7 @@ struct Id {
     int xcls;               /* name class, set when interned: 1 __attribute, 2 setjmp-like (IR), 4 typeof, 8 setjmp/longjmp/vfork, 16 __int128_t */
     int lal, lmark, fmark, fidx;
     int linl, lextern;      /* function: defined with plain `inline` (no external definition by itself), and whether a declaration gives it one (no `inline`, or extern) */         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
-    int bi, inl;            /* a function the IR builder knows (ir_builtin); of a function label: 1 + index of its inline template */
+    int bi, inl, vol;            /* a function the IR builder knows (ir_builtin); of a function label: 1 + index of its inline template */
     int chunk;              /* 1 + index of the built-in library function of this name */
     int fn_serial, cnt, noreg, hot, dotted;   /* per function: how often the name is used, and whether its address is taken (register variables) */
     const char *asmname;    /* GNU asm label: the symbol this declaration links to */
@@ -1806,6 +1806,19 @@ static int spec_align;      /* _Alignas of the declaration just parsed */
 static int spec_inline;     /* `inline` seen in it */
 static Type *cx_type(int dbl);
 static Type *ld_type(void);
+/* types do not record `volatile`: every name in the rest of such a declaration is marked, and a function that mentions a marked name keeps all its loads and stores */
+static void mark_volatile(int t) {
+    int depth = 0;
+    for (; toks[t].k != T_EOF; t++) {
+        Tok *k = &toks[t];
+        if (k->k == T_ID) { Id *id = k->u.id; if (!id->kw && !(id->sym && id->sym->kind == SK_TYPEDEF)) id->vol = 1; }
+        else if (k->k == T_P) {
+            if (k->u.p == P1(';') && !depth) return;
+            if (k->u.p == P1('{')) { if (!depth && toks[t - 1].k == T_P && toks[t - 1].u.p == P1(')')) return; depth++; }
+            if (k->u.p == P1('}') && --depth < 0) return;
+        }
+    }
+}
 static Type *declspec(int *storage) {
     spec_align = 0; spec_inline = 0;
     int cplx = 0;
@@ -1823,7 +1836,8 @@ static Type *declspec(int *storage) {
             if (is_p(P1('(')) && !seen) { tp++; base = type_name(); expect(P1(')')); seen = 1; }     /* _Atomic(T): atomic operations go through <stdatomic.h> */
             continue;
         case KW_INLINE: spec_inline = 1; tp++; continue;
-        case KW_CONST: case KW_VOLATILE: case KW_REGISTER: case KW_AUTO: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL:
+        case KW_VOLATILE: mark_volatile(tp + 1); tp++; continue;
+        case KW_CONST: case KW_REGISTER: case KW_AUTO: case KW_RESTRICT: case KW_NORETURN: case KW_THREAD_LOCAL:
             tp++; continue;
         case KW_ALIGNAS: {
             tp++;
@@ -2044,7 +2058,7 @@ static Decl declarator(Type *base) {
     while (is_p(P1('*'))) {
         tp++;
         base = ptr_to(base);
-        while (is_kw(KW_CONST) || is_kw(KW_VOLATILE) || is_kw(KW_RESTRICT)) tp++;
+        while (is_kw(KW_CONST) || is_kw(KW_VOLATILE) || is_kw(KW_RESTRICT)) { if (is_kw(KW_VOLATILE)) mark_volatile(tp + 1); tp++; }
     }
     int paren_name = 0;                 /* `(name)`: a parenthesised declarator name (lua.h: `lua_State *(lua_newstate) (...)`); a typedef name there is a parameter list instead */
     if (is_p(P1('(')) && toks[tp + 1].k == T_ID && !is_type_kw(toks[tp + 1].u.id->kw) && toks[tp + 2].k == T_P && (toks[tp + 2].u.p == P1(')') || toks[tp + 2].u.p == P1('[')) &&
