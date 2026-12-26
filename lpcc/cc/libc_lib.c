@@ -55,11 +55,22 @@ size_t strlen(const char *s) {          /* aligned reads never cross into anothe
         "6:\n" : "=a"(r) : "a"(s) : "rcx", "rdx", "r8", "xmm0", "xmm1", "xmm2", "memory", "cc");
     return r;
 }
-//@ memcpy : 
+//@ memcpy : __simd_init
+extern int __simd;
+int __simd_init(void);
 void *memcpy(void *d, const void *s, size_t n) {
     struct v { unsigned long a, b; };           /* copied through an SSE register */
     char *a = d; const char *b = s;
-    if (n >= 16) {
+    if (n > 128 && (__simd ? __simd : __simd_init()) == 2) {
+        __asm__ volatile(".intel_syntax\n"              /* forward, and the last 32 bytes are read first: memmove counts on it */
+            "vmovdqu ymm5, [rsi+rcx-32]\n lea r8, [rdi+rcx-32]\n"
+            "1: vmovdqu ymm1, [rsi]\n vmovdqu ymm2, [rsi+32]\n vmovdqu ymm3, [rsi+64]\n vmovdqu ymm4, [rsi+96]\n"
+            "vmovdqu [rdi], ymm1\n vmovdqu [rdi+32], ymm2\n vmovdqu [rdi+64], ymm3\n vmovdqu [rdi+96], ymm4\n"
+            "add rsi, 128\n add rdi, 128\n sub rcx, 128\n cmp rcx, 128\n ja 1b\n"
+            "cmp rcx, 32\n jbe 3f\n"
+            "2: vmovdqu ymm1, [rsi]\n vmovdqu [rdi], ymm1\n add rsi, 32\n add rdi, 32\n sub rcx, 32\n cmp rcx, 32\n ja 2b\n"
+            "3: vmovdqu [r8], ymm5\n vzeroupper\n" : : "D"(a), "S"(b), "c"(n) : "rdi", "rsi", "rcx", "r8", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "memory", "cc");
+    } else if (n >= 16) {
         struct v t = *(const struct v *)(b + n - 16);
         char *e = a + n - 16;
         while (n > 64) {
@@ -85,12 +96,19 @@ void *memmove(void *d, const void *s, size_t n) {
     *(struct v *)a = h;
     return d;
 }
-//@ memset : 
+//@ memset : __simd_init
+extern int __simd;
+int __simd_init(void);
 void *memset(void *d, int c, size_t n) {
     struct v { unsigned long a, b; } t;
     char *a = d;
     unsigned long v = (unsigned long)(c & 255) * 0x0101010101010101UL;
-    if (n >= 16) {
+    if (n > 64 && (__simd ? __simd : __simd_init()) == 2) {
+        __asm__ volatile(".intel_syntax\n"
+            "movq xmm1, rax\n vpbroadcastb ymm1, xmm1\n vmovdqu [rdi+rcx-32], ymm1\n vmovdqu [rdi+rcx-64], ymm1\n"
+            "1: vmovdqu [rdi], ymm1\n vmovdqu [rdi+32], ymm1\n add rdi, 64\n sub rcx, 64\n cmp rcx, 64\n ja 1b\n"
+            "vzeroupper\n" : : "D"(a), "a"(v), "c"(n) : "rdi", "rcx", "xmm1", "memory", "cc");
+    } else if (n >= 16) {
         char *e = a + n - 16;
         t.a = v; t.b = v;
         while (n > 64) { ((struct v *)a)[0] = t; ((struct v *)a)[1] = t; ((struct v *)a)[2] = t; ((struct v *)a)[3] = t; a += 64; n -= 64; }
@@ -588,18 +606,39 @@ char *strrchr(const char *s, int c) {
     while (n--) if (s[n] == (char)c) return (char *)(s + n);
     return 0;
 }
-//@ strstr : strchr strlen strnlen __ctz64
+//@ strstr : strchr strlen strnlen __ctz64 __simd_init
 int __ctz64(unsigned long);
+extern int __simd;
+int __simd_init(void);
 char *strstr(const char *h, const char *n) {    /* sixteen places at a time: the first and the last byte of the needle must match */
     if (!*n) return (char *)h;
     if (!n[1]) return strchr(h, *n);
-    size_t l = strlen(n) - 1, k = 0, step = 64;     /* h[0 .. k) holds no terminator */
+    size_t l = strlen(n) - 1, k = 0, step = 512;     /* h[0 .. k) holds no terminator */
     int end = 0;
     for (;;) {
-        while (!end && k < l + 16) { size_t g = strnlen(h + k, step); end = g < step; k += g; if (step < 4096) step *= 2; }
+        while (!end && k < l + 64) { size_t g = strnlen(h + k, step); end = g < step; k += g; if (step < 4096) step *= 2; }
         if (k < l + 16) break;
-        size_t cnt = (k - l) >> 4;
         unsigned m;
+        if (k - l >= 32 && (__simd ? __simd : __simd_init()) == 2) {      /* the same, 32 places at a time */
+            size_t cnt = (k - l) >> 5;
+            __asm__ volatile(".intel_syntax\n"
+                "movq xmm3, r8\n vpbroadcastb ymm3, xmm3\n movq xmm4, r9\n vpbroadcastb ymm4, xmm4\n"
+                "1: vpcmpeqb ymm1, ymm3, [rsi]\n vpcmpeqb ymm2, ymm4, [rsi+rdx]\n vpand ymm1, ymm1, ymm2\n vpmovmskb eax, ymm1\n"
+                "test eax, eax\n jnz 2f\n add rsi, 32\n sub rcx, 1\n jnz 1b\n"
+                "2: vzeroupper\n" : "=a"(m), "=c"(cnt) : "S"(h), "d"(l), "c"(cnt), "r8"((long)(unsigned char)n[0]), "r9"((long)(unsigned char)n[l]) : "xmm1", "xmm2", "xmm3", "xmm4", "memory", "cc");
+            size_t d = (((k - l) >> 5) - cnt) << 5;
+            h += d; k -= d;
+            if (!m) continue;
+            for (; m; m &= m - 1) {
+                const char *p = h + __ctz64(m);
+                size_t i = 1;
+                while (i < l && p[i] == n[i]) i++;
+                if (i >= l) return (char *)p;
+            }
+            h += 32; k -= 32;
+            continue;
+        }
+        size_t cnt = (k - l) >> 4;
         __asm__ volatile(".intel_syntax\n"
             "movq xmm3, r8\n punpcklbw xmm3, xmm3\n pshuflw xmm3, xmm3, 0\n punpcklqdq xmm3, xmm3\n"
             "movq xmm4, r9\n punpcklbw xmm4, xmm4\n pshuflw xmm4, xmm4, 0\n punpcklqdq xmm4, xmm4\n"

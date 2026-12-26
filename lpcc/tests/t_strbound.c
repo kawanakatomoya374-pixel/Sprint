@@ -37,5 +37,21 @@ static void run(int simd){
    if(strnlen((char*)p,(size_t)-1)!=strlen((char*)p))bad++;
   }
  }
+ /* memcpy, memmove, memset and strstr */
+ for(int it=0;it<20000;it++){
+  static unsigned char w[2048],v[2048],x[2048];
+  int len=R%700,d=R%300,s=R%300,k=R%2;
+  for(int i=0;i<1100;i++)w[i]=v[i]=x[i]=R;
+  if(k){memmove(w+d,w+s,len);for(int i=0;i<len;i++)v[d+i]=x[s+i];}
+  else if(R&1){memset(w+d,it,len);for(int i=0;i<len;i++)v[d+i]=it;}
+  else{memcpy(w+d,x+s,len);for(int i=0;i<len;i++)v[d+i]=x[s+i];}
+  if(memcmp(w,v,1100))bad++;
+  int hl=1+R%600,nl=R%(it%7?8:80);unsigned char*p=hi-hl,nd[96];
+  for(int i=0;i<hl-1;i++)p[i]='a'+R%3;p[hl-1]=0;
+  for(int i=0;i<nl;i++)nd[i]='a'+R%3;nd[nl]=0;
+  if(it%3==0&&nl<hl-1){int j=R%(hl-1-nl);memcpy(p+j,nd,nl);}
+  char*f=0;for(int i=0;i<hl;i++){int j=0;while(j<nl&&p[i+j]==nd[j])j++;if(j==nl){f=(char*)p+i;break;}}
+  if(strstr((char*)p,(char*)nd)!=f)bad++;
+ }
  printf("bad=%ld\n",bad);}
 int main(){run(0);run(1);return 0;}
