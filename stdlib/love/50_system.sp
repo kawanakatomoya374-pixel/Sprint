@@ -65,7 +65,7 @@ func e_quit(...a):
     queue.append(["quit"] + (a if len(a) > 0 else [0]))
     return true
 export const event = {
-    push: e_push, quit: e_quit, clear: () => queue.clear(), pump: () => nil,
+    push: e_push, quit: e_quit, clear: () => queue.clear(), pump: () => on_pump() if on_pump != nil else nil,
     poll: () => take_queue(), wait: () => take_queue()}
 func take_queue():
     let q = queue
@@ -287,15 +287,19 @@ export func run(what = nil, options = nil):
         if on_frame != nil:
             on_frame(n, screen)
         n += 1
-        if not real:
+        if real:
+            if (flags["vsync"] ?? 1) != 0:
+                hold_back()
+        else:
             delta = step
             clock += step
         if limit >= 0 and n > limit:
             running = false
-    # f(pump, present) returns a function that is called until it gives a number
+    # f() returns a function that is called until it gives a number
     func own_loop(f):
         n = max2(n, 1)
-        let body = f(pump, present)
+        on_present = present
+        let body = f()
         if type(body) in ["int", "float"]:
             return to_int(body)
         if type(body) == "string":
@@ -312,9 +316,15 @@ export func run(what = nil, options = nil):
     func count(k):
         n += k
         return n
+    # a frame that is shown before the loop begins (a picture while the game loads)
+    func present_early():
+        if win != nil:
+            win.present(screen)
     func usual_loop():
         return frames(o, step, limit, script, on_frame, () => n, func(): count(1))
     func whole_run():
+        on_pump = pump
+        on_present = present_early
         if "before" in o:
             o["before"]()
         let own = o["loop"]() if "loop" in o else nil
@@ -325,7 +335,7 @@ export func run(what = nil, options = nil):
         return whole_run()
     catch e:
         running = true
-        let r = own_loop(func(a, b): o["on_error"](e, a, b))
+        let r = own_loop(func(): o["on_error"](e))
         return 1 if r == 0 else r
 # the events since the last frame; script: {frame: events} of a headless run
 func polled(script, n):
@@ -336,14 +346,28 @@ func polled(script, n):
     else:
         win.feed_all(script[n] ?? [])
     return win.poll()
+# up to 60 frames a second, unless presenting them already waits for the screen
+let due = 0.0
+let last_frame = 0.0
+let quick = 0          # frames that came too fast one after another: the screen does not hold them back after all
+func hold_back():
+    let t = now()
+    if gpu == 2 and quick < 20:
+        quick = quick + 1 if t - last_frame < 0.003 else 0
+        last_frame = t
+        due = t
+        return
+    due += 1.0 / 60.0
+    if due > t:
+        t_sleep(due - t)
+    else:
+        due = t
 # the frame loop of a program that has none of its own; count() is the number of the frame that begins
 func frames(o, step, limit, script, on_frame, at, count):
     call("load", [listed(o["args"] ?? [])])
     if real:
         t_step()
-    let due = now()
-    let last = due
-    let quick = 0          # frames that came too fast one after another: the screen does not hold them back after all
+    due = now()
     while running and (win == nil or not win.closed) and (limit < 0 or at() < limit):
         let n = count()
         for ev in polled(script, n):
@@ -368,18 +392,8 @@ func frames(o, step, limit, script, on_frame, at, count):
             on_frame(n, screen)
         if real and gpu > 0 and (flags["vsync"] ?? 1) == 0:
             t_sleep(0.001)
-        elif real and gpu == 2 and quick < 20:
-            let t = now()
-            quick = quick + 1 if t - last < 0.003 else 0
-            last = t
-            due = t
-        elif real:      # up to 60 frames a second
-            due += 1.0 / 60.0
-            let t = now()
-            if due > t:
-                t_sleep(due - t)
-            else:
-                due = t
+        elif real:
+            hold_back()
     return exit_code
 # whether the use of deprecated functions is reported
 export func warnings(on = nil):
@@ -392,6 +406,8 @@ export func close_window():
     finish()
 func finish():
     running = false
+    on_pump = nil
+    on_present = nil
     close_sound()
     sticks = []
     all_sticks = []

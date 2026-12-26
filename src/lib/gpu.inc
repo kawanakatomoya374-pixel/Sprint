@@ -8,7 +8,8 @@
  * draws calls gpu_ready(). So programs may mix both freely, and only pay for what they do.
  *
  * The window is drawn as a canvas as well, with its rows bottom up like those of OpenGL's own window (`flip`), so that gl_FragCoord, the
- * derivatives and the winding are the same as in LÖVE. gpu_present() copies it to the window.
+ * derivatives and the winding are the same as in LÖVE. gpu_present() copies it to the window. A frame that begins by clearing everything is drawn
+ * on the window itself (`home`), which saves that copy; when somebody wants to read it, or to draw with depth or stencil, it moves to its texture.
  *
  * Shapes, pictures and text that follow each other in the same state are collected and drawn at once (gpu_add, gpu_submit). */
 typedef unsigned GLenum, GLuint, GLbitfield;
@@ -32,7 +33,7 @@ typedef ptrdiff_t GLptr;
     F(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) F(void, Scissor, (GLint, GLint, GLsizei, GLsizei)) F(void, BlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum)) \
     F(void, BlendEquationSeparate, (GLenum, GLenum)) F(void, StencilFunc, (GLenum, GLint, GLuint)) F(void, StencilOp, (GLenum, GLenum, GLenum)) F(void, StencilMask, (GLuint)) \
     F(void, DepthFunc, (GLenum)) F(void, DepthMask, (GLboolean)) F(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) F(void, CullFace, (GLenum)) F(void, FrontFace, (GLenum)) \
-    F(void, PolygonMode, (GLenum, GLenum)) F(void, ClearBufferfv, (GLenum, GLint, const GLfloat *)) F(void, ClearBufferiv, (GLenum, GLint, const GLint *)) \
+    F(void, PolygonMode, (GLenum, GLenum)) F(void, Clear, (GLbitfield)) F(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) F(void, ClearDepth, (double)) F(void, ClearStencil, (GLint)) F(void, ClearBufferfv, (GLenum, GLint, const GLfloat *)) F(void, ClearBufferiv, (GLenum, GLint, const GLint *)) \
     F(void, GenVertexArrays, (GLsizei, GLuint *)) F(void, BindVertexArray, (GLuint)) F(void, GenBuffers, (GLsizei, GLuint *)) F(void, DeleteBuffers, (GLsizei, const GLuint *)) \
     F(void, BindBuffer, (GLenum, GLuint)) F(void, BufferData, (GLenum, GLptr, const void *, GLenum)) F(void, EnableVertexAttribArray, (GLuint)) F(void, DisableVertexAttribArray, (GLuint)) \
     F(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) F(void, VertexAttribDivisor, (GLuint, GLuint)) F(void, VertexAttrib4fv, (GLuint, const GLfloat *)) \
@@ -64,6 +65,7 @@ struct GTex {
     Tex *t;
     GLuint id, rb;      /* rb: with several samples a pixel, what is drawn on; `id` gets it when it is read */
     int target, samples, ahead, stale, flip, unresolved, rb_old, has_set;
+    int home;           /* 1: the pixels are in the window itself, not yet shown; 2: they were shown */
     unsigned serial;
     Sampler set;
 };
@@ -89,7 +91,7 @@ static struct Gpu {
     char info[4][160];
     GTex *all;
     Fbo fbo[48];
-    int nfbo, max_samples;
+    int nfbo, max_samples, at_home;      /* at_home: the window itself is bound to be drawn on */
     GLuint white[4], white_cmp[4], tmp[2], vao[2], vbo, ebo, vbos[MAX_ATTR], ebo2, prog, fb;
     struct { GLenum target; GLuint id; } bound[32];
     unsigned enabled;       /* the arrays that are on in vao[1] */
@@ -133,7 +135,11 @@ static void gpu_bind(int unit, GLenum target, GLuint id) {
     G.BindTexture(target, id);
     G.bound[unit].target = target; G.bound[unit].id = id;
 }
-static void gpu_fb(GLuint id) { if (G.fb != id) { G.BindFramebuffer(X_FRAMEBUFFER, id); G.fb = id; } }
+static void gpu_fb(GLuint id) {
+    if (G.at_home) { G.Enable(X_SRGB_FB); G.at_home = 0; } else if (G.fb == id) return;
+    G.BindFramebuffer(X_FRAMEBUFFER, id);
+    G.fb = id;
+}
 static GTex *gt_of(Canvas *c, Tex *t) {
     GTex **slot = c ? &c->gpu : &t->gpu;
     if (*slot) return *slot;
@@ -217,14 +223,40 @@ static void gpu_blit(GTex *g, int to_rb) {
     G.BlitFramebuffer(0, 0, w, h, 0, 0, w, h, deep ? 0x100u | (st ? 0x400u : 0u) : 0x4000u, X_NEAREST);
     G.FramebufferRenderbuffer(X_READ_FB, at, X_RENDERBUFFER, 0); G.FramebufferRenderbuffer(X_DRAW_FB, at, X_RENDERBUFFER, 0);
     G.Enable(X_SCISSOR_TEST); G.Enable(X_SRGB_FB);
-    G.fb = 0;
+    G.fb = 0; G.at_home = 0;
     G.BindFramebuffer(X_FRAMEBUFFER, 0);
     G.dirty = G.moved = 1;
     gpu_check("blit");
 }
+/* from the window itself to the texture */
+static int gpu_leave(GTex *g) {
+    const int shown = g->home == 2;
+    g->home = 0;
+    if (!g->id) {      /* (what is there does not matter, only the size) */
+        G.GenTextures(1, &g->id);
+        gpu_bind(0, (GLenum)g->target, g->id);
+        G.TexParameteri((GLenum)g->target, 0x813D, 0);
+        if (gpu_move(g, 0, 1)) return 1;
+    }
+    G.BindFramebuffer(X_READ_FB, 0); G.BindFramebuffer(X_DRAW_FB, G.tmp[1]);
+    fbo_attach(X_DRAW_FB, X_COLOR0, g, 0, 0, 0);
+    const GLenum to = X_COLOR0;
+    G.DrawBuffers(1, &to); G.ReadBuffer(shown ? 0x404 : 0x405);
+    G.Disable(X_SCISSOR_TEST); G.Disable(X_SRGB_FB);
+    G.ColorMask(1, 1, 1, 1);
+    G.BlitFramebuffer(0, 0, g->c->w, g->c->h, 0, 0, g->c->w, g->c->h, 0x4000, X_NEAREST);
+    G.ReadBuffer(0x405);
+    G.FramebufferTexture2D(X_DRAW_FB, X_COLOR0, X_TEXTURE_2D, 0, 0);
+    G.Enable(X_SCISSOR_TEST); G.Enable(X_SRGB_FB);
+    G.fb = 0; G.at_home = 0;
+    G.BindFramebuffer(X_FRAMEBUFFER, 0);
+    G.dirty = G.moved = 1;
+    gpu_check("leave");
+    return 0;
+}
 /* the copy up to date and, if it has to be read, in the texture itself */
 static int gpu_ready(GTex *g, int reading) {
-    if (!g) return 1;
+    if (!g || (g->home && gpu_leave(g))) return 1;
     if (g->stale) {
         const int first = !g->id;
         if (first) G.GenTextures(1, &g->id);
@@ -448,7 +480,14 @@ static int gpu_shader(Shader *s, const char **err) {
 }
 
 /* ---- state ---- */
+static GTex *gpu_window(const Ren *R) { return R->window && R->nt == 1 && R->tg[0].c && !R->ds ? gt_of(R->tg[0].c, NULL) : NULL; }
 static int gpu_target(Ren *R) {      /* 0: the framebuffer of the renderer's targets is bound */
+    GTex *own = gpu_window(R);
+    if (own && own->home == 1) {
+        if (!G.at_home) { G.BindFramebuffer(X_FRAMEBUFFER, 0); G.Disable(X_SRGB_FB); G.fb = 0; G.at_home = 1; }
+        G.moved = 0;
+        return 0;
+    }
     GTex *g[MAX_TARGETS + 1] = {NULL};
     Fbo f = {0};
     int samples = 0;
@@ -672,12 +711,24 @@ static int gpu_clear(VM *vm, Ren *R, int which, const float *c, const int *st, c
     gpu_settle();
     if (G.was != R) { G.was = R; G.dirty = G.moved = 1; }
     G.err[0] = 0;
+    GTex *own = c && (R->mask & 15) == 15 && which <= 0 && G.host.size ? gpu_window(R) : NULL;
+    if (own && own->home != 1 && !own->samples && R->cx0 <= 0 && R->cy0 <= 0 && R->cx1 >= R->w && R->cy1 >= R->h) {      /* a new frame */
+        int w = 0, h = 0;
+        G.host.size(G.host.self, &w, &h);
+        if (w == R->w && h == R->h) { own->home = 1; own->flip = R->window; own->stale = 0; G.moved = 1; }
+    }
     if (G.moved && gpu_target(R)) return vm_set_error(vm, E_VALUE, "%s", G.err[0] ? G.err : "out of memory");
     gpu_state(R);
     G.dirty = 1;
-    if (c) { G.ColorMask(R->mask & 1, R->mask >> 1 & 1, R->mask >> 2 & 1, R->mask >> 3 & 1); for (int i = 0; i < R->nt; i++) if (which < 0 || which == i) G.ClearBufferfv(X_COLOR, i, c); }
-    if (R->ds && z && R->ds->fmt != F_STENCIL8) { G.DepthMask(1); G.ClearBufferfv(X_DEPTH, 0, z); }
-    if (R->ds && st && fmt_has_stencil(R->ds->fmt)) { const GLint s = *st & 255; G.StencilMask(0xFF); G.ClearBufferiv(X_STENCIL, 0, &s); }
+    GLbitfield all = 0;      /* in one go where that is possible: on several cards it costs next to nothing then */
+    if (c) {
+        G.ColorMask(R->mask & 1, R->mask >> 1 & 1, R->mask >> 2 & 1, R->mask >> 3 & 1);
+        if (which < 0 && c[0] >= 0.0f && c[0] <= 1.0f && c[1] >= 0.0f && c[1] <= 1.0f && c[2] >= 0.0f && c[2] <= 1.0f && c[3] >= 0.0f && c[3] <= 1.0f) { G.ClearColor(c[0], c[1], c[2], c[3]); all |= 0x4000; }
+        else for (int i = 0; i < R->nt; i++) if (which < 0 || which == i) G.ClearBufferfv(X_COLOR, i, c);
+    }
+    if (R->ds && z && R->ds->fmt != F_STENCIL8) { G.DepthMask(1); G.ClearDepth((double)*z); all |= 0x100; }
+    if (R->ds && st && fmt_has_stencil(R->ds->fmt)) { G.StencilMask(0xFF); G.ClearStencil(*st & 255); all |= 0x400; }
+    if (all) G.Clear(all);
     gpu_drawn(R);
     gpu_check("clear");
     return 0;
@@ -752,6 +803,12 @@ int gpu_present(SpValue v) {
     if (!G.on || !c) return 0;
     gpu_settle();
     GTex *g = gt_of(c, NULL);
+    if (g->home == 1) {      /* it is there already */
+        g->home = 2;
+        G.host.swap(G.host.self);
+        G.moved = 1;
+        return 1;
+    }
     if (gpu_ready(g, 1)) return 0;
     int w = c->w, h = c->h;
     if (G.host.size) G.host.size(G.host.self, &w, &h);
@@ -766,7 +823,7 @@ int gpu_present(SpValue v) {
     gpu_check("present");
     G.host.swap(G.host.self);
     G.Enable(X_SCISSOR_TEST); G.Enable(X_SRGB_FB);
-    G.fb = 0;
+    G.fb = 0; G.at_home = 0;
     G.BindFramebuffer(X_FRAMEBUFFER, 0);
     G.dirty = G.moved = 1;
     return 1;

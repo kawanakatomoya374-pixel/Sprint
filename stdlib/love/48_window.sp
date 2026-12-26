@@ -57,6 +57,8 @@ func code_of(sc):
             return i
     return nil
 func k_isDown(...k):
+    if len(k) == 1 and key_set != nil and k[0] in key_set:
+        return k[0] in keys
     let down = false
     for i, name in flat(k):
         if not key_known(need_name(name, i + 1, "isDown")):
@@ -105,6 +107,8 @@ export const keyboard = {isDown: k_isDown, isScancodeDown: k_isScanDown, setKeyR
 
 # ---- the mouse
 func m_isDown(...b):
+    if len(b) == 1 and type(b[0]) == "int":
+        return b[0] in buttons
     let down = false
     for i, n in flat(b):
         need_number(n, i + 1, "isDown")

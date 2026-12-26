@@ -96,12 +96,6 @@ func name_blend(m, a):
         case _:
             return m
 # run f with the coordinate system moved as the arguments of draw() say
-func with_place(x, y, r, sx, sy, ox, oy, kx, ky, f):
-    let old = mat
-    use_matrix(placed(old, x, y, r, sx, sy, ox, oy, kx, ky))
-    f()
-    use_matrix(old)
-
 func g_setColor(r, g = nil, b = nil, a = nil):
     if g == nil:
         r = _love.list(r)
@@ -112,11 +106,11 @@ func g_setColor(r, g = nil, b = nil, a = nil):
     color = [r, g, b, a ?? 1.0]
     target.set_color(r, g, b, a ?? 1.0)
 func g_getColor():
-    return color
+    return f32(color)
 func g_setBackgroundColor(r, g = nil, b = nil, a = nil):
     back = color4(r, g, b, a)
 func g_getBackgroundColor():
-    return back
+    return f32(back)
 func g_clear(...a):
     let n = len(a)
     let st = 0
@@ -322,7 +316,7 @@ func g_draw(d, a = nil, b = nil, r = nil, sx = nil, sy = nil, ox = nil, oy = nil
             if rich:
                 place_rich(px, d, q, z, a, b, r, sx, sy, ox, oy, kx, ky)
             else:
-                with_rich(() => place_rich(px, d, q, z, a, b, r, sx, sy, ox, oy, kx, ky))
+                once_rich(px, d, q, z, a, b, r, sx, sy, ox, oy, kx, ky)
         elif q != nil:
             target.image(px, a ?? 0, b ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0, q.x, q.y, q.w, q.h)
         else:
@@ -332,8 +326,14 @@ func g_draw(d, a = nil, b = nil, r = nil, sx = nil, sy = nil, ox = nil, oy = nil
         fail("Drawable is not a texture")
     if d == nil:
         fail("bad argument #1 to 'draw' (Drawable expected, got nil)")
-    with_place(a ?? 0, b ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0, () => d.paint(target))
+    let old = mat
+    use_matrix(placed(old, a ?? 0, b ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0))
+    d.paint(target)
+    use_matrix(old)
 
+# apart from g_draw: a closure there would make every draw keep its arguments in cells
+func once_rich(px, d, q, z, a, b, r, sx, sy, ox, oy, kx, ky):
+    with_rich(() => place_rich(px, d, q, z, a, b, r, sx, sy, ox, oy, kx, ky))
 func place_rich(px, d, q, z, a, b, r, sx, sy, ox, oy, kx, ky):
     if q != nil:
         target.image(px, a ?? 0, b ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0, q.x, q.y, q.w, q.h, q.sw, q.sh, z)
@@ -366,7 +366,10 @@ func g_drawInstanced(m, n, x = nil, y = nil, r = nil, sx = nil, sy = nil, ox = n
         m.paint(target, n)
         use_matrix(old)
     else:
-        with_place(x ?? 0, y ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0, () => m.paint(target, n))
+        let old = mat
+        use_matrix(placed(old, x ?? 0, y ?? 0, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0))
+        m.paint(target, n)
+        use_matrix(old)
 
 func text_at(run, x, y, r, sx, sy, ox, oy, kx, ky):
     if is_instance(x, Transform):
@@ -384,7 +387,10 @@ func text_at(run, x, y, r, sx, sy, ox, oy, kx, ky):
         run.draw(target)
         target.set_matrix(m[0], m[1], m[2], m[3], m[4], m[5])
         return
-    with_place(x, y, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0, () => run.draw(target))
+    let old = mat
+    use_matrix(placed(old, x, y, r ?? 0, sx ?? 1, sy ?? sx ?? 1, ox ?? 0, oy ?? 0, kx ?? 0, ky ?? 0))
+    run.draw(target)
+    use_matrix(old)
 func g_print(s, x = nil, y = nil, r = nil, sx = nil, sy = nil, ox = nil, oy = nil, kx = nil, ky = nil, last = nil):
     let f = g_getFont()
     if is_instance(x, Font):
@@ -820,15 +826,22 @@ func g_newText(f, s = nil):
 func g_push(what = "transform"):
     if len(stack) >= 1024:
         fail("Maximum stack depth reached (more pushes than pops?)")
-    stack.append([mat, [color, back, scissor, pen_font, line_width, line_style, line_join, point_size, blend, [rts, rts_ds, rts_flags], shader, stencil_cmp, stencil_ref, depth_cmp, depth_write, cull, winding, wire, color_mask, blend_name] if what == "all" else nil])
+    if what == "all":
+        push_all()
+    else:
+        stack.append([mat, nil])
+func push_all():
+    stack.append([mat, [color, back, scissor, pen_font, line_width, line_style, line_join, point_size, blend, [rts, rts_ds, rts_flags], shader, stencil_cmp, stencil_ref, depth_cmp, depth_write, cull, winding, wire, color_mask, blend_name]])
 func g_pop():
     if len(stack) == 0:
         fail("Minimum stack depth reached (more pops than pushes?)")
     let [m, all] = stack.pop()
-    mat = m
     if all == nil:
         use_matrix(m)
-        return
+    else:
+        pop_all(m, all)
+func pop_all(m, all):
+    mat = m
     color = all[0]
     back = all[1]
     scissor = all[2]
@@ -979,17 +992,17 @@ export const graphics = {
     newMesh: g_newMesh, newVideo: g_newVideo,
     push: g_push, pop: g_pop, origin: g_origin, translate: g_translate, scale: g_scale, rotate: g_rotate, shear: g_shear,
     applyTransform: t => use_matrix(product(mat, t.m)), replaceTransform: t => use_matrix(t.m),
-    transformPoint: (x, y) => through(mat, x, y), inverseTransformPoint: (x, y) => through(inverted(mat), x, y),
+    transformPoint: (x, y) => f32(through(mat, x, y)), inverseTransformPoint: (x, y) => f32(through(inverted(mat), x, y)),
     getStackDepth: () => len(stack),
     setScissor: g_setScissor, getScissor: () => scissor, intersectScissor: g_intersectScissor,
     setBlendMode: g_setBlendMode, getBlendMode: () => blend,
-    setLineWidth: g_setLineWidth, getLineWidth: () => line_width, setLineStyle: g_setLineStyle, getLineStyle: () => line_style,
-    setLineJoin: g_setLineJoin, getLineJoin: () => line_join, setPointSize: g_setPointSize, getPointSize: () => point_size,
+    setLineWidth: g_setLineWidth, getLineWidth: () => f32(line_width), setLineStyle: g_setLineStyle, getLineStyle: () => line_style,
+    setLineJoin: g_setLineJoin, getLineJoin: () => line_join, setPointSize: g_setPointSize, getPointSize: () => f32(point_size),
     setDefaultFilter: g_setDefaultFilter, getDefaultFilter: () => [default_min, default_mag, 1],
     getWidth: () => screen.width(), getHeight: () => screen.height(), getDimensions: () => [screen.width(), screen.height()],
     getPixelWidth: () => screen.width(), getPixelHeight: () => screen.height(), getPixelDimensions: () => [screen.width(), screen.height()],
     getDPIScale: () => 1.0, isActive: () => win != nil or screen != nil and not real, isGammaCorrect: () => false, isCreated: () => win != nil or not real,
-    reset: g_reset, present: () => nil, flushBatch: () => nil, discard: (...a) => nil,
+    reset: g_reset, present: () => on_present() if on_present != nil else nil, flushBatch: () => nil, discard: (...a) => nil,
     setWireframe: g_setWireframe, isWireframe: () => wire, setColorMask: g_setColorMask, getColorMask: () => color_mask,
     getRendererInfo: () => ["OpenGL"] + _gl.gpu()[:3] if gpu > 0 else ["Sprint", "1.0", "Sprint", "software"],
     getSupported: (t = nil) => fill_table(t, {clampzero: true, fullnpot: true, glsl3: true, instancing: true, lighten: true, multicanvasformats: true, pixelshaderhighp: true, shaderderivatives: true}),

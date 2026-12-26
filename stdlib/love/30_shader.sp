@@ -102,7 +102,11 @@ export class Shader extends Base:
             fail("sendColor can only be used on vec3 or vec4 uniforms.")
         self.give(name, a, true)
     func give(self, name, a, colors):
-        let [kind, rows, cols, count, dim, shadow] = self.about(name)
+        let about = self.about(name)
+        if len(a) == 1 and not colors and (type(a[0]) == "float" or type(a[0]) == "int") and about[0] < 4 and about[1] * about[2] == 1:
+            self.sh.send(name, a)
+            return
+        let [kind, rows, cols, count, dim, shadow] = about
         let columns = false
         if cols > 1:
             for i in range(min2(2, len(a))):

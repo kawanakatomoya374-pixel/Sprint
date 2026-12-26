@@ -129,6 +129,7 @@ static const uint8_t JIT_REGION_XMM_POOL[7] = {1U, 2U, 3U, 4U, 5U, 6U, 7U};
 typedef struct {
     uint32_t pc;
     int depth, ictx;         /* ictx: 0, or 1 + the inlined call the exit lies in */
+    int next;                /* 1 + the one before it in its list */
     uint32_t cause;          /* the call or member access whose guard failed (pc may lie before it, at its first pending operand), or UINT32_MAX */
 } JExit;
 typedef struct { Proto *proto; uint32_t retpc; int base_slots; int kind; int parent; } JIctx;   /* an inlined callee: resume pc of the caller, callee base in slots, FK_* of its frame */
@@ -238,7 +239,7 @@ static void *jit_new_inst(VM *vm, SClass *k) {
 static int g_jit_defer;       /* compile_region declined for now and wants to be asked again */
 static SpValue g_hint_int;   /* "probably an int": the guess for the result of a call */
 static SpValue g_hint_string; /* a result known to be a string; every use still has a run-time type guard */
-static SpValue g_hint_flt, g_hint_bool;
+static SpValue g_hint_flt, g_hint_bool, g_hint_other;      /* g_hint_other: seen, and it was no number (nil, a table, ...) */
 static int64_t g_ha_item;
 static SArray g_ha_int, g_ha_flt;            /* samples of a packed array of ints / of floats: the hint for an array literal in a function compiled from its entry */
 static SpValue g_hint_aint, g_hint_aflt;
@@ -406,8 +407,12 @@ typedef struct {
     int tk, tt, xe;                      /* branch / guard target for the next stencil */
     int pin;                             /* local mirrored in rbp (payload word; memory stays authoritative), or -1 */
     int pin_fuse;                        /* fuse_store may write straight into the pinned local (only int arithmetic syncs rbp) */
-    uint32_t join[64];                   /* places the fast path of a table access goes to (join_at) */
+    uint32_t join[512];                  /* places the fast path of a table access goes to (join_at) */
     int njoin;
+    uint8_t joined[256];                 /* a bit for the low bits of each of them: most instructions are none */
+    uint32_t run_lo[2], run_hi[2];      /* (run_tail) */
+    int run_is[2], heads;
+    int exh[256];                       /* 1 + the newest exit of each hash (exit_for) */
     int pin_rs;                          /* pin_nonneg: the state of the loop's range, looked at on entry too (-1: none) */
     int pin_nonneg;                      /* pinned local is non-negative throughout this region (entry-guarded positive unit range) */
     int reg_on;                          /* register temporaries enabled (SPRINT_JIT_REGS=0 turns them off) */
@@ -494,7 +499,8 @@ static void feedback_hints(JC *c, const Proto *p, uint32_t pc) {
         case T_FLOAT: e->hint = &g_hint_flt; break;
         case T_BOOL: e->hint = &g_hint_bool; break;
         case T_STRING: e->hint = &g_hint_string; break;
-        default: break;
+        case 0: break;      /* nothing noted */
+        default: if (e->hint == NULL || e->hint->type == T_INT || e->hint->type == T_FLOAT || e->hint->type == T_NIL) e->hint = &g_hint_other; break;
         }
     }
 }
@@ -502,7 +508,7 @@ static void feedback_note(Proto *p, uint32_t pc, const SpValue *sp, int depth) {
     struct JitProto *jp = jit_proto(p);
     if (!jp || pc > p->code_len || depth < 1) return;
     if (!jp->sfb && !(jp->sfb = calloc((size_t)p->code_len + 1U, FB_N))) return;
-    for (int k = 0; k < FB_N && k < depth; k++) jp->sfb[(size_t)pc * FB_N + (size_t)k] = (uint8_t)sp[-1 - k].type;
+    for (int k = 0; k < FB_N && k < depth; k++) jp->sfb[(size_t)pc * FB_N + (size_t)k] = sp[-1 - k].type == T_NIL ? 0xffU : (uint8_t)sp[-1 - k].type;
 }
 
 /* the calls compiled code was left at (a guard of the function or the receiver's class failed): the ones left often are compiled for any callee */
@@ -743,8 +749,12 @@ static int exit_for(JC *c, uint32_t pc, int depth) {
         if (o == OP_CALL || o == OP_INVOKE || o == OP_GET_MEMBER || o == OP_SET_MEMBER || o == OP_ADD || o == OP_SUB || o == OP_MUL || o == OP_DIV ||
             o == OP_LT || o == OP_LE || o == OP_GT || o == OP_GE) cause = c->cur_pc;
     }
-    for (int i = 0; i < c->nex; i++)
-        if (c->ex[i].pc == pc && c->ex[i].depth == depth && c->ex[i].ictx == c->cur_ic && c->ex[i].cause == cause) return i;
+    int *head = &c->exh[(pc * 31U + (uint32_t)depth * 7U + (uint32_t)c->cur_ic * 13U) & 255U];
+    while (*head > c->nex) *head = c->ex[*head - 1].next;      /* taken back since (a try that was given up) */
+    for (int i = *head; i > 0; i = c->ex[i - 1].next) {
+        const JExit *e = &c->ex[i - 1];
+        if (e->pc == pc && e->depth == depth && e->ictx == c->cur_ic && e->cause == cause) return i - 1;
+    }
     if (c->nex == c->capex) {
         int nc = c->capex ? c->capex * 2 : 32;
         JExit *t = realloc(c->ex, (size_t)nc * sizeof *t);
@@ -752,8 +762,9 @@ static int exit_for(JC *c, uint32_t pc, int depth) {
         c->ex = t;
         c->capex = nc;
     }
-    c->ex[c->nex] = (JExit){pc, depth, c->cur_ic, cause};
-    return c->nex++;
+    c->ex[c->nex] = (JExit){pc, depth, c->cur_ic, *head, cause};
+    *head = ++c->nex;
+    return c->nex - 1;
 }
 
 /* The result of an operation on st[pa..] that stays pending resumes where its first operand was pushed. That operand must itself be pending: one
@@ -1876,7 +1887,7 @@ static int do_cmp_branch(JC *c, int cop, int jop, uint32_t tpc, uint32_t jpc, ui
         return 1;
     }
     if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) guess_int(c, pa, pb);
-    if (!num_types(c, pa, pb)) {
+    if (((cop == OP_EQ || cop == OP_NE) && (c->st[pa].hint == &g_hint_other || c->st[pb].hint == &g_hint_other)) || !num_types(c, pa, pb)) {
         if (cop != OP_EQ && cop != OP_NE && !str_order_ok(c, cop, pa, pb)) FAIL("non-numeric comparison");
 #if SP_JIT_X86
         const int side = cop == OP_EQ || cop == OP_NE ? kstr_side(c, pa, pb) : 0;
@@ -2133,6 +2144,8 @@ static int do_get_member(JC *c, uint32_t pc, int len, uint32_t *skip) {
     /* `x.name` where x is not known to be an instance of one class (a table, or anything read from a container): the constant key goes
      * through a helper that handles a table and a plain field of any instance, and leaves everything else to the interpreter */
     if (k && a->ty == TY_UNK && a->kind != EK_K && a->kind != EK_MOD && site_poly(c->p, pc)) return do_member_dyn(c, pc, 0);
+    if (k && (a->ty == TY_UNK || a->ty == TY_INST) && a->kind != EK_K && a->kind != EK_MOD && c->cur_ic == 0 && field_slot(k, name) < 0 && table_find_sstr(k->methods, name) < 0)
+        return do_member_dyn(c, pc, 0);   /* the class has no such thing: code for another kind of value */
     if (!k && dyn_receiver(a))
         return do_member_dyn(c, pc, 0);
     if (!k && a->ty == TY_MOD && a->hint && a->hint->type == T_MODULE) {   /* what a module exports does not change */
@@ -2805,6 +2818,12 @@ static int do_invoke(JC *c, uint32_t pc, int len, uint32_t *skip) {
     if (c->dep - 1 - argc >= c->d0) {
         const Ent *re = &c->st[c->dep - 1 - argc];
         const SClass *rk = inst_class(re);
+        if (rk && c->cur_ic == 0 && re->kind != EK_K && re->kind != EK_MOD) {
+            /* a class without such a method: what the parameter is now never comes here (a branch for another kind of value) */
+            SpValue mv;
+            if (!table_get_sstr(rk->fields, AS_STR(c->p->consts[kix]), &mv) && !table_get_sstr(rk->methods, AS_STR(c->p->consts[kix]), &mv) && !named)
+                return do_invoke_any(c, pc, len, AS_STR(c->p->consts[kix]), argc);
+        }
         if (rk && named) {
             SpValue mv;
             if (!table_get_sstr(rk->methods, AS_STR(c->p->consts[kix]), &mv) || mv.type != T_FUNCTION || !AS_FUNC(mv)->proto ||
@@ -2965,7 +2984,7 @@ static int do_native(JC *c, uint32_t pc, int len, int pm, int argc, const Native
     if (lua_co_native(nd) && argc >= nd->min_args && c->cur_ic == 0) return emit_coresume(c, pc, len, pm, argc, nd);
     if (argc != 1 || !math_fast1(nd, 4.0, &o) || (!is_sqrt && !lf)) {
         const int is_min = argc == 2 && (!strcmp(nd->name, "min") || !strcmp(nd->name, "min2")), is_max = argc == 2 && (!strcmp(nd->name, "max") || !strcmp(nd->name, "max2"));
-        if (!(math_pure_native(nd) || (gfx_pure_native(nd) || lua_pure_native(nd))) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
+        if (!(math_pure_native(nd) || gfx_pure_native(nd) || lua_pure_native(nd) || love_pure_native(nd)) || argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) FAIL("invoke: native not pure");
 #if SP_JIT_X86
         if (is_min || is_max) {   /* one operand known, nothing known of the other: guessed to be of the same type */
             for (int i = 0; i < 2; i++) {
@@ -3424,7 +3443,7 @@ static int emit_nat(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, 
         if (done && known != NULL && rty == TY_UNK && c->st[c->dep - 1].hint == NULL) c->st[c->dep - 1].hint = known;
         return done;
     }
-    return emit_nat_h(c, pc, pf, argc, nd, rty, jh_nat);
+    return emit_nat_h(c, pc, pf, argc, nd, rty, love_pure_native(nd) ? jh_lua : jh_nat);
 }
 static int emit_nat_h(JC *c, uint32_t pc, int pf, int argc, const NativeDesc *nd, int rty, NatHelper helper) {
     if (!flush_regs(c) || !flush_from(c, pf, c->dep)) return 0;
@@ -4144,7 +4163,7 @@ static int typed_branch(const JC *c, int local, uint32_t pc) {
 static int nat_is_math(const NativeDesc *nd, int argc) {
     double o;
     if (argc < nd->min_args || (nd->max_args >= 0 && argc > nd->max_args)) return 0;
-    return math_pure_native(nd) || gfx_pure_native(nd) || lua_pure_native(nd) || (argc == 1 && math_fast1(nd, 4.0, &o) && (libm_fn(nd->name) != NULL || strcmp(nd->name, "sqrt") == 0));
+    return math_pure_native(nd) || gfx_pure_native(nd) || lua_pure_native(nd) || love_pure_native(nd) || (argc == 1 && math_fast1(nd, 4.0, &o) && (libm_fn(nd->name) != NULL || strcmp(nd->name, "sqrt") == 0));
 }
 
 /* $inrange(x, lo, hi), a match pattern `lo..hi` */
@@ -4281,6 +4300,7 @@ static int do_call(JC *c, uint32_t pc, int len, uint32_t *skip) {
         }
 #endif
         if (argc == 2 && strcmp(nd->name, "$in") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_in);
+        if (argc == 2 && strcmp(nd->name, "is_instance") == 0) return emit_nat(c, pc, pf, 2, nd, TY_BOOL);   /* runs no user code, changes nothing */
         if (argc == 2 && strcmp(nd->name, "has") == 0) return emit_nat_h(c, pc, pf, 2, nd, TY_BOOL, jh_has);
         if (argc == 1 && strcmp(nd->name, "to_int") == 0) return emit_nat_h(c, pc, pf, 1, nd, TY_INT, jh_toint);
         if (argc == 2 && strcmp(nd->name, "delete") == 0) return emit_nat(c, pc, pf, 2, nd, TY_UNK);   /* runs no user code; a failure exits and is redone */
@@ -4444,31 +4464,26 @@ static int do_exit_here(JC *c) {
 
 /* does straight-line code from pc run into a RETURN before any branch? Such a tail leaves the loop: what is in it is cold, and is left to the
  * interpreter rather than keeping a region from being built (a call of a builtin in an error / result path) */
-static int cold_tail(const JC *c, uint32_t pc) {
+static int run_tail(JC *c, uint32_t pc, int what) {      /* an answer holds for the whole run of straight-line code (it is asked for every call in it) */
+    if (pc >= c->run_lo[what] && pc < c->run_hi[what]) return c->run_is[what];
+    const uint32_t lo = pc;
+    int is = 0;
     while (pc < c->p->code_len) {
-        int op = c->code[pc], len = op_len(op);
-        if (len <= 0) return 0;
-        if (op == OP_RETURN || op == OP_RETURN_NIL) return 1;
-        if (op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP || op == OP_JUMP_IF_TRUE_OR_POP ||
-            op == OP_RANGE_NEXT || op == OP_FOR_NEXT) return 0;
+        const int op = c->code[pc], len = op_len(op), ret = op == OP_RETURN || op == OP_RETURN_NIL;
+        if (len <= 0) break;
+        if (what ? op == OP_THROW : ret) { is = 1; break; }
+        if (ret || op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP || op == OP_JUMP_IF_TRUE_OR_POP ||
+            op == OP_RANGE_NEXT || op == OP_FOR_NEXT) break;
         pc += (uint32_t)len;
     }
-    return 0;
+    c->run_lo[what] = lo; c->run_hi[what] = pc; c->run_is[what] = is;
+    return is;
 }
+static int cold_tail(JC *c, uint32_t pc) { return run_tail(c, pc, 0); }
 
 /* does straight-line code from pc run into a THROW? A call there builds the error value: the throwing path leaves for the interpreter, so a
  * function (not only a loop) with `throw error(..)` on a rare path can still be compiled */
-static int throw_tail(const JC *c, uint32_t pc) {
-    while (pc < c->p->code_len) {
-        int op = c->code[pc], len = op_len(op);
-        if (len <= 0) return 0;
-        if (op == OP_THROW) return 1;
-        if (op == OP_RETURN || op == OP_RETURN_NIL || op == OP_JUMP || op == OP_JUMP_IF_FALSE || op == OP_JUMP_IF_TRUE || op == OP_JUMP_IF_FALSE_OR_POP ||
-            op == OP_JUMP_IF_TRUE_OR_POP || op == OP_RANGE_NEXT || op == OP_FOR_NEXT) return 0;
-        pc += (uint32_t)len;
-    }
-    return 0;
-}
+static int throw_tail(JC *c, uint32_t pc) { return run_tail(c, pc, 1); }
 
 static int do_return(JC *c, int op) {
     if (!c->unit) return do_exit_here(c);    /* a return inside a loop region: the interpreter executes it */
@@ -5148,10 +5163,11 @@ static int lua_args_go(VM *vm, const SFunc *f, SpValue *argv, unsigned argc, uns
     enum { ARGS_MAX = 48 };
     const Proto *const kp = f->proto;
     const SArray *a = want ? (argv[argc - 1U].type == T_ARRAY ? AS_ARRAY(argv[argc - 1U]) : NULL) : NULL;
-    if (kp == NULL || kp->junit == NULL || kp->ndefaults != 0 || (want && a == NULL) || vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
+    if (kp == NULL || kp->junit == NULL || (want && a == NULL) || vm->ileft <= 0 || vm->nframes >= vm->jit_fmax) return 0;
     const unsigned fixed = argc - (want ? 1U : 0U) + front, np = (unsigned)kp->nparams;
     const int64_t total = (int64_t)fixed + (a != NULL ? a->len : 0);
     if (argv + argc + 9U > vm->stack_end || (const char *)argv + ((size_t)kp->nlocals + (size_t)kp->max_stack + 8) * 16 > (const char *)vm->stack_end) return 0;
+    if (kp->ndefaults != 0 && (total < kp->nrequired || kp->defk_state != 1 || kp->has_rest)) return 0;
     SArray *ra = NULL;
     if (kp->has_rest) {
         const int64_t extra = total > (int64_t)np ? total - (int64_t)np : 0;
@@ -5167,7 +5183,7 @@ static int lua_args_go(VM *vm, const SFunc *f, SpValue *argv, unsigned argc, uns
         argv[-1] = (SpValue){.type = T_FUNCTION, .as.o = (Obj *)(uintptr_t)f};
     }
     for (unsigned i = fixed; i < np && (int64_t)i < total; i++) argv[i] = array_get(a, (int64_t)(i - fixed));   /* the list itself goes with its slot: a stays valid, nothing collects */
-    for (int64_t i = total < (int64_t)np ? total : (int64_t)np; i < kp->nlocals; i++) argv[i] = v_nil();
+    for (int64_t i = total < (int64_t)np ? total : (int64_t)np; i < kp->nlocals; i++) argv[i] = kp->ndefaults != 0 && i < kp->nparams ? kp->defk[i - kp->nrequired] : v_nil();
     if (ra != NULL) argv[np] = v_obj(T_ARRAY, ra);
     return 1;
 }
@@ -5182,6 +5198,7 @@ static int jh_lua_args(VM *vm, SpValue *argv, unsigned argc, SpValue *dst, Nativ
             for (int i = (int)argc < p->nparams ? (int)argc : p->nparams; i < p->nlocals; i++) argv[i] = v_nil();
             return 1;
         }
+        if (p != NULL && p->junit != NULL && p->ndefaults != 0) return lua_args_go(vm, AS_FUNC(argv[-1]), argv, argc, 0U, 0U);   /* (a function of the libraries) */
     }
     if (argv[-1].type == T_FUNCTION) {   /* f(...a), f(x, ...a), and a function that takes any number (pcall) */
         const Proto *const p = AS_FUNC(argv[-1])->proto;
@@ -5663,6 +5680,7 @@ static int key_from_float(JC *c, int q) {
 static int join_at(JC *c, uint32_t pc) {
     if (c->njoin >= (int)(sizeof c->join / sizeof c->join[0])) return 0;
     c->join[c->njoin++] = pc;
+    c->joined[pc >> 3 & 255U] |= (uint8_t)(1U << (pc & 7U));
     c->tk = 0;
     c->tt = (int)pc;
     return 1;
@@ -7354,15 +7372,17 @@ static int align_loop_head(JC *c, uint32_t pc) {
 #if SP_JIT_X86
     static const uint8_t nop[9][9] = {{0x90}, {0x66, 0x90}, {0x0f, 0x1f, 0x00}, {0x0f, 0x1f, 0x40, 0x00}, {0x0f, 0x1f, 0x44, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
         {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00}, {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
-    int head = 0;
-    if ((c->cn & 63U) == 0U) return 1;
-    for (uint32_t q = pc; q < c->end && !head;) {
-        const int len = op_len(c->code[q]);
-        if (len <= 0) return 1;
-        if (c->code[q] == OP_JUMP && (int64_t)q + 5 + rd32s(c->code + q + 1U) == (int64_t)pc) head = 1;
-        q += (uint32_t)len;
+    if (!c->heads) {      /* first of all: mark where the jumps back go to */
+        c->heads = 1;
+        for (uint32_t q = c->hdr; q < c->end;) {
+            const int len = op_len(c->code[q]);
+            if (len <= 0) break;
+            const int64_t to = c->code[q] == OP_JUMP ? (int64_t)q + 5 + rd32s(c->code + q + 1U) : -1;
+            if (to >= (int64_t)c->hdr && to <= (int64_t)q) c->isins[to - (int64_t)c->hdr] |= 2U;
+            q += (uint32_t)len;
+        }
     }
-    if (!head) return 1;
+    if ((c->cn & 63U) == 0U || !(c->isins[pc - c->hdr] & 2U)) return 1;
     for (size_t pad = 64U - (c->cn & 63U); pad > 0U;) {
         const size_t k = pad > 9U ? 9U : pad;
         if (!xput(c, nop[k - 1U], k)) return 0;
@@ -7389,7 +7409,9 @@ static int walk(JC *c) {
     c->cn = 0;
     c->nfx = 0;
     c->njoin = 0;
+    memset(c->joined, 0, sizeof c->joined);
     c->nex = 0;
+    memset(c->exh, 0, sizeof c->exh);
     c->nk = c->nk0;
     c->why = NULL;
     memset(c->pcaddr, 0xff, ((size_t)(c->end - c->hdr) + 1) * sizeof(uint32_t));
@@ -7439,7 +7461,7 @@ static int walk(JC *c) {
             continue;
         }
         c->cur_pc = pc;
-        for (int i = c->njoin - 1; i >= 0; i--) if (c->join[i] == pc) { c->mv_cn = 0; c->pcaddr[pc - c->hdr] = (uint32_t)c->cn; c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0; break; }
+        if ((unsigned)c->joined[pc >> 3 & 255U] >> (pc & 7U) & 1U) for (int i = c->njoin - 1; i >= 0; i--) if (c->join[i] == pc) { c->mv_cn = 0; c->pcaddr[pc - c->hdr] = (uint32_t)c->cn; c->rax_off = -1; c->xmm_off = -1; c->skip1 = 0; c->skipx = 0; break; }
         if (c->cur_ic == 0 && c->nbridge > 0) {
             /* the header of a traced inner loop: run its trace here, the body is never compiled (it may not even be compilable: the trace
              * handles what the region cannot). When no trace runs, or it leaves at the header, the interpreter takes the loop from here. */

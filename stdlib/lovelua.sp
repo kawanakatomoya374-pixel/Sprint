@@ -46,6 +46,17 @@ func next_event():
 func set_paths(p):
     G["package"]["path"] = p
 const COMPATIBLE = ["11.5", "11.0", "11.1", "11.2", "11.3", "11.4"]
+const LOOP_PARTS = {"event": ["pump", "poll"], "timer": ["step", "sleep"], "graphics": ["isActive", "origin", "clear", "getBackgroundColor", "present"]}
+let first = {}                    # these functions as they are before the game starts
+# many games load the ffi for a library that is only there on some systems: they get as far as they would without that library
+const NO_FFI = """
+local function none() error("the C functions of the ffi are not there in Sprint", 3) end
+local out = setmetatable({}, {__index = none, __newindex = none})
+return {os = love.system.getOS() == "OS X" and "OSX" or love.system.getOS(), arch = jit and jit.arch or "x64", C = out, cdef = function() end, metatype = function() end,
+    load = function(name) error(tostring(name) .. ": cannot open shared object file: No such file or directory", 2) end,
+    abi = function(what) return what == "64bit" or what == "le" or what == "fpu" end, errno = function() return 0 end,
+    new = none, cast = none, typeof = none, string = none, copy = none, fill = none, sizeof = none, istype = function() return false end, gc = none, offsetof = none}
+"""
 let usual = []                    # LÖVE's own love.run and love.errorhandler
 func compatible(a = nil, b = nil, c = nil):
     if type(a) == "string":
@@ -88,9 +99,12 @@ func setup():
     api["hasDeprecationOutput"] = func(): love.warnings()
     api["setDeprecationOutput"] = func(on = nil): love.warnings(on)
     G["love"] = api
+    G["package"]["preload"]["ffi"] = lua.compile(NO_FFI, "ffi")
     lua.compile(loveboot.TEXT, "[love \"callbacks.lua\"]")(api)
     api["createhandlers"]()
     usual = [api["run"], api["errorhandler"]]
+    for part, names in LOOP_PARTS:
+        first[part] = {k: api[part][k] for k in names}
     let known = {k: v for k, v in api["handlers"]}
     func own_handler(name):
         let h = api["handlers"]
@@ -220,34 +234,33 @@ func begin(w, problem):
     G["require"]("main")
 # the frame loop: the love module's own, unless the game has put another in its place
 func own_loop():
-    return start_own if api["run"] != usual[0] and api["run"] != nil else nil
+    let run = api["run"]
+    if run == nil:
+        return nil
+    # a game that has replaced something that LÖVE's loop calls gets that very loop
+    for part, names in LOOP_PARTS:
+        for k in names:
+            if (api[part] ?? {})[k] != (first[part] ?? {})[k]:
+                return api["run"]
+    return run if run != usual[0] else nil
 func there(path):
     try:
         return fs.exists(path)
     catch e:
         return false
-func take_over(pump, present):
-    if "event" in api:
-        api["event"]["pump"] = pump
-    if "graphics" in api:
-        api["graphics"]["present"] = present
-func start_own(pump, present):
-    take_over(pump, present)
-    return api["run"]()
 # a game that stopped with an error: its handler, or LÖVE's, gets the message and may go on with a loop of its own
-func on_error(e, pump, present):
+func on_error(e):
     let f = api["errorhandler"] ?? api["errhand"]
     if f == nil:
         throw e
-    take_over(pump, present)
     lua.set_trace(e)
     defer lua.set_trace(nil)
     return f(lua.error_value(e)) ?? 1
 # without a window there is nobody to read LÖVE's error screen: the error goes to the caller
-func own_error(e, pump, present):
+func own_error(e):
     if api["errorhandler"] == usual[1] or api["errorhandler"] == nil and api["errhand"] == usual[1]:
         throw e
-    return on_error(e, pump, present)
+    return on_error(e)
 
 # the command line: sprint love DIR [ARGS...]; the first argument is the directory for saved files
 const AGAIN = 213          # what the command `sprint love` takes as "start the game again" (love.event.quit("restart"))

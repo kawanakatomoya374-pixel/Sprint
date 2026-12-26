@@ -4,8 +4,11 @@ export class RandomGenerator extends Base:
     let low = 0
     let high = 0
     let spare = nil
-    func init(self, low = 0xCBBF7A44, high = 0x0139408D):
-        self.setSeed(low, high)
+    func init(self, low = nil, high = nil):
+        if low == nil:
+            self.setSeed(0xCBBF7A44, 0x0139408D)
+        else:
+            self.setSeed(low, high)
     func setSeed(self, low, high = nil):
         if high == nil:
             let v = to_int(low)
@@ -19,13 +22,26 @@ export class RandomGenerator extends Base:
     func getSeed(self):
         return [self.low, self.high]
     func getState(self):
-        return to_string(self.state[0])
+        let v = self.state[0]
+        let t = "0x"
+        for i in range(16):
+            let d = v >> 60 - i * 4 & 15
+            t ..= "0123456789abcdef"[d:d + 1]
+        return t
     func setState(self, s):
-        let neg = s[0] == 45
+        if type(s) in ["int", "float"]:
+            s = to_string(s)
+        if type(s) != "string":
+            fail(f"bad argument #1 to 'setState' (string expected, got {got(s)})")
         let v = 0
-        for i in range(1 if neg else 0, len(s)):
-            v = v * 10 - (s[i] - 48)
-        self.state = [v if neg else -v]
+        for i in range(2, len(s)):
+            let d = "0123456789abcdef".find(s[i:i + 1].lower())
+            if d < 0 or i > 17:
+                fail(f"Invalid random state: {s}")
+            v = v << 4 | d
+        if not s.starts_with("0x") or len(s) < 3:
+            fail(f"Invalid random state: {s}")
+        self.state = [v]
     func random(self, a = nil, b = nil):
         let r = _love.rand(self.state)
         if a == nil:
@@ -82,9 +98,9 @@ export class Transform extends Base:
         self.m = product(self.m, [1.0, ky, kx, 1.0, 0.0, 0.0])
         return self
     func transformPoint(self, x, y):
-        return through(self.m, x, y)
+        return f32(through(self.m, x, y))
     func inverseTransformPoint(self, x, y):
-        return through(inverted(self.m), x, y)
+        return f32(through(inverted(self.m), x, y))
     func setMatrix(self, a, ...v):
         let columns = false
         if type(a) == "string":
@@ -103,8 +119,8 @@ export class Transform extends Base:
     func getMatrix(self):
         let m = self.m
         if len(m) != 6:
-            return turned(m)
-        return [m[0], m[2], 0.0, m[4], m[1], m[3], 0.0, m[5], 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+            return f32(turned(m))
+        return f32([m[0], m[2], 0.0, m[4], m[1], m[3], 0.0, m[5], 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
     override func kinds(self):
         return ["Transform", "Object"]
 # a matrix with a third dimension is kept as all 16 numbers, column by column
@@ -160,10 +176,6 @@ func placed(m, x, y, r, sx, sy, ox, oy, kx, ky):
     a[5] = y - ox * a[1] - oy * a[3]
     return product(m, a)
 
-let single = typed.f32(1)
-func f32(v):      # as LÖVE keeps its points: rounded to a float of 32 bits
-    single[0] = v
-    return single[0]
 func need_numbers(v, i, fn):
     for k in range(len(v)):
         if type(v[k]) != "int" and type(v[k]) != "float":
@@ -321,66 +333,17 @@ export class BezierCurve extends Base:
 func flat(a):
     return _love.flat(a)
 func m_isConvex(...pts):
-    let p = flat(pts)
-    let n = len(p) // 2
-    let sign = 0
-    for i in range(n):
-        let a = i * 2
-        let b = (i + 1) % n * 2
-        let c = (i + 2) % n * 2
-        let k = (p[b] - p[a]) * (p[c + 1] - p[b + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[b])
-        if k != 0:
-            if sign != 0 and (k > 0) != (sign > 0):
-                return false
-            sign = 1 if k > 0 else -1
-    return true
+    return _love.convex(flat(pts))
 # ear clipping: a list of triangles [x1, y1, x2, y2, x3, y3]
 func m_triangulate(...pts):
     let p = flat(pts)
     let n = len(p) // 2
     if n < 3:
         fail("Not a polygon")
-    let area = 0.0
-    for i in range(n):
-        let j = (i + 1) % n
-        area += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1]
-    let idx = [i for i in range(n)]
-    if area < 0:
-        idx.reverse()
-    let out = []
-    let tries = 0
-    let i = 0
-    while len(idx) > 3:
-        let m = len(idx)
-        if tries > m:
-            fail("Cannot triangulate polygon.")
-        let a = idx[(i + m - 1) % m] * 2
-        let b = idx[i % m] * 2
-        let c = idx[(i + 1) % m] * 2
-        let ear = (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[a]) >= 0
-        if ear:
-            for k in idx:
-                let q = k * 2
-                if q != a and q != b and q != c and inside(p[q], p[q + 1], p[a], p[a + 1], p[b], p[b + 1], p[c], p[c + 1]):
-                    ear = false
-                    break
-        if ear:
-            out.append([p[a], p[a + 1], p[b], p[b + 1], p[c], p[c + 1]])
-            idx.remove_at(i % m)
-            tries = 0
-            i = i % m
-            if i >= len(idx):
-                i = 0
-        else:
-            i = (i + 1) % m
-            tries += 1
-    out.append([p[idx[0] * 2], p[idx[0] * 2 + 1], p[idx[1] * 2], p[idx[1] * 2 + 1], p[idx[2] * 2], p[idx[2] * 2 + 1]])
-    return listed(out)
-func inside(x, y, ax, ay, bx, by, cx, cy):
-    let a = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
-    let b = (cx - bx) * (y - by) - (cy - by) * (x - bx)
-    let c = (ax - cx) * (y - cy) - (ay - cy) * (x - cx)
-    return a >= 0 and b >= 0 and c >= 0
+    let r = _love.triangulate(p)
+    if r == nil:
+        fail("Cannot triangulate polygon.")
+    return listed(r)
 func to_linear(c):
     return c / 12.92 if c <= 0.04045 else mth.exp(mth.log((c + 0.055) / 1.055) * 2.4)
 func to_gamma(c):
@@ -393,14 +356,14 @@ export const math = {
     getRandomSeed: () => rng.getSeed(),
     getRandomState: () => rng.getState(),
     setRandomState: s => rng.setState(s),
-    newRandomGenerator: (a = 0xCBBF7A44, b = 0x0139408D) => RandomGenerator(a, b),
+    newRandomGenerator: (a = nil, b = nil) => RandomGenerator(a, b),
     noise: (...a) => _love.noise(...a),
     newTransform: (...a) => Transform(...a),
     newBezierCurve: (...p) => BezierCurve(flat(p).copy()),
     isConvex: m_isConvex,
     triangulate: m_triangulate,
-    gammaToLinear: (...c) => [to_linear(v) for v in flat(c)],
-    linearToGamma: (...c) => [to_gamma(v) for v in flat(c)],
+    gammaToLinear: (...c) => f32([to_linear(v) for v in f32(flat(c))]),
+    linearToGamma: (...c) => f32([to_gamma(v) for v in f32(flat(c))]),
     colorFromBytes: (...c) => [v / 255.0 for v in c if v != nil],
     compress: (v, format = "lz4", level = nil) => d_compress("data", format ?? "lz4", v, level), decompress: (v, format = nil) => d_decompress("string", v) if format == nil else d_decompress("string", format, v),
     colorToBytes: (...c) => [mth.floor(v * 255.0 + 0.5) for v in c if v != nil]}

@@ -432,6 +432,7 @@ export class Font extends Base:
     let row = 0
     let cache = {}
     let cached = 0
+    let widths = {}          # of the lines getWidth was asked about
     let kerned = false
     let kerns = {}
     func init(self, r):
@@ -445,6 +446,7 @@ export class Font extends Base:
     func reset(self):
         self.glyphs = {}
         self.cache = {}
+        self.widths = {}
         self.kerns = {}
         self.cached = 0
         self.pages = []
@@ -452,33 +454,43 @@ export class Font extends Base:
         self.kerned = false
         for r in self.rs:
             self.kerned = self.kerned or r.kerned
-    # room for a picture of w x h pixels on the current page
+    # room for a picture of w x h pixels on the current page: the places are those of LÖVE, for which texel a pixel gets can depend on them
     func place(self, g, w, h):
-        let need = max2(w, h) + 2
-        if self.page != nil and self.px + w + 1 > self.page.width():
-            self.px = 1
-            self.py += self.row + 2
-            self.row = 0
-        if self.page == nil or self.py + h + 1 > self.page.height() or w + 2 > self.page.width():
-            let side = 128
-            while side < need or side < self.height * 8 and side < 1024:
-                side *= 2
-            self.page = gfx.canvas(side, side)
+        if self.page != nil and self.px + w + 2 > self.page.width():
+            self.px = 2
+            self.py += self.row
+            self.row = 2
+        if self.page == nil or self.py + h + 2 > self.page.height() or w + 4 > self.page.width():
+            let tall = to_int(self.rs[0].height)
+            let pw = 128
+            let ph = 128
+            if self.page != nil:           # the next one is larger
+                pw = self.page.width()
+                ph = self.page.height()
+                if pw == ph and pw < 2048:
+                    pw *= 2
+                elif ph < pw:
+                    ph *= 2
+            while tall * 0.8 * tall * 30 > pw * ph and (pw < 2048 or ph < 2048) or w + 4 >= pw or h + 4 >= ph:
+                if pw == ph:
+                    pw *= 2
+                else:
+                    ph *= 2
+            self.page = gfx.canvas(pw, ph)
             if self.rs[0].outlines:
                 _ttf.blank(self.page)
             self.page.set_linear(self.mag == "linear")
             self.pages.append(self.page)
-            self.px = 1
-            self.py = 1
-            self.row = 0
+            self.px = 2
+            self.py = 2
+            self.row = 2
         g.page = self.page
         g.x = self.px
         g.y = self.py
         g.w = w
         g.h = h
-        self.px += w + 2      # LÖVE draws a pixel of the empty border too
-        if h > self.row:
-            self.row = h
+        self.px += w + 2
+        self.row = max2(self.row, h + 2)
     func glyph(self, cp):
         let g = self.glyphs[cp]
         if g != nil:
@@ -657,9 +669,15 @@ export class Font extends Base:
             if not is_number(s):
                 fail(f"bad argument #1 to 'getWidth' (string expected, got {got(s)})")
             s = to_string(s)
+        let known = self.widths[s]
+        if known != nil:
+            return known
         let w = 0
         for line in s.split("\n") if "\n" in s else [s]:
             w = max2(w, self.measure(line))
+        if len(self.widths) >= 2000:
+            self.widths = {}
+        self.widths[s] = w
         return w
     func getWrap(self, s, limit):
         need_text(s, "getWrap")
@@ -683,6 +701,7 @@ export class Font extends Base:
     func setLineHeight(self, v):
         self.spacing = v
         self.cache = {}
+        self.widths = {}
     func getLineHeight(self):
         return self.spacing
     func setFilter(self, min, mag = nil, aniso = nil):

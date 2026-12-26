@@ -24,12 +24,15 @@ export class ImageData extends Base:
         if x < 0 or y < 0 or x >= self.px.width() or y >= self.px.height():
             fail("Attempt to get out-of-range pixel!")
     func getPixel(self, x, y):
-        self.spot(x, y)
         if not self.plain:
+            self.spot(x, y)
             return self.px.get(to_int(x), to_int(y))
-        let v = self.px.argb(to_int(x), to_int(y))
-        return [(v >> 16 & 255) / 255.0, (v >> 8 & 255) / 255.0, (v & 255) / 255.0, (v >> 24) / 255.0]
+        return self.px.pixel4(x, y) ?? self.spot(x, y)
     func setPixel(self, x, y, r, g = nil, b = nil, a = 1.0):
+        if self.plain and self.px.pixel4(x, y, r, g, b, a):
+            return
+        self.put(x, y, r, g, b, a)
+    func put(self, x, y, r, g, b, a):
         if x < 0 or y < 0 or x >= self.px.width() or y >= self.px.height():
             fail("Attempt to set out-of-range pixel!")
         if type(r) != "int" and type(r) != "float":
@@ -178,16 +181,16 @@ export class Texture extends Base:
         if m == nil:
             return 0
         if m < 1 or m > self.mips:
-            fail(f"Invalid mipmap level: {m}")
+            fail(f"Invalid mipmap index: {m}")
         return m - 1
     func getTextureType(self):
         return self.dim
     func getWidth(self, m = nil):
-        return max2(self.w >> self.level(m), 1)
+        return self.w if m == nil else max2(self.w >> self.level(m), 1)
     func getHeight(self, m = nil):
-        return max2(self.h >> self.level(m), 1)
+        return self.h if m == nil else max2(self.h >> self.level(m), 1)
     func getDimensions(self, m = nil):
-        return [self.getWidth(m), self.getHeight(m)]
+        return [self.w, self.h] if m == nil else [self.getWidth(m), self.getHeight(m)]
     func getDepth(self, m = nil):
         return max2(self.depth >> self.level(m), 1)
     func getLayerCount(self):

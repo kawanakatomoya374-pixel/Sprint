@@ -39,6 +39,7 @@ func fail(msg):
     throw error("LoveError", msg)
 func unsupported(what):
     throw error("LoveError", what .. " is not supported by Sprint's love module")
+const f32 = _love.f32      # as LÖVE keeps its numbers: rounded to floats of 32 bits, a number or those of an array
 # lists may also be tables with the keys 1, 2, ... (Lua's); for a Lua program lists are returned like that
 let lua_mode = false
 func listed(v):

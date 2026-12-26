@@ -60,7 +60,7 @@ static int l_rand(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     return 0;
 }
 
-/* Perlin's improved noise and Gustavson's simplex noise, with Perlin's permutation */
+/* Perlin's improved noise and Gustavson's simplex noise, with Perlin's permutation; in single precision like LÖVE's, so that worlds made from it are the same */
 static const unsigned char perm[256] = {
     151,160,137,91,90,15,131,13,201,95,96,53,194,233,7,225,140,36,103,30,69,142,8,99,37,240,21,10,23,190,6,148,247,120,234,75,0,26,197,62,94,252,
     219,203,117,35,11,32,57,177,33,88,237,149,56,87,174,20,125,136,171,168,68,175,74,165,71,134,139,48,27,166,77,146,158,231,83,111,229,122,60,
@@ -70,75 +70,79 @@ static const unsigned char perm[256] = {
     34,242,193,238,210,144,12,191,179,162,241,81,51,145,235,249,14,239,107,49,192,214,31,181,199,106,157,184,84,204,176,115,121,50,45,127,4,150,
     254,138,236,205,93,222,114,67,29,24,72,243,141,128,195,78,66,215,61,156,180};
 static inline int P(int64_t i) { return perm[(uint64_t)i & 255]; }
-static inline double fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
-static inline double lerp(double t, double a, double b) { return a + t * (b - a); }
-static inline int64_t ifl(double v) { const double r = floor(v); return (int64_t)r; }
-static double g1(int h, double x) { const double g = 1.0 + (h & 7); return ((h & 8) ? -g : g) * x; }
-static double g2(int h, double x, double y) {
+static inline float fade(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
+static inline float lerp(float t, float a, float b) { return a + t * (b - a); }
+static inline int64_t ifl(float v) { const int64_t i = (int64_t)v; return (float)i < v ? i : i - 1; }      /* one less than a whole number, as there */
+static float g1(int h, float x) { const float g = 1.0f + (float)(h & 7); return ((h & 8) ? -g : g) * x; }
+static float g2(int h, float x, float y) {
     const int q = h & 7;
-    const double u = q < 4 ? x : y, v = q < 4 ? y : x;
-    return ((q & 1) ? -u : u) + ((q & 2) ? -2.0 * v : 2.0 * v);
+    const float u = q < 4 ? x : y, v = q < 4 ? y : x;
+    return ((q & 1) ? -u : u) + ((q & 2) ? -2.0f * v : 2.0f * v);
 }
-static double g3(int h, double x, double y, double z) {
+static float g3(int h, float x, float y, float z) {
     const int q = h & 15;
-    const double u = q < 8 ? x : y, v = q < 4 ? y : (q == 12 || q == 14) ? x : z;
+    const float u = q < 8 ? x : y, v = q < 4 ? y : (q == 12 || q == 14) ? x : z;
     return ((q & 1) ? -u : u) + ((q & 2) ? -v : v);
 }
-static double g4(int h, double x, double y, double z, double t) {
+static float g4(int h, float x, float y, float z, float t) {
     const int q = h & 31;
-    const double u = q < 24 ? x : y, v = q < 16 ? y : z, w = q < 8 ? z : t;
+    const float u = q < 24 ? x : y, v = q < 16 ? y : z, w = q < 8 ? z : t;
     return ((q & 1) ? -u : u) + ((q & 2) ? -v : v) + ((q & 4) ? -w : w);
 }
-static double simplex1(double x) {
+static float simplex1(float x) {
     const int64_t i0 = ifl(x);
-    const double x0 = x - (double)i0, x1 = x0 - 1.0;
-    double t0 = 1.0 - x0 * x0, t1 = 1.0 - x1 * x1;
+    const float x0 = x - (float)i0, x1 = x0 - 1.0f;
+    float t0 = 1.0f - x0 * x0, t1 = 1.0f - x1 * x1;
     t0 *= t0; t1 *= t1;
-    return 0.395 * (t0 * t0 * g1(P(i0), x0) + t1 * t1 * g1(P(i0 + 1), x1));
+    return 0.395f * (t0 * t0 * g1(P(i0), x0) + t1 * t1 * g1(P(i0 + 1), x1));
 }
-static double simplex2(double x, double y) {
-    const double F2 = 0.366025403784438646763, G2 = 0.211324865405187117745, s = (x + y) * F2;
+static float simplex2(float x, float y) {
+    const double F2 = 0.366025403, G2 = 0.211324865;
+    const float s = (float)((double)(x + y) * F2);
     const int64_t i = ifl(x + s), j = ifl(y + s);
-    const double t = (double)(i + j) * G2, x0 = x - ((double)i - t), y0 = y - ((double)j - t);
+    const float t = (float)((double)(float)(i + j) * G2), x0 = x - ((float)i - t), y0 = y - ((float)j - t);
     const int i1 = x0 > y0, j1 = !i1;
-    const double x1 = x0 - i1 + G2, y1 = y0 - j1 + G2, x2 = x0 - 1.0 + 2.0 * G2, y2 = y0 - 1.0 + 2.0 * G2;
-    double n = 0.0, q;
-    q = 0.5 - x0 * x0 - y0 * y0; if (q > 0.0) { q *= q; n += q * q * g2(P(i + P(j)), x0, y0); }
-    q = 0.5 - x1 * x1 - y1 * y1; if (q > 0.0) { q *= q; n += q * q * g2(P(i + i1 + P(j + j1)), x1, y1); }
-    q = 0.5 - x2 * x2 - y2 * y2; if (q > 0.0) { q *= q; n += q * q * g2(P(i + 1 + P(j + 1)), x2, y2); }
-    return 45.23 * n;
+    const float x1 = (float)((double)(x0 - (float)i1) + G2), y1 = (float)((double)(y0 - (float)j1) + G2);
+    const float x2 = (float)((double)(x0 - 1.0f) + 2.0 * G2), y2 = (float)((double)(y0 - 1.0f) + 2.0 * G2);
+    float n = 0.0f, q;
+    q = 0.5f - x0 * x0 - y0 * y0; if (q > 0.0f) { q *= q; n += q * q * g2(P(i + P(j)), x0, y0); }
+    q = 0.5f - x1 * x1 - y1 * y1; if (q > 0.0f) { q *= q; n += q * q * g2(P(i + i1 + P(j + j1)), x1, y1); }
+    q = 0.5f - x2 * x2 - y2 * y2; if (q > 0.0f) { q *= q; n += q * q * g2(P(i + 1 + P(j + 1)), x2, y2); }
+    return 45.23f * n;
 }
-static double perlin3(double x, double y, double z) {
+static float perlin3(float x, float y, float z) {
     const int64_t i = ifl(x), j = ifl(y), k = ifl(z);
-    const double a = x - (double)i, b = y - (double)j, c = z - (double)k, u = fade(a), v = fade(b), w = fade(c);
-    double r[2][2];
+    const float a = x - (float)i, b = y - (float)j, c = z - (float)k, u = fade(a), v = fade(b), w = fade(c);
+    float r[2][2];
     for (int p = 0; p < 2; p++)
         for (int q = 0; q < 2; q++)
-            r[p][q] = lerp(w, g3(P(i + p + P(j + q + P(k))), a - p, b - q, c), g3(P(i + p + P(j + q + P(k + 1))), a - p, b - q, c - 1.0));
-    return 0.936 * lerp(u, lerp(v, r[0][0], r[0][1]), lerp(v, r[1][0], r[1][1]));
+            r[p][q] = lerp(w, g3(P(i + p + P(j + q + P(k))), a - (float)p, b - (float)q, c), g3(P(i + p + P(j + q + P(k + 1))), a - (float)p, b - (float)q, c - 1.0f));
+    return 0.936f * lerp(u, lerp(v, r[0][0], r[0][1]), lerp(v, r[1][0], r[1][1]));
 }
-static double perlin4(double x, double y, double z, double t) {
+static float perlin4(float x, float y, float z, float t) {
     const int64_t i = ifl(x), j = ifl(y), k = ifl(z), l = ifl(t);
-    const double a = x - (double)i, b = y - (double)j, c = z - (double)k, d = t - (double)l, w = fade(c), f = fade(d);
-    double r[2][2];
+    const float a = x - (float)i, b = y - (float)j, c = z - (float)k, d = t - (float)l, w = fade(c), f = fade(d);
+    float r[2][2];
     for (int p = 0; p < 2; p++)
         for (int q = 0; q < 2; q++) {
-            double s[2];
+            float s[2];
             for (int m = 0; m < 2; m++)
-                s[m] = lerp(f, g4(P(i + p + P(j + q + P(k + m + P(l)))), a - p, b - q, c - m, d), g4(P(i + p + P(j + q + P(k + m + P(l + 1)))), a - p, b - q, c - m, d - 1.0));
+                s[m] = lerp(f, g4(P(i + p + P(j + q + P(k + m + P(l)))), a - (float)p, b - (float)q, c - (float)m, d), g4(P(i + p + P(j + q + P(k + m + P(l + 1)))), a - (float)p, b - (float)q, c - (float)m, d - 1.0f));
             r[p][q] = lerp(w, s[0], s[1]);
         }
-    return 0.87 * lerp(fade(a), lerp(fade(b), r[0][0], r[0][1]), lerp(fade(b), r[1][0], r[1][1]));
+    return 0.87f * lerp(fade(a), lerp(fade(b), r[0][0], r[0][1]), lerp(fade(b), r[1][0], r[1][1]));
 }
 /* noise(x[, y[, z[, w]]]) -> 0..1 */
 static int l_noise(VM *vm, int argc, SpValue *argv, SpValue *ret) {
-    double v[4], n;
+    double v[4] = {0};
+    float n;
     for (int i = 0; i < argc; i++) {
         if (num(vm, argv[i], &v[i])) return 1;
         if (!(fabs(v[i]) < 1e15)) return vm_set_error(vm, E_VALUE, "noise: coordinate out of range");
     }
-    n = argc == 1 ? simplex1(v[0]) : argc == 2 ? simplex2(v[0], v[1]) : argc == 3 ? perlin3(v[0], v[1], v[2]) : perlin4(v[0], v[1], v[2], v[3]);
-    *ret = v_float(n * 0.5 + 0.5);
+    const float a = (float)v[0], b = argc > 1 ? (float)v[1] : 0.0f, c = argc > 2 ? (float)v[2] : 0.0f, d = argc > 3 ? (float)v[3] : 0.0f;
+    n = argc == 1 ? simplex1(a) : argc == 2 ? simplex2(a, b) : argc == 3 ? perlin3(a, b, c) : perlin4(a, b, c, d);
+    *ret = v_float((double)(n * 0.5f + 0.5f));
     return 0;
 }
 
@@ -330,10 +334,112 @@ static int l_sprite(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     return 0;
 }
+/* triangulate([x1, y1, x2, y2, ...]) -> [[x1, y1, x2, y2, x3, y3], ...] or nil: ears are cut off, in the order and with the single precision of
+ * LÖVE (so that outlines that touch themselves come out the same) */
+typedef struct Pt { float x, y; } Pt;
+static int left_turn(Pt a, Pt b, Pt c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) >= 0.0f; }
+static int same_side(Pt a, Pt b, Pt c, Pt d) {
+    const float px = d.x - c.x, py = d.y - c.y;
+    const float l = px * (a.y - c.y) - py * (a.x - c.x), m = px * (b.y - c.y) - py * (b.x - c.x);
+    return l * m >= 0.0f;
+}
+/* convex([x1, y1, ...]): all corners turn the same way */
+static int l_convex(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_ARRAY) return vm_set_error(vm, E_TYPE, "convex() needs an array");
+    const SArray *a = AS_ARRAY(argv[0]);
+    const int64_t n = a->len / 2;
+    *ret = v_bool(0);
+    if (n < 3) return 0;
+    Pt p[3];      /* the last three corners */
+    float first = 0.0f;
+    for (int64_t i = 0; i < n + 2; i++) {
+        double x, y;
+        const int64_t k = i < 2 ? n - 2 + i : i - 2;
+        if (num(vm, array_get(a, k * 2), &x) || num(vm, array_get(a, k * 2 + 1), &y)) return 1;
+        p[0] = i > 0 ? p[1] : (Pt){0, 0}; p[1] = i > 0 ? p[2] : (Pt){0, 0}; p[2] = (Pt){(float)x, (float)y};
+        if (i < 2) continue;
+        const float w = (p[1].x - p[0].x) * (p[2].y - p[1].y) - (p[1].y - p[0].y) * (p[2].x - p[1].x);
+        if (i == 2) first = w;
+        else if (w * first < 0.0f) return 0;
+    }
+    *ret = v_bool(1);
+    return 0;
+}
+static int push_corners(VM *vm, SArray *out, const Pt *p, const int *q) {
+    SArray *t = vm_new_array(vm, 6);
+    if (array_push(vm, out, v_obj(T_ARRAY, t))) return 1;
+    for (int i = 0; i < 3; i++) if (array_push(vm, t, v_float((double)p[q[i]].x)) || array_push(vm, t, v_float((double)p[q[i]].y))) return 1;
+    return 0;
+}
+static int l_triangulate(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_ARRAY) return vm_set_error(vm, E_TYPE, "triangulate() needs an array");
+    const SArray *a = AS_ARRAY(argv[0]);
+    const int n = a->len / 2 > 1000000 ? 0 : (int)(a->len / 2);
+    if (n < 3) return vm_set_error(vm, E_VALUE, "not a polygon");
+    Pt *p = malloc((size_t)n * sizeof *p);
+    int *next = malloc((size_t)n * 2 * sizeof *next), *prev = next ? next + n : NULL, low = 0, rc = 0, at = n > 3 ? 1 : 0, skipped = 0;
+    SArray *out = NULL;
+    char *hollow = calloc((size_t)n, 1);
+    if (!p || !next || !hollow) { rc = vm_set_error(vm, E_MEMORY, "out of memory"); goto done; }
+    for (int i = 0; i < n; i++) {
+        double x, y;
+        if (num(vm, array_get(a, i * 2), &x) || num(vm, array_get(a, i * 2 + 1), &y)) { rc = 1; goto done; }
+        p[i] = (Pt){(float)x, (float)y};
+        if (p[i].x < p[low].x || (p[i].x <= p[low].x && p[i].y < p[low].y)) low = i;
+        next[i] = i + 1 < n ? i + 1 : 0;
+        prev[i] = i ? i - 1 : n - 1;
+    }
+    if (n == 3) { static const int q[3] = {0, 1, 2}; out = vm_new_array(vm, 1); *ret = v_obj(T_ARRAY, out); rc = push_corners(vm, out, p, q); goto done; }
+    if (!left_turn(p[prev[low]], p[low], p[next[low]])) { int *t = next; next = prev; prev = t; }
+    for (int i = 0; i < n; i++) hollow[i] = !left_turn(p[prev[i]], p[i], p[next[i]]);
+    out = vm_new_array(vm, n - 2);
+    *ret = v_obj(T_ARRAY, out);
+    for (int left = n; left > 3 && !rc;) {
+        const int q[3] = {prev[at], at, next[at]};
+        const Pt A = p[q[0]], B = p[q[1]], C = p[q[2]];
+        int ear = left_turn(A, B, C);
+        for (int i = 0; i < n && ear; i++)
+            if (hollow[i] && i != q[0] && i != at && i != q[2] && same_side(p[i], A, B, C) && same_side(p[i], B, A, C) && same_side(p[i], C, A, B)) ear = 0;
+        if (ear) {
+            rc = push_corners(vm, out, p, q);
+            next[q[0]] = q[2];
+            prev[q[2]] = q[0];
+            hollow[at] = 0;
+            left--;
+            skipped = 0;
+        } else if (++skipped > left) { *ret = v_nil(); goto done; }
+        at = q[2];
+    }
+    if (!rc) { const int q[3] = {prev[at], at, next[at]}; rc = push_corners(vm, out, p, q); }
+done:
+    free(p); free(next < prev ? next : prev); free(hollow);
+    return rc;
+}
+/* f32(x): a number, or the numbers of an array (a new one), rounded to 32 bits; whatever else stays */
+static SpValue to_single(SpValue v) { return v.type == T_FLOAT ? v_float((double)(float)v.as.f) : v; }
+static int l_f32(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    (void)argc;
+    if (argv[0].type != T_ARRAY) { *ret = to_single(argv[0]); return 0; }
+    const SArray *a = AS_ARRAY(argv[0]);
+    const int64_t n = a->len;
+    SArray *o = vm_new_array(vm, n);
+    *ret = v_obj(T_ARRAY, o);
+    for (int64_t i = 0; i < n; i++) if (array_push(vm, o, to_single(array_get(a, i)))) return 1;
+    return 0;
+}
+
 const NativeDesc lib_love_fns[] = {
+    {"f32", 1, 1, l_f32},
+    {"triangulate", 1, 1, l_triangulate}, {"convex", 1, 1, l_convex},
     {"sprite", 9, 9, l_sprite},
     {"power", 0, 0, l_power},
     {"cpus", 0, 0, l_cpus},
     {"where", 1, 1, l_where}, {"brief", 1, 1, l_brief},
     {"list", 1, 1, l_list}, {"flat", 1, 1, l_flat}, {"table", 1, 1, l_table},
     {"seed", 2, 2, l_seed}, {"rand", 1, 1, l_rand}, {"noise", 1, 4, l_noise}, {"call", 2, 2, l_call}, {NULL, 0, 0, NULL}};
+/* those compiled code may call directly: they run no program code, and one that fails has changed nothing (they may allocate) */
+int love_pure_native(const NativeDesc *d) {
+    return d >= lib_love_fns && d < lib_love_fns + sizeof lib_love_fns / sizeof lib_love_fns[0] - 1 && d->fn != l_call;
+}

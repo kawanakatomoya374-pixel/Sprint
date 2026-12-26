@@ -1142,6 +1142,7 @@ int ffi_jit_info(const NativeDesc *d, FfiJit *out);
 int ffi_jit_info_f(const NativeDesc *d, FfiJit *out, int f32);   /* as ffi_jit_info, float arguments allowed (cls 'f') */
 int math_pure_native(const NativeDesc *d);
 int gfx_pure_native(const NativeDesc *d);
+int love_pure_native(const NativeDesc *d);
 int table_get_sstr(const STable *t, const SString *key, SpValue *out);
 int64_t table_find_int(const STable *t, int64_t k);   /* entry index of an integer key, or -1 */
 int64_t table_find_other(const STable *t, SpValue k, int64_t hint);   /* ... of a key that is neither an integer nor a string */

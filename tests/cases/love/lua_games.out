@@ -1,0 +1,38 @@
+2	3	1
+10 0 10 10 5 5
+10 0 5 5 0 10
+10 0 0 10 0 0
+true	false
+7 9
+0x5faf977bd639ce68
+0.9047412 3 3 1.282243
+true	true
+false	Invalid random state: zz
+0.100000001490 0.200000002980 0.300000011921 0.400000005960
+0.699999988079 0.600000023842 0.500000000000 1.000000000000
+0.300000011921
+0.718715847 0.081898212 0.685543895
+true	true	false
+1 1 1 1
+1 1 1 1
+1 1 1 1
+1 1 1 1
+1 1 1 1
+1 1 1 1
+0	3	4
+0 0 0 1
+0 0.1411765 0 1
+0 0 0 1
+1 1 0.5019608 1
+1 1 0 1
+false	Attempt to get out-of-range pixel!
+false	Attempt to set out-of-range pixel!
+0.2 0.4 0.6 0.8
+8	8	8	8
+false	Invalid mipmap index: 5
+false	false	false	false
+false	Invalid key constant: nokey
+true	true	0
+714
+true	true	true
+presented	3

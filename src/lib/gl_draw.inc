@@ -791,8 +791,8 @@ static int rm_shape(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     int kind = 0, seg = 0, n = 0;
     float v[6];
     if (arg_int(vm, argv[2], 0, 2, &kind) || nums(vm, argv + 3, 6, v) || (argc > 9 && argv[9].type != T_NIL && arg_int(vm, argv[9], 0, 100000, &seg))) return 1;
-    P2 *p = malloc(120000 * sizeof *p);
-    if (!p) return no_memory(vm);
+    static P2 *p;      /* kept: asking the system for so much memory for every shape costs more than drawing it */
+    if (!p && !(p = malloc(120000 * sizeof *p))) return no_memory(vm);
     const float x = v[0], y = v[1];
     if (kind == 0) {
         const float w = v[2], h = v[3];
@@ -820,9 +820,9 @@ static int rm_shape(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         int form = -1, s = seg;
         if (kind == 2) {
             a0 = v[3]; a1 = v[4]; form = (int)v[5];
-            if (a0 == a1) { free(p); return 0; }
+            if (a0 == a1) return 0;
             if (s <= 0) { float k = (float)circle_points(R, v[2], v[2]); const float an = fabsf(a0 - a1); if (an < 2 * pi) k *= an / (2 * pi); s = (int)(k + 0.5f); }
-            if (s <= 0) { free(p); return 0; }
+            if (s <= 0) return 0;
             if (fabsf(a0 - a1) >= 2 * pi) { form = -1; a0 = 0.0f; a1 = 2 * pi; }
         }
         const float rx = v[2], ry = kind == 2 ? v[2] : v[3];
@@ -845,7 +845,6 @@ static int rm_shape(VM *vm, int argc, SpValue *argv, SpValue *ret) {
         }
     }
     const int bad = outline_or_fan(vm, R, fill, p, n);
-    free(p);
     return bad;
 }
 static int rm_points(VM *vm, int argc, SpValue *argv, SpValue *ret) {      /* points([x, y, ...], size) */
@@ -906,6 +905,7 @@ static int rm_images(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     if (argc > 5 && sp_truthy(argv[5])) {
         for (int i = 0; i < R->nv; i++) for (int k = 0; k < 4; k++) R->col[4 * i + k] = floorf(R->col[4 * i + k] * R->color[k] * 255.0f + 0.5f) / 255.0f;
+        for (int i = 0; i < R->nv; i++) for (int k = 0; k < 2; k++) R->uv[3 * i + k] = floorf(R->uv[3 * i + k] * 65535.0f) / 65535.0f;      /* LÖVE keeps them in 16 bits */
         return flush(vm, R, 0, argv[1], 1.0f);
     }
     const int nv = R->nv, ni = R->ni;

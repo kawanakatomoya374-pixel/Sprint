@@ -22,7 +22,7 @@ const STD = {"type": ["L.type", 1, 1, 0], "tostring": ["L.tostring", 1, 1, 0], "
     "table.insert": ["L.insert", 2, 3, 0], "table.remove": ["L.remove", 1, 2, 0], "table.concat": ["L.concat", 1, 4, 0], "table.sort": ["L.sort", 1, 2, 0],
     "string.sub": ["L.sub", 2, 3, 0], "string.byte": ["L.byte", 1, 3, 1], "string.char": ["L.char", 0, -1, 0], "string.upper": ["L.upper", 1, 1, 0],
     "string.lower": ["L.lower", 1, 1, 0], "string.reverse": ["L.reverse", 1, 1, 0], "string.rep": ["L.rep", 2, 3, 0], "string.find": ["L.find", 2, 4, 1],
-    "string.match": ["L.match", 2, 3, 1], "string.gsub": ["L.gsub", 3, 4, 1], "string.format": ["L.format", 1, -1, 0], "string.len": ["L.size", 1, 1, 0],
+    "string.match": ["L.match", 2, 3, 1], "string.gsub": ["L.gsub", 3, 4, 1], "string.format": ["L.format", 1, -1, 0], "string.len": ["L.len", 1, 1, 0],
     "bit.band": ["L.band", 1, -1, 0], "bit.bor": ["L.bor", 1, -1, 0], "bit.bxor": ["L.bxor", 1, -1, 0], "bit.bnot": ["L.bnot", 1, 1, 0],
     "bit.lshift": ["L.lshift", 2, 2, 0], "bit.rshift": ["L.rshift", 2, 2, 0], "bit.arshift": ["L.arshift", 2, 2, 0], "bit.tobit": ["L.tobit", 1, 1, 0],
     "bit.rol": ["L.rol", 2, 2, 0], "bit.ror": ["L.ror", 2, 2, 0], "bit.bswap": ["L.bswap", 1, 1, 0], "bit.tohex": ["L.tohex", 1, 2, 0]}
@@ -1279,6 +1279,9 @@ class Gen:
                 return self.G
             if n.a.a == "module":
                 return f"H[1]({[own, ...self.arglist(args)].join(', ')})"
+        # a program that asks whether there is an ffi does without; `require "ffi"` alone gives one that knows the system but no C (lovelua)
+        if n.a.k == "glob" and n.a.a == "pcall" and len(args) == 2 and args[0].k == "glob" and args[0].a == "require" and args[1].k == "str" and args[1].a == "ffi":
+            args[1].a = "ffi?"
         let d = STD[s] if s != nil else nil
         if d != nil and len(args) >= d[1] and (d[2] < 0 or len(args) <= d[2]):
             if (s == "math.max" or s == "math.min") and len(args) > 2:    # of two at a time: compiled code has that inline

@@ -395,13 +395,20 @@ class Files:
         let p = self.clean(name)
         if p == nil:
             return false
-        if self.own.stat(p)?[0] == "file":
-            return false
+        let over = ""
+        for part in p.split("/"):          # a file among the directories above it
+            over = part if over == "" else over .. "/" .. part
+            if self.own.stat(over)?[0] == "file":
+                return false
         if self.save == nil:
-            self.own.put_dir(p)
-        else:
-            self.ready(self.save .. "/" .. p)
-        return true
+            if p != "":
+                self.own.put_dir(p)
+            return true
+        try:
+            self.ready(self.save if p == "" else self.save .. "/" .. p)
+            return true
+        catch e:
+            return false
     func remove(self, name):
         let p = self.clean(name)
         if p == nil or p == "":

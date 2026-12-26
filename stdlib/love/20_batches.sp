@@ -118,7 +118,7 @@ export class SpriteBatch extends Base:
     func setColor(self, r = nil, g = nil, b = nil, a = nil):
         self.color = nil if r == nil else [clamp1(v) for v in color4(r, g, b, a)]
     func getColor(self):
-        return self.color
+        return nil if self.color == nil else f32([mth.floor(v * 255) / 255.0 for v in f32(self.color)])      # LÖVE keeps bytes
     func getCount(self):
         return self.n
     func getBufferSize(self):
@@ -713,7 +713,7 @@ export class ParticleSystem extends Base:
     func setEmissionRate(self, r):
         self.rate = numf(r)
     func getEmissionRate(self):
-        return self.rate
+        return f32(self.rate)
     func setPosition(self, x, y):
         self.x = x
         self.y = y
@@ -721,20 +721,20 @@ export class ParticleSystem extends Base:
         self.x = x
         self.y = y
     func getPosition(self):
-        return [self.x, self.y]
+        return f32([self.x, self.y])
     func setEmitterLifetime(self, t):
         self.emitter = numf(t)
         self.left = self.emitter
     func getEmitterLifetime(self):
-        return self.emitter
+        return f32(self.emitter)
     func setParticleLifetime(self, a, b = nil):
         self.pl = [numf(a), numf(b ?? a)]
     func getParticleLifetime(self):
-        return self.pl
+        return f32(self.pl)
     func setEmissionArea(self, kind = "none", dx = 0, dy = 0, angle = 0, relative = false):
         self.area = [kind ?? "none", numf(dx ?? 0), numf(dy ?? 0), numf(angle ?? 0), relative ?? false]
     func getEmissionArea(self):
-        return self.area
+        return f32(self.area)
     func getAreaSpread(self):
         return self.area[0:3]
     func setAreaSpread(self, kind = "none", dx = 0, dy = 0):
@@ -742,27 +742,27 @@ export class ParticleSystem extends Base:
     func setDirection(self, d):
         self.dir = numf(d)
     func getDirection(self):
-        return self.dir
+        return f32(self.dir)
     func setSpread(self, s):
         self.spread = numf(s)
     func getSpread(self):
-        return self.spread
+        return f32(self.spread)
     func setSpeed(self, a, b = nil):
         self.speed = [numf(a), numf(b ?? a)]
     func getSpeed(self):
-        return self.speed
+        return f32(self.speed)
     func setLinearAcceleration(self, x0, y0, x1 = nil, y1 = nil):
         self.lin = [numf(x0), numf(y0), numf(x1 ?? x0), numf(y1 ?? y0)]
     func getLinearAcceleration(self):
-        return self.lin
+        return f32(self.lin)
     func setRadialAcceleration(self, a, b = nil):
         self.radial = [numf(a), numf(b ?? a)]
     func getRadialAcceleration(self):
-        return self.radial
+        return f32(self.radial)
     func getTangentialAcceleration(self):
-        return self.tangent
+        return f32(self.tangent)
     func getLinearDamping(self):
-        return self.damping
+        return f32(self.damping)
     func setTangentialAcceleration(self, a, b = nil):
         self.tangent = [numf(a), numf(b ?? a)]
     func setLinearDamping(self, a, b = nil):
@@ -770,27 +770,27 @@ export class ParticleSystem extends Base:
     func setSizes(self, ...s):
         self.sizes = [numf(v) for v in s]
     func getSizes(self):
-        return self.sizes
+        return f32(self.sizes)
     func setSizeVariation(self, v):
         self.size_var = numf(v)
     func getSizeVariation(self):
-        return self.size_var
+        return f32(self.size_var)
     func setRotation(self, a, b = nil):
         self.rotation = [numf(a), numf(b ?? a)]
     func getRotation(self):
-        return self.rotation
+        return f32(self.rotation)
     func setSpin(self, a, b = nil):
         self.spin = [numf(a), numf(b ?? a)]
     func getSpin(self):
-        return self.spin
+        return f32(self.spin)
     func setSpinVariation(self, v):
         self.spin_var = numf(v)
     func getSpinVariation(self):
-        return self.spin_var
+        return f32(self.spin_var)
     func setOffset(self, x, y):
         self.off = [x, y]
     func getOffset(self):
-        return self.off ?? [self.tex.w / 2.0, self.tex.h / 2.0]
+        return f32(self.off ?? [self.tex.w / 2.0, self.tex.h / 2.0])
     func setColors(self, ...c):
         self.colors = []
         c = _love.list(c)
@@ -801,7 +801,7 @@ export class ParticleSystem extends Base:
             for i in range(len(c) // 4):
                 self.colors.append([numf(v) for v in c[i * 4:i * 4 + 4]])
     func getColors(self):
-        return self.colors
+        return [listed(f32(c)) for c in self.colors]
     func setQuads(self, ...q):
         self.quads = flat(q)
     func getQuads(self):

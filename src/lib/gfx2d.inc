@@ -521,7 +521,13 @@ static int cm_set_line(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     c->smooth = sp_truthy(argv[3]);
     return 0;
 }
-static int cm_set_linear(VM *vm, int argc, SpValue *argv, SpValue *ret) { (void)argc; (void)ret; SELF(); c->linear = sp_truthy(argv[1]); return 0; }
+static int cm_set_linear(VM *vm, int argc, SpValue *argv, SpValue *ret) { 
+    (void)argc; (void)ret;
+    PEEK(0); if (c->gpu) canvas_sync(c, 2);
+    c->linear = sp_truthy(argv[1]);
+    c->samp.min = c->samp.mag = c->linear ? 0 : 1;
+    return 0;
+}
 int sampler_args(VM *vm, SpValue *argv, Sampler *out) {
     int64_t v[7] = {0};
     double bias = 0.0;
@@ -769,6 +775,33 @@ static int cm_argb(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     }
     *ret = v_int(c->px[(size_t)y * (size_t)c->w + (size_t)x]);
     return 0;
+}
+/* pixel(x, y): [r, g, b, a] from 0 to 1; pixel(x, y, r, g, b, a) sets one: true. nil: outside, or arguments of another kind (nothing done) */
+static int cm_pixel4(VM *vm, int argc, SpValue *argv, SpValue *ret) {
+    SELF();
+    double at[2], v[4] = {0.0, 0.0, 0.0, 1.0};
+    for (int i = 0; i < 2; i++) {
+        if (argv[1 + i].type != T_INT && argv[1 + i].type != T_FLOAT) return 0;
+        at[i] = argv[1 + i].type == T_INT ? (double)argv[1 + i].as.i : argv[1 + i].as.f;
+    }
+    if (!(at[0] >= 0.0) || !(at[1] >= 0.0) || at[0] >= c->w || at[1] >= c->h) return 0;
+    uint32_t *const p = &c->px[(size_t)at[1] * (size_t)c->w + (size_t)at[0]];
+    if (argc > 3) {
+        for (int i = 0; i < 4 && 3 + i < argc; i++) {
+            const SpValue a = argv[3 + i];
+            if (a.type == T_INT) v[i] = (double)a.as.i;
+            else if (a.type == T_FLOAT) v[i] = a.as.f;
+            else if (a.type != T_NIL || i == 0) return 0;
+        }
+        *p = lane3(unit255(v[0]), unit255(v[1]), unit255(v[2]), unit255(v[3]));
+        *ret = v_bool(1);
+        return 0;
+    }
+    const uint32_t q = *p;
+    SArray *const a = vm_new_array(vm, 4);
+    *ret = v_obj(T_ARRAY, a);
+    return array_push(vm, a, v_float((double)(q >> 16 & 255U) / 255.0)) || array_push(vm, a, v_float((double)(q >> 8 & 255U) / 255.0)) || array_push(vm, a, v_float((double)(q & 255U) / 255.0)) ||
+           array_push(vm, a, v_float((double)(q >> 24) / 255.0));
 }
 /* rgba(): the pixels as a typed.u8 of R, G, B, A */
 static int cm_rgba(VM *vm, int argc, SpValue *argv, SpValue *ret) {

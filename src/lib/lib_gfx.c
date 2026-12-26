@@ -1028,7 +1028,7 @@ static const NativeDesc canvas_methods[] = {
     {"text", 5, 6, cm_text}, {"text_width", 2, 3, cm_text_width}, {"blit", 4, 4, cm_blit},
     {"set_color", 5, 5, cm_set_color}, {"clear_rgba", 5, 5, cm_clear_rgba}, {"set_matrix", 7, 7, cm_set_matrix}, {"set_blend", 2, 2, cm_set_blend},
     {"set_line", 4, 4, cm_set_line}, {"set_linear", 2, 2, cm_set_linear}, {"set_sampler", 9, 9, cm_set_sampler}, {"poly", 4, 4, cm_poly}, {"shape", 9, 9, cm_shape}, {"points", 3, 3, cm_points},
-    {"image", 15, 15, cm_image}, {"images", 4, 6, cm_images}, {"mesh", 4, 4, cm_mesh}, {"argb", 3, 4, cm_argb}, {"rgba", 1, 1, cm_rgba},
+    {"image", 15, 15, cm_image}, {"images", 4, 6, cm_images}, {"mesh", 4, 4, cm_mesh}, {"argb", 3, 4, cm_argb}, {"pixel4", 3, 7, cm_pixel4}, {"rgba", 1, 1, cm_rgba},
     {"outline", 9, 9, cm_outline}, {"fill_path", 2, 2, cm_fill_path}, {"stamp", 5, 5, cm_stamp},
     {"save_png", 2, 2, cm_save_png}, {"save_ppm", 2, 2, cm_save_ppm}, {"save_bmp", 2, 2, cm_save_bmp},
     {NULL, 0, 0, NULL}};

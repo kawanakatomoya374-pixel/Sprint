@@ -38,6 +38,8 @@ let calls = {"drawcalls": 0, "canvasswitches": 0, "shaderswitches": 0, "images":
 let gpu = 0                          # does a graphics card draw (OpenGL)? 0: no, 1: yes, 2: and frames wait for the screen
 let gpu_waits = false                # OpenGL is there, but the processor does its work: used only once a game needs shaders, depth or MSAA
 let gpu_wanted = false
+let on_pump = nil                    # what love.event.pump and love.graphics.present do while a program runs
+let on_present = nil
 let default_mip = "linear"
 let default_sharp = 0.0
 

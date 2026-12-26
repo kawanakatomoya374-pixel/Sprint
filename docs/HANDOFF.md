@@ -1,4 +1,4 @@
-# 引き継ぎ: Sprint / LPCC (2026-12-24 時点)
+# 引き継ぎ: Sprint / LPCC (2026-12-26 時点)
 
 次のセッションは、この文書を読んでから始めてください。返事は日本語でします。
 
@@ -14,7 +14,7 @@
 - 自分で起動したプロセス以外は止めない。`lpcc/tests/run.sh` は同時に2本走らせない。
 
 ## 検証手順
-1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 985 件すべて成功)
+1. `make -j4 test` / `make -j4 test-jit` / `make -j4 debug test-san`(現在 1262 件すべて成功)
 2. `make fuzz-trace`、`python3 tools/jitfuzz.py build/sprint`、`python3 tools/jitfuzz_float.py 1 500 build/sprint`、`python3 tools/jitfuzz_inline.py 1 1000 build/sprint`、`python3 tools/jitfuzz_named.py 1 700 build/sprint [比較用バイナリ]`、`python3 tools/jitfuzz_calls.py 1 400 build/sprint [比較用バイナリ]`。ほかに `jitfuzz_{bool,ctor,inlidx,reg,typed}.py SEED COUNT BIN`、`jitfuzz_ffi.py`、`jitfuzz_resume.py BIN COUNT SEED`、`jitfuzz_stores.py FROM TO BIN`。1本数秒なので、**各 3000 本ほど回す**(300 本では見つからない誤りが 3000 本で見つかった)。作業ファイルをその場に書くものがあるので、別のディレクトリで実行する
 3. `make test-san-nopool-stress WERROR="-w"` と `make test-san-nopool-jit WERROR="-w"`(その後 `make -j4` で戻す)。後者は、コンパイル済みコードが書いていないスタック位置を GC に見せていないかも調べる(`stack_verify`)。JIT で GC が動きうる命令を足したら必ず回す
 4. ベンチ: `python3 tools/bench/all.py -n 5 [名前...]`(`tools/bench/NAME.sp` と `tools/bench/lua/NAME.lua` の組。比は Sprint ÷ LuaJIT)。悪化に見えるものは、新旧のバイナリを交互に測って確かめる(全体計測だけでは5割ほど揺れることがある)
@@ -44,6 +44,15 @@ WASM: `make wasm ZIG="python3 -m ziglang"` のあと `make test-wasm`(直列で1
   - `SPRINT_GPU_CHECK=1` で GL のエラーを表示。`make test-x11` が OpenGL とソフトウェア描画の絵を比べる（`tests/x11/gpu`）
   - LÖVE の `setDepthSampleMode` はテクスチャの値が先（影の判定は `gequal`）
   - wine はこの環境では `env -i` で環境変数を空にしないと落ちる。`env -i PATH=… HOME=… DISPLAY=… SPRINT_GPU=1 wine build/sprint.exe love DIR`
+  - 画面に直接描いているあいだは `GTex.home` が 1（裏のバッファにある）/ 2（表示済み）。読むときや深度・ステンシルが要るときに `gpu_leave()` がテクスチャへ写す
+- **実際の大きなゲームでの比較**(Mr. Rescue、Mari0、SNKRX、Techmino): `love.run` を差し替えて時計・乱数の種・入力を固定し、同じフレームの絵を PNG で保存して画素を比べ、`update` / `draw` / `present` の時間を別々に測った。絵が違うときは、`love.graphics` の関数を全部包んで呼び出しの列を書き出し、最初に違うフレームを探すと早い。結果は README の表、見つかった違いの回帰テストは `tests/cases/love/lua_games`、関数ごとの時間は `tools/bench/loveapi.py`
+- そのとき JIT で直したこと(どれも「コンパイル済みコードから毎回抜ける」が原因):
+  - `t["x"] == 1` の左が nil のことがあるとき、数だと決めつけた検査で抜け続けた。抜けた時の型が数でも文字列でもないことも `sfb` に残し(nil は 0xff)、`g_hint_other` として一般の比較にする
+  - `_love` の関数を呼ぶ関数はコンパイルされなかった。失敗しても何も変えず、プログラムを呼び戻さないものを `love_pure_native` に並べてある(足すときはこの条件を守る)
+  - Lua からの呼び出しで、既定値のある引数を省くと毎回インタプリタに戻った(`lua_args_go` が `defk` で埋める)
+  - `is_instance` に対応。引数の今の値のクラスに無いメソッドやフィールド(別の種類の値のための枝)があっても、関数全体を諦めない
+  - 大きな関数のコンパイル時間: `run_tail` の記憶、出口の表 `exh`、ループ先頭の印 `heads`
+  - `stdlib/love` でよく呼ばれる関数の中にクロージャを書かない(引数がセルに入り、呼ぶたびに確保が起きる)。モジュール変数を多く使う処理は別の関数に分ける(`g_push` と `push_all`)
 - 翻訳の誤りは実際のコードで見つかる。Ubuntu のパッケージ `mrrescue`(LÖVE のゲーム)、`lua-penlight`、`lua-inspect`、`lua-argparse` を取り出して試すとよい
 - 整数で始まり途中から小数になる値(`x = 100` のあと `x = x + v * dt`)で、コンパイル済みコードが毎回抜けていたのを修正。32回抜けたら今の型でコンパイルし直す(表のフィールド更新で 40ms → 9ms)。古いコードは `JRegion.older` に残す
 - `make windows` と `make wasm` が今の zig(0.17.1)で通らなくなっていたのを修正。Windows の窓に `resize` と `set_raw` を追加(ビルドだけ確認。この環境では Wine が起動しない)
