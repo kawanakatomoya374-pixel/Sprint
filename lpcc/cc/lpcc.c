@@ -7503,7 +7503,8 @@ static char *ready_source(const char *src, size_t *n) {
     size_t il = strlen(inc), w = 0, got = *n;
     char *buf = malloc(il + got + 64);
     char *b = buf + il;
-    for (size_t r = 0; r < got; r++) if (src[r] != '\r' || r + 1 >= got || src[r + 1] != '\n') b[w++] = src[r];
+    if (!memchr(src, '\r', got)) { memcpy(b, src, got); w = got; }
+    else for (size_t r = 0; r < got; r++) if (src[r] != '\r' || r + 1 >= got || src[r + 1] != '\n') b[w++] = src[r];
     int need = 0;
     for (int k = 0; k < 3 && !need; k++) {
         size_t l = strlen(nm[k]);

@@ -710,20 +710,27 @@ static IrInl *ir_inl;
 static int ir_ninl;
 static void ir_inl_reset(void) { for (int i = 0; i < ir_ninl; i++) { for (int k = 0; k < ir_inl[i].n; k++) if (ir_inl[i].a[k].op == IR_CALL) free(ir_inl[i].a[k].args); free(ir_inl[i].a); free(ir_inl[i].fl); free(ir_inl[i].sl); } ir_ninl = 0; }
 static int ir_hlim = 100;
-static int ir_ilim(void) { static int v = -1; if (v < 0) { const char *e = getenv("LPCC_ILIM"); v = e ? atoi(e) : 70; } return v; }
+static int ir_ilim(void) { static int v = -1; if (v < 0) { const char *e = getenv("LPCC_ILIM"); v = e ? atoi(e) : 40; } return v; }
 static int ir_colim(void) { static int v = -1; if (v < 0) { const char *e = getenv("LPCC_COLIM"); v = e ? atoi(e) : 40; } return v; }
 static int ir_onlim(void) { static int v = -1; if (v < 0) { const char *e = getenv("LPCC_ONCE"); v = e ? atoi(e) : 300; } return v; }
-static int ir_once(Id *name) {              /* is the name written twice in the program: its definition and one use */
+static int ir_few(void) { static int v = -1; if (v < 0) { const char *e = getenv("LPCC_FEW"); v = e ? atoi(e) : 4; } return v; }
+static int ir_nuse(Id *name) {              /* how often the name is written in the program (the definition counts) */
     static Tok *seen; static int seenn;
     if (toks != seen || ntoks != seenn) {
         seen = toks; seenn = ntoks;
         for (int i = 0; i < ntoks; i++) if (toks[i].k == T_ID) toks[i].u.id->nuse = 0;
         for (int i = 0; i < ntoks; i++) if (toks[i].k == T_ID) toks[i].u.id->nuse++;
     }
-    return name->nuse == 2;
+    return name->nuse;
 }
-static void ir_inl_save(Id *label, Type *ft, Id *stname) {     /* stname: its name when it is static */
-    if (ir_ninl >= IR_NINLT || ir_n > (stname && ir_n <= ir_onlim() && ir_once(stname) ? ir_onlim() : lpcc_opt >= 2 ? ir_hlim : ir_ilim()) || ft->va || ir_nslots > 16) return;
+static int ir_once(Id *name) { return ir_nuse(name) == 2; }
+static void ir_inl_save(Id *label, Type *ft, Id *name, Id *stname) {     /* stname: its name when it is static */
+    if (ir_ninl >= IR_NINLT || ft->va || ir_nslots > 16) return;
+    int lim = lpcc_opt >= 2 ? ir_hlim : ir_ilim();
+    if (ir_n > lim) {                       /* longer ones only where few calls can grow the program */
+        int u = ir_n <= (stname ? ir_onlim() : 70) ? ir_nuse(name) : 99;
+        if (!(u == 2 && stname) && !(u <= ir_few() && ir_n <= 70)) return;
+    }
     for (int s = 0, nm = 0; s < ir_nslots; s++) if (ir_slots[s].fixed) { nm++; if (ir_slots[s].size <= 8 || nm > 4) return; }     /* a scalar that travels on the stack */
     int ncall = 0;
     for (int i = 0; i < ir_n; i++) {
@@ -1880,7 +1887,20 @@ static const u8 ox_m[64] = {
     [IR_MOV] = 1, [IR_EXT] = 1, [IR_UN] = 1, [IR_FUN] = 1, [IR_FMOV] = 1, [IR_I2F] = 1, [IR_F2I] = 1, [IR_F2F] = 1, [IR_FSPLAT] = 1, [IR_VSPLATI] = 1, [IR_VHSUM] = 1, [IR_XBIT] = 1, [IR_FHI] = 1, [IR_JTAB] = 1,
     [IR_LOAD] = 5, [IR_FLOAD] = 5, [IR_RET] = 5, [IR_STORE] = 7, [IR_FSTORE] = 7, [IR_RMW] = 7, [IR_SEL] = 15,
     [IR_BIN] = 3 | 16, [IR_SETCC] = 3 | 16, [IR_VIOP] = 3 | 16, [IR_FPACK] = 3 | 16, [IR_CJMP] = 3 | 16, [IR_COPY] = 3 | 16, [IR_FBIN] = 3 | 32};
-static inline unsigned ox_mask(const IrIns *i) { unsigned m = ox_m[i->op]; return m | (m >> 2 & (unsigned)(i->sg == 1) << 2) | (m >> 3 & (unsigned)(i->sg != 0) << 2); }
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define ir_ctz(m) __builtin_ctzll(m)
+#else
+static int ir_ctz(u64 m) { int g = 0; while (!(m & 0xffff)) { m >>= 16; g += 16; } while (!(m & 1)) { m >>= 1; g++; } return g; }
+#endif
+static u8 ox_t[64 * 4];                 /* by op and sg (0 .. 2): bits 0 .. 2: reads a, b, c; 3: reads d; 4: a call, its arguments */
+static void ox_init(void) {
+    if (ox_t[IR_MOV * 4]) return;
+    for (int o = 0; o < 64; o++) for (int g = 0; g < 4; g++) {
+        unsigned m = ox_m[o];
+        ox_t[o * 4 + g] = (u8)((m & 15) | (m >> 2 & (unsigned)(g == 1) << 2) | (m >> 3 & (unsigned)(g != 0) << 2) | (o == IR_CALL ? 16 : 0));
+    }
+}
+static inline unsigned ox_mask(const IrIns *i) { return ox_t[i->op * 4 + i->sg]; }
 static void ir_uses(IrIns *i, int *u, int *n) {
     unsigned m = ox_mask(i);
     int k = 0;
@@ -1892,10 +1912,10 @@ static void ir_uses(IrIns *i, int *u, int *n) {
 /* uses[v]++ for every operand of x (the same operands ir_uses lists), without the intermediate array */
 static void ir_count_uses(IrIns *i, int *uses) {
     unsigned m = ox_mask(i);
-    if (m & 1 && i->a >= 0) uses[i->a]++;
-    if (m & 2 && i->b >= 0) uses[i->b]++;
+    uses[i->a & ~(i->a >> 31)] += (int)(m & 1) & (i->a >= 0);           /* without jumps: they would be taken at random; what is not there adds 0 to uses[0] */
+    uses[i->b & ~(i->b >> 31)] += (int)(m >> 1 & 1) & (i->b >= 0);
     if (m & 4) { if (i->c >= 0) uses[i->c]++; if (m & 8) uses[i->d]++; }
-    for (int k = 0; k < i->nargs; k++) uses[i->args[k]]++;
+    if (m & 16) for (int k = 0; k < i->nargs; k++) uses[i->args[k]]++;
 }
 static int ir_imm_slot(IrIns *i, int which);
 static int ir_frameless;
@@ -2665,7 +2685,7 @@ static void ir_opt(void) {
     if (lv < 0) { const char *e = getenv("LPCC_LVN"); lv = e ? atoi(e) : 3; e = getenv("LPCC_XM"); vt_xm = e ? atoi(e) : 0; }
     if (!(vt_xm & 4)) ir_selfloop(ir_self);
     if (!ir_envb(1)) ir_rotate();
-    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce0(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce0(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } int hl0 = ir_has_loop(); if (!(vt_xm & 2) && hl0 && ir_n < 500) { ir_lvn(2); ir_dce0(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce0(); if (!(vt_xm & 131072) && hl0 && ir_gprom()) { ir_lvn(2); ir_dce0(); } ir_coalesce(); }
+    if (lv & 1) { ir_lvn(1); ir_dce(); if (!(vt_xm & 1048576)) ir_renum(); if (!(vt_xm & 64)) ir_memx(); if (!(vt_xm & 8192)) for (int t = 0; t < 4 && ir_thread(); t++) { ir_lvn(0); ir_dce0(); } if (!(lv & 8)) for (int t = 0; t < 40 && ir_n < 6000 && ir_unroll1(); t++) { ir_lvn(0); ir_dce0(); ir_coalesce(); } if (!(lv & 4) && ir_sroa()) { ir_lvn(0); ir_dce(); } int hl0 = ir_has_loop(); if (!(vt_xm & 2) && hl0 && ir_n < 500) { ir_lvn(2); ir_dce0(); } if (!(vt_xm & 4096) && ir_bytes()) ir_dce0(); if (!(vt_xm & 131072) && hl0 && ir_gprom()) { ir_lvn(2); ir_dce0(); } ir_coalesce(); }
     int nv = ir_nv;
     int *uses = calloc((size_t)(nv ? nv : 1), sizeof(int)), *defs = calloc((size_t)(nv ? nv : 1), sizeof(int)), hl = 0;
     if (!uses || !defs) ir_bail();
@@ -3105,7 +3125,7 @@ static int ir_vec_nest(int jx) {
     int *lmap = malloc(sizeof(int) * (size_t)(labpos.n + 1));
     if (!vary || !seen || !bdef || !vm || !lmap) ir_bail();
     for (int v = 0; v < nv; v++) vm[v] = -1;
-    for (int l = 0; l <= labpos.n; l++) lmap[l] = -1;
+    for (int l = ir_lab0; l <= labpos.n; l++) lmap[l] = -1;
     int ok = 1, es = 0, nlab = 0, nvarmem = 0, nstore = 0;
     for (int i = bs; i < be && ok; i++) {                    /* shape of the body */
         IrIns *x = &ir_a[i];
@@ -3350,9 +3370,9 @@ static void ir_alloc(void) {
     free(csn); free(csv);
     for (int i = 0; i < n; i++) {
         IrIns *x = &ir_a[i];
-        int p = i + 1, u[4], nu, d = depth[p] > 4 ? 4 : depth[p];
-        long w = 1;
-        while (d--) w *= 8;
+        int p = i + 1, u[4], nu;
+        long w = 1L << 3 * (depth[p] > 4 ? 4 : depth[p]);
+        ccw[p] = ccw[p - 1] + (x->op == IR_CALL ? w : 0);
         ir_uses(x, u, &nu);
         for (int k = 0; k < nu; k++) {
             ir_wt[u[k]] += w;
@@ -3361,12 +3381,6 @@ static void ir_alloc(void) {
         for (int k = 0; k < x->nargs; k++) { ir_wt[x->args[k]] += w; int cl = x->args[x->nargs + k] & 15; if ((cl != 0 && cl != 2) || (vt_xm & 512)) ir_need[x->args[k]] = 1; }      /* a constant argument goes straight to its register */
         if (x->d >= 0) ir_wt[x->d] += w;
         if (x->op == IR_CALL && x->c >= 0) ir_wt[x->c] += w;
-    }
-    for (int i = 0; i < n; i++) {
-        int p = i + 1, d = depth[p] > 4 ? 4 : depth[p];
-        long w = 1;
-        while (d--) w *= 8;
-        ccw[p] = ccw[p - 1] + (ir_a[i].op == IR_CALL ? w : 0);
     }
     for (int i = 0; i < n; i++) {               /* floating constants can be memory operands: they give way to other values, and one with a single use outside a deeper loop needs no register */
         IrIns *x = &ir_a[i];
@@ -3377,12 +3391,6 @@ static void ir_alloc(void) {
         while (d--) w *= 8;
         if (x->imm && ir_nu[x->d] == 1 && ir_wt[x->d] <= 2 * w) ir_ra[x->d] = -1;
         ir_wt[x->d] /= 4;
-    }
-    /* uses of the b operand that cannot be immediates */
-    for (int i = 0; i < n; i++) {
-        IrIns *x = &ir_a[i];
-        if (x->op == IR_BIN && x->k == B_SHL + 0 && 0) continue;
-        if (x->op == IR_STORE || x->op == IR_LOAD) { /* operands are registers */ }
     }
     /* uses that need the value in a register were marked by ir_need above (the operand position decides) */
     /* linear scan */
@@ -4411,6 +4419,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
     { static int cnt = -1, init; if (!init) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; init = 1; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     ir_tick(-1);
+    ox_init();
     int save_tp = tp, save_lab = labpos.n, save_fixl = fixl.n;
     ir_lab0 = save_lab; ir_zxrel = 0; ir_volf = 0; ir_mdv = -1; ir_vlo = tp; ir_v0[0] = ir_v0[1] = 0; ir_v1[0] = ir_v1[1] = -1;
     ir_name = name->s;
@@ -4523,7 +4532,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     }
     if (name == ID_main) { int c = ir_const(0); IrIns *r = ir_new(IR_RET); r->a = c; }
     for (int t = save_tp; t < tp && !ir_volf; t++) if (toks[t].k == T_ID && (toks[t].u.id->vol || toks[t].u.id->kw == KW_VOLATILE)) ir_volf = 1;
-    if (!ir_volf) ir_inl_save(lab_f(name), ft, storage == KW_STATIC ? name : NULL);
+    if (!ir_volf) ir_inl_save(lab_f(name), ft, name, storage == KW_STATIC ? name : NULL);
     if (ft->ret->k == K_VOID && ir_n && ir_a[ir_n - 1].op != IR_RET) ir_new(IR_RET);
     ir_tick(0);
     {   /* a short straight-line body (no labels, jumps or calls) has nothing for the loop and CFG passes to find: the light path skips ir_opt */
@@ -4639,7 +4648,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     i_ret();
     if (!ir_nofp) put32(code, patch, align_up(fbytes > 8 * sv ? fbytes : 8 * sv, 16));
     }
-    for (int i = 0; i < ir_n; i++) { free(ir_a[i].args); }
+    for (int i = 0; i < ir_n; i++) if (ir_a[i].args) free(ir_a[i].args);
     ir_free();
     if (!(vt_xm & 8)) ir_shorten(ir_c0);
     end_function();

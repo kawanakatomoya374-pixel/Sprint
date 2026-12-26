@@ -27,8 +27,8 @@ WASM: `make wasm ZIG="python3 -m ziglang"` のあと `make test-wasm`(直列で1
 LPCC: `LPCC_NATIVE=build/lpcc sh lpcc/tests/run.sh`(275 件)、`sh lpcc/tests/selfhost.sh`、`python3 lpcc/tests/bench/run.py [-i]`(39 本。`-c "gcc 旧版のパス build/lpcc"` で新旧比較)。LPCC は Sprint に埋め込まれているので、変えたら Sprint のテストも回す。
 
 ## 直近に終わったこと
-- **LPCC の強化**(39 本の C ベンチ、gcc -O2 = 1 の幾何平均): 実行時間 1.73〜1.79 → **0.98**(起動時間込みなので数%有利に出る)、命令数 1.85 → **1.09**。SQLite は 856M → 604M 命令(gcc 556M)、Lua は 376M → 204M(gcc 185M)。
-  - 代償: コンパイル時間は約1.4倍(SQLite 305 → 420ms、TCC は 64ms)。「TCC の 4 倍以内」は超えている。速いコンパイルが要るときは `-fno-ir`(TCC の 1.1〜1.8 倍)。
+- **LPCC の強化**(39 本の C ベンチ、gcc -O2 = 1 の幾何平均): 実行時間 1.73〜1.79 → **0.98**(起動時間込みなので数%有利に出る)、命令数 1.85 → **1.09**。SQLite は 856M → 599M 命令(gcc 556M)、Lua は 376M → 204M(gcc 185M)。
+  - 代償: コンパイル時間は約1.4倍(SQLite 270 → 370ms。いったん 420ms になり、出力の質を保ったまま 12〜15% 戻した。TCC は 64ms)。「TCC の 4 倍以内」(約 256ms)は未達。残りは分岐予測ミスが全パスに薄く広がったもので、試したことは `lpcc/IR_PLAN.md` にある。速いコンパイルが要るときは `-fno-ir`(TCC の 1.1〜1.8 倍)。
   - 残る差: `strfn`(glibc は AVX2)、`rec`、`lex`、`json`、`nbody`、`tree`。パスの説明と調べ方は `lpcc/IR_PLAN.md`
 - **誤った結果を返すバグを3種類修正**(どれも以前の版から既定の設定で起きていた):
   - 反復の最後にある配列書き込みの検査が失敗すると、合計などが二重に足された(`stloc` と `ta_coalesce_phi`)。書き込みを先に済ませてから退避先を更新する。テスト `store_checks`、ファザー `jitfuzz_stores.py`(旧版は 3000 本中 386 本で誤り)

@@ -93,7 +93,7 @@ Objects are compiled by LPCC (`-D__GNUC__=4 -D__GNUC_MINOR__=8` for projects tha
 |---|---|
 | Lua 5.4.7 | builds, runs; a mixed script 15.4 ms vs 13.4 ms with gcc -O2 (204M instructions vs 185M) |
 | LuaJIT 2.1 | builds entirely with LPCC (needs `.eh_frame`), JIT works; fib(32) 0.013 s vs 0.020 s of the system LuaJIT |
-| SQLite 3.46.0 amalgamation | builds in about 0.42 s (`-fno-ir` 0.12 s, TCC 0.064 s, gcc -O2 about 24 s); identical output to the gcc build on a script with joins, indexes, window functions, JSON, VACUUM and integrity_check; run time 50 ms, the same as with gcc -O2 (604M instructions vs 556M), code size 30 % smaller |
+| SQLite 3.46.0 amalgamation | builds in about 0.37 s (`-fno-ir` 0.10 s, TCC 0.064 s, gcc -O2 about 24 s); identical output to the gcc build on a script with joins, indexes, window functions, JSON, VACUUM and integrity_check; run time 50 ms, the same as with gcc -O2 (599M instructions vs 556M), code size 30 % smaller |
 | Sprint itself | all 20+ C files built by LPCC; the test suite gives the same result as the gcc build (829 passed) and the benchmarks run at the same speed |
 
 What these found (all fixed, with tests in `lpcc/tests/t_compat1.c`, `t_sqlite_fixes.c`): parameters were not counted as definitions (constant folding, immediates), values defined in a rotated loop condition were not live around the back edge, `sizeof`/`typeof` left stale peephole records, `++c` on narrow objects, elided braces in local initializers, `.eh_frame`, and many preprocessor and header gaps.
@@ -128,14 +128,14 @@ Floating point reductions are not vectorised (the result would change; gcc does 
 Switches: `-O0` (no IR, no register variables), `-fno-ir` (one-pass path, register variables kept), `-fno-vec`; environment `LPCC_IR=0`, `LPCC_NOVEC=1`, and for debugging `LPCC_IR_STAT=1` (which functions went through the IR
 and why the others did not), `LPCC_IR_DUMP=1` (optimised IR), `LPCC_IR_MAX=N` (IR for the first N functions only, to bisect a miscompile).
 
-Compile time (CPU time, minimum of 12, same machine):
+Compile time (CPU time, minimum of 25, same machine; TCC on SQLite and gcc measured earlier, on a quieter machine):
 
 | | LPCC | LPCC `-O2` | LPCC `-fno-ir` | TCC 0.9.27 | gcc -O2 |
 |---|---|---|---|---|---|
-| SQLite (one 9 MB file) | 420 ms | about 610 ms | 115 ms | 64 ms | about 24 s |
-| LPCC itself (one file) | 240 ms | about 350 ms | 28 ms | 25 ms | |
+| SQLite (one 9 MB file) | 370 ms | about 440 ms | 103 ms | 64 ms | about 24 s |
+| LPCC itself (one file) | 206 ms | about 255 ms | 28 ms | 22 ms | |
 
-The IR path costs 6.5 to 10 times the time of TCC. In 2026-12 it became about 1.4 times slower (SQLite 305 -> 420 ms) in exchange for code that runs 1.8 times as fast on the 39 programs. It misses the earlier target of 2x TCC (and `-O2` the target of 4x); `-fno-ir` is the fast-compile mode at 1.1 to 1.8x TCC. Where the time goes and what was tried is in `IR_PLAN.md`.
+The IR path costs 5 to 10 times the time of TCC. In 2026-12 it first became about 1.5 times slower (SQLite 270 -> 420 ms) in exchange for code that runs 1.8 times as fast on the 39 programs, and then 12 to 15 % faster again (370 ms) with the same code quality. It misses the target of 4x TCC; `-fno-ir` is the fast-compile mode at 1.1 to 1.8x TCC. Where the time goes and what was tried is in `IR_PLAN.md`.
 
 ## Third-party builds and embedding
 

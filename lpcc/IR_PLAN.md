@@ -30,15 +30,17 @@ Order in `ir_opt`: `ir_selfloop` (self tail calls) -> `ir_rotate` -> `ir_lvn(1)`
 -> the loop passes above -> `ir_lvn(2)`, `ir_dce`, `ir_coalesce` -> `ir_taildup`; then `ir_vec` -> `ir_late` (conditional moves, `*p++`, fusing, `ir_jj`, exits) -> `ir_slot_trim` -> `ir_alloc` -> emission through `hp_emit` -> `ir_shorten`.
 
 * `ir_lvn(mode)`: value numbering. 1: the shape the builder made; 0: within extended basic blocks; 2: over the dominator tree, memory included.
-* `ir_dce` does a full liveness analysis; `ir_dce0` only counts uses and is what runs between the passes. After `ir_sroa` it has to be the full one (`structs` gets 11 % slower otherwise).
+* `ir_renum` (after the first `ir_dce`): the registers that are left are numbered from 0 again, so every table per register is smaller. The constant tables of the builder move along. It does not change the output.
+* Inlining: up to 40 IR instructions anywhere, up to 70 if the name is written at most 4 times in the program (`LPCC_FEW`), up to 300 for a static function with one call. More than that (70 everywhere) cost 4 % compile time and made SQLite slower.
+* `ir_dce` does a liveness analysis, but only for registers with several definitions; for the others a count of the readers is enough. `ir_dce0` only counts uses and is what runs between the passes. After `ir_sroa` it has to be the full one (`structs` gets 11 % slower otherwise).
 * `ir_gprom`: a global that a loop reads and writes lives in a register over the loop, if nothing in the loop can alias it.
 * `IrIns.vol`: set by `ir_new` for memory accesses and calls in a statement that names something volatile. Every pass that merges, moves or drops loads and stores has to look at it.
 * Allocation works on live ranges with holes (`rg_build`), joins copies first (`ru_join`), places units by weight per length, and `ra_swap` then gives a heavy value that found no register one of the callee-saved ones, if what lives there is worth less.
 
-To find the pass behind a difference: `LPCC_XM` (bit mask: 2 middle LVN, 4 self tail calls, 64 memx, 4096 byte loads, 8192 threading, 16384 jump to jump, 32768 call targets in r11, 65536 one load for `c ? p->x : p->y`, 131072 globals in registers, 262144 `ra_swap`, 524288 `*p++`), `LPCC_LVN`, `LPCC_LATE`.
+To find the pass behind a difference: `LPCC_XM` (bit mask: 2 middle LVN, 4 self tail calls, 64 memx, 4096 byte loads, 8192 threading, 16384 jump to jump, 32768 call targets in r11, 65536 one load for `c ? p->x : p->y`, 131072 globals in registers, 262144 `ra_swap`, 524288 `*p++`, 1048576 `ir_renum`), `LPCC_LVN`, `LPCC_LATE`.
 Bench: `python3 lpcc/tests/bench/run.py -i -c "gcc OLD build/lpcc"`.
 
-Compile time: half of the extra time is branch mispredictions (27M -> 51M on SQLite by callgrind's model), spread flat over all passes; the instructions went from 2.29G to 2.76G. Tried without enough gain: no final `ir_lvn` in functions without loops (-2.7 % compile, SQLite +0.35 %), no `ir_lvn` after threading (-3 %, +0.5 %), malloc settings against page faults (0), a profile-guided build (0).
+Compile time: half of the extra time is branch mispredictions (27M -> 51M on SQLite by callgrind's model), spread flat over all passes; the instructions went from 2.29G to 2.76G and are back at 2.26G (branch-free `ir_count_uses`, a table for `ox_mask`, `ir_renum`, swapping buffers instead of copying them, liveness for few registers, less inlining); mispredictions are at 43M, which is why the time (370 ms) is not back at the old 270 ms. Tried without enough gain: no final `ir_lvn` in functions without loops (-2.7 % compile, SQLite +0.35 %), no `ir_lvn` after threading (-3 %, +0.5 %), malloc settings against page faults (0), a profile-guided build (0), a branch-free `ir_dce` and label scan (-2.5 % mispredictions, +2 % instructions, time unchanged), cleaning a function before it is saved for inlining (+14 % compile, one bench much slower), leaving `ir_lvn` out after threading when another one follows (-1 %, SQLite +0.6 %).
 
 ## Older numbers (before 2026-12; the current ones are in `README.md`)
 
