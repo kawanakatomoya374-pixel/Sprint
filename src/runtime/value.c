@@ -1,4 +1,7 @@
 /* Values, objects, strings, arrays, equality and ordering. */
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE   /* madvise */
+#endif
 #include "value_int.h"
 #if !defined(__wasi__) && !defined(_WIN32)
 #include <sys/mman.h>
@@ -69,6 +72,15 @@ void *vm_mem(VM *vm, void *p, size_t old, size_t nw) {
     void *q = realloc(p, nw);
     if (!q) vm_fatal(vm, RS_MEMORY, "out of memory");
     vm->bytes = vm->bytes - old + nw;
+#ifdef MADV_HUGEPAGE
+    /* A block of many megabytes (the entries of a table of millions) asks for huge pages: one page fault per 2 MB instead of 512.
+     * The range is rounded outwards: a block of its own mapping is then advised as a whole, and realloc can still move it with
+     * mremap (a mapping split in two cannot be). A refusal changes nothing. */
+    if (nw >= ((size_t)4U << 20U) && nw > old) {
+        const uintptr_t from = (uintptr_t)q & ~(uintptr_t)4095U, to = ((uintptr_t)q + nw + 4095U) & ~(uintptr_t)4095U;
+        (void)madvise((void *)from, (size_t)(to - from), MADV_HUGEPAGE);
+    }
+#endif
     return q;
 }
 
