@@ -155,7 +155,7 @@ The IR path costs 5 to 10 times the time of TCC. In 2026-12 it first became abou
 * Tests: `lpcc/tests/t_int128.c`, `t_int128_calls.c` (output compared with gcc).
 * Side effects found while doing this for OpenSSL: a function defined without `static` after a `static` declaration now keeps internal linkage (C11 6.2.2); OpenSSL's curve25519/448, P-224/256/384/521 and poly1305 now use their 64-bit `__int128` code paths, and RSA/ECDSA/Ed25519/Ed448/X25519 still verify against the system `openssl`.
 
-## AArch64 (`-target aarch64`, first stage)
+## AArch64 (`-target aarch64`)
 
 Android / ARM64 objects. Each function is generated as usual and then rewritten instruction by instruction to AArch64
 (`lpcc_arm64.inc`); an instruction the rewrite does not know is an error. The x86-64 path is unchanged.
@@ -167,17 +167,30 @@ $TC/bin/aarch64-linux-android28-clang -static file.o -o prog          # link wit
 ANDROID_NDK=$NDK sh lpcc/tests/arm64.sh                               # run under qemu-aarch64, compare with clang
 ```
 
-Test result: 106 passed, 12 failed, 13 skipped, the same when LPCC itself is built for AArch64 (then `-target aarch64` is the default).
-Not run on a device yet.
+Test result: 110 passed, 8 failed, 13 skipped. LPCC built for AArch64 (then `-target aarch64` is the default) and LPCC built by
+LPCC produce the same objects. Not run on a device yet.
+
+The IR backend runs as on x86-64 (`-O1` by default); what it emits is rewritten the same way. Under qemu-aarch64, best of 3
+(qemu's times are only a rough guide to a real core):
+
+| | `-O0` | `-O1` | clang `-O0` | clang `-O2` |
+|---|---|---|---|---|
+| sieve | 598 ms | 270 ms | 411 ms | 220 ms |
+| fib(32) | 125 ms | 95 ms | 90 ms | 52 ms |
+| 200x200 matrix product | 534 ms | 401 ms | 442 ms | 354 ms |
+| hash table | 721 ms | 691 ms | 703 ms | 686 ms |
+
+`-O2` measured the same as `-O1` on these. The code of each function is still a translation: calls and frames are heavier than
+clang's (`fib` is 424 bytes against 236).
 
 Not done:
-- `.o` output only (`-c`), and no optimisation (the IR backend and vectoriser are off), so the code is slow and large.
-- No tail calls and larger frames than clang: deep recursion needs more stack (`t_gprom` overflows the default stack).
-- Refused with an error: `long double`, `__int128`, inline asm, atomics, external functions that take or return a struct,
+- `.o` output only (`-c`); no vectorisation, no tail calls, no jump tables; a function that passes or takes
+  arguments on the stack stays on the one-pass path.
+- Refused with an error: `long double`, inline asm, atomics, external functions that take or return a struct,
   `v*printf` / `v*scanf`, floating and integer arguments on the stack in one call. `complex.h` (`creal`) and
   `__builtin_isnan` are missing with bionic's headers.
+- `__int128` needs the IR backend, as on x86-64.
 - `char` is signed (Android's clang makes it unsigned).
 
-The other two failures also happen on x86-64 with `-fno-ir`: a braced initialiser of a `_Complex` member or variable
-drops the imaginary part (`t_complex_b`), and `long += int + int` does not wrap the overflowing `int` sum (`t_irvec2`;
-undefined behaviour in C).
+One of the failures also happens on x86-64 with `-fno-ir`: a braced initialiser of a `_Complex` member or variable drops the
+imaginary part (`t_complex_b`).

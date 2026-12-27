@@ -1747,7 +1747,7 @@ static void ir_stmt(void) {
             i64 mn = 0, mx = 0;
             for (int i = 0; i < n; i++) { if (!i || sw->val[i] < mn) mn = sw->val[i]; if (!i || sw->val[i] > mx) mx = sw->val[i]; }
             int ldef = sw->dflt >= 0 ? sw->dflt : Lend;
-            if (!sw->nrange && n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && (w == 64 || (mn >= -2147483647LL && mx <= 2147483647LL))) {
+            if (!lpcc_arm64 && !sw->nrange && n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && (w == 64 || (mn >= -2147483647LL && mx <= 2147483647LL))) {
                 int span = (int)(mx - mn + 1);
                 IrIns *j = ir_new(IR_JTAB);
                 j->a = v; j->imm = mn; j->lab = ldef; j->w = (u8)w; j->sg = (u8)!pt->un; j->ntab = span;
@@ -4416,6 +4416,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     if (!on || lpcc_san || lpcc_opt < 1 || !is_p(P1('{')) || ft->va || ft->np > 30) return 0;
     if (ft->ret->k != K_VOID && !IS_AGG(ft->ret) && !ir_scalar(ft->ret)) return 0;
     if (cx_seen && (cx_in_type(ft, 0))) return 0;
+    if (lpcc_arm64 && abi_plan(ft->params, ft->np, IS_AGG(ft->ret) && ft->ret->sz > 16).ns) return 0;       /* arguments on the stack: the plain path does them */
     if (!ir_subset_ok(tp)) { if (getenv("LPCC_IR_STAT")) fprintf(stderr, "ir skip %s (subset)\n", name->s); return 0; }
     { static int cnt = -1, init; if (!init) { const char *e = getenv("LPCC_IR_MAX"); cnt = e ? atoi(e) : -2; init = 1; } if (cnt >= 0) { if (cnt == 0) return 0; cnt--; } }
     ir_tick(-1);
@@ -4563,6 +4564,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
         }
         free(ir_snap); ir_snap = NULL;
     }
+    for (int i = 0; lpcc_arm64 && i < ir_n; i++) if (ir_a[i].op == IR_CALL && ir_a[i].imm) ir_bail();
     ir_err_jb = NULL;
     /* ---- emit ---- */
     int ir_c0 = cpos();
@@ -4576,7 +4578,7 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     int frameless = ir_nsl <= 1 && ir_nslots == 0 && ir_csused == 0 && !ft->va;
     ir_dispi = -1;
     if (ir_disp >= 0) for (int i = 0; i + 1 < ir_n; i++) if (ir_a[i].op == IR_LABEL && ir_a[i].lab == ir_disp && ir_a[i + 1].op == IR_JTAB) ir_dispi = i + 1;
-    ir_tlok = ir_nofp && !getenv_notail() && tl_ok();
+    ir_tlok = !lpcc_arm64 && ir_nofp && !getenv_notail() && tl_ok();
     for (int i = 0; i < ir_n && frameless; i++) if ((ir_a[i].op == IR_CALL && ir_istail(i) != 2) || (ir_a[i].op == IR_COPY && ir_a[i].imm > 256)) frameless = 0;
     int shp = ir_shp;
     if (frameless || !ir_nofp) shp = -1;
@@ -4650,8 +4652,10 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     }
     for (int i = 0; i < ir_n; i++) if (ir_a[i].args) free(ir_a[i].args);
     ir_free();
-    if (!(vt_xm & 8)) ir_shorten(ir_c0);
-    end_function();
+    if (!lpcc_arm64) {                     /* for AArch64 the jumps stay long and their list stays: the rewrite reads it */
+        if (!(vt_xm & 8)) ir_shorten(ir_c0);
+        end_function();
+    }
     { static int st = -1; if (st < 0) st = getenv("LPCC_IR_STAT") != NULL; if (st) fprintf(stderr, "ir: %s start=%d bytes=%d n=%d\n", name->s, ir_c0, cpos() - ir_c0, ir_n); }
     return 1;
 }

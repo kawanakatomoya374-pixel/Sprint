@@ -6503,7 +6503,10 @@ static void insert_code(int at, const u8 *b, int n) {
 #include "lpcc_arm64.inc"
 static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
     gotos.n = 0;
-    if (ir_function(name, ft, pnames, storage)) return;
+    if (ir_function(name, ft, pnames, storage)) {
+        if (lpcc_arm64) a64_function((int)lab_f(name)->loff, 0, 0);
+        return;
+    }
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n; a64_asm_seen = 0;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
@@ -7498,7 +7501,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     push_scope();
     if (lpcc_arm64) {
         if (!obj) fail(0, "aarch64: only object files (-c) for now; link with clang");
-        lpcc_noir = 1; lpcc_novec = 1; lpcc_vec = 0; lpcc_opt = 0;
+        lpcc_novec = 1; lpcc_vec = 0;
     }
     if (!obj) entry_code();
     if (obj) { lpcc_san = 0; compile_text("#define __LPCC_OBJ 1\n", 21); }

@@ -22,17 +22,22 @@ static void a_imm(int d, i64 v) {
     for (int h = 1; h < 4; h++) if ((u >> (16 * h)) & 0xffff) aw(0xF2800000u | (uint32_t)h << 21 | (uint32_t)(((u >> (16 * h)) & 0xffff) << 5) | (uint32_t)d);
 }
 static void a_bfm(uint32_t op, int d, int n, int immr, int imms) { aw(op | (uint32_t)immr << 16 | (uint32_t)imms << 10 | (uint32_t)n << 5 | (uint32_t)d); }
-static void a_sp(void) { aw(0x927CEF90u); aw(0x9100021Fu); }          /* sp = x28 & ~15 */
+/* The real sp only has to stay at or below x28, x86's rsp, so that nothing writes over what is there (a call may come with sp far
+ * below: the callee takes its x28 from it).  It is put SLACK bytes under, and pushes then go without moving it. */
+#define SLACK 64
+static int a_pushed;                         /* bytes pushed since sp was last put */
+static void a_sp(void) { a_pushed = 0; aw(0xD1000000u | SLACK << 10 | 28u << 5 | 16u); aw(0x927CEE10u); aw(0x9100021Fu); }          /* sp = (x28 - SLACK) & ~15 */
 static void a_adj(int sub, int d, int n, int imm) { aw((sub ? 0xD1000000u : 0x91000000u) | (uint32_t)imm << 10 | (uint32_t)n << 5 | (uint32_t)d); }
-static void a_push(int r) { a_adj(1, 28, 28, 8); a_sp(); aw(0xF9000000u | 28u << 5 | (uint32_t)r); }
-static void a_pop(int r) { aw(0xF9400000u | 28u << 5 | (uint32_t)r); a_adj(0, 28, 28, 8); a_sp(); }
+static void a_push(int r) { if ((a_pushed += 8) > SLACK) { a_sp(); a_pushed = 8; } aw(0xF81F8C00u | 28u << 5 | (uint32_t)r); }          /* str r, [x28, #-8]! */
+static void a_pop(int r) { if (a_pushed > 0) a_pushed -= 8; aw(0xF8408400u | 28u << 5 | (uint32_t)r); }          /* ldr r, [x28], #8 */
 static void a_pair(uint32_t op, int r1, int r2, int n, int off) { aw(op | (uint32_t)((off / 8) & 127) << 15 | (uint32_t)r2 << 10 | (uint32_t)n << 5 | (uint32_t)r1); }
 /* ns: stack slots of the parameters; rn: how many of them arrive in x6, x7 */
 static int a_call_ns, a_call_rn;
+static int a_fp, a_fp_used;                  /* d8-d15 are saved only in a function that writes v8-v15 */
 static void a_prologue(int ns, int rn) {
     a_pair(0xA9800000u, 29, 30, 31, -96);                        /* stp x29, x30, [sp, #-96]! */
     aw(0xF9000000u | 2u << 10 | 31u << 5 | 28u);                 /* str x28, [sp, #16] */
-    for (int i = 0; i < 4; i++) a_pair(0x6D000000u, 8 + 2 * i, 9 + 2 * i, 31, 32 + 16 * i);
+    for (int i = 0; a_fp && i < 4; i++) a_pair(0x6D000000u, 8 + 2 * i, 9 + 2 * i, 31, 32 + 16 * i);
     a_adj(0, 29, 31, 0);                                         /* mov x29, sp */
     a_adj(0, 28, 31, 0);
     int k = 8 * ((ns < 2 ? 2 : ns) + 1);
@@ -50,11 +55,11 @@ static void a_prologue(int ns, int rn) {
 }
 static int a_fn_ns;
 static void a_epilogue(void) {
-    a_mov(1, 0, 9);
+    a_mov(1, 0, 9); a_mov(1, 1, 2);                             /* rax:rdx is x0:x1 to AAPCS64 */
     int k = 8 * ((a_fn_ns < 2 ? 2 : a_fn_ns) + 1);
     if (k % 16 != 8) k += 8;
     a_adj(0, 16, 28, k); aw(0x9100021Fu);                        /* sp = the save area */
-    for (int i = 0; i < 4; i++) a_pair(0x6D400000u, 8 + 2 * i, 9 + 2 * i, 31, 32 + 16 * i);
+    for (int i = 0; a_fp && i < 4; i++) a_pair(0x6D400000u, 8 + 2 * i, 9 + 2 * i, 31, 32 + 16 * i);
     aw(0xF9400000u | 2u << 10 | 31u << 5 | 28u);
     aw(0xA8C00000u | 12u << 15 | 30u << 10 | 31u << 5 | 29u);    /* ldp x29, x30, [sp], #96 */
     aw(0xD65F03C0u);
@@ -100,11 +105,28 @@ static int a_val(XOp *o, int bits, int tmp) {
     return tmp;
 }
 static void a_wrote(XOp *o) { if (!o->mem && o->reg == RSP) a_sp(); }
+/* what set the flags: x86's CF means "borrow" after cmp and sub (ARM's C is its opposite), "carry" after add (the same), and is 0
+ * after and / or / xor / test.  FL_NONE: a multiply or divide, whose flags are not made here. */
+enum { FL_SUB, FL_FLOAT, FL_ADD, FL_LOGIC, FL_NONE };
 static int a_float_flags;
 /* kind: the /n of the 81 group: add 0, or 1, and 4, sub 5, xor 6, cmp 7 */
 static void a_alu(int kind, int bits, int d, int n, int m) {
     uint32_t sf = bits == 64 ? 0x80000000u : 0;
-    a_float_flags = 0;
+    if (kind == 2 || kind == 3) {                                  /* adc / sbb */
+        int was = a_float_flags;
+        if (bits < 32) fail(0, "aarch64: unsupported 8/16-bit add with carry");
+        if (was == FL_LOGIC) kind = kind == 2 ? 0 : 5;
+        else if (kind == 2 && was == FL_ADD) { a_rrr(0x3A000000u | sf, d, n, m); return; }
+        else if (kind == 3 && was == FL_SUB) { a_rrr(0x7A000000u | sf, d, n, m); return; }
+        else if (was == FL_SUB || was == FL_ADD) {                  /* the carry of the other kind: as a number */
+            aw(0x9A9F07E0u | (uint32_t)((was == FL_SUB ? 3 : 2) ^ 1) << 12 | 16u);
+            a_rrr((kind == 2 ? 0x0B000000u : 0x4B000000u) | sf, d, n, m);
+            a_rrr((kind == 2 ? 0x0B000000u : 0x4B000000u) | sf, d, d, 16);
+            a_float_flags = FL_NONE;
+            return;
+        } else fail(0, "aarch64: unsupported add with carry");
+    }
+    a_float_flags = kind == 0 ? FL_ADD : kind == 5 || kind == 7 ? FL_SUB : FL_LOGIC;
     if (bits < 32) {                 /* in the top bits, so the flags are those of the narrow operation; the rest of d is kept */
         a_bfm(0x53000000u, 16, n, bits, bits - 1); a_bfm(0x53000000u, 17, m, bits, bits - 1);
         a_alu(kind, 32, 16, 16, 17);
@@ -128,14 +150,16 @@ static void a_binop(int kind, int bits, XOp *dst, int srcreg) {
 static int a_cond(int cc) {
     static const int ic[16] = {6, 7, 3, 2, 0, 1, 9, 8, 4, 5, -1, -1, 11, 10, 13, 12};
     static const int fc[16] = {-1, -1, 11, 10, 0, 1, 13, 12, -1, -1, 6, 7, -1, -1, -1, -1};
-    int c = a_float_flags ? fc[cc] : ic[cc];
+    int c = a_float_flags == FL_FLOAT ? fc[cc] : ic[cc];
+    if (a_float_flags == FL_ADD) c = cc == 2 ? 2 : cc == 3 ? 3 : cc == 6 || cc == 7 ? -1 : c;
+    if (a_float_flags == FL_LOGIC) c = cc == 6 ? 0 : cc == 7 ? 1 : cc == 2 || cc == 3 ? -1 : c;
+    if (a_float_flags == FL_NONE) c = -1;
     if (c < 0) fail(0, "aarch64: unsupported condition %d", cc);
     return c;
 }
 static void a_cset(int rd, int cond) { aw(0x9A9F07E0u | (uint32_t)(cond ^ 1) << 12 | (uint32_t)rd); }
 static void a_call(int target) {                                  /* target < 0: a symbol, patched by the linker */
-    a_sp();
-    if (!a_call_ns || a_call_rn) {
+    if (a_call_rn) {
         aw(0xF9400000u | 28u << 5 | 6u);
         aw(0xF9400000u | 1u << 10 | 28u << 5 | 7u);
     }
@@ -148,6 +172,7 @@ static void a_call(int target) {                                  /* target < 0:
             aw(0xF9000000u | (uint32_t)(i - a_call_rn) << 10 | 16u << 5 | 14u);
         }
         aw(0x9100021Fu);                                          /* mov sp, x16 */
+        a_pushed = SLACK;
     }
     a_call_ns = a_call_rn = 0;
     if (target >= 0) aw(0xD63F0000u | (uint32_t)target << 5);
@@ -200,7 +225,8 @@ static int x_modrm(int rex, XOp *o, int tail) {
 
 static void a_sse(int pre, int op, int rex) {
     XOp o;
-    int w = (rex >> 3) & 1, x = x_modrm(rex, &o, 0);
+    int w = (rex >> 3) & 1, x = x_modrm(rex, &o, op == 0x70);
+    if (x >= 8) a_fp_used = 1;
     uint32_t dbl = pre == 0xF2 ? 0x00400000u : 0;
     int scalar = pre == 0xF2 || pre == 0xF3, sz = pre == 0xF2 ? 8 : pre == 0xF3 ? 4 : 16;
     int src = o.mem ? 16 : o.reg;                                   /* v16 is scratch */
@@ -223,6 +249,11 @@ static void a_sse(int pre, int op, int rex) {
     } else if (op == 0x7E && pre == 0xF3) {
         if (o.mem) a_ls(0xFD400000u, 8, x, &o);
         else aw(0x1E604000u | (uint32_t)o.reg << 5 | (uint32_t)x);
+    } else if (op == 0x70 && pre == 0x66) {                         /* pshufd, through v17 */
+        if (o.mem) a_ls(0x3DC00000u, 16, 16, &o);
+        int sel = x_byte();
+        for (int i = 0; i < 4; i++) aw(0x6E000400u | (uint32_t)(i << 3 | 4) << 16 | (uint32_t)((sel >> (2 * i)) & 3) << 13 | (uint32_t)src << 5 | 17u);
+        a_rrr(0x4EA01C00u, x, 17, 17);
     } else if (op == 0xD6 && pre == 0x66) {
         if (o.mem) a_ls(0xFD000000u, 8, x, &o);
         else aw(0x1E604000u | (uint32_t)x << 5 | (uint32_t)o.reg);
@@ -249,6 +280,7 @@ static void a_sse(int pre, int op, int rex) {
         } else if (op == 0x57 || (op == 0xEF && pre == 0x66)) a_rrr(0x6E201C00u, x, x, src);
         else if (op == 0x54) a_rrr(0x4E201C00u, x, x, src);
         else if (op == 0x56) a_rrr(0x4EA01C00u, x, x, src);
+        else if (op == 0x14 && pre == 0) a_rrr(0x4E803800u, x, x, src);      /* unpcklps */
         else fail(0, "aarch64: unsupported SSE instruction %02x 0f %02x", pre, op);
     }
 }
@@ -290,6 +322,7 @@ static void a_insn(void) {
         } else if (op == 0xAF) {
             int reg = x_modrm(rex, &o, 0), v = a_val(&o, bits, 12);
             a_rrr(w ? 0x9B007C00u : 0x1B007C00u, A_R[reg], A_R[reg], v);
+            a_float_flags = FL_NONE;
         } else if (op >= 0xC8 && op <= 0xCF) {
             int r = A_R[(op & 7) | ((rex & 1) << 3)];
             aw((w ? 0xDAC00C00u : 0x5AC00800u) | (uint32_t)r << 5 | (uint32_t)r);
@@ -323,7 +356,11 @@ static void a_insn(void) {
         if (op == 0x80) bits = 8;
         int kind = x_modrm(rex, &o, ilen) & 7;
         i64 v = x_imm(ilen);
-        if (kind == 2 || kind == 3) fail(0, "aarch64: unsupported add with carry");
+        if (!o.mem && bits >= 32 && o.reg != RSP && v >= 0 && v < 4096 && (kind == 0 || kind == 5 || kind == 7)) {       /* an immediate fits */
+            aw((bits == 64 ? 0x80000000u : 0) | (kind == 0 ? 0x31000000u : 0x71000000u) | (uint32_t)v << 10 | (uint32_t)A_R[o.reg] << 5 | (uint32_t)(kind == 7 ? 31 : A_R[o.reg]));
+            a_float_flags = kind == 0 ? FL_ADD : FL_SUB;
+            break;
+        }
         a_imm(15, v);
         a_binop(kind, bits, &o, 15);
         break;
@@ -376,18 +413,31 @@ static void a_insn(void) {
         int v = a_val(&o, bits, 12);
         a_imm(15, imm);
         a_rrr(w ? 0x9B007C00u : 0x1B007C00u, A_R[reg], v, 15);
+        a_float_flags = FL_NONE;
         break;
     }
     case 0x84: case 0x85: {
         int b = op == 0x84 ? 8 : bits, reg = x_modrm(rex, &o, 0), v = a_val(&o, b, 12), r = A_R[reg];
         if (b < 32) { a_bfm(0x13000000u, 13, v, 0, b - 1); a_bfm(0x13000000u, 14, r, 0, b - 1); v = 13; r = 14; }
         a_rrr(b == 64 ? 0xEA000000u : 0x6A000000u, 31, v, r);
-        a_float_flags = 0;
+        a_float_flags = FL_LOGIC;
         break;
     }
     case 0xC1: case 0xD1: case 0xD3: {
         int kind = x_modrm(rex, &o, op == 0xC1) & 7, n = op == 0xC1 ? x_byte() : 1;
-        if (bits == 16) fail(0, "aarch64: unsupported 16-bit shift");
+        if (bits == 16) {
+            int v = a_val(&o, 16, 12), d = o.mem ? 12 : v;
+            if (kind == 5) a_bfm(0x53000000u, 13, v, 0, 15);
+            else if (kind == 7) a_bfm(0x13000000u, 13, v, 0, 15);
+            else { a_bfm(0x53000000u, 13, v, 0, 15); if (kind != 4) a_bfm(0xB3400000u, 13, 13, 48, 15); }    /* rotates: the half twice */
+            if (op == 0xD3) a_mov(0, 15, 3); else a_imm(15, n);
+            if (kind == 0) a_rrr(0x4B0003E0u, 15, 0, 15);
+            a_rrr(kind == 4 ? 0x1AC02000u : kind == 5 ? 0x1AC02400u : kind == 7 ? 0x1AC02800u : 0x1AC02C00u, 13, 13, 15);
+            a_bfm(0xB3400000u, d, 13, 0, 15);
+            if (o.mem) a_ls(stop_(16), 2, 12, &o);
+            a_float_flags = 0;
+            break;
+        }
         int size = bits, v = a_val(&o, bits, 12), d = o.mem ? 12 : v;
         uint32_t sf = w ? 0x80000000u : 0;
         if (op == 0xD3) {
@@ -401,7 +451,8 @@ static void a_insn(void) {
             else aw((w ? 0x93C00000u : 0x13800000u) | (uint32_t)v << 16 | (uint32_t)(kind == 0 ? (size - n) & (size - 1) : n) << 10 | (uint32_t)v << 5 | (uint32_t)d);
         }
         if (o.mem) a_ls(stop_(bits), bits / 8, 12, &o);
-        a_float_flags = 0;
+        if (kind >= 4) { a_rrr(w ? 0xEA000000u : 0x6A000000u, 31, d, d); a_float_flags = FL_LOGIC; }    /* a shift leaves the zero and sign flags */
+        else a_float_flags = FL_NONE;
         break;
     }
     case 0xF6: case 0xF7: {
@@ -415,7 +466,7 @@ static void a_insn(void) {
             a_imm(15, x_imm(ilen));
             if (b < 32) { a_bfm(0x13000000u, 13, v, 0, b - 1); v = 13; }
             a_rrr(0x6A000000u | sf, 31, v, 15);
-            a_float_flags = 0;
+            a_float_flags = FL_LOGIC;
         } else if (kind == 2 || kind == 3) {
             int d = o.mem ? 12 : v;
             if (kind == 2) a_rrr(0x2A2003E0u | sf, d, 0, v);
@@ -423,6 +474,7 @@ static void a_insn(void) {
             if (o.mem) a_ls(stop_(b), b / 8, 12, &o);
         } else {
             if (b < 32) fail(0, "aarch64: unsupported 8/16-bit multiply or divide");
+            a_float_flags = FL_NONE;
             a_mov(w, 12, v);
             if (kind >= 6) {
                 a_rrr((kind == 6 ? 0x1AC00800u : 0x1AC00C00u) | sf, 13, 9, 12);
@@ -457,7 +509,7 @@ static void a_insn(void) {
             int v = a_val(&o, 64, 17);
             a_mov(1, 15, v);
             a_call(15);
-            a_mov(1, 9, 0);
+            a_mov(1, 9, 0); a_mov(1, 2, 1);
         } else if (kind == 4) {
             int v = a_val(&o, 64, 17);
             aw(0xD61F0000u | (uint32_t)v << 5);
@@ -479,7 +531,7 @@ static void a_insn(void) {
         Fix n = {aout.n, f->lab, 10, 0};
         VPUSH(afix, n);
         aw(0x94000000u);
-        a_mov(1, 9, 0);
+        a_mov(1, 9, 0); a_mov(1, 2, 1);
         break;
     }
     case 0xE9: case 0xEB: {
@@ -489,6 +541,13 @@ static void a_insn(void) {
         ABr r = {aout.n, l, -1};
         VPUSH(abr, r);
         aw(0x14000000u);
+        break;
+    }
+    case 0xAB: {                                                   /* stos, once or rcx times */
+        int sz = w ? 8 : pre == 0x66 ? 2 : 4;
+        if (pre == 0xF3) aw(0xB4000000u | 4u << 5 | 3u);
+        aw((sz == 8 ? 0xF8000400u : sz == 4 ? 0xB8000400u : 0x78000400u) | (uint32_t)sz << 12 | 9u);
+        if (pre == 0xF3) { a_adj(1, 3, 3, 1); aw(0x14000000u | (uint32_t)(-3 & 0x3ffffff)); }
         break;
     }
     case 0xA4: case 0xAA: {                                        /* rep movsb / stosb: rcx bytes */
@@ -518,11 +577,22 @@ static void a64_function(int start, int ns, int rn) {
     int *map = malloc(sizeof(int) * (size_t)(len + 1));
     if (!map) abort();
     for (int i = 0; i <= len; i++) map[i] = -1;
+    u8 *is_target = calloc((size_t)len + 1, 1);
+    if (!is_target) abort();
+    for (int i = 0; i < labpos.n; i++) if (labpos.a[i] >= start && labpos.a[i] - start <= len) is_target[labpos.a[i] - start] = 1;
+    a_fp = 0;
+again:
+    a_fp_used = 0;
     aout.n = 0; abr.n = 0; afix.n = 0; a_float_flags = 0;
     x_code = code + start; x_base = start; x_i = 0;
-    a_fn_ns = ns; a_call_ns = a_call_rn = 0;
+    a_fn_ns = ns; a_call_ns = a_call_rn = 0; a_pushed = SLACK;          /* (the next push puts sp) */
     a_prologue(ns, rn);
-    while (x_i < len) { map[x_i] = aout.n; a_insn(); }
+    while (x_i < len) {
+        if (is_target[x_i]) a_pushed = SLACK;                     /* how far below sp a jump arrives is not known here */
+        map[x_i] = aout.n;
+        a_insn();
+    }
+    if (a_fp_used && !a_fp) { a_fp = 1; goto again; }
     map[len] = aout.n;
     for (int i = 0; i < abr.n; i++) {
         ABr *r = &abr.a[i];
@@ -545,5 +615,5 @@ static void a64_function(int start, int ns, int rn) {
     fixs.n = fn_fixs0;
     for (int i = 0; i < afix.n; i++) { Fix f = afix.a[i]; f.pos += start; VPUSH(fixs, f); }
     fixl.n = 0;
-    free(map);
+    free(map); free(is_target);
 }
