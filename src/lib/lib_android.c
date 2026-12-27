@@ -132,6 +132,10 @@ static void on_cmd(struct android_app *app, int32_t cmd) {
     AWin *w = cur;
     if (!w) return;
     if (cmd == APP_CMD_INIT_WINDOW || cmd == APP_CMD_WINDOW_RESIZED || cmd == APP_CMD_CONFIG_CHANGED) layout(w);
+    if (w->out && (cmd == APP_CMD_INIT_WINDOW || cmd == APP_CMD_TERM_WINDOW)) {
+        STable *t = new_event(w->vm, w->out, "visible");
+        table_set_str(w->vm, t, "on", 2, v_bool(cmd == APP_CMD_INIT_WINDOW));
+    }
     if (w->out && (cmd == APP_CMD_GAINED_FOCUS || cmd == APP_CMD_LOST_FOCUS)) {
         STable *t = new_event(w->vm, w->out, "focus");
         table_set_str(w->vm, t, "on", 2, v_bool(cmd == APP_CMD_GAINED_FOCUS));
@@ -169,8 +173,8 @@ static int am_poll(VM *vm, int argc, SpValue *argv, SpValue *ret) {
     w->out = out;
     w->vm = vm;
     pump((int)ms);
-    /* away from the screen: wait there, nothing is drawn */
-    while (!sp_android_app->window && !sp_android_app->destroyRequested) pump(250);
+    /* away from the screen: wait there, nothing is drawn; the program hears of it first (love.focus, love.visible) */
+    while (!sp_android_app->window && !sp_android_app->destroyRequested && out->len == 0) pump(250);
     if (sp_android_app->destroyRequested) (void)new_event(vm, out, "quit");
     w->out = NULL;
     return 0;

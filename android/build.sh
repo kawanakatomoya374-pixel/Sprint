@@ -2,7 +2,7 @@
 # Builds the app with a LÖVE game in it: sh android/build.sh [GAME_DIR] -> build/android/sprint-player.apk (arm64 only).
 # Needs `make` done once on this machine (the generated sources and the bytecode of lua and lovelua), and
 #   ANDROID_NDK        an NDK (r28c was used)
-#   ANDROID_BUILD_TOOLS  build-tools 36 (aapt2, zipalign, apksigner; apksigner needs Java)
+#   ANDROID_BUILD_TOOLS  build-tools 36 (aapt2, d8, zipalign, apksigner; d8, apksigner and javac need a JDK)
 #   ANDROID_JAR        platforms/android-36/android.jar
 # The APK is signed with a debug key made on the first build: it installs by hand, it is not for a store.
 set -eu
@@ -36,7 +36,10 @@ wait
 cp icon.png "$OUT/res/mipmap-xxhdpi/icon.png"
 "$ANDROID_BUILD_TOOLS/aapt2" compile --dir "$OUT/res" -o "$OUT/res.zip"
 "$ANDROID_BUILD_TOOLS/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" --manifest android/AndroidManifest.xml "$OUT/res.zip"
-(cd "$OUT/pkg" && zip -q -0 -r ../base.apk lib && zip -q -r ../base.apk assets)
+mkdir -p "$OUT/obj/classes"
+javac -source 11 -target 11 -Xlint:-options -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$OUT/obj/classes" android/java/dev/sprint/player/*.java
+"$ANDROID_BUILD_TOOLS/d8" --release --min-api 28 --lib "$ANDROID_JAR" --output "$OUT/pkg" "$OUT"/obj/classes/dev/sprint/player/*.class
+(cd "$OUT/pkg" && zip -q -0 -r ../base.apk lib && zip -q -r ../base.apk assets classes.dex)
 rm -f "$OUT/sprint-player.apk"
 "$ANDROID_BUILD_TOOLS/zipalign" -P 16 4 "$OUT/base.apk" "$OUT/sprint-player.apk"
 [ -f "$OUT/debug.keystore" ] || keytool -genkeypair -keystore "$OUT/debug.keystore" -storepass android -keypass android \

@@ -1,13 +1,16 @@
-/* The Android app: a NativeActivity that plays the LÖVE game it carries (assets/game.love) with `sprint love`.
+/* The Android app: a NativeActivity that plays, with `sprint love`, the LÖVE game it carries (assets/game.love) or the
+ * one OpenActivity.java was given.
  * What the game and the interpreter print goes to the log (adb logcat -s sprint) and to files/log.txt. */
 #include <android/asset_manager.h>
 #include <android/log.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 extern struct android_app *sp_android_app;
@@ -53,6 +56,25 @@ static int unpack(struct android_app *app, const char *path) {
     return ok && n == 0;
 }
 
+/* a game that OpenActivity left in next/ is moved to opened/ and played, once: from the icon, the game in the APK plays */
+static int take_opened(const char *dir, char *game, size_t cap) {
+    char next[1024], from[1400];
+    (void)snprintf(next, sizeof next, "%s/next", dir);
+    DIR *d = opendir(next);
+    if (!d) return 0;
+    int found = 0;
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        (void)snprintf(from, sizeof from, "%s/%s", next, e->d_name);
+        (void)snprintf(game, cap, "%s/opened", dir);
+        (void)mkdir(game, 0700);
+        (void)snprintf(game, cap, "%s/opened/%s", dir, e->d_name);
+        found = rename(from, game) == 0;
+    }
+    (void)closedir(d);
+    return found;
+}
+
 static void play(struct android_app *app) {
     const char *dir = app->activity->internalDataPath;
     static char game[1024], name[] = "sprint", love[] = "love";
@@ -60,9 +82,12 @@ static void play(struct android_app *app) {
     ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_FULLSCREEN | AWINDOW_FLAG_KEEP_SCREEN_ON, 0);
     (void)setenv("HOME", dir, 1);
     (void)chdir(dir);
-    (void)snprintf(game, sizeof game, "%s/game.love", dir);
-    int rc = 1;
-    if (unpack(app, game)) {
+    int rc = 1, have = take_opened(dir, game, sizeof game);
+    if (!have) {
+        (void)snprintf(game, sizeof game, "%s/game.love", dir);
+        have = unpack(app, game);
+    }
+    if (have) {
         char *argv[] = {name, love, game, NULL};
         rc = sprint_main(3, argv);
     } else (void)fprintf(stderr, "cannot unpack assets/game.love\n");
