@@ -26,6 +26,15 @@ __attribute__((noinline)) static double indexed(int n, double d) {
     return s;
 }
 
+/* "nothing unsigned is below zero": x86 compares with test, whose carry is always 0 */
+__attribute__((noinline)) static double below_zero(unsigned u, unsigned long long q, double d) {
+    unsigned zero = 0;
+    int a = u < zero, b = u >= zero, c = q < zero, e = q >= zero;
+    if (u < zero) d += 100;
+    if (q >= zero) d += 1000;
+    return d + a + 2 * b + 4 * c + 8 * e + (u < zero ? 16 : 32) + (q >= zero ? u : 7);
+}
+
 int main(int argc, char **argv) {
     static const long long in[] = {0, 1, -1, 3, 4096, -4096, 0x100000000LL, -77, 123456789};
     for (int i = 0; i < 9; i++) {
@@ -34,6 +43,7 @@ int main(int argc, char **argv) {
         printf("%lld %.1f\n", r, o);
     }
     printf("%.3f\n", indexed(argc + 31, argc * 0.125));
+    for (int i = 0; i < 9; i++) printf("%.1f\n", below_zero((unsigned)in[i], (unsigned long long)in[i], i * 0.5));
     cmp_fn f = argc > 0 ? strcmp : NULL;
     fprintf(stdout, "%d\n", f("a", "b") < 0);
     return 0;

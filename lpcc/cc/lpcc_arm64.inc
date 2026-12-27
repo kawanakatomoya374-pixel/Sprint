@@ -111,8 +111,9 @@ static int a_val(XOp *o, int bits, int tmp) {
 }
 static void a_wrote(XOp *o) { if (!o->mem && o->reg == RSP) a_sp(); }
 /* what set the flags: x86's CF means "borrow" after cmp and sub (ARM's C is its opposite), "carry" after add (the same), and is 0
- * after and / or / xor / test.  FL_NONE: a multiply or divide, whose flags are not made here. */
-enum { FL_SUB, FL_FLOAT, FL_ADD, FL_LOGIC, FL_NONE };
+ * after and / or / xor / test.  FL_SHIFT: as after test, but x86 has a bit of the value in CF, which is not made here.
+ * FL_NONE: a multiply or divide, whose flags are not made here. */
+enum { FL_SUB, FL_FLOAT, FL_ADD, FL_LOGIC, FL_NONE, FL_SHIFT };
 static int a_float_flags;
 /* kind: the /n of the 81 group: add 0, or 1, and 4, sub 5, xor 6, cmp 7 */
 static void a_alu(int kind, int bits, int d, int n, int m) {
@@ -179,7 +180,8 @@ static int a_cond(int cc) {
     static const int fc[16] = {-1, -1, 11, 10, 0, 1, 13, 12, -1, -1, 6, 7, -1, -1, -1, -1};
     int c = a_float_flags == FL_FLOAT ? fc[cc] : ic[cc];
     if (a_float_flags == FL_ADD) c = cc == 2 ? 2 : cc == 3 ? 3 : cc == 6 || cc == 7 ? -1 : c;
-    if (a_float_flags == FL_LOGIC) c = cc == 6 ? 0 : cc == 7 ? 1 : cc == 2 || cc == 3 ? -1 : c;
+    if (a_float_flags == FL_LOGIC) c = cc == 6 ? 0 : cc == 7 ? 1 : cc == 2 || cc == 3 ? cc : c;    /* C = 0: x86's below never (ARM cs), above-or-equal always (cc) */
+    if (a_float_flags == FL_SHIFT) c = cc == 6 ? 0 : cc == 7 ? 1 : cc == 2 || cc == 3 ? -1 : c;
     if (a_float_flags == FL_NONE) c = -1;
     if (c < 0) fail(0, "aarch64: unsupported condition %d", cc);
     return c;
@@ -484,7 +486,7 @@ static void a_insn(void) {
             else aw((w ? 0x93C00000u : 0x13800000u) | (uint32_t)v << 16 | (uint32_t)(kind == 0 ? (size - n) & (size - 1) : n) << 10 | (uint32_t)v << 5 | (uint32_t)d);
         }
         if (o.mem) a_ls(stop_(bits), bits / 8, 12, &o);
-        if (kind >= 4) { a_rrr(w ? 0xEA000000u : 0x6A000000u, 31, d, d); a_float_flags = FL_LOGIC; }    /* a shift leaves the zero and sign flags */
+        if (kind >= 4) { a_rrr(w ? 0xEA000000u : 0x6A000000u, 31, d, d); a_float_flags = FL_SHIFT; }    /* a shift leaves the zero and sign flags */
         else a_float_flags = FL_NONE;
         break;
     }
