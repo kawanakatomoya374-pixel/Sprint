@@ -2083,7 +2083,7 @@ static int ir_iv_try(void) {
                 if (y->d < 0 || defs[y->d] != 1 || ir_fl[y->d]) continue;
                 int kind = 0, src = -1, other = -1;
                 i64 step = 0, K = 0;
-                if (y->op == IR_EXT && y->w == 32 && y->sg && y->a == rv && rw == 32) { kind = 1; step = rstep; }
+                if (y->op == IR_EXT && y->w == 32 && y->sg && y->a == rv && rw == 32 && r->ntab == 1) { kind = 1; step = rstep; }    /* (long)i follows i only if i += step cannot wrap: a signed one */
                 else if (y->op == IR_BIN && y->w == 64 && (y->k == B_MUL || y->k == B_SHL) && defs[y->b] == 1 && di[y->b] >= 0 && ir_a[di[y->b]].op == IR_CONST) {
                     for (int q = 0; q < nivs; q++) if (ivv[q] == y->a) { src = q; }
                     if (src >= 0) {
@@ -3867,7 +3867,7 @@ static void ir_emit(IrIns *i, int lret, int last) {
             if (ir_imm[b] && ir_cv[b] > 0 && (ir_cv[b] & (ir_cv[b] - 1)) == 0) { sh = 0; while ((1LL << sh) < ir_cv[b]) sh++; }
             if (sh >= 0 && (k == B_UDIV || k == B_UMOD)) {
                 ir_to(real, a);
-                if (k == B_UDIV) { if (sh) ir_sh_ri(w, S_SHR, real, sh); }
+                if (k == B_UDIV) { if (sh) ir_sh_ri(w, S_SHR, real, sh); else if (w == 32) rr(0, 0x89, real, real); }    /* by 1: a 32-bit result still has a clear upper half */
                 else ir_alu_ri(w, A_AND, real, ir_cv[b] - 1);
                 ir_fin(i->d, real);
                 break;

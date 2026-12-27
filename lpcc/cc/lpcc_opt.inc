@@ -531,6 +531,13 @@ static int vn_cctest(int cc, int w, i64 a, i64 b) {
 }
 static void vn_mkconst(IrIns *x, i64 v) { int d = x->d; memset(x, 0, sizeof *x); x->op = IR_CONST; x->d = d; x->a = x->b = x->c = -1; x->imm = v; }
 static void vn_mkmov(IrIns *x, int a) { int d = x->d; memset(x, 0, sizeof *x); x->op = (u8)(ir_fl[d] ? IR_FMOV : IR_MOV); x->d = d; x->a = a; x->b = x->c = -1; }
+/* an operation that changes nothing (x + 0, x * 1, x & x ...) becomes a copy; a 32-bit one also cleared the upper half,
+ * which later passes rely on, so unless that half of x is known to be zero the clearing stays */
+static void vn_same(IrIns *x, int a) {
+    if (x->w != 32 || vt[vn_of(a)].zx <= 32) { vn_mkmov(x, a); return; }
+    int d = x->d;
+    memset(x, 0, sizeof *x); x->op = IR_EXT; x->d = d; x->a = a; x->b = x->c = -1; x->w = 32;
+}
 /* simplify an integer operation whose operands are known a little; the instruction may become a copy or a constant */
 static void vn_simplify(IrIns *x) {
     i64 ka = 0, kb = 0, r;
@@ -648,17 +655,17 @@ static void vn_simplify(IrIns *x) {
     if (a && !b && (k == B_ADD || k == B_MUL || k == B_AND || k == B_OR || k == B_XOR)) { int q = x->a; x->a = x->b; x->b = q; kb = ka; b = 1; a = 0; }
     if (vn_of(x->a) == vn_of(x->b)) {
         if (k == B_SUB || k == B_XOR) { vn_mkconst(x, 0); return; }
-        if (k == B_AND || k == B_OR) { vn_mkmov(x, x->a); return; }
+        if (k == B_AND || k == B_OR) { vn_same(x, x->a); return; }
     }
     if (!b) return;
     if (w == 32 && k <= B_XOR) kb = (int)kb;
     if (k == B_SUB && kb != -2147483647LL - 1 && kb != (i64)(1ULL << 63)) { k = x->k = B_ADD; kb = -kb; x->b = vn_kreg(kb); }
     if (kb == 0) {
-        if (k == B_ADD || k == B_OR || k == B_XOR || k == B_SHL || k == B_SHR || k == B_SAR || k == B_ROL) { vn_mkmov(x, x->a); return; }
+        if (k == B_ADD || k == B_OR || k == B_XOR || k == B_SHL || k == B_SHR || k == B_SAR || k == B_ROL) { vn_same(x, x->a); return; }
         if (k == B_MUL || k == B_AND) { vn_mkconst(x, 0); return; }
     }
-    if (kb == 1 && k == B_MUL) { vn_mkmov(x, x->a); return; }
-    if (kb == -1 && k == B_AND) { vn_mkmov(x, x->a); return; }
+    if (kb == 1 && k == B_MUL) { vn_same(x, x->a); return; }
+    if (kb == -1 && k == B_AND) { vn_same(x, x->a); return; }
     if (k == B_MUL && kb > 0 && (kb & (kb - 1)) == 0) { int s = 0; while ((1LL << s) < kb) s++; k = x->k = B_SHL; kb = s; x->b = vn_kreg(s); }
     Vn *e = &vt[vn_of(x->a)];
     if (k == B_SAR && (w == 32 ? e->zx < 32 : e->zx < 64)) {          /* a value that is not negative */
