@@ -180,13 +180,13 @@ $(BUILD)/rel/src/lib/lib_win32.o $(BUILD)/dbg/src/lib/lib_win32.o: src/lib/win32
 $(BUILD)/rel/src/lib/lib_snd.o $(BUILD)/dbg/src/lib/lib_snd.o: src/lib/snd_dec.inc src/lib/snd_mp3.inc src/lib/snd_mp3tab.inc src/lib/snd_fx.inc src/lib/snd_theora.inc src/lib/x11_ctl.inc src/lib/win32_ctl.inc
 $(BUILD)/rel/src/lib/lib_ttf.o $(BUILD)/dbg/src/lib/lib_ttf.o: src/lib/ttf.inc src/lib/ttf_mono.inc
 $(BUILD)/rel/src/lib/lib_phys.o $(BUILD)/dbg/src/lib/lib_phys.o: src/lib/box2d.inc
-$(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc
-$(BUILD)/dbg/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc
+$(BUILD)/rel/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_irarm64.inc
+$(BUILD)/dbg/lpcc/cc/lpcc.o: lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_irarm64.inc
 $(BUILD)/rel/lpcc/cc/lpcc.o: CFLAGS_REL += -w
 $(BUILD)/dbg/lpcc/cc/lpcc.o: CFLAGS_DBG += -w
 # the same for the Sprint OS kernel and user builds (os/os.mk)
 OSLPCC = $(BUILD)/os/k/lpcc/cc/lpcc.o $(BUILD)/os/u/lpcc/cc/lpcc.o
-$(OSLPCC): lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc
+$(OSLPCC): lpcc/cc/prelude.inc lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_irarm64.inc
 $(OSLPCC): OSKFLAGS += -w
 $(OSLPCC): OSUFLAGS += -w
 
@@ -249,17 +249,17 @@ lpcc/cc/prelude.inc: lpcc/cc/libc_head.h lpcc/cc/immintrin_head.h lpcc/cc/libc_l
 	{ echo '/* generated from libc_head.h and libc_lib.c by make; do not edit */'; \
 	  echo 'static const char PRELUDE_HEAD[] ='; cat lpcc/cc/libc_head.h lpcc/cc/immintrin_head.h | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/'; echo ';'; \
 	  echo 'static const char PRELUDE_LIB[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' lpcc/cc/libc_lib.c; echo ';'; } > $@
-$(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+$(BUILD)/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_irarm64.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
 
 # LPCC as a static-PIE Linux program: the form SprintOS's Linux layer (linuxd) can load (a fixed-address ET_EXEC below 512 GiB cannot be)
-$(BUILD)/lpcc-pie: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+$(BUILD)/lpcc-pie: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_irarm64.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)
 	$(CC) -O2 -static-pie -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
 
 # LPCC as a program for Sprint OS (the Shell runs it through the Linux layer): static-PIE, and what it writes is PIE by default
-$(BUILD)/os/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
+$(BUILD)/os/lpcc: lpcc/cc/lpcc.c lpcc/cc/lpcc_ir.inc lpcc/cc/lpcc_opt.inc lpcc/cc/lpcc_arm64.inc lpcc/cc/lpcc_irarm64.inc lpcc/cc/lpcc_main.c lpcc/cc/prelude.inc
 	@mkdir -p $(BUILD)/os
 	musl-gcc -static-pie -O2 -w -DLPCC_DEFAULT_PIE -o $@ lpcc/cc/lpcc.c lpcc/cc/lpcc_main.c
 

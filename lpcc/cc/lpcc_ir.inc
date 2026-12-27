@@ -4409,7 +4409,12 @@ static void ir_shorten(int c0) {
     free(w); free(sum);
 }
 /* Try the IR path for the function whose '{' is the current token. Returns 1 when the function was compiled. */
+static int na_ok(void), na_alloc(void);               /* lpcc_irarm64.inc: AArch64 straight from the IR */
+static void na_function(void), na_free(void);
+static int na_done(Id *name, int storage);
+static int na_used;
 static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
+    na_used = 0;
     static int on = -1;
     if (on < 0) { const char *e = getenv("LPCC_IR"); on = !(e && *e == '0') && !lpcc_noir; }
     if (ir_envb(7)) fprintf(stderr, "ir try %s on=%d san=%d opt=%d brace=%d va=%d np=%d\n", name->s, on, lpcc_san, lpcc_opt, is_p(P1('{')), ft->va, ft->np);
@@ -4545,8 +4550,15 @@ static int ir_function(Id *name, Type *ft, Id **pnames, int storage) {
     ir_tick(1);
     { static int dmp = -1; if (dmp < 0) dmp = getenv("LPCC_IR_DUMP") != NULL; if (dmp) ir_dump("opt"); }
     ir_vec();
+    int na = lpcc_arm64 && !IS_AGG(ft->ret) && na_ok();
+    na_fusing_off = na;
     ir_late();
     ir_slot_trim();
+    if (na) {
+        if (!na_ok()) ir_bail();
+        if (na_alloc()) return na_done(name, storage);
+        ir_bail();
+    }
     ir_tick(2);
     { static int nf = -1; if (nf < 0) nf = !getenv("LPCC_FP"); ir_nofp = nf; }
     ir_alloc();

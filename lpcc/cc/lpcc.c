@@ -6501,10 +6501,28 @@ static void insert_code(int at, const u8 *b, int n) {
 
 #include "lpcc_ir.inc"
 #include "lpcc_arm64.inc"
+#include "lpcc_irarm64.inc"
+static int na_done(Id *name, int storage) {          /* the function is compiled: put its AArch64 where ir_function puts x86-64 */
+    na_function();
+    na_free();
+    ir_err_jb = NULL;
+    Id *flab = lab_f(name);
+    fn_fixs0 = fixs.n;
+    def_label(flab, 1, cpos());
+    if (storage == KW_STATIC) flab->lstatic = 1;
+    int start = clen;
+    for (int i = 0; i < aout.n; i++) B(aout.p[i]);
+    for (int i = 0; i < afix.n; i++) { Fix f = afix.a[i]; f.pos += start; VPUSH(fixs, f); }
+    for (int i = 0; i < ir_n; i++) free(ir_a[i].args);
+    free(ir_snap); ir_snap = NULL;
+    fixl.n = 0;
+    na_used = 1;
+    return 1;
+}
 static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
     gotos.n = 0;
     if (ir_function(name, ft, pnames, storage)) {
-        if (lpcc_arm64) a64_function((int)lab_f(name)->loff, 0, 0);
+        if (lpcc_arm64 && !na_used) a64_function((int)lab_f(name)->loff, 0, 0);
         return;
     }
     fn_lab0 = labpos.n; fn_fixs0 = fixs.n; a64_asm_seen = 0;

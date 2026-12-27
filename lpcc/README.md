@@ -157,8 +157,10 @@ The IR path costs 5 to 10 times the time of TCC. In 2026-12 it first became abou
 
 ## AArch64 (`-target aarch64`)
 
-Android / ARM64 objects. Each function is generated as usual and then rewritten instruction by instruction to AArch64
-(`lpcc_arm64.inc`); an instruction the rewrite does not know is an error. The x86-64 path is unchanged.
+Android / ARM64 objects. A function with only integer work (no floating point) is compiled from the IR straight to AArch64,
+with its own register allocation (`lpcc_irarm64.inc`; `LPCC_A64IR=0` turns this off). Any other function is generated as
+x86-64 and then rewritten instruction by instruction (`lpcc_arm64.inc`); an instruction the rewrite does not know is an
+error. The x86-64 output is unchanged.
 
 ```sh
 NDK=/path/to/android-ndk; TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64
@@ -167,21 +169,21 @@ $TC/bin/aarch64-linux-android28-clang -static file.o -o prog          # link wit
 ANDROID_NDK=$NDK sh lpcc/tests/arm64.sh                               # run under qemu-aarch64, compare with clang
 ```
 
-Test result: 110 passed, 8 failed, 13 skipped. LPCC built for AArch64 (then `-target aarch64` is the default) and LPCC built by
+Test result: 111 passed, 8 failed, 13 skipped. LPCC built for AArch64 (then `-target aarch64` is the default) and LPCC built by
 LPCC produce the same objects. Not run on a device yet.
 
-The IR backend runs as on x86-64 (`-O1` by default); what it emits is rewritten the same way. Under qemu-aarch64, best of 3
-(qemu's times are only a rough guide to a real core):
+Under qemu-aarch64, best of 3 (qemu's times are only a rough guide to a real core); "translated" is `-O1` with
+`LPCC_A64IR=0`:
 
-| | `-O0` | `-O1` | clang `-O0` | clang `-O2` |
-|---|---|---|---|---|
-| sieve | 598 ms | 270 ms | 411 ms | 220 ms |
-| fib(32) | 125 ms | 95 ms | 90 ms | 52 ms |
-| 200x200 matrix product | 534 ms | 401 ms | 442 ms | 354 ms |
-| hash table | 721 ms | 691 ms | 703 ms | 686 ms |
+| | `-O0` | `-O1` translated | `-O1` | clang `-O0` | clang `-O2` |
+|---|---|---|---|---|---|
+| sieve | 602 ms | 270 ms | 219 ms | 419 ms | 223 ms |
+| fib(32) | 127 ms | 95 ms | 83 ms | 91 ms | 55 ms |
+| 200x200 matrix product (double) | 538 ms | 401 ms | 405 ms | 443 ms | 351 ms |
+| hash table | 735 ms | 691 ms | 705 ms | 720 ms | 701 ms |
 
-`-O2` measured the same as `-O1` on these. The code of each function is still a translation: calls and frames are heavier than
-clang's (`fib` is 424 bytes against 236).
+Code size of the integer programs: sieve 352 -> 192 bytes, fib 424 -> 188, hash 564 -> 376. The straight path only chooses
+registers and instructions: no scheduling, no address-mode search, no tail calls. `-O2` measured the same as `-O1`.
 
 Not done:
 - `.o` output only (`-c`); no vectorisation, no tail calls, no jump tables; a function that passes or takes

@@ -1943,12 +1943,13 @@ static void ir_postinc(void) {
     for (int i = 0; i < ir_n; i++) { if (ir_a[i].op == IR_JMP && ir_a[i].lab == -1) continue; if (j != i) ir_a[j] = ir_a[i]; j++; }
     ir_n = j;
 }
+static int na_fusing_off;          /* AArch64 from the IR has no memory operands to fuse into */
 static void ir_late(void) {
     static int lv = -1;
     if (lv < 0) { const char *e = getenv("LPCC_LATE"); lv = e ? atoi(e) : 15; }
     if (lv & 1) for (int t = 0; t < 4 && ir_ifconv(); t++) {}
     if (!(vt_xm & 524288)) { lt_count(); ir_postinc(); }
-    if (lv & 2) ir_fuse();
+    if ((lv & 2) && !na_fusing_off) ir_fuse();
     if (!(vt_xm & 16384)) ir_jj();
     ir_dce();
     ir_exits(lv >> 2);
