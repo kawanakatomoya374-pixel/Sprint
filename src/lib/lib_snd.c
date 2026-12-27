@@ -28,6 +28,12 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #endif
+#if defined(__ANDROID__)
+#include <aaudio/AAudio.h>
+#include <stdatomic.h>
+static atomic_int app_paused;   /* the app is not in front: nothing is mixed, so what plays stays where it is */
+void snd_app_paused(int on) { atomic_store(&app_paused, on); }
+#endif
 #define RATE 44100
 #define BLOCK 512
 #include "snd_fx.inc"
@@ -404,6 +410,59 @@ static DWORD WINAPI output(LPVOID none) {
 }
 static int output_start(void) { HANDLE t = CreateThread(NULL, 0, output, NULL, 0, NULL); if (!t) return 0; CloseHandle(t); return 1; }
 static void nap(void) { Sleep(1); }
+#elif SND_THREAD && defined(__ANDROID__)
+static AAudioStream *stream_open(void) {
+    AAudioStreamBuilder *b = NULL;
+    AAudioStream *s = NULL;
+    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return NULL;
+    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+    AAudioStreamBuilder_setChannelCount(b, 2);
+    AAudioStreamBuilder_setSampleRate(b, RATE);
+    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    if (AAudioStreamBuilder_openStream(b, &s) != AAUDIO_OK) s = NULL;
+    (void)AAudioStreamBuilder_delete(b);
+    if (!s) return NULL;
+    /* what is queued is heard late: four blocks (46 ms) are enough to ride out a busy moment */
+    int32_t size = 4 * BLOCK;
+    if (size < 2 * AAudioStream_getFramesPerBurst(s)) size = 2 * AAudioStream_getFramesPerBurst(s);
+    (void)AAudioStream_setBufferSizeInFrames(s, size);
+    if (AAudioStream_requestStart(s) != AAUDIO_OK) { (void)AAudioStream_close(s); return NULL; }
+    return s;
+}
+static void nap_ms(long ms) { const struct timespec t = {0, ms * 1000000L}; nanosleep(&t, NULL); }
+static void *output(void *none) {
+    (void)none;
+    AAudioStream *s = stream_open();
+    lock();
+    S.ready = s ? 1 : -1;
+    unlock();
+    if (!s) return NULL;
+    int16_t out[BLOCK * 2];
+    for (;;) {
+        if (atomic_load(&app_paused)) {
+            if (s) { (void)AAudioStream_close(s); s = NULL; }
+            nap_ms(20);
+            continue;
+        }
+        if (!s && !(s = stream_open())) { nap_ms(100); continue; }
+        lock();
+        mix(out, BLOCK);
+        unlock();
+        for (int at = 0; at < BLOCK;) {
+            const aaudio_result_t k = AAudioStream_write(s, out + at * 2, BLOCK - at, 200000000);
+            if (k < 0) { (void)AAudioStream_close(s); s = NULL; break; }   /* headphones plugged in or out: a new stream */
+            if (k == 0 && atomic_load(&app_paused)) break;
+            at += k;
+        }
+    }
+}
+static int output_start(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, output, NULL) != 0) return 0;
+    pthread_detach(t);
+    return 1;
+}
+static void nap(void) { nap_ms(1); }
 #elif SND_THREAD
 typedef int (*PcmOpen)(void **, const char *, int, int);
 typedef int (*PcmParams)(void *, int, int, unsigned, unsigned, int, unsigned);

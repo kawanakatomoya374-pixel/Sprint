@@ -7,6 +7,27 @@ local paddle, ball, bricks, sparks
 local state, score, lives, best = "ready", 0, 3, 0
 local colors = {{0.90, 0.30, 0.35}, {0.95, 0.60, 0.25}, {0.95, 0.85, 0.35}, {0.40, 0.80, 0.45}, {0.35, 0.60, 0.95}}
 
+-- the sounds are made here: short square waves, and a quiet bass line that loops while the ball is in play
+local function tone(freqs, step, volume)
+    local rate = 44100
+    local n = math.floor(rate * step)
+    local data = love.sound.newSoundData(n * #freqs, rate, 16, 1)
+    for k, f in ipairs(freqs) do
+        for i = 0, n - 1 do
+            local fade = math.min(1, i / 200, (n - i) / 800)
+            local v = (i * f / rate) % 1 < 0.5 and 1 or -1
+            data:setSample((k - 1) * n + i, f > 0 and v * volume * fade or 0)
+        end
+    end
+    return love.audio.newSource(data, "static")
+end
+local sounds, music
+
+local function play(name)
+    sounds[name]:stop()
+    sounds[name]:play()
+end
+
 local function reset_ball()
     ball = Ball.new(paddle.x + paddle.w / 2, paddle.y - 10)
     state = "ready"
@@ -40,6 +61,10 @@ function love.load()
     sparks:setSpeed(40, 160)
     sparks:setSpread(math.pi * 2)
     sparks:setLinearAcceleration(0, 200, 0, 300)
+    sounds = {brick = tone({880, 1320}, 0.04, 0.25), paddle = tone({440}, 0.06, 0.25), wall = tone({220}, 0.03, 0.2),
+              lost = tone({330, 262, 196}, 0.14, 0.25), won = tone({523, 659, 784, 1047}, 0.12, 0.25)}
+    music = tone({110, 0, 110, 131, 0, 131, 147, 0, 98, 0, 98, 123}, 0.18, 0.07)
+    music:setLooping(true)
     best = tonumber(love.filesystem.read("best.txt") or "") or 0
     new_game()
 end
@@ -56,10 +81,16 @@ function love.update(dt)
         return
     end
     ball:update(dt)
-    if ball.x < ball.r then ball.vx = math.abs(ball.vx) end
-    if ball.x > W - ball.r then ball.vx = -math.abs(ball.vx) end
-    if ball.y < ball.r then ball.vy = math.abs(ball.vy) end
+    if ball.x < ball.r and ball.vx < 0 or ball.x > W - ball.r and ball.vx > 0 then
+        ball.vx = -ball.vx
+        play("wall")
+    end
+    if ball.y < ball.r and ball.vy < 0 then
+        ball.vy = -ball.vy
+        play("wall")
+    end
     if ball.vy > 0 and ball:hit(paddle) then
+        play("paddle")
         ball.vx = (ball.x - paddle.x - paddle.w / 2) * 6
         ball.vy = -math.min(420, math.abs(ball.vy) * 1.03)
     end
@@ -68,13 +99,20 @@ function love.update(dt)
         if ball:hit(b) then
             table.remove(bricks, i)
             score = score + b.points
+            play("brick")
             burst(b.x + b.w / 2, b.y + b.h / 2, b.color)
             break
         end
     end
-    if #bricks == 0 then state = "won" end
+    if #bricks == 0 then
+        state = "won"
+        play("won")
+        music:stop()
+    end
     if ball.y > H + 20 then
         lives = lives - 1
+        play("lost")
+        music:stop()
         if lives == 0 then state = "lost" else reset_ball() end
     end
     if (state == "won" or state == "lost") and score > best then
@@ -114,5 +152,6 @@ function love.keypressed(key)
     elseif key == "space" then
         if state == "won" or state == "lost" then new_game() end
         state = "play"
+        music:play()
     end
 end

@@ -19,6 +19,7 @@ const NativeDesc lib_android_fns[] = {{"open", 3, 3, and_unsupported}, {NULL, 0,
 #include "canvas.h"
 
 struct android_app *sp_android_app;   /* set by android_main */
+void snd_app_paused(int on);          /* lib_snd.c */
 
 typedef struct AWin {
     int w, h, open;           /* the canvas size the program asked for */
@@ -126,6 +127,8 @@ static void layout(AWin *w) {
 
 static void on_cmd(struct android_app *app, int32_t cmd) {
     (void)app;
+    if (cmd == APP_CMD_PAUSE) snd_app_paused(1);
+    if (cmd == APP_CMD_RESUME) snd_app_paused(0);
     AWin *w = cur;
     if (!w) return;
     if (cmd == APP_CMD_INIT_WINDOW || cmd == APP_CMD_WINDOW_RESIZED || cmd == APP_CMD_CONFIG_CHANGED) layout(w);

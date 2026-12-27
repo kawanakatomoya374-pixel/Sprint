@@ -30,7 +30,7 @@ done
 wait
 # 16 KB pages (Android 15 and later); the activity's entry point is kept in although nothing here calls it
 "$CC" -shared -o "$OUT/pkg/lib/arm64-v8a/libsprint.so" $objs -u ANativeActivity_onCreate \
-    -Wl,-z,max-page-size=16384 -Wl,--no-undefined -landroid -llog -lm -ldl
+    -Wl,-z,max-page-size=16384 -Wl,--no-undefined -landroid -laaudio -llog -lm -ldl
 "$TC/llvm-strip" "$OUT/pkg/lib/arm64-v8a/libsprint.so"
 (cd "$GAME" && zip -qr - .) > "$OUT/pkg/assets/game.love"
 cp icon.png "$OUT/res/mipmap-xxhdpi/icon.png"
