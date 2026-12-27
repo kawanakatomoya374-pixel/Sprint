@@ -169,7 +169,7 @@ $TC/bin/aarch64-linux-android28-clang -static file.o -o prog          # link wit
 ANDROID_NDK=$NDK sh lpcc/tests/arm64.sh                               # run under qemu-aarch64, compare with clang
 ```
 
-Test result: 111 passed, 8 failed, 13 skipped. LPCC built for AArch64 (then `-target aarch64` is the default) and LPCC built by
+Test result: 113 passed, 8 failed, 13 skipped. LPCC built for AArch64 (then `-target aarch64` is the default) and LPCC built by
 LPCC produce the same objects. Not run on a device yet.
 
 Under qemu-aarch64, best of 3 (qemu's times are only a rough guide to a real core); "translated" is `-O1` with

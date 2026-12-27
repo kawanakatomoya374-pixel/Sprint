@@ -7,6 +7,7 @@
  * them; the 7th and 8th are loaded from the emulated stack before every call and pushed there again by the prologue.
  * x28 is the x86 stack with its 8-byte slots; sp follows it, rounded down to 16.  x12..x17 are scratch. */
 static const int A_R[16] = {9, 3, 2, 19, 28, 29, 1, 0, 4, 5, 10, 11, 20, 21, 22, 23};
+static int na_mask(u64 v, int w);                 /* lpcc_irarm64.inc: the bitmask immediate, or -1 */
 typedef struct { u8 *p; int n, cap; } ABuf;
 static ABuf aout;
 static void aw(uint32_t w) {
@@ -70,17 +71,17 @@ typedef struct { int at, target; int cond; } ABr;               /* cond: -1 b, -
 static VEC(ABr) abr;
 static VEC(Fix) afix;
 
-static void a_symaddr(Id *sym) {                                 /* x16 = &sym; the object writer relocates the two words */
+static void a_symaddr(int r, Id *sym) {                          /* r = &sym; the object writer relocates the two words */
     Fix f = {aout.n, sym, 11, 0};
     VPUSH(afix, f);
-    aw(0x90000010u); aw(0x91000210u);
+    aw(0x90000000u | (uint32_t)r); aw(0x91000000u | (uint32_t)r << 5 | (uint32_t)r);
 }
 /* the address of a memory operand, as base register + an offset a load or store of `size` bytes can hold */
 static int a_addr(XOp *o, int size, int *off) {
     int b;
     i64 d = o->disp;
     *off = 0;
-    if (o->rip == 2) { a_symaddr(o->sym); b = 16; d = o->off; }
+    if (o->rip == 2) { a_symaddr(16, o->sym); b = 16; d = o->off; }
     else if (o->rip == 1) { ABr r = {aout.n, o->lab, -2}; VPUSH(abr, r); aw(0x10000010u); b = 16; d = 0; }
     else if (o->base < 0) { a_imm(16, 0); b = 16; }
     else b = A_R[o->base];
@@ -92,6 +93,10 @@ static int a_addr(XOp *o, int size, int *off) {
 }
 /* op: the unsigned-offset form of a load or store */
 static void a_ls(uint32_t op, int size, int rt, XOp *o) {
+    if (!o->rip && o->base >= 0 && o->idx >= 0 && !o->disp && (!o->sc || 1 << o->sc == size)) {          /* [base, index, lsl #n] */
+        aw((op & ~0x01000000u) | 0x00206800u | (o->sc ? 1u << 12 : 0) | (uint32_t)A_R[o->idx] << 16 | (uint32_t)A_R[o->base] << 5 | (uint32_t)rt);
+        return;
+    }
     int off, b = a_addr(o, size, &off);
     if (off >= 0 && off % size == 0) aw(op | (uint32_t)(off / size) << 10 | (uint32_t)b << 5 | (uint32_t)rt);
     else aw((op & ~0x01000000u) | (uint32_t)(off & 511) << 12 | (uint32_t)b << 5 | (uint32_t)rt);
@@ -138,6 +143,28 @@ static void a_alu(int kind, int bits, int d, int n, int m) {
     else if (kind == 7) a_rrr(0x6B000000u | sf, 31, n, m);
     else if (kind == 4) a_rrr(0x6A000000u | sf, d, n, m);
     else { a_rrr((kind == 1 ? 0x2A000000u : 0x4A000000u) | sf, d, n, m); a_rrr(0x6A000000u | sf, 31, d, d); }
+}
+/* r = r <kind> v in one instruction, if v fits one.  A negative v adds what would be subtracted (and the other way round):
+ * the flags come out the same, the carry included */
+static int a_alu_imm(int kind, int bits, int r, i64 v) {
+    uint32_t sf = bits == 64 ? 0x80000000u : 0, rn = (uint32_t)r << 5, rd = (uint32_t)(kind == 7 ? 31 : r);
+    if (kind == 0 || kind == 5 || kind == 7) {
+        i64 m = v < 0 ? -v : v;
+        uint32_t sh = 0;
+        if (m >= 4096 && !(m & 4095) && m < 1 << 24) { m >>= 12; sh = 1u << 22; }
+        if (m < 0 || m >= 4096) return 0;
+        int sb = (kind != 0) ^ (v < 0);
+        aw(sf | (sb ? 0x71000000u : 0x31000000u) | sh | (uint32_t)m << 10 | rn | rd);
+        a_float_flags = kind == 0 ? FL_ADD : FL_SUB;
+        return 1;
+    }
+    if (kind != 1 && kind != 4 && kind != 6) return 0;
+    int mask = na_mask((u64)v, bits);
+    if (mask < 0) return 0;
+    aw(sf | (kind == 4 ? 0x72000000u : kind == 1 ? 0x32000000u : 0x52000000u) | (uint32_t)mask << 10 | rn | rd);
+    if (kind != 4) a_rrr(0x6A000000u | sf, 31, r, r);
+    a_float_flags = FL_LOGIC;
+    return 1;
 }
 /* dst = dst <kind> src, where either side may be memory */
 static void a_binop(int kind, int bits, XOp *dst, int srcreg) {
@@ -228,6 +255,14 @@ static void a_sse(int pre, int op, int rex) {
     int w = (rex >> 3) & 1, x = x_modrm(rex, &o, op == 0x70);
     if (x >= 8) a_fp_used = 1;
     uint32_t dbl = pre == 0xF2 ? 0x00400000u : 0;
+    if ((op == 0x57 || (op == 0xEF && pre == 0x66)) && !o.mem && o.reg == x) {    /* cleared only to break x86's partial-register */
+        const u8 *q = x_code + x_i;                                             /* dependency before cvtsi2ss / sd: scvtf writes it all */
+        if (*q == 0xF2 || *q == 0xF3) {
+            int r = (q[1] & 0xF0) == 0x40 ? q[1] : 0;
+            q += r ? 2 : 1;
+            if (q[0] == 0x0F && q[1] == 0x2A && (((q[2] >> 3) & 7) | ((r & 4) << 1)) == x) return;
+        }
+    }
     int scalar = pre == 0xF2 || pre == 0xF3, sz = pre == 0xF2 ? 8 : pre == 0xF3 ? 4 : 16;
     int src = o.mem ? 16 : o.reg;                                   /* v16 is scratch */
     if (op == 0x10 || op == 0x28 || (op == 0x6F && pre != 0)) {
@@ -356,11 +391,7 @@ static void a_insn(void) {
         if (op == 0x80) bits = 8;
         int kind = x_modrm(rex, &o, ilen) & 7;
         i64 v = x_imm(ilen);
-        if (!o.mem && bits >= 32 && o.reg != RSP && v >= 0 && v < 4096 && (kind == 0 || kind == 5 || kind == 7)) {       /* an immediate fits */
-            aw((bits == 64 ? 0x80000000u : 0) | (kind == 0 ? 0x31000000u : 0x71000000u) | (uint32_t)v << 10 | (uint32_t)A_R[o.reg] << 5 | (uint32_t)(kind == 7 ? 31 : A_R[o.reg]));
-            a_float_flags = kind == 0 ? FL_ADD : FL_SUB;
-            break;
-        }
+        if (!o.mem && bits >= 32 && a_alu_imm(kind, bits, A_R[o.reg], v)) { if (kind != 7) a_wrote(&o); break; }
         a_imm(15, v);
         a_binop(kind, bits, &o, 15);
         break;
@@ -382,7 +413,9 @@ static void a_insn(void) {
         break;
     }
     case 0x8D: {
-        int reg = x_modrm(rex, &o, 0), off, b = a_addr(&o, 1, &off);
+        int reg = x_modrm(rex, &o, 0), off, b;
+        if (o.rip == 2 && o.idx < 0 && !o.off && w && reg != RSP) { a_symaddr(A_R[reg], o.sym); break; }
+        b = a_addr(&o, 1, &off);
         if (off >= 0) a_adj(0, A_R[reg], b, off);
         else a_adj(1, A_R[reg], b, -off);
         if (!w) a_mov(0, A_R[reg], A_R[reg]);
@@ -571,6 +604,47 @@ static void a_insn(void) {
     }
 }
 
+static uint32_t a_get(int at) { uint32_t w = 0; for (int k = 0; k < 4; k++) w |= (uint32_t)aout.p[at + k] << (8 * k); return w; }
+/* are the flags set just before `at` read before they are set again?  Unsure counts as yes. */
+static int a_flags_read(int at, const int *map, int start) {
+    for (int steps = 0; steps < 64 && at < aout.n; steps++, at += 4) {
+        uint32_t w = a_get(at);
+        if ((w & 0xFF000000u) == 0x54000000u || (w & 0x1FE00000u) == 0x1A800000u || (w & 0x1FE00000u) == 0x1A000000u) return 1;  /* b.cond, csel, adc */
+        if ((w & 0x3F000000u) == 0x2B000000u || (w & 0x3F000000u) == 0x31000000u || (w & 0x7F800000u) == 0x6A000000u ||
+            (w & 0x7F800000u) == 0x72000000u || (w & 0xFF20FC07u) == 0x1E202000u) return 0;          /* adds subs ands fcmp */
+        if ((w & 0xFC000000u) == 0x94000000u || (w & 0xFE000000u) == 0xD6000000u) return 0;           /* a call, return or jump table */
+        if ((w & 0x7E000000u) == 0x34000000u || (w & 0x7E000000u) == 0x36000000u) return 1;           /* cbz, tbz */
+        if ((w & 0xFC000000u) == 0x14000000u) {
+            int i = 0;
+            while (i < abr.n && abr.a[i].at != at) i++;
+            if (i == abr.n) return 1;
+            int x = labpos.a[abr.a[i].target];
+            if (x < start || map[x - start] < 0) return 1;
+            at = map[x - start] - 4;
+        }
+    }
+    return 1;
+}
+/* x86 sets the flags in most instructions, so the translation is full of tst nobody reads: takes those out */
+static void a_drop_tests(int *map, int len, int start) {
+    int *to = malloc(sizeof(int) * (size_t)(aout.n / 4 + 1));
+    if (!to) abort();
+    int n = 0;
+    for (int at = 0; at < aout.n; at += 4) {
+        uint32_t w = a_get(at);
+        int dead = (w & 0x7F20001Fu) == 0x6A00001Fu && !a_flags_read(at + 4, map, start);
+        to[at / 4] = n;
+        if (!dead) n += 4;
+    }
+    to[aout.n / 4] = n;
+    for (int at = 0; at < aout.n; at += 4) if (to[at / 4 + 1] != to[at / 4]) memmove(aout.p + to[at / 4], aout.p + at, 4);
+    for (int i = 0; i <= len; i++) if (map[i] >= 0) map[i] = to[map[i] / 4];
+    for (int i = 0; i < abr.n; i++) abr.a[i].at = to[abr.a[i].at / 4];
+    for (int i = 0; i < afix.n; i++) afix.a[i].pos = to[afix.a[i].pos / 4];
+    aout.n = n;
+    free(to);
+}
+
 /* rewrite code[start, clen) */
 static void a64_function(int start, int ns, int rn) {
     int len = clen - start;
@@ -594,6 +668,7 @@ again:
     }
     if (a_fp_used && !a_fp) { a_fp = 1; goto again; }
     map[len] = aout.n;
+    a_drop_tests(map, len, start);
     for (int i = 0; i < abr.n; i++) {
         ABr *r = &abr.a[i];
         int x = labpos.a[r->target];

@@ -327,7 +327,7 @@ static void na_mem(uint32_t op, int size, int rt, int base, i64 off) {
 static void na_access(IrIns *i, uint32_t op, int size, int rt_is_value) {
     i64 off = i->imm;
     int base;
-    if (i->sym) { a_symaddr(i->sym); base = NX16; }
+    if (i->sym) { a_symaddr(16, i->sym); base = NX16; }
     else if (i->lab) { off += ir_slots[i->lab - 1].off; base = 31; }
     else base = na_src(i->a, NX16);
     if (i->c >= 0) {
@@ -520,7 +520,7 @@ static void na_function(void) {
             na_fin(i->d, d);
             break;
         }
-        case IR_ADDRSYM: { a_symaddr(i->sym); int d = na_dst(i->d); if (d != NX16) a_mov(1, d, NX16); na_fin(i->d, d); break; }
+        case IR_ADDRSYM: { a_symaddr(16, i->sym); int d = na_dst(i->d); if (d != NX16) a_mov(1, d, NX16); na_fin(i->d, d); break; }
         case IR_COPY: {
             i64 sz = i->imm, o = 0;
             na_to(NX17, i->a);

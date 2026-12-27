@@ -7357,7 +7357,7 @@ static u8 *link_obj(size_t *outn) {
             if (f->kind == 10) { Rel r = {f->pos, sym, 283, add}; VPUSH(rt, r); }
             else {
                 Rel hi = {f->pos, sym, l->ltype ? 275 : 311, add}, lo = {f->pos + 4, sym, l->ltype ? 277 : 312, add};
-                if (!l->ltype) put32(code, f->pos + 4, 0xF9400210);        /* ldr x16, [x16]: through the GOT */
+                if (!l->ltype) put32(code, f->pos + 4, 0xF9400000u | (code[f->pos] & 31) * 33u);        /* ldr r, [r]: through the GOT, r as the adrp has it */
                 VPUSH(rt, hi); VPUSH(rt, lo);
             }
         } else if (l->ltype) {
