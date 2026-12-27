@@ -15,6 +15,7 @@ import sys
 import time
 import _x11
 import _win32
+import _android
 
 # Interface every backend implements.
 export class Backend:
@@ -186,12 +187,22 @@ export class Win32 extends Native:
     override func host_open(self, w, h, title):
         return _win32.open(w, h, title)
 
+# The screen of an Android app.
+export class Android extends Native:
+    override func init(self):
+        self.name = "android"
+        self.live = true
+    override func host_open(self, w, h, title):
+        return _android.open(w, h, title)
+
 func native_backend():
+    if sys.platform == "android":
+        return Android()
     if sys.platform == "windows":
         return Win32()
     return X11()
 
-const FACTORIES = {headless: () => Headless(), x11: () => X11(), win32: () => Win32(), native: native_backend}
+const FACTORIES = {headless: () => Headless(), x11: () => X11(), win32: () => Win32(), android: () => Android(), native: native_backend}
 
 # register(name, factory): factory() returns a Backend. Replaces an earlier backend of that name.
 export func register(name, factory):

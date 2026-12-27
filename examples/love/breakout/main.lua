@@ -1,5 +1,5 @@
 -- Breakout for LÖVE 11: sprint love examples/love/breakout
--- Left / right or the mouse move the paddle, space starts, escape quits.
+-- Left / right or the mouse move the paddle, space or a click starts, escape quits.
 local Ball = require "ball"
 
 local W, H = love.graphics.getDimensions()
@@ -96,12 +96,16 @@ function love.draw()
     love.graphics.setColor(1, 1, 1)
     love.graphics.print(("Score %d   Best %d"):format(score, best), 20, 16)
     love.graphics.printf("Lives " .. lives, 0, 16, W - 20, "right")
-    local text = ({ready = "Press space", won = "You win! Space plays again", lost = "Game over. Space plays again"})[state]
+    local text = ({ready = "Tap or press space", won = "You win! Tap to play again", lost = "Game over. Tap to play again"})[state]
     if text then love.graphics.printf(text, 0, H / 2 + 40, W, "center") end
 end
 
 function love.mousemoved(x)
     paddle.x = math.max(0, math.min(W - paddle.w, x - paddle.w / 2))
+end
+
+function love.mousepressed()   -- a click or a tap starts the ball, as space does
+    love.keypressed("space")
 end
 
 function love.keypressed(key)

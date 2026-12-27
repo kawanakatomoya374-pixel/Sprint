@@ -679,7 +679,7 @@ static const ModDesc modules[] = {
     {"math", math_fns, math_consts}, {"str", str_fns, no_consts}, {"table", table_fns, no_consts},
     {"io", io_fns, no_consts}, {"sys", sys_fns, sys_consts}, {"time", time_fns, no_consts},
     {"gc", gc_fns, no_consts}, {"coroutine", co_fns, no_consts},
-    {"json", lib_json_fns, no_consts}, {"gfx", lib_gfx_fns, no_consts}, {"_love", lib_love_fns, no_consts}, {"_phys", lib_phys_fns, no_consts}, {"_ldata", lib_ldata_fns, no_consts}, {"_gl", lib_gl_fns, no_consts}, {"_ttf", lib_ttf_fns, no_consts}, {"_snd", lib_snd_fns, no_consts}, {"_joy", lib_joy_fns, no_consts}, {"_lua", lib_lua_fns, no_consts}, {"random", lib_random_fns, no_consts}, {"fs", lib_fs_fns, no_consts}, {"_ffi", lib_ffi_fns, no_consts}, {"_x11", lib_x11_fns, no_consts}, {"_win32", lib_win32_fns, no_consts}, {"typed", lib_typed_fns, no_consts}, {"hash", lib_hash_fns, no_consts}, {"sslcore", lib_sslcore_fns, no_consts}, {"lpcc", lib_lpcc_fns, no_consts}, {"vt", lib_vt_fns, no_consts}, {"compress", lib_compress_fns, no_consts}, {NULL, NULL, NULL}};
+    {"json", lib_json_fns, no_consts}, {"gfx", lib_gfx_fns, no_consts}, {"_love", lib_love_fns, no_consts}, {"_phys", lib_phys_fns, no_consts}, {"_ldata", lib_ldata_fns, no_consts}, {"_gl", lib_gl_fns, no_consts}, {"_ttf", lib_ttf_fns, no_consts}, {"_snd", lib_snd_fns, no_consts}, {"_joy", lib_joy_fns, no_consts}, {"_lua", lib_lua_fns, no_consts}, {"random", lib_random_fns, no_consts}, {"fs", lib_fs_fns, no_consts}, {"_ffi", lib_ffi_fns, no_consts}, {"_x11", lib_x11_fns, no_consts}, {"_win32", lib_win32_fns, no_consts}, {"_android", lib_android_fns, no_consts}, {"typed", lib_typed_fns, no_consts}, {"hash", lib_hash_fns, no_consts}, {"sslcore", lib_sslcore_fns, no_consts}, {"lpcc", lib_lpcc_fns, no_consts}, {"vt", lib_vt_fns, no_consts}, {"compress", lib_compress_fns, no_consts}, {NULL, NULL, NULL}};
 
 const ModDesc *lib_find_module(const VM *vm, const char *name, size_t len) {
     for (int i = 0; modules[i].name; i++)
@@ -717,7 +717,9 @@ SpValue lib_module_value(VM *vm, const char *name) {
             for (int i = 0; i < vm->prog_argc; i++) (void)array_push(vm, a, vstr(vm, vm->prog_argv[i], strlen(vm->prog_argv[i])));
             v = v_obj(T_ARRAY, a);
         } else if (strcmp(c->name, "platform") == 0) {
-#if defined(__linux__)
+#if defined(__ANDROID__)
+            v = vm->deterministic ? vstr(vm, "other", 5) : vstr(vm, "android", 7);
+#elif defined(__linux__)
             v = vstr(vm, vm->deterministic ? "other" : "linux", 5);
 #elif defined(__APPLE__)
             v = vstr(vm, vm->deterministic ? "other" : "macos", 5);

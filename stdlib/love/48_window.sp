@@ -6,7 +6,7 @@ func s_openURL(u = nil):
 func s_vibrate(t = 0.5):
     need_number(t ?? 0.5, 1, "vibrate")
 export const system = {
-    getOS: () => "Windows" if sysm.platform == "windows" else "OS X" if sysm.platform == "macos" else "Linux", getProcessorCount: () => _love.cpus(),
+    getOS: () => "Windows" if sysm.platform == "windows" else "OS X" if sysm.platform == "macos" else "Android" if sysm.platform == "android" else "Linux", getProcessorCount: () => _love.cpus(),
     getClipboardText: () => win.get_clipboard() if win != nil else "", setClipboardText: (s = nil) => set_clip(need_name(s, 1, "setClipboardText")),
     openURL: s_openURL, getPowerInfo: () => _love.power(), vibrate: s_vibrate, hasBackgroundMusic: () => false}
 func set_clip(s):

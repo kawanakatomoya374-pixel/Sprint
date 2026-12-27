@@ -1103,6 +1103,7 @@ const uint32_t *gfx_canvas_pixels(SpValue v, int *w, int *h); /* host access to 
 extern const NativeDesc lib_ffi_fns[];
 extern const NativeDesc lib_x11_fns[]; /* native X11 window (lib_x11.c) */
 extern const NativeDesc lib_win32_fns[]; /* native Win32 window (lib_win32.c) */
+extern const NativeDesc lib_android_fns[]; /* the screen of an Android app (lib_android.c) */
 uint32_t sp_hash_bytes(const char *s, size_t n);
 uint32_t str_hash_calc(const char *s, size_t n); /* never 0 */
 void intern_sweep(VM *vm);                         /* GC: drop dead strings from the intern table */
