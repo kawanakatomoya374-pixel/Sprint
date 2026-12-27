@@ -154,3 +154,29 @@ The IR path costs 5 to 10 times the time of TCC. In 2026-12 it first became abou
 * Not supported: conversions to and from `float`/`double`, `++`/`--`, bit-fields, 16-byte literals, `printf` of a 128-bit value (cast the halves).
 * Tests: `lpcc/tests/t_int128.c`, `t_int128_calls.c` (output compared with gcc).
 * Side effects found while doing this for OpenSSL: a function defined without `static` after a `static` declaration now keeps internal linkage (C11 6.2.2); OpenSSL's curve25519/448, P-224/256/384/521 and poly1305 now use their 64-bit `__int128` code paths, and RSA/ECDSA/Ed25519/Ed448/X25519 still verify against the system `openssl`.
+
+## AArch64 (`-target aarch64`, first stage)
+
+Android / ARM64 objects. Each function is generated as usual and then rewritten instruction by instruction to AArch64
+(`lpcc_arm64.inc`); an instruction the rewrite does not know is an error. The x86-64 path is unchanged.
+
+```sh
+NDK=/path/to/android-ndk; TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64
+lpcc -target aarch64 -c -hosted --sysroot=$TC/sysroot file.c -o file.o
+$TC/bin/aarch64-linux-android28-clang -static file.o -o prog          # link with the NDK
+ANDROID_NDK=$NDK sh lpcc/tests/arm64.sh                               # run under qemu-aarch64, compare with clang
+```
+
+Test result: 106 passed, 12 failed, 13 skipped. Not run on a device yet.
+
+Not done:
+- `.o` output only (`-c`), and no optimisation (the IR backend and vectoriser are off), so the code is slow and large.
+- No tail calls and larger frames than clang: deep recursion needs more stack (`t_gprom` overflows the default stack).
+- Refused with an error: `long double`, `__int128`, inline asm, atomics, external functions that take or return a struct,
+  `v*printf` / `v*scanf`, floating and integer arguments on the stack in one call. `complex.h` (`creal`) and
+  `__builtin_isnan` are missing with bionic's headers.
+- `char` is signed (Android's clang makes it unsigned).
+
+The other two failures also happen on x86-64 with `-fno-ir`: a braced initialiser of a `_Complex` member or variable
+drops the imaginary part (`t_complex_b`), and `long += int + int` does not wrap the overflowing `int` sum (`t_irvec2`;
+undefined behaviour in C).

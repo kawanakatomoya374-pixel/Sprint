@@ -92,6 +92,8 @@ struct Id {
     int ltype;              /* label: 0 undefined, 1 text, 2 data, 3 string, 4 .bss */
     i64 loff;
     int lstatic;
+    int a64agg;                     /* -target aarch64: a function with a struct parameter or result */
+    int a64asm;                     /* ... a function with inline assembly, which only matters if it is kept */
     int xcls;               /* name class, set when interned: 1 __attribute, 2 setjmp-like (IR), 4 typeof, 8 setjmp/longjmp/vfork, 16 __int128_t */
     int lal, lmark, fmark, fidx;
     int linl, lextern;      /* function: defined with plain `inline` (no external definition by itself), and whether a declaration gives it one (no `inline`, or extern) */         /* object alignment, and whether anything refers to it (unreferenced static data is dropped) */
@@ -796,6 +798,7 @@ static Tok *toks;
 static int ntoks, tp;
 static int cur_line(void) { return toks[tp < ntoks ? tp : ntoks - 1].line; }
 int lpcc_hosted;                        /* -hosted: system headers instead of the built-in library (objects only) */
+int lpcc_arm64;                         /* -target aarch64: the finished x86-64 of every function is rewritten (lpcc_arm64.inc) */
 int lpcc_pie;                           /* -pie: a position independent executable (ET_DYN; the pointers in the data are relocated by a stub at the entry) */
 int lpcc_san;                           /* -fsanitize=undefined: checks for overflow, division by zero, bad shifts, null pointers and array bounds */
 enum { CC_O = 0, CC_NO = 1 };
@@ -1510,6 +1513,13 @@ static const char *hosted_header(const char *n);
 static const char *builtin_header(const char *name, size_t *len);
 static int is_intrin_header(const char *n);
 static const char *hosted_header(const char *n);
+/* #pragma once: the headers that said so are read as empty the next time */
+static const char *pp_path;
+static VEC(char *) once_files;
+static int is_once(const char *path) {
+    for (int i = 0; i < once_files.n; i++) if (!strcmp(once_files.a[i], path)) return 1;
+    return 0;
+}
 /* #pragma pack: the value in force is recorded per token (pp_pk), a struct reads it at its '{' */
 typedef struct { int at, val; } PackChg;
 static VEC(PackChg) pk_chg;
@@ -1600,10 +1610,12 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         char *text = NULL;
                         size_t tl = 0;
                         char full[2048];
+                        full[0] = 0;
                         { const char *h = lpcc_hosted ? hosted_header(hn) : NULL; if (h) { tl = strlen(h); text = xstrdup(h); } }
                         /* the system's intrinsic headers are written for gcc's vector types: always LPCC's own */
                         for (int q = 0; q < inc_dirs.n && !text && !is_intrin_header(hn); q++) { snprintf(full, sizeof full, "%s/%s", inc_dirs.a[q], hn); text = read_file(full, &tl); }
-                        if (text) {
+                        if (text && is_once(full)) { free(text); text = NULL; }
+                        else if (text) {
                             TokVec it = {0};
                             lex(text, tl, &it);
                             free(text);
@@ -1611,7 +1623,10 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                             char *hdir = xstrdup(full);              /* "file" in this header is looked for beside it */
                             char *hsl = strrchr(hdir, '/');
                             if (hsl) *hsl = 0; else *hdir = 0;
+                            const char *up = pp_path;
+                            pp_path = xstrdup(full);
                             pp_file(it.a, it.n, lpcc_hosted && hosted_header(hn) ? "" : hdir);
+                            pp_path = up;
                             inc_depth--;
                         } else {
                             size_t bl;
@@ -1640,6 +1655,7 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         }
                         if (!text && lpcc_hosted) { const char *h = hosted_header(path); if (h) { tl = strlen(h); text = xstrdup(h); } }
                         if (!text) fail(line, "cannot open #include \"%s\"", path);
+                        if (is_once(full)) { free(text); text = xstrdup(""); tl = 0; }
                         TokVec it = {0};
                         lex(text, tl, &it);
                         free(text);
@@ -1647,7 +1663,10 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                         char *sl = strrchr(ndir, '/');
                         if (sl) *sl = 0; else { free(ndir); ndir = xstrdup(""); }
                         inc_depth++;
+                        const char *up = pp_path;
+                        pp_path = xstrdup(full);
                         pp_file(it.a, it.n, ndir);
+                        pp_path = up;
                         inc_depth--;
                         /* the tokens of the included file are kept alive: their strings live in the arena, the vector itself too */
                     }
@@ -1673,7 +1692,10 @@ static void pp_file(Tok *in, int nin, const char *dir) {
                     free(text);
                 } else if (!strcmp(name, "error")) fail(line, "#error");
                 else if (!strcmp(name, "line") || !strcmp(name, "warning") || !*name) { }
-                else if (!strcmp(name, "pragma")) pragma_pack(rest, rn);
+                else if (!strcmp(name, "pragma")) {
+                    if (rn >= 1 && rest[0].k == T_ID && !strcmp(rest[0].u.id->s, "once") && pp_path) VPUSH(once_files, xstrdup(pp_path));
+                    else pragma_pack(rest, rn);
+                }
                 else fail(line, "unknown directive #%s", name);
             }
             i = j;
@@ -3873,6 +3895,14 @@ static Plan abi_plan(Type **types, int n, int ni0) {
     return p;
 }
 
+/* -target aarch64: x86 puts the 7th and 8th integer argument on the stack, AAPCS64 in x6 and x7; how many slots that is */
+static int a64_regslots(const Plan *p, int n) {
+    int any_f = 0, any_i = 0;
+    for (int i = 0; i < n; i++) if (p->items[i].mem) { if (p->items[i].t->c == 2) any_f = 1; else any_i = 1; }
+    if (any_f && any_i) err("aarch64: floating and integer arguments both on the stack are not supported yet");
+    return any_f ? 0 : p->ns < 2 ? p->ns : 2;
+}
+
 /* can an expression naming something of this type yield a long double? Its code uses rdx, where an argument may already sit */
 static int has_ld(const Type *t, int depth) {
     if (!t || depth > 3) return 0;
@@ -4029,6 +4059,7 @@ static V call(V fv) {
     if (!(ft->proto && !ft->va)) i_mov_ri(RAX, plan.nx);
     int xlive = xreg_used & ~xreg_free & ((1 << 14) | (1 << 15));
     for (int r = 14; r <= 15; r++) if (xlive & (1 << r)) { B(0xF2); rm_mem(0, 0x0F11, r, RBP, xreg_slot[r]); }       /* the call clobbers every xmm register */
+    if (lpcc_arm64 && plan.ns) { B(0x0F); B(0x1F); B(0x80); B(plan.ns); B(a64_regslots(&plan, n)); B(0); B(0); }     /* a nop that tells the rewrite */
     if (direct) i_call_sym(direct); else i_call_r(R10);
     vregs_around(0x6F);
     for (int r = 14; r <= 15; r++) if (xlive & (1 << r)) { B(0xF2); rm_mem(0, 0x0F10, r, RBP, xreg_slot[r]); }
@@ -5551,7 +5582,9 @@ static void asm_string(Str *b) {
     while (toks[tp].k == T_STR) { sadd(b, (const char *)toks[tp].u.s, TLEN(&toks[tp])); tp++; }
 }
 static const char *regname_sz(int r, int sz) { return sz >= 8 ? R64N[r] : sz == 4 ? R32N[r] : sz == 2 ? R16N[r] : R8N[r]; }
+static int a64_asm_seen;
 static void inline_asm(void) {
+    a64_asm_seen = 1;
     tp++;
     while (is_kw(KW_VOLATILE) || is_kw(KW_INLINE)) tp++;
     expect(P1('('));
@@ -6252,7 +6285,7 @@ static void statement(void) {
                     if (i == 0 || sw->cases.a[i].val < mn) mn = sw->cases.a[i].val;
                     if (i == 0 || sw->cases.a[i].val > mx) mx = sw->cases.a[i].val;
                 }
-                if (!anyr && n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && lpcc_opt >= 1) {
+                if (!anyr && n >= 5 && mx - mn < 4000 && mx - mn + 1 <= 3 * (i64)n + 8 && lpcc_opt >= 1 && !lpcc_arm64) {
                     int span = (int)(mx - mn + 1), ltab = nl(), ldef = sw->dflt >= 0 ? sw->dflt : lend;
                     i_mov_rr(RCX, RAX);
                     if (mn) i_alu_ri(A_SUB, RCX, mn);
@@ -6463,10 +6496,11 @@ static void insert_code(int at, const u8 *b, int n) {
 }
 
 #include "lpcc_ir.inc"
+#include "lpcc_arm64.inc"
 static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
     gotos.n = 0;
     if (ir_function(name, ft, pnames, storage)) return;
-    fn_lab0 = labpos.n; fn_fixs0 = fixs.n;
+    fn_lab0 = labpos.n; fn_fixs0 = fixs.n; a64_asm_seen = 0;
     Fn fn = {name, ft->ret, nl(), 0, 0, 0, 0};
     cur_fn = &fn;
     sdepth = 0;
@@ -6488,6 +6522,8 @@ static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
     int hid = (ft->ret->k == K_STRUCT && ft->ret->sz > 16) ? 1 : 0;
     Plan plan = abi_plan(ft->params, ft->np, hid);
     fn.vgp = plan.ni; fn.vfp = plan.nx; fn.vst = plan.ns;
+    int a64_ns = lpcc_arm64 ? plan.ns : 0, a64_rn = a64_ns ? a64_regslots(&plan, ft->np) : 0;
+    if (lpcc_arm64 && ft->va) { a64_rn = 2; a64_ns = plan.ns + 64; }          /* the unnamed arguments that went on the stack */
     if (ft->va) {
         frame = 184;
         for (int j = 0; j < 6; j++) i_st(RBP, -184 + 8 * j, ARG_REGS[j], 8);
@@ -6552,7 +6588,13 @@ static void function_body_x(Id *name, Type *ft, Id **pnames, int storage) {
         insert_code(patch + 4, tmp, n);
     }
     cur_fn = NULL;
-    end_function();
+    if (lpcc_arm64) {
+        if (a64_asm_seen) {                  /* x86 assembly means nothing here: trap, and refuse at the end if anything keeps it */
+            clen = (int)flab->loff; fixs.n = fn_fixs0; fixl.n = 0; flab->a64asm = 1;
+            B4(0xD4200000);
+        } else a64_function((int)flab->loff, a64_ns, a64_rn);
+    }
+    else end_function();
 }
 
 static void skip_pragma_op(void) {      /* _Pragma("...") is accepted and ignored */
@@ -6634,6 +6676,11 @@ static void external_decl(void) {
         if (!d.name) err("a declaration needs a name");
         if (storage == KW_TYPEDEF) declare(d.name, SK_TYPEDEF, d.ty);
         else if (d.ty->k == K_FUNC) {
+            if (lpcc_arm64 && d.ty->k == K_FUNC) {          /* for the link check: structs cross to other compilers' code differently */
+                int agg = d.ty->ret->k == K_STRUCT;
+                for (int a = 0; a < d.ty->np; a++) if (d.ty->params[a]->k == K_STRUCT) agg = 1;
+                if (agg) lab_f(d.name)->a64agg = 1;
+            }
             if (lpcc_hosted && d.name->sym && d.name->sym->kind == SK_FUNC && !d.name->sym->pre && !same_type(d.name->sym->ty, d.ty, 0)) err("conflicting types for '%s'", d.name->s);
             Sym *s = declare(d.name, SK_FUNC, d.ty);
             s->pre = !toks[tp].line;     /* from a built-in header (line 0): a program may declare these as it likes, as with gcc's built-ins */
@@ -6777,7 +6824,7 @@ static const char *hosted_header(const char *n) {
         {"stdbool.h", "#define bool _Bool\n#define true 1\n#define false 0\n#define __bool_true_false_are_defined 1\n"},
         {"stdalign.h", "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n"},
         {"stdnoreturn.h", "#define noreturn _Noreturn\n"},
-        {"limits.h", "#ifndef __LPCC_LIMITS\n#define __LPCC_LIMITS\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define MB_LEN_MAX 16\n#define SHRT_MIN (-32768)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n#define INT_MIN (-2147483647 - 1)\n#define INT_MAX 2147483647\n#define UINT_MAX 4294967295u\n#define LONG_MIN (-9223372036854775807L - 1)\n#define LONG_MAX 9223372036854775807L\n#define ULONG_MAX 18446744073709551615UL\n#define LLONG_MIN (-9223372036854775807LL - 1)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n#define SSIZE_MAX LONG_MAX\n#include <linux/limits.h>\n#include <bits/posix1_lim.h>\n#include <bits/posix2_lim.h>\n#define IOV_MAX 1024\n#endif\n"},
+        {"limits.h", "#ifndef __LPCC_LIMITS\n#define __LPCC_LIMITS\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define MB_LEN_MAX 16\n#define SHRT_MIN (-32768)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n#define INT_MIN (-2147483647 - 1)\n#define INT_MAX 2147483647\n#define UINT_MAX 4294967295u\n#define LONG_MIN (-9223372036854775807L - 1)\n#define LONG_MAX 9223372036854775807L\n#define ULONG_MAX 18446744073709551615UL\n#define LLONG_MIN (-9223372036854775807LL - 1)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n#define SSIZE_MAX LONG_MAX\n#include <linux/limits.h>\n#ifndef __ANDROID__\n#include <bits/posix1_lim.h>\n#include <bits/posix2_lim.h>\n#endif\n#define IOV_MAX 1024\n#endif\n"},
     };
     for (size_t i = 0; i < sizeof tab / sizeof *tab; i++) if (!strcmp(n, tab[i][0])) return tab[i][1];
     return NULL;
@@ -7263,12 +7310,32 @@ static u8 *link_obj(size_t *outn) {
         VPUSH(recs, r);
     }
     /* undefined symbols get a record on first use: remember them by label */
+    for (int i = 0; lpcc_arm64 && i < order.n; i++)
+        if (order.a[i]->ltype == 1 && order.a[i]->a64asm) fail(0, "aarch64: inline assembly (in '%s') is not supported yet", label_name(order.a[i]));
     VEC(Id *) undef = {0};
     VEC(Rel) rt = {0}, rd = {0};
     for (int i = 0; i < fixs.n; i++) {
         Fix *f = &fixs.a[i];
         Id *l = f->lab;
-        if (l->ltype) {
+        if (lpcc_arm64) {                  /* 10: bl; 11: adrp + add of an address */
+            int sec = l->ltype == 1 ? 1 : l->ltype == 4 ? 3 : 2;
+            i64 add = l->ltype == 1 || l->ltype == 2 || l->ltype == 4 ? l->loff : str_off + l->loff;
+            int sym = sec;
+            if (!l->ltype) {
+                if (l->a64agg) fail(0, "aarch64: '%s' takes or returns a struct and is not defined in this file (not supported yet)", label_name(l));
+                if (!strncmp(label_name(l), "v", 1) && (strstr(label_name(l), "printf") || strstr(label_name(l), "scanf"))) fail(0, "aarch64: '%s' takes a va_list, which is not supported yet", label_name(l));
+                int idx = -1;
+                for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;
+                if (idx < 0) { VPUSH(undef, l); idx = undef.n - 1; }
+                sym = -1 - idx; add = 0;
+            }
+            if (f->kind == 10) { Rel r = {f->pos, sym, 283, add}; VPUSH(rt, r); }
+            else {
+                Rel hi = {f->pos, sym, l->ltype ? 275 : 311, add}, lo = {f->pos + 4, sym, l->ltype ? 277 : 312, add};
+                if (!l->ltype) put32(code, f->pos + 4, 0xF9400210);        /* ldr x16, [x16]: through the GOT */
+                VPUSH(rt, hi); VPUSH(rt, lo);
+            }
+        } else if (l->ltype) {
             if (l->ltype == 1) put32(code, f->pos, l->loff - (f->pos + 4));
             else { Rel r = {f->pos, l->ltype == 4 ? 3 : 2, 2, (l->ltype == 2 || l->ltype == 4 ? l->loff : str_off + l->loff) - 4 + (f->kind == 3 ? f->off : 0)}; VPUSH(rt, r); }
         } else {
@@ -7282,13 +7349,13 @@ static u8 *link_obj(size_t *outn) {
     for (int i = 0; i < dfix.n; i++) {
         Fix *f = &dfix.a[i];
         Id *l = f->lab;
-        if (l->ltype == 1) { Rel r = {f->pos, 1, 1, l->loff + f->off}; VPUSH(rd, r); }
-        else if (l->ltype) { Rel r = {f->pos, l->ltype == 4 ? 3 : 2, 1, (l->ltype == 2 || l->ltype == 4 ? l->loff : str_off + l->loff) + f->off}; VPUSH(rd, r); }
+        if (l->ltype == 1) { Rel r = {f->pos, 1, lpcc_arm64 ? 257 : 1, l->loff + f->off}; VPUSH(rd, r); }
+        else if (l->ltype) { Rel r = {f->pos, l->ltype == 4 ? 3 : 2, lpcc_arm64 ? 257 : 1, (l->ltype == 2 || l->ltype == 4 ? l->loff : str_off + l->loff) + f->off}; VPUSH(rd, r); }
         else {
             int idx = -1;
             for (int k = 0; k < undef.n; k++) if (undef.a[k] == l) idx = k;
             if (idx < 0) { VPUSH(undef, l); idx = undef.n - 1; }
-            Rel r = {f->pos, -1 - idx, 1, f->off};
+            Rel r = {f->pos, -1 - idx, lpcc_arm64 ? 257 : 1, f->off};
             VPUSH(rd, r);
         }
     }
@@ -7366,6 +7433,7 @@ static u8 *link_obj(size_t *outn) {
         le(&eh, 0, 4);
         for (int k = 0; k < rela_e_rel.n; k++) { Rel *r = &rela_e_rel.a[k]; le(&rela_e, (u64)r->off, 8); le(&rela_e, ((u64)r->sym << 32) | (u64)r->type, 8); le(&rela_e, (u64)r->add, 8); }
     }
+    if (lpcc_arm64) { eh.n = 0; rela_e.n = 0; }          /* no unwind tables yet */
     Bytes shstr = {0};
     VPUSH(shstr, 0);
     int n_text = add_str(&shstr, ".text"), n_data = add_str(&shstr, ".data"), n_note = add_str(&shstr, ".note.GNU-stack"), n_rt = add_str(&shstr, ".rela.text"),
@@ -7394,7 +7462,7 @@ static u8 *link_obj(size_t *outn) {
     Bytes hd = {0};
     static const u8 ident[16] = {0x7f, 0x45, 0x4c, 0x46, 2, 1, 1};
     for (int i = 0; i < 16; i++) VPUSH(hd, ident[i]);
-    le(&hd, 1, 2); le(&hd, 0x3e, 2); le(&hd, 1, 4); le(&hd, 0, 8); le(&hd, 0, 8); le(&hd, (u64)shoff, 8); le(&hd, 0, 4);
+    le(&hd, 1, 2); le(&hd, lpcc_arm64 ? 183 : 0x3e, 2); le(&hd, 1, 4); le(&hd, 0, 8); le(&hd, 0, 8); le(&hd, (u64)shoff, 8); le(&hd, 0, 4);
     le(&hd, 64, 2); le(&hd, 0, 2); le(&hd, 0, 2); le(&hd, 64, 2); le(&hd, 12, 2); le(&hd, 8, 2);
     size_t total = (size_t)shoff + (size_t)sh.n;
     u8 *out = calloc(1, total);
@@ -7424,6 +7492,10 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
     scope_mark.n = 0; scope_vla.n = 0; symstack.n = 0;
     cfi_fns.n = 0; vol_tmp.n = 0; in_body = in_params = vol_par = 0;
     push_scope();
+    if (lpcc_arm64) {
+        if (!obj) fail(0, "aarch64: only object files (-c) for now; link with clang");
+        lpcc_noir = 1; lpcc_novec = 1; lpcc_vec = 0; lpcc_opt = 0;
+    }
     if (!obj) entry_code();
     if (obj) { lpcc_san = 0; compile_text("#define __LPCC_OBJ 1\n", 21); }
     {
@@ -7445,6 +7517,7 @@ static int compile(const char *src, size_t n, const char *name, int obj, Result 
         compile_text(PRELUDE_HEAD, sec ? (size_t)(sec - PRELUDE_HEAD) : 0);
         compile_text(hosted_pre, strlen(hosted_pre));
     } else { const char *sec = strstr(PRELUDE_HEAD, "\n//# "); compile_text(PRELUDE_HEAD, sec ? (size_t)(sec - PRELUDE_HEAD) + 1 : strlen(PRELUDE_HEAD)); }
+    if (lpcc_arm64) { const char *a = "#undef __x86_64__\n#undef __x86_64\n#undef __amd64__\n#define __aarch64__ 1\n#define __ANDROID__ 1\n#define __ANDROID_API__ 28\n#define _Nonnull\n#define _Nullable\n#define _Null_unspecified\n"; compile_text(a, strlen(a)); }
     int head_macros = defined_ids.n;
     /* the user's file */
     TokVec raw = {0};

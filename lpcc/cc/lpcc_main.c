@@ -7,7 +7,7 @@
 int lpcc_compile_buf(const char *src, size_t n, const char *name, int obj, const char *dirs, unsigned char **out, size_t *outn, int *code_size, char *errbuf, size_t errcap);
 
 extern int lpcc_line_bias;
-extern int lpcc_opt, lpcc_pie, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec, lpcc_hosted;
+extern int lpcc_opt, lpcc_pie, lpcc_san, lpcc_vec, lpcc_noir, lpcc_novec, lpcc_hosted, lpcc_arm64;
 extern char *lpcc_file_asm;
 /* join the file-scope asm to the object: assemble it with the system's cc and merge the two with ld -r */
 static int merge_file_asm(const char *out) {
@@ -27,6 +27,7 @@ static int merge_file_asm(const char *out) {
 int main(int argc, char **argv) {
     const char *in = NULL, *out = "a.out";
     int obj = 0;
+    const char *sysroot = NULL;
     char dirs[4096] = "";
     char *pre = calloc(1, 1);   /* -D / -U become #define / #undef lines in front of the source */
     size_t prelen = 0;
@@ -67,6 +68,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-pie") || !strcmp(argv[i], "-static-pie")) lpcc_pie = 1;
         else if (!strcmp(argv[i], "-fno-ir")) lpcc_noir = 1;
         else if (!strcmp(argv[i], "-hosted")) lpcc_hosted = 1;
+        else if ((!strcmp(argv[i], "-target") && i + 1 < argc) || !strncmp(argv[i], "--target=", 9)) {
+            const char *t = argv[i][1] == 't' ? argv[++i] : argv[i] + 9;
+            if (!strncmp(t, "aarch64", 7) || !strncmp(t, "arm64", 5)) lpcc_arm64 = 1;
+            else if (strncmp(t, "x86_64", 6)) { fprintf(stderr, "lpcc: unknown target %s\n", t); return 2; }
+        } else if (!strncmp(argv[i], "--sysroot=", 10)) sysroot = argv[i] + 10;
         else if (!strcmp(argv[i], "-fno-vec")) lpcc_novec = 1;
         else if (!strcmp(argv[i], "-O0")) lpcc_opt = 0;
         else if (!strcmp(argv[i], "-O") || !strcmp(argv[i], "-O1") || !strcmp(argv[i], "-Os")) lpcc_opt = 1;
@@ -93,6 +99,12 @@ int main(int argc, char **argv) {
     }
     if (lpcc_hosted) {      /* after the user's -I directories: the system's own */
         const char *sys = "/usr/include/x86_64-linux-gnu:/usr/include";
+        static char sr[2048];
+        if (sysroot) {
+            const char *arch = lpcc_arm64 ? "aarch64" : "x86_64";
+            snprintf(sr, sizeof sr, "%s/usr/include/%s-linux-%s:%s/usr/include", sysroot, arch, lpcc_arm64 ? "android" : "gnu", sysroot);
+            sys = sr;
+        }
         if (!obj) { fprintf(stderr, "lpcc: -hosted needs -c (link with the system toolchain)\n"); return 2; }
         if (strlen(dirs) + strlen(sys) + 2 < sizeof dirs) { if (*dirs) strcat(dirs, ":"); strcat(dirs, sys); }
         pre = realloc(pre, prelen + 160);
