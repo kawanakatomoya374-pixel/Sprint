@@ -167,7 +167,8 @@ $TC/bin/aarch64-linux-android28-clang -static file.o -o prog          # link wit
 ANDROID_NDK=$NDK sh lpcc/tests/arm64.sh                               # run under qemu-aarch64, compare with clang
 ```
 
-Test result: 106 passed, 12 failed, 13 skipped. Not run on a device yet.
+Test result: 106 passed, 12 failed, 13 skipped, the same when LPCC itself is built for AArch64 (then `-target aarch64` is the default).
+Not run on a device yet.
 
 Not done:
 - `.o` output only (`-c`), and no optimisation (the IR backend and vectoriser are off), so the code is slow and large.

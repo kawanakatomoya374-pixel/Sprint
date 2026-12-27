@@ -798,7 +798,11 @@ static Tok *toks;
 static int ntoks, tp;
 static int cur_line(void) { return toks[tp < ntoks ? tp : ntoks - 1].line; }
 int lpcc_hosted;                        /* -hosted: system headers instead of the built-in library (objects only) */
-int lpcc_arm64;                         /* -target aarch64: the finished x86-64 of every function is rewritten (lpcc_arm64.inc) */
+#ifdef __aarch64__
+int lpcc_arm64 = 1;       /* built for AArch64, it compiles for AArch64 */
+#else
+int lpcc_arm64;
+#endif                         /* -target aarch64: the finished x86-64 of every function is rewritten (lpcc_arm64.inc) */
 int lpcc_pie;                           /* -pie: a position independent executable (ET_DYN; the pointers in the data are relocated by a stub at the entry) */
 int lpcc_san;                           /* -fsanitize=undefined: checks for overflow, division by zero, bad shifts, null pointers and array bounds */
 enum { CC_O = 0, CC_NO = 1 };
