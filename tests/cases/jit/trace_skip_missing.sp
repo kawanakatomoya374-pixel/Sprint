@@ -30,6 +30,39 @@ func whiled(t, out, n):
         if v != nil:
             out[i].x = out[i].x + v.x
 
+# assigned in the block: a sum and a counter keep what they had on the turns without an entry
+func summed(pos, vel):
+    let s = 0.0
+    let c = 0
+    for id, p in pos:
+        let v = vel[id]
+        if v != nil:
+            s += p.x * v.x
+            c += 1
+    return [s, c]
+
+# assigned in the block, from a value made before the read
+func last_of(pos, vel, x):
+    let last = -1
+    let seen = 0.0
+    for id, p in pos:
+        let v = vel[id]
+        if v != nil:
+            p.x += v.x
+            last = id
+            seen = x
+    return [last, seen]
+
+# assigned before the block and in it
+func both(pos, vel):
+    let m = 0
+    for id, p in pos:
+        m = id
+        let v = vel[id]
+        if v != nil:
+            m = 0 - id
+    return m
+
 func make(n, keep):
     let pos = {}
     let vel = {}
@@ -95,3 +128,19 @@ func run():
     print(total(m[0]))
 
 run()
+
+func run2():
+    for keep in [third, rare, not_last, not_first]:
+        let w = make(300, keep)
+        let a = nil
+        let b = nil
+        let c = nil
+        for f in range(200):
+            a = summed(w[0], w[1])
+            b = last_of(w[0], w[1], f * 0.5)
+            c = both(w[0], w[1])
+        print(a)
+        print(b)
+        print(c)
+
+run2()
