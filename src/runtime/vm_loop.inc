@@ -28,7 +28,11 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
 
 #define LOAD_FRAME() do { fr = &vm->frames[vm->nframes - 1]; pc = fr->pc; base = fr->base; proto = fr->fn->proto; } while (0)
 #define U8() (*pc++)
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define U16() (pc += 2, __extension__({ uint16_t u16_; __builtin_memcpy(&u16_, pc - 2, 2); (unsigned)u16_; }))
+#else
 #define U16() (pc += 2, rd16(pc - 2))
+#endif
 #define I32() (pc += 4, (int32_t)rd32(pc - 4))
 #define PUSH(v) (*sp++ = (v))
 #define SYNC() do { fr->pc = pc; vm->sp = sp; vm->ileft = left; } while (0)
@@ -140,6 +144,50 @@ static RunStatus RUN_LOOP_NAME(VM *vm, VMTraceCapture **capp, RunCold *ccold, in
     static const void *const dtab[256] = {
         [0 ... 255] = &&L_slow,
         [OP_NOP] = &&L_OP_NOP,
+        [OP_MAKE_CELL] = &&L_OP_MAKE_CELL,
+        [OP_LOAD_CELL] = &&L_OP_LOAD_CELL,
+        [OP_STORE_CELL] = &&L_OP_STORE_CELL,
+        [OP_NEG] = &&L_OP_NEG,
+        [OP_BNOT] = &&L_OP_BNOT,
+        [OP_CONCAT] = &&L_OP_CONCAT,
+        [OP_JUMP_IF_FALSE_OR_POP] = &&L_OP_JUMP_IF_FALSE_OR_POP,
+        [OP_JUMP_IF_TRUE_OR_POP] = &&L_OP_JUMP_IF_TRUE_OR_POP,
+        [OP_NEW_ARRAY] = &&L_OP_NEW_ARRAY,
+        [OP_NEW_TABLE] = &&L_OP_NEW_TABLE,
+        [OP_CLOSURE] = &&L_OP_CLOSURE,
+        [OP_TEST_ARRAY] = &&L_OP_TEST_ARRAY,
+        [OP_TEST_HAS] = &&L_OP_TEST_HAS,
+        [OP_NEW_INSTANCE] = &&L_OP_NEW_INSTANCE,
+        [OP_CLASS] = &&L_OP_CLASS,
+        [OP_SET_SLOT] = &&L_OP_SET_SLOT,
+        [OP_CTOR_CHECK] = &&L_OP_CTOR_CHECK,
+        [OP_CALL] = &&L_OP_CALL,
+        [OP_CALL_SPREAD] = &&L_OP_CALL_SPREAD,
+        [OP_INVOKE] = &&L_OP_INVOKE,
+        [OP_INVOKE_SPREAD] = &&L_OP_INVOKE_SPREAD,
+        [OP_INVOKE_NAMED] = &&L_OP_INVOKE_NAMED,
+        [OP_RETURN] = &&L_OP_RETURN,
+        [OP_RETURN_NIL] = &&L_OP_RETURN_NIL,
+        [OP_FOR_PREP] = &&L_OP_FOR_PREP,
+        [OP_FOR_NEXT] = &&L_OP_FOR_NEXT,
+        [OP_RANGE_PREP] = &&L_OP_RANGE_PREP,
+        [OP_RANGE_NEXT] = &&L_OP_RANGE_NEXT,
+        [OP_THROW] = &&L_OP_THROW,
+        [OP_TRY_BEGIN] = &&L_OP_TRY_BEGIN,
+        [OP_TRY_END] = &&L_OP_TRY_END,
+        [OP_FINALLY_BEGIN] = &&L_OP_FINALLY_BEGIN,
+        [OP_RETHROW_WITH] = &&L_OP_RETHROW_WITH,
+        [OP_PANIC] = &&L_OP_PANIC,
+        [OP_ASSERT_FAIL] = &&L_OP_ASSERT_FAIL,
+        [OP_MATCH_FAIL] = &&L_OP_MATCH_FAIL,
+        [OP_DEFER_SCOPE] = &&L_OP_DEFER_SCOPE,
+        [OP_RUN_DEFERS] = &&L_OP_RUN_DEFERS,
+        [OP_DEFER] = &&L_OP_DEFER,
+        [OP_DEFER_INVOKE] = &&L_OP_DEFER_INVOKE,
+        [OP_RAISE_ERR] = &&L_OP_RAISE_ERR,
+        [OP_YIELD] = &&L_OP_YIELD,
+        [OP_DEFER_CHECK] = &&L_OP_DEFER_CHECK,
+        [OP_DEFER_MEMBER] = &&L_OP_DEFER_MEMBER,
         [OP_CONST] = &&L_OP_CONST,
         [OP_NIL] = &&L_OP_NIL,
         [OP_TRUE] = &&L_OP_TRUE,
@@ -316,10 +364,12 @@ extern void opstat_note(unsigned op);
 #define NEXT() do { ipc = pc; TRACE_STEP(ipc); OPSTAT(ipc); COVSTEP(ipc); pc++; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wpedantic\"") goto *dtab[*ipc]; _Pragma("GCC diagnostic pop") } while (0)
     if (__builtin_expect(vm->sw_kind == SW_RESUME, 0)) goto do_resume;   /* vm_co_run */
     for (;;) {
-        ipc = pc;
-        TRACE_STEP(ipc);
-        COVSTEP(ipc);
-        switch (*pc++) {
+        /* every opcode has its own entry in dtab: a handler that ends with `break` / `continue` comes here and jumps straight to the next one.  The switch below is for what
+         * dtab does not know (L_slow) */
+        NEXT();
+    L_slow:
+        pc = ipc + 1;
+        switch (*ipc) {
         case OP_NOP: L_OP_NOP: NEXT();
         case OP_CONST: L_OP_CONST: PUSH(proto->consts[U16()]); NEXT();
         case OP_NIL: L_OP_NIL: PUSH(v_nil()); NEXT();
@@ -332,20 +382,20 @@ extern void opstat_note(unsigned op);
 
         case OP_LOAD_LOCAL: L_OP_LOAD_LOCAL: q_load_local: PUSH(base[U16()]); NEXT();
         case OP_STORE_LOCAL: L_OP_STORE_LOCAL: base[U16()] = *--sp; NEXT();
-        case OP_MAKE_CELL: {
+        case OP_MAKE_CELL: L_OP_MAKE_CELL: {
             unsigned i = U16();
             GCP();
             SCell *cell = vm_new_cell(vm, base[i]);
             base[i] = v_obj(T_CELL, cell);
             break;
         }
-        case OP_LOAD_CELL: {
+        case OP_LOAD_CELL: L_OP_LOAD_CELL: {
             SpValue cv = base[U16()];
             if (cv.type != T_CELL) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: local is not a cell"); RAISE(); }
             PUSH(AS_CELL(cv)->v);
             break;
         }
-        case OP_STORE_CELL: {
+        case OP_STORE_CELL: L_OP_STORE_CELL: {
             SpValue cv = base[U16()];
             if (cv.type != T_CELL) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: local is not a cell"); RAISE(); }
             gc_wb(vm, &AS_CELL(cv)->h, sp[-1]);
@@ -473,7 +523,7 @@ extern void opstat_note(unsigned op);
             sp[-1] = r;
             break;
         }
-        case OP_NEG: {
+        case OP_NEG: L_OP_NEG: {
             SpValue a = sp[-1];
             if (a.type == T_INT) {
                 if (a.as.i == INT64_MIN) { (void)vm_set_error(vm, E_ARITH, "integer overflow in unary -"); RAISE(); }
@@ -495,7 +545,7 @@ extern void opstat_note(unsigned op);
             else { (void)vm_set_error(vm, E_TYPE, "bad operand type for unary -: %s", type_name(a)); RAISE(); }
             break;
         }
-        case OP_BNOT: {
+        case OP_BNOT: L_OP_BNOT: {
             SpValue a = sp[-1];
             if (a.type != T_INT) { (void)vm_set_error(vm, E_TYPE, "bad operand type for unary ~: %s", type_name(a)); RAISE(); }
             sp[-1] = v_int(~a.as.i);
@@ -503,7 +553,7 @@ extern void opstat_note(unsigned op);
         }
         case OP_NOT: L_OP_NOT: sp[-1] = v_bool(!TRUTHY(sp[-1])); NEXT();
 
-        case OP_CONCAT: {
+        case OP_CONCAT: L_OP_CONCAT: {
             unsigned n = U8();
             GCP();
             {
@@ -569,8 +619,8 @@ extern void opstat_note(unsigned op);
         case OP_JUMP: L_OP_JUMP: { int32_t off = I32(); pc += off; if (off < 0) { const uint8_t *jr_ = NULL; TICK(); JIT_HOOK(pc, jr_, pc); (void)jr_; } NEXT(); }
         case OP_JUMP_IF_FALSE: L_OP_JUMP_IF_FALSE: { int32_t off = I32(); SpValue cv = *--sp; if (!TRUTHY(cv)) { pc += off; if (off < 0) TICK(); } NEXT(); }
         case OP_JUMP_IF_TRUE: L_OP_JUMP_IF_TRUE: { int32_t off = I32(); SpValue cv = *--sp; if (TRUTHY(cv)) { pc += off; if (off < 0) TICK(); } NEXT(); }
-        case OP_JUMP_IF_FALSE_OR_POP: { int32_t off = I32(); if (!TRUTHY(sp[-1])) { pc += off; if (off < 0) TICK(); } else sp--; break; }
-        case OP_JUMP_IF_TRUE_OR_POP: { int32_t off = I32(); if (TRUTHY(sp[-1])) { pc += off; if (off < 0) TICK(); } else sp--; break; }
+        case OP_JUMP_IF_FALSE_OR_POP: L_OP_JUMP_IF_FALSE_OR_POP: { int32_t off = I32(); if (!TRUTHY(sp[-1])) { pc += off; if (off < 0) TICK(); } else sp--; NEXT(); }
+        case OP_JUMP_IF_TRUE_OR_POP: L_OP_JUMP_IF_TRUE_OR_POP: { int32_t off = I32(); if (TRUTHY(sp[-1])) { pc += off; if (off < 0) TICK(); } else sp--; NEXT(); }
 
         case OP_GET_INDEX: L_OP_GET_INDEX: {
             SpValue r;
@@ -706,7 +756,7 @@ extern void opstat_note(unsigned op);
             sp -= 2;
             NEXT();
         }
-        case OP_NEW_ARRAY: {
+        case OP_NEW_ARRAY: L_OP_NEW_ARRAY: {
             unsigned n = U16();
             GCP();
             SArray *a = array_from(vm, sp - (int)n, (int64_t)n);
@@ -714,7 +764,7 @@ extern void opstat_note(unsigned op);
             PUSH(v_obj(T_ARRAY, a));
             break;
         }
-        case OP_NEW_TABLE: {
+        case OP_NEW_TABLE: L_OP_NEW_TABLE: {
             unsigned n = U16();
             GCP();
             STable *t = vm_new_table(vm, (int64_t)n);
@@ -729,7 +779,7 @@ extern void opstat_note(unsigned op);
             PUSH(v_obj(T_TABLE, t));
             break;
         }
-        case OP_CLOSURE: {
+        case OP_CLOSURE: L_OP_CLOSURE: {
             uint32_t idx = (uint32_t)I32();
             GCP();
             Proto *p = vm->prog->protos[idx];
@@ -753,7 +803,7 @@ extern void opstat_note(unsigned op);
             break;
         }
 
-        case OP_CALL: {
+        case OP_CALL: L_OP_CALL: {
             /* fast path: Sprint function, exact arity, no defaults/rest */
             SpValue *cfv = sp - (int)pc[0] - 1;
             if (cfv->type == T_FUNCTION) {
@@ -849,7 +899,7 @@ extern void opstat_note(unsigned op);
             }
             goto call_general;
         }
-        case OP_INVOKE_NAMED: {
+        case OP_INVOKE_NAMED: L_OP_INVOKE_NAMED: {
             SString *mn = AS_STR(proto->consts[U16()]);
             const int na = (int)U8();
             const SString *spec = AS_STR(proto->consts[U16()]);
@@ -883,8 +933,8 @@ extern void opstat_note(unsigned op);
         case OP_Q_INVOKE_STR_LOWER: case OP_Q_INVOKE_STR_REPLACE: case OP_Q_INVOKE_STR_REPEAT:
         case OP_Q_INVOKE_STR_CHAR_COUNT: case OP_Q_INVOKE_STR_CHAR_AT: case OP_Q_INVOKE_STR_IS_BOUNDARY:
         case OP_Q_INVOKE_STR_CODEPOINTS:
-        case OP_CALL_SPREAD: case OP_INVOKE_SPREAD:
-        case OP_INVOKE: call_general: {
+        case OP_CALL_SPREAD: L_OP_CALL_SPREAD: case OP_INVOKE_SPREAD: L_OP_INVOKE_SPREAD:
+        case OP_INVOKE: L_OP_INVOKE: call_general: {
             int op = pc[-1];
             SString *mname = NULL;
             int qstr_id = op >= OP_Q_INVOKE_STR_FIRST && op <= OP_Q_INVOKE_STR_LAST ? op - OP_Q_INVOKE_STR_FIRST : -1;
@@ -1010,8 +1060,8 @@ extern void opstat_note(unsigned op);
             goto do_call;
         }
 
-        case OP_RETURN:
-        case OP_RETURN_NIL: {
+        case OP_RETURN: L_OP_RETURN:
+        case OP_RETURN_NIL: L_OP_RETURN_NIL: {
             SpValue r = pc[-1] == OP_RETURN ? sp[-1] : v_nil();
             int idx = vm->nframes - 1;
             if (fr->kind == FK_NORMAL && idx > 0 && (vm->nh == 0 || vm->handlers[vm->nh - 1].frame < idx)) {
@@ -1067,7 +1117,7 @@ extern void opstat_note(unsigned op);
             break;
         }
 
-        case OP_FOR_PREP: {
+        case OP_FOR_PREP: L_OP_FOR_PREP: {
             unsigned s = U16();
             SpValue it = *--sp;
             if (it.type != T_ARRAY && it.type != T_STRING && !typed_is(it) && it.type != T_TABLE && it.type != T_COROUTINE && it.type != T_ITERATOR) {
@@ -1083,7 +1133,7 @@ extern void opstat_note(unsigned op);
             base[s + 2] = v_int(it.type == T_TABLE ? (int64_t)AS_TABLE(it)->version : 0);
             break;
         }
-        case OP_FOR_NEXT: {
+        case OP_FOR_NEXT: L_OP_FOR_NEXT: {
             unsigned s = U16();
             unsigned n = U8();
             int32_t off = I32();
@@ -1179,7 +1229,7 @@ extern void opstat_note(unsigned op);
             }
             break;
         }
-        case OP_RANGE_PREP: {
+        case OP_RANGE_PREP: L_OP_RANGE_PREP: {
             unsigned s = U16();
             SpValue a = sp[-3], b = sp[-2], c = sp[-1];
             if (a.type != T_INT || b.type != T_INT || c.type != T_INT) {
@@ -1193,7 +1243,7 @@ extern void opstat_note(unsigned op);
             sp -= 3;
             break;
         }
-        case OP_RANGE_NEXT: q_range_next: {
+        case OP_RANGE_NEXT: L_OP_RANGE_NEXT: q_range_next: {
             unsigned s = U16();
             int32_t off = I32();
             if (base[s].type != T_INT || base[s + 1].type != T_INT || base[s + 2].type != T_INT || base[s + 2].as.i == 0) {
@@ -1209,7 +1259,7 @@ extern void opstat_note(unsigned op);
             break;
         }
 
-        case OP_THROW: {
+        case OP_THROW: L_OP_THROW: {
             SpValue v = sp[-1];
             if (v.type != T_ERROR) {
                 (void)vm_set_error(vm, E_TYPE, "only error values can be thrown, not %s", type_name(v));
@@ -1219,7 +1269,7 @@ extern void opstat_note(unsigned op);
             vm->pend_obj = v;
             RAISE();
         }
-        case OP_RETHROW_WITH: {
+        case OP_RETHROW_WITH: L_OP_RETHROW_WITH: {
             unsigned s = U16();
             SpValue e2 = sp[-1];
             if (base[s].type != T_ERROR || e2.type != T_ERROR) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: RETHROW_WITH"); RAISE(); }
@@ -1227,8 +1277,8 @@ extern void opstat_note(unsigned op);
             vm->pend_obj = combine_errors(vm, base[s], e2);
             RAISE();
         }
-        case OP_FINALLY_BEGIN:
-        case OP_TRY_BEGIN: {
+        case OP_FINALLY_BEGIN: L_OP_FINALLY_BEGIN:
+        case OP_TRY_BEGIN: L_OP_TRY_BEGIN: {
             int32_t off = I32();
             if (vm->nh >= vm->hcap && vm->lua) {
                 SYNC();
@@ -1245,9 +1295,9 @@ extern void opstat_note(unsigned op);
             h->fin = pc[-5] == OP_FINALLY_BEGIN;
             break;
         }
-        case OP_TRY_END: vm->nh--; break;
+        case OP_TRY_END: L_OP_TRY_END: vm->nh--; break;
 
-        case OP_PANIC: {
+        case OP_PANIC: L_OP_PANIC: {
             SpValue pv = sp[-1];
             GCP();
             SString *msg = vm_to_string(vm, pv);
@@ -1256,8 +1306,8 @@ extern void opstat_note(unsigned op);
             vm->pend_obj = v_obj(T_ERROR, vm_make_error(vm, E_PANIC, vm_new_string(vm, "Panic", 5), msg));
             RAISE();
         }
-        case OP_DEFER_SCOPE: { unsigned s = U16(); base[s] = v_int(vm->ndr); break; }
-        case OP_RUN_DEFERS: {
+        case OP_DEFER_SCOPE: L_OP_DEFER_SCOPE: { unsigned s = U16(); base[s] = v_int(vm->ndr); break; }
+        case OP_RUN_DEFERS: L_OP_RUN_DEFERS: {
             unsigned s = U16();
             if (vm->ndr > base[s].as.i) {
                 fr->pc = ipc;
@@ -1267,7 +1317,7 @@ extern void opstat_note(unsigned op);
             }
             break;
         }
-        case OP_DEFER: {
+        case OP_DEFER: L_OP_DEFER: {
             int n = (int)U8();
             SpValue *fv = sp - n - 1;
             SYNC();
@@ -1277,7 +1327,7 @@ extern void opstat_note(unsigned op);
             sp = fv;
             break;
         }
-        case OP_DEFER_INVOKE: {
+        case OP_DEFER_INVOKE: L_OP_DEFER_INVOKE: {
             SString *mname = AS_STR(proto->consts[U16()]);
             int n = (int)U8();
             SpValue *ov = sp - n - 1;
@@ -1315,7 +1365,7 @@ extern void opstat_note(unsigned op);
             break;
         }
 
-        case OP_DEFER_CHECK: {
+        case OP_DEFER_CHECK: L_OP_DEFER_CHECK: {
             const int n = (int)U8();
             SpValue *fv = sp - n - 1;
             SYNC();
@@ -1323,7 +1373,7 @@ extern void opstat_note(unsigned op);
             if (check_callable(vm, fv, n)) RAISE();
             break;
         }
-        case OP_DEFER_MEMBER: {
+        case OP_DEFER_MEMBER: L_OP_DEFER_MEMBER: {
             SString *mname = AS_STR(proto->consts[U16()]);
             const int n = (int)U8();
             const SpValue o = sp[-n - 1];
@@ -1350,13 +1400,13 @@ extern void opstat_note(unsigned op);
             break;
         }
 
-        case OP_NEW_INSTANCE: {
+        case OP_NEW_INSTANCE: L_OP_NEW_INSTANCE: {
             if (sp[-1].type != T_CLASS) { (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: NEW_INSTANCE needs a class"); RAISE(); }
             GCP();
             sp[-1] = v_obj(T_INSTANCE, vm_new_instance(vm, AS_CLASS(sp[-1])));
             break;
         }
-        case OP_SET_SLOT: {
+        case OP_SET_SLOT: L_OP_SET_SLOT: {
             unsigned i = U16();
             if (sp[-2].type != T_INSTANCE || (int)i >= AS_INSTANCE(sp[-2])->nslots) {
                 (void)vm_set_error(vm, E_RUNTIME, "corrupt bytecode: bad instance slot");
@@ -1367,7 +1417,7 @@ extern void opstat_note(unsigned op);
             sp -= 2;
             break;
         }
-        case OP_CTOR_CHECK: {
+        case OP_CTOR_CHECK: L_OP_CTOR_CHECK: {
             unsigned s = U16();
             SpValue a = base[s];
             if (a.type == T_ARRAY && AS_ARRAY(a)->len > 0) {
@@ -1378,14 +1428,14 @@ extern void opstat_note(unsigned op);
             }
             break;
         }
-        case OP_RAISE_ERR: {
+        case OP_RAISE_ERR: L_OP_RAISE_ERR: {
             int code = (int)U8();
             SString *m = AS_STR(proto->consts[U16()]);
             SYNC();
             (void)vm_set_error(vm, code, "%s", m->dp);
             RAISE();
         }
-        case OP_CLASS: {
+        case OP_CLASS: L_OP_CLASS: {
             const ClassInfo *ci = &vm->prog->classes[U16()];
             GCP();
             SYNC();
@@ -1413,7 +1463,7 @@ extern void opstat_note(unsigned op);
             sp[-1] = v_obj(T_CLASS, cls);
             break;
         }
-        case OP_YIELD: {
+        case OP_YIELD: L_OP_YIELD: {
             if (!vm->cur_co) {
                 SYNC();
                 (void)vm_set_error(vm, E_RUNTIME, "yield outside of a coroutine");
@@ -1435,13 +1485,13 @@ extern void opstat_note(unsigned op);
             PUSH(yr);
             break;
         }
-        case OP_TEST_ARRAY: {
+        case OP_TEST_ARRAY: L_OP_TEST_ARRAY: {
             unsigned n = U16();
             SpValue v = sp[-1];
             sp[-1] = v_bool(v.type == T_ARRAY && (uint64_t)AS_ARRAY(v)->len == n);
             break;
         }
-        case OP_TEST_HAS: {
+        case OP_TEST_HAS: L_OP_TEST_HAS: {
             SString *k = AS_STR(proto->consts[U16()]);
             SpValue v = sp[-1];
             int has = 0;
@@ -1451,7 +1501,7 @@ extern void opstat_note(unsigned op);
             sp[-1] = v_bool(has);
             break;
         }
-        case OP_MATCH_FAIL: {
+        case OP_MATCH_FAIL: L_OP_MATCH_FAIL: {
             char buf[120];
             Out w = {0};
             w.dst = buf;
@@ -1464,7 +1514,7 @@ extern void opstat_note(unsigned op);
             RAISE();
         }
 
-        case OP_ASSERT_FAIL: {
+        case OP_ASSERT_FAIL: L_OP_ASSERT_FAIL: {
             SpValue m = sp[-1];
             SString *msg;
             GCP();
@@ -2095,10 +2145,6 @@ extern void opstat_note(unsigned op);
             SYNC();
             vm_fatal(vm, RS_ERROR, "internal error: invalid opcode 0x%02X", (unsigned)pc[-1]);
         }
-        continue;
-
-    L_slow:
-        pc = ipc;
         continue;
 
     do_call: {
