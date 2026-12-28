@@ -149,8 +149,8 @@ typedef struct {
     struct { size_t disp; unsigned label; int32_t addend; uint8_t kind; } fix[512];
     size_t nfix;
     uint8_t fl_ovf, fl_fp;   /* AArch64: the last flag-setting instruction was an overflow-checked imul / a float compare (jit/trace_a64.inc) */
-    size_t labels[11 + TRACE_LINKS + TRACE_KEYED];
-    uint8_t label_set[11 + TRACE_LINKS + TRACE_KEYED];
+    size_t labels[12 + TRACE_LINKS + TRACE_KEYED];
+    uint8_t label_set[12 + TRACE_LINKS + TRACE_KEYED];
     TraceGuard kg[TRACE_KEYED];
     uint8_t kreg[TRACE_KEYED];   /* the register with the value checked */
     unsigned nkg;
@@ -171,13 +171,18 @@ typedef struct {
     unsigned target;
 } TracePatch;
 
-enum { TA_LOOP = 0, TA_EXIT, TA_DEOPT, TA_MISS, TA_BUDGET, TA_EPILOGUE, TA_UNDO0 /* .. TA_UNDO0 + 3: see ta_coalesce_phi */, TA_LINK0 = TA_UNDO0 + 4, TA_KEYED0 = TA_LINK0 + TRACE_LINKS, TA_RECHECK = TA_KEYED0 + TRACE_KEYED };
+enum { TA_LOOP = 0, TA_EXIT, TA_DEOPT, TA_MISS, TA_BUDGET, TA_EPILOGUE, TA_UNDO0 /* .. TA_UNDO0 + 3: see ta_coalesce_phi */, TA_LINK0 = TA_UNDO0 + 4, TA_KEYED0 = TA_LINK0 + TRACE_LINKS, TA_RECHECK = TA_KEYED0 + TRACE_KEYED, TA_SKIP };
 static _Thread_local TraceBranch g_br[TRACE_LINKS];   /* the branches of the path just built */
 static _Thread_local unsigned g_nbr;
 static _Thread_local uint64_t g_before[1025];   /* the hash of the path before place k */
 #define TA_SPILL 0xFDU /* regs[] mark of a loop-carried integer kept in its frame slot (register pressure; see ta_spill_phis) */
 #define TA_MEMREG 0xFEU /* regs[] mark of a loop-invariant integer that stays in its slot (see ta_is_invariant_mem) */
 #define TA_NO_LABEL ((unsigned)-1)
+/* in the aux of a table read: `let v = t[k]; if v != nil: ...` where the block is all that is left of the loop body.  A missing entry
+ * gives 0 and the code goes straight to the end of the iteration (ta_skip_at says when that is sound) */
+#define TIR_SKIPNIL 0x100U
+/* (a read with aux bit 7 keeps the first key of its run from bit 8 on: the flag means something only without bit 7) */
+#define TIR_IS_SKIP(in) ((in)->op == SP_TIR_ALOAD && ((in)->aux & (8U | 128U | TIR_SKIPNIL)) == (8U | TIR_SKIPNIL))
 
 static TracePatch ta_patch(void) {
     TracePatch p = {{0, 0, 0, 0, 0, 0}, 0U, 0U, {0, 0, 0, 0, 0, 0}, TA_NO_LABEL};
@@ -1398,6 +1403,44 @@ static TrTGet tr_tget_hit(const STable *t, int64_t key) {
 }
 TGET_HIT(BOOL) TGET_HIT(STRING) TGET_HIT(ARRAY) TGET_HIT(TABLE) TGET_HIT(FUNCTION) TGET_HIT(INSTANCE) TGET_HIT(FLOAT)
 #undef TGET_HIT
+#if SP_JIT_X86
+/* for TIR_SKIPNIL: 0 (never a reference) when there is nothing under the key; a metatable may have something, so that goes to the interpreter */
+#define TGET_OPT(T) static TrTGet tr_tget_opt_##T(const STable *t, int64_t key) { \
+    TrTGet r = {0, 1U}; \
+    const int64_t ix = table_find_int(t, key); \
+    if (ix >= 0 && t->ents[ix].val.type == T_##T) { r.v = t->ents[ix].val.as.i; r.fail = 0U; } \
+    else if (t->meta == NULL && (ix < 0 || t->ents[ix].val.type == T_NIL)) r.fail = 0U; \
+    return r; \
+}
+TGET_OPT(ARRAY) TGET_OPT(TABLE) TGET_OPT(INSTANCE)
+#undef TGET_OPT
+static uint64_t tr_tget_opt_helper(uint8_t type) {
+    return type == (uint8_t)T_TABLE ? (uint64_t)(uintptr_t)&tr_tget_opt_TABLE : type == (uint8_t)T_INSTANCE ? (uint64_t)(uintptr_t)&tr_tget_opt_INSTANCE :
+           type == (uint8_t)T_ARRAY ? (uint64_t)(uintptr_t)&tr_tget_opt_ARRAY : 0U;
+}
+/* The read whose missing entry may skip the rest of the iteration, or SIZE_MAX.  Skipping is sound only when the end of the iteration needs nothing
+ * that the skipped instructions make: every loop-carried value it takes comes from before the read, every store is behind the read (the held-back
+ * ones are emitted before the jump's target), and no value is put away in a slot behind the read. */
+static size_t ta_skip_at(const SpTraceIR *ir) {
+    size_t at = SIZE_MAX;
+    if (ir->recheck) return SIZE_MAX;
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op == SP_TIR_ASTORE || (at == SIZE_MAX ? in->op == SP_TIR_FSTORE : in->op == SP_TIR_STLOC)) return SIZE_MAX;
+        if (TIR_IS_SKIP(in)) {
+            if (at != SIZE_MAX) return SIZE_MAX;
+            at = i;
+        }
+    }
+    if (at == SIZE_MAX) return SIZE_MAX;
+    for (size_t i = 0U; i < ir->count; i++) {
+        const SpTIRInst *in = &ir->inst[i];
+        if (in->op != SP_TIR_PHI) continue;
+        for (size_t k = at; k < ir->count; k++) if (ir->inst[k].dst == in->b && in->b != in->dst) return SIZE_MAX;
+    }
+    return at;
+}
+#endif
 /* the same under a string that is not known before: its hash is computed once, the entry is where it was found the last time or is searched */
 #define TGET_STR(T) static TrTGet tr_tget_str_##T(const STable *t, const SString *key) { \
     TrTGet r = {0, 1U}; \
@@ -2776,6 +2819,9 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
     uint8_t undo_dst[4], undo_src[4];
     unsigned nundo = 0U;   /* ASTORE instructions deferred to the end of the iteration */
     int budget_in = 0;
+#if SP_JIT_X86
+    size_t skip_at = SIZE_MAX;   /* the read a missing entry skips the rest of the iteration at (ta_skip_at) */
+#endif
     uint32_t exit_token = 0U, deopt_token = 0U, miss_token = 0U, budget_token = 0U;
     int ok = 0;
     if (!snapshot_set ||
@@ -2784,6 +2830,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
         !sp_jit_snapshot_make_token(slot, (uint8_t)SP_JIT_SNAPSHOT_MISS, &miss_token) ||
         !sp_jit_snapshot_make_token(slot, (uint8_t)SP_JIT_SNAPSHOT_BUDGET, &budget_token) ||
         ir->nvalues > 2048U || !ta_alloc_regs(ir, phi_local, &regs) || !ta_emit_prologue(a, frame_size)) goto done;
+#if SP_JIT_X86
+    skip_at = ta_skip_at(ir);
+    if (skip_at != SIZE_MAX && trace_debug_env()) (void)fprintf(stderr, "trace-jit: a missing entry skips the rest of the iteration\n");
+#endif
 
     for (size_t i = 0U; i < ir->count; i++) {
         const SpTIRInst *in = &ir->inst[i];
@@ -3000,7 +3050,16 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
             if ((rb >= 16U && !ta_isx(rb)) || in->a > ir->nvalues || phi_local[in->a] < 0 || !ta_local_store_reg(a, (uint32_t)phi_local[in->a], rb)) goto done;
             break;
         case SP_TIR_LOOP:
+#if SP_JIT_X86
+            for (size_t k = 0U; skip_at != SIZE_MAX && k < npending; k++) if (pending[k] < skip_at) goto done;
+#endif
             if (!ta_emit_pending_stores(ir, phi_local, regs, pending, ppred, npending, snapshot_set->loop_map.slot_count + TRACE_MODS, 0, a)) goto done;
+#if SP_JIT_X86
+            if (skip_at != SIZE_MAX) {   /* behind the held-back stores, which belong to the block */
+                if (!ta_label(a, TA_SKIP)) goto done;
+                a->ea_base = 0U;
+            }
+#endif
             if (!ta_emit_phi_moves(ir, regs, a)) goto done;
             {
                 if (!ta_dec_budget(a)) goto done;
@@ -3215,6 +3274,10 @@ static int ta_emit_trace_ir(const SpTraceIR *ir, const int32_t *phi_local, unsig
                     if (dst >= 16U && !ta_movq_xg(a, (uint8_t)(dst - TA_XBASE), 10U)) goto done;
 #else
                     if (dst >= 16U) goto done;
+#endif
+#if SP_JIT_X86
+                } else if (i == skip_at) {   /* (not the inline probe: that one leaves the trace when the key is not there) */
+                    if (!ta_leaf_call(a, dst, ra, rb, tr_tget_opt_helper((uint8_t)in->imm)) || !ta_reg_test(a, dst) || !ta_jcc(a, 0x84U, TA_SKIP)) goto done;
 #endif
                 } else if (in->aux & 16U) {   /* the key is expected to be absent: the helper */
                     if (!ta_leaf_call(a, dst, ra, rb, (uint64_t)(uintptr_t)&tr_tget_miss)) goto done;
@@ -4677,6 +4740,7 @@ typedef struct {
     uint8_t leaf;         /* OP_CALL: the callee is called as a native leaf predicate instead of being walked */
     uint8_t pred;         /* 2: an op of such a conditional block. OP_JUMP_IF_FALSE (1): `if cond: a[i] = v` -- the store block is walked whatever was recorded and its store is conditional */
     uint8_t inner;        /* a loop inside the traced one, unrolled: RANGE_NEXT / FOR_NEXT with a recorded direction (taken: the loop ends here) */
+    uint8_t skip;         /* OP_JUMP_IF_FALSE of `let v = t[k]; if v != nil:` whose block runs to the end of the loop body: see TIR_SKIPNIL */
     uint8_t tinv;         /* o.f(args) of a function kept in a field: GET_MEMBER (1 + the number of arguments above the object), then CALL (1) */
     int32_t next;         /* the recorded step after this instruction: its `top` is what the instruction left on the stack (-1: unknown) */
 } PathOp;
@@ -6244,7 +6308,7 @@ walk:
             if (len <= 0 || pc + (uint32_t)len > wp->code_len) { why = "bad instruction"; goto done; }
             if (pend != 0U && pc >= pend) pend = 0U;
             po = &path[np++];
-            po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->pred = (pend != 0U && pc < pend) ? 2U : 0U; po->native = 0U; po->nvars = 0U; po->tinv = 0U; po->inner = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
+            po->pc = pc; po->op = (uint8_t)op; po->lvl = (uint8_t)lvl; po->mod = 0U; po->leaf = 0U; po->pred = (pend != 0U && pc < pend) ? 2U : 0U; po->native = 0U; po->nvars = 0U; po->tinv = 0U; po->inner = 0U; po->skip = 0U; po->proto = wp; po->callee = NULL; po->arg = 0U; po->taken = 0U; po->target = 0U;
             while (seq && op != OP_CALL && op != OP_CALL_SPREAD && op != OP_INVOKE && op != OP_INVOKE_SPREAD && op != OP_INVOKE_NAMED && cur < count && steps[cur].proto == wp && steps[cur].pc == pc) cur++;   /* (some are dispatched twice) */
             switch (op) {
             case OP_JUMP: {
@@ -6300,6 +6364,9 @@ walk:
                 if (dir < 0) { why = "cannot tell the branch direction"; goto done; }
                 po->taken = (uint8_t)dir;
                 po->target = (uint32_t)t;
+                if (op == OP_JUMP_IF_FALSE && dir == 0 && lvl == 0U && np >= 6U && wc[t] == OP_JUMP && t + 5 + rd32s(wc + t + 1U) == (int64_t)header &&
+                    path[np - 2U].op == OP_NE && path[np - 3U].op == OP_NIL && path[np - 4U].op == OP_LOAD_LOCAL && path[np - 5U].op == OP_STORE_LOCAL &&
+                    path[np - 4U].arg == path[np - 5U].arg && path[np - 6U].op == OP_GET_INDEX) po->skip = 1U;
                 pc = po->taken ? (uint32_t)t : pc + 5U;
                 continue;
             }
@@ -9256,6 +9323,15 @@ walked:
             }
             for (unsigned k = 0U; k < nknown; k++) if (known_v[k] == cond) kn = known_t[k];
             if (kn == 0) { const SpTIRInst *const cd = trace_def(ir, cond); if (cd != NULL && cd->op == SP_TIR_CONST_BOOL) kn = cd->imm != 0U ? 1 : 2; }
+            if (po->skip && kn == 1 && !negf) {   /* mark the read of v: the last read there was, with only constants behind it */
+                for (size_t k = ir->count; k > 0U; k--) {
+                    SpTIRInst *const rd = &ir->inst[k - 1U];
+                    if (rd->op >= SP_TIR_CONST_I64 && rd->op <= SP_TIR_CONST_REF) continue;
+                    if (rd->op == SP_TIR_ALOAD && (rd->aux & (8U | 16U | 32U | 64U | 128U | TIR_SKIPNIL | TIR_AL_BASE)) == 8U && rd->d == 0 &&
+                        (rd->imm == (uint64_t)T_TABLE || rd->imm == (uint64_t)T_INSTANCE || rd->imm == (uint64_t)T_ARRAY)) rd->aux |= TIR_SKIPNIL;
+                    break;
+                }
+            }
             if (kn != 0) {   /* the value's truth was settled by an earlier guard: nothing to test */
                 if ((kn == 1) != (((po->op == OP_JUMP_IF_FALSE) != (po->taken != 0U)) != negf)) { why = "branch contradicts an earlier guard"; goto done; }
                 break;
